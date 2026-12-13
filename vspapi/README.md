@@ -1,112 +1,34 @@
-# vspapi — OpenVSP / VSPAERO client (project copy)
+# vspapi — OpenVSP / VSPAERO 客户端
 
-One small, tested client for the external VSPAERO comparisons. It replaces the
-ad-hoc scripts under `runs/benchmarks/vsp_convergence/` and the verbatim DEP-OPT copy in
-`runs/benchmarks/vsp_convergence/depopt/`.
+DPanel 内置的轻量级 OpenVSP / VSPAERO 外部对照客户端。纯解析与配置层零依赖（可在 `myml` 环境直接运行测试），仅 `vspapi.api` 在实际驱动 OpenVSP/VSPAERO 时需要外部 OpenVSP 安装目录。
 
-## Why a copy exists at all
+## 模块分层
 
-`DEP-OPT/infrastructure.py` (93 kB) is the *verified* implementation, but it is
-inseparable from DEP-OPT's aircraft-design workflow: propellers, fuselages,
-control surfaces, FFD, mass estimates, XFOIL coupling, a global mutable
-`case_name`, and `import prop / stall_limit / spanwise_lift` at module level.
-Importing it from here drags in SciPy + Matplotlib + pandas and a working-
-directory contract that a solver test cannot honour.
+| 模块 | 需 OpenVSP | 职责 |
+|---|---|---|
+| `vspapi.tessellate` | 否 | 翼面分块与参考面积（`next_tess_value`、`make_wing_tess_plan`、`wing_area`） |
+| `vspapi.config` | 否 | `SweepConfig` $\leftrightarrow$ `.vspaero` 字节稳定读写 |
+| `vspapi.mesh` | 否 | `.vspgeom` v3 读写（兼容 3.52 / 3.55+ 面元计数行差异）、面积/质量审计、镜像焊接 |
+| `vspapi.results` | 否 | `.polar`、`.history`、`.lod`、`.tec.dat` 解析 |
+| `vspapi.health` | 否 | `LECluster` 与 `CLi/CLwtot` 一致性健康检查 |
+| `vspapi.api` | **是** | `Case`：建模、网格剖分（`panel`/`vlm`）、运行 VSPAERO 与模式断言 |
+| `vspapi.cli` | `sweep` 时 | `python -m vspapi version \| inspect \| sweep` |
 
-`vspapi` keeps **only** the VSP-facing 20%: wing tessellation, model building,
-geometry-set / mode selection, compute-geometry, sweep, and the four result
-parsers. ~800 lines, no global state, importable without OpenVSP unless you
-touch `vspapi.api`.
+## 关键避坑规则
 
-## Layers
+1. **Panel vs VLM 由几何集决定**：VSPAERO 无显式方法开关；`panel` 厚面元须设 `GeomSet=SET_FIRST_USER (3)`、`ThinGeomSet=SET_NONE (-1)` 并确保机翼加入 `SET_FIRST_USER`（不在任何集里会静默退化为 VLM；同时在两集里会被剖分两次）。`Case.assert_mode()` 按湿面积/平面面积比（~1.02 vs ~0.50）自动复核。
+2. **前缘聚类保护（`LECluster >= 0.5`）**：厚面元模式下过紧前缘聚类会导致 `CLi` 异常发散（`CLwtot` 保持稳定）。`add_wing` 默认 `LECluster=0.8 / TECluster=0.9` 并拒绝 `< 0.5`，外部对比优先采用 `CLwtot/CDwtot`。
+3. **多线程只能走命令行 `-omp N`**：`.vspaero` 里的 `NCPU` 与环境变量 `OMP_NUM_THREADS` 对直接调用的 `vspaero.exe` 无效，会静默退化为单线程；`Case.run(ncpu=N)` 自动拼接 `-omp N`。
+4. **跨版本网格差异**：不同 OpenVSP 版本的默认剖分器可造成可观的绝对 $C_L$ 截距差，网格收敛阶梯必须由同一版本生成。
 
-| module | needs OpenVSP? | contents |
-| --- | --- | --- |
-| `vspapi.tessellate` | no | `next_tess_value`, `make_wing_tess_plan`, `wing_area` (DEP-OPT port) |
-| `vspapi.config` | no | `SweepConfig` <-> `.vspaero` text, byte-stable writer |
-| `vspapi.mesh` | no | `.vspgeom` reader/writer, area/quality/boundary audit, y=0 mirror with welding |
-| `vspapi.results` | no | `.polar`, `.history`, `.lod` (block-per-alpha), `.tec.dat` parsers |
-| `vspapi.health` | no | `LECluster` gate, `CLi`/`CLwtot` consistency gate |
-| `vspapi.api` | **yes** | `Case`: `new_model`, `add_wing`, `compute_geometry(mode)`, `run(cfg)`, `assert_mode` |
-| `vspapi.cli` | for `sweep` | `python -m vspapi version / inspect / sweep` |
-
-Pure layers are covered by `test/test_vspapi_core.py` (17 tests, no OpenVSP).
-
-## The two adaptations
-
-### 1. Panel vs VLM is explicit
-
-VSPAERO has no analysis-method input; the mode follows the **geometry sets**:
-
-| mode | `GeomSet` | `ThinGeomSet` | mesh | wetted/planform | `Model type` |
-| --- | --- | --- | --- | --- | --- |
-| `panel` | `SET_FIRST_USER` (3) | `SET_NONE` (-1) | thick, both surfaces | ~1.02 | `PANEL or MIXED` |
-| `vlm` | `SET_NONE` (-1) | `SET_FIRST_USER` (3) | one camber sheet | ~0.50 | `VLM` |
-
-Two traps, both of which cost real time here:
-
-* A wing that belongs to **neither** set is meshed as VLM no matter what you
-  pass in `GeomSet` — `SET_ALL` (0) does *not* mean "panel". `Case.add_wing`
-  therefore calls `SetSetFlag(wid, SET_FIRST_USER, True)` exactly like DEP-OPT's
-  `create_wing`, and `Case.assert_mode()` re-checks the generated mesh
-  (wetted area / full planform ~ 1.02 for panel, ~ 0.5 for VLM).
-* A wing in **both** sets is meshed twice and VSPAERO warns
-  `In both the thick and the thin geometry set, so meshed twice`.
-
-### 2. Clustering guard
-
-In panel mode `CLi` (trailing-edge Kutta-Joukowski) is wrong by up to 200x when
-the chordwise leading-edge clustering is tight; see
-`docs/archive/notes/VSPAERO_PANEL_POLAR_DIAGNOSIS.md` section 4.3. Measured with everything
-else identical: `LECluster 0.25 -> CLi 125.45`, `0.50 -> 5.50`,
-`0.80 -> 0.635` (`CLwtot` stays 0.65-0.67 throughout). `add_wing` refuses
-`LECluster < 0.5` unless `allow_risky_cluster=True`, and
-`check_polar_health` flags rows where `|CLi / CLwtot| > 1.5`.
-
-## Environment notes
-
-* **Only `vspapi.api` needs OpenVSP.** The solver env `.conda_env` has none,
-  which is deliberate; the pure layers and their tests run there.
-* A broken conda install (empty namespace package, ACL-denied
-  `site-packages/openvsp` — the case for `vsppytools` 3.55 here) is detected
-  and `load_openvsp()` falls back to an unpacked `OpenVSP-*-win64` tree, newest
-  version first, or to `VSP_ROOT` when that variable is set.
-* `.vspgeom` v3 in OpenVSP 3.55 inserts an **extra panel-count line** between the
-  points and the panel records (DEP-OPT's reader always assumed it; 3.52 files
-  may or may not carry it). The parser accepts both layouts.
-
-## Usage
+## 用法
 
 ```powershell
-$env:VSP_ROOT = 'D:/3D/Projects/OpenVSP-3.55.0-win64'
-& C:/Users/zyx20/anaconda3/envs/vsppytools/python.exe -m vspapi version
-& C:/Users/zyx20/anaconda3/envs/vsppytools/python.exe -m vspapi inspect runs/benchmarks/vsp_convergence/pth_52x120/trap.vspgeom --polar runs/benchmarks/vsp_convergence/pth_52x120/trap.polar
+# 纯层测试（myml 即可，无需 OpenVSP）
+python -m pytest -q -p no:cacheprovider test/test_vspapi_core.py
+
+# 驱动外部 OpenVSP（不装包，用环境变量指向安装目录）
+$env:VSP_ROOT = 'D:/3D/Projects/OpenVSP-3.56.0-win64'
+$env:PYTHONPATH = 'D:/3D/Projects/OpenVSP-3.56.0-win64/python/openvsp;D:/3D/Projects/panel'
+python -m vspapi version
 ```
-
-```python
-from vspapi.api import Case, WingSpec
-from vspapi.config import SweepConfig
-
-case = Case("runs/vsp_case", name="trap")
-case.new_model()
-spec = WingSpec(spanlist=[1.0], chordlist=[0.2, 0.1],
-                tess_w=53, sect_tess_u=[121])       # NACA 2412 by default
-case.add_wing(spec)
-geom = case.compute_geometry("panel")
-print(case.assert_mode(geom, "panel", spec.planform_area))
-cfg = SweepConfig(sref=spec.planform_area, alpha=[0, 2.5, 5, 7.5, 10],
-                  vinf=20.0, rho=1.225)
-result = case.run(cfg)                             # polar / lod / history / health
-for row in result["polar"]:
-    print(row["AoA"], row["CLwtot"], row["CLi"], result["health"]["healthy"])
-```
-
-## Migration note
-
-The long-term home for OpenVSP glue is the shared `aircraft-tools` package
-(`D:/3D/Projects/aircraft-tools`, currently a 52 kB copy of GRASS-plane's
-`openvsp_infrastructure.py`). `vspapi` is deliberately dependency-free and
-state-free so it can be lifted there verbatim (rename the package, keep the
-module split) and DEP-OPT/GRASS can then import it instead of carrying their own
-copies. Nothing here imports DEP-OPT at runtime; the relationship is provenance
-only.

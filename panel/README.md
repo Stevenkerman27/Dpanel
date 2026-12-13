@@ -1,52 +1,15 @@
-# Explicit fluid-cut differentiable panels
+# panel
 
-Status on 2026-10-25: local work paused at the user's request. Geometry and
-discrete derivative matrices pass in the declared scope; general robustness and
-physical accuracy remain unaccepted. See [handoff](../docs/archive/root/PAUSE_HANDOFF.md) and
-[method and evidence](../docs/reference/PANEL_ROBUSTNESS.md).
+DPanel 核心三维 P1 Galerkin 面元求解包（唯一生产实现），基于 PyTorch（CPU / CUDA FP64）。
 
-From the repository root, using a Python environment with JAX, NumPy, SciPy and
-threadpoolctl:
+## 模块结构
 
-```powershell
-python aero.py --case cases/panel_two_bodies.json --out runs/NEW_CASE --export-surface
-python aero.py --case cases/panel_cad_wingbody.json --out runs/NEW_CAD --export-surface
-python panel/solve.py --surface cases/panel_cut/aft_body.json --out runs/NEW_AFT --derivatives
-```
+| 分组 | 核心文件 | 职责 |
+|---|---|---|
+| 固定尾迹求解 | `p1_galerkin_wall.py`、`p1_lifting_g1.py`、`p1_lifting_g2.py`、`p1_solve_torch.py`、`p1_assembly_torch.py` | P1 Galerkin 弱形式装配、零空间降维、`pressure`/`potential_jump` Kutta 闭合 |
+| 速度恢复与力 | `p1_te_recovery.py`、`trefftz_energy_exact.py`、`p1_solution_status.py` | 同节点 `area`/`quadratic` 后缘恢复、精确 Trefftz 诱导阻力、灾变门 |
+| 自由尾迹 | `p1_steady_free_wake.py`、`p1_filament_free_wake.py`、`p1_coupled_material_wake.py`、`wake_velocity_methods.py`、`p1_geometry_contact.py` | 材料面片与有限核涡线自由尾迹、L1/L2 双层收敛、几何接触与相交守卫 |
+| 几何与网格 | `automatic_wake.py`、`loft_mesh.py`、`p1_symmetry.py`、`adaptive_mesh.py`、`cad_half.py`、`half_surface_mesh.py` | 无标签闭合外壁尖脊识别、参数化对称放样、局部二分、OCC/Gmsh 半模管线 |
+| 可微与敏感性 | `p1_cst_gradient.py`、`implicit_wall.py`、`face_sensitivity.py`、`material_adjoint.py` | 固定尾迹隐式伴随与逐块 checkpoint、外壁 VJP、面元法向敏感性云图 |
 
-The first command uses a complete public surface fixture and requires no CAD
-installation. The CAD command additionally requires Gmsh; `cad.py` first tries
-the existing local runtime under `audit/runtime/python`, then normal Python
-imports. `panel/requirements.txt` records the tested solver versions. The
-independent audit uses a separate environment with NumPy, Numba and threadpoolctl.
-The report script additionally uses Matplotlib.
-
-```powershell
-python panel/verify.py --out runs/scratch/NEW_MATRIX --audit-python C:/Users/zyx20/anaconda3/python.exe
-python panel/verify_topology.py --out runs/scratch/NEW_TOPOLOGY
-python panel/verify_kernel.py --out runs/NEW_KERNEL
-python panel/audit.py runs/NEW_AFT --off-surface
-python panel/report.py --matrix runs/scratch/NEW_MATRIX --topology runs/scratch/NEW_TOPOLOGY --out docs/NEW_EVIDENCE
-```
-
-All experiment directories must be new. Direct solver output contains
-`surface_input.json`, `validation.json`, source snapshots, `fields.npz`, and
-`result.json`; failures retain `failure.json`. The case driver additionally
-preserves commands, logs and `manifest.json`. Exported `surface.vtu` contains
-unmodified cell Cp, component labels, pressure forces and moments. `wake.vtu`
-contains the actual fluid-side sheet and its centroid jump.
-
-The model solves incompressible Laplace flow on closed, consistently oriented
-triangle walls. The wake lies in normalized z=0; TE is explicitly declared,
-piecewise linear x(y), and monotone in y. Wake triangles conform to circulation
-strips. Jump is constant downstream and piecewise linear across span; contact
-projections impose equal unknown coefficients. The only fixed zero circulation
-values are the wing tips in the supplied examples. No central TE is invented.
-The finite wake ends 30 reference chords beyond the last TE station.
-
-AD covers angle, an explicit thickness bulge and span scaling at fixed topology.
-It does not differentiate CAD Boolean operations, remeshing or contact topology
-changes. Surface Cp comes from tangent least squares on a fixed, geometry-ranked
-stencil. This reconstruction cannot verify physical no-penetration: use the
-independent field audit. There is no Cp clipping, matrix regularization, singular
-value truncation or collocation displacement.
+详细数学模型、数值实现与 API 契约见 [docs/MODEL.md](../docs/MODEL.md)、[docs/NUMERICS.md](../docs/NUMERICS.md)、[docs/INTERFACE.md](../docs/INTERFACE.md)。

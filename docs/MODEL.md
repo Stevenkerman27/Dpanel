@@ -1,129 +1,110 @@
 # 求解模型定义
 
-本文给出 DPanel 低速主线**求解的对象、离散形式和可选项的数学定义**。状态数字只认
-[STATUS.md](../STATUS.md)；实现位置与接口见 [INTERFACE.md](INTERFACE.md)；验证数据与
-参照值见 [VALIDATION.md](VALIDATION.md)；缺陷记录见 [DEFECTS.md](DEFECTS.md)。
+本文给出 DPanel 低速面元主线的**控制方程、离散形式、后缘闭合、力与积分量、尾迹三轴架构和可微链定义**。数值求解细节见 [NUMERICS.md](NUMERICS.md)，接口契约见 [INTERFACE.md](INTERFACE.md)。
 
 ## 1 适用范围
 
 | 项 | 定义 |
 |---|---|
-| 介质 | 不可压、无粘、密度 ρ=1 |
-| 流动 | 定常、无旋（势流） |
-| 几何 | 三角面元壁面（升力面 + 非升力湿壁机身）+ 尾迹面；P1 线性单元 |
-| 尾迹 | 默认固定几何（求解期间不变）；自由尾迹为迭代扩展（§8） |
-| 后缘 | 尖锐后缘，Kutta 条件 Δp_TE = 0 |
-| 不覆盖 | 粘性、可压缩、非定常、附面层/分离、失速、跨声速、地面效应 |
-| 其它物理路线 | 全势/P2（`potential/`）、升力线（`lifting3d/`）、JAX 面元（`core/`）为独立模块，不在本定义内 |
+| 介质与流动 | 不可压、无粘、定常、无旋势流（$\rho = 1, |U| = 1$） |
+| 几何 | 三角面元闭合外壁（升力面 + 非升力机身）+ 尾迹面；P1 线性单元 |
+| 尾迹主线 | 固定尾迹（默认，含隐式梯度）与自由尾迹（材料面片 / 有限核涡线，按 [ROADMAP_P1.md](ROADMAP_P1.md) 推进） |
+| 后缘 | 尖锐后缘，Kutta 条件 $\Delta p_{\mathrm{TE}} = 0$ |
+| 当前不覆盖 | 粘性、附面层/失速、可压缩/跨声速、非定常、地面效应 |
+| 冻结研究模块 | 全势/P2（`potential/`）、旧升力面（`lifting3d/`）、旧 JAX 原型（`core/`）、2D 钝后缘变分试验（`panel/base_pressure.py`） |
 
-## 2 符号
+## 2 符号表
 
-| 符号 | 含义 | 维度/位置 |
+| 符号 | 含义 | 维度 / 位置 |
 |---|---|---|
-| α | 迎角（度） | 输入 |
-| U | 归一化来流方向 (cos α, 0, sin α)，|U|=1 | `panel/p1_solve_torch.py:108` |
-| x, y, z | 流向、展向、法向 | 全局坐标 |
-| μ | 壁面顶点偶极强度（= 壁面总速度势） | n_μ = 壁面顶点数 |
-| Γ | 尾迹展向站位环量 | n_Γ = Σ 各 group 站位数 |
-| A | 壁面偶极对壁面的影响矩阵（双层位势） | n_μ × n_μ |
-| W | 尾迹偶极对壁面的影响矩阵 | n_μ × n_Γ |
-| b | 来流项：壁面测点处 −U·x | n_μ |
-| M | 壁面 P1 质量矩阵 | n_μ × n_μ |
-| J | 势跳变约束 [C | −H]：c 行 μ_up−μ_down = H Γ | n_TE × (n_μ+n_Γ) |
-| K | 后缘速度差算子（库塔罚项用的线性部分） | n_TE × (n_μ+n_Γ) |
-| p | 后缘压力差向量（逐站 ΔCp） | n_TE |
-| G | 逐面 P1 梯度算子：v = G μ | n_face × 3 × n_μ |
-| A_ref, c_ref | 参考面积、参考弦长（半模时已镜像为全模） | 标量 |
+| $\alpha$ | 迎角（度） | 输入 |
+| $U$ | 归一化来流方向 $(\cos\alpha, 0, \sin\alpha)$ | `panel/p1_solve_torch.py` |
+| $x, y, z$ | 流向、展向、法向 | 全局坐标 |
+| $\mu$ | 壁面顶点偶极强度（= 壁面总速度势） | $n_\mu$ |
+| $\Gamma$ | 尾迹展向站位环量（按 group 分块） | $n_\Gamma$ |
+| $A, W$ | 壁面 / 尾迹偶极对壁面的双层位势影响矩阵 | $n_\mu \times n_\mu$, $n_\mu \times n_\Gamma$ |
+| $b$ | 来流项：壁面处 $-U \cdot x$ | $n_\mu$ |
+| $M$ | 壁面精确 P1 质量矩阵 | $n_\mu \times n_\mu$ |
+| $J$ | 势跳变约束 $[C \mid -H]$：$\mu_{\mathrm{up}} - \mu_{\mathrm{down}} = H \Gamma$ | $n_{\mathrm{TE}} \times (n_\mu + n_\Gamma)$ |
+| $K$ | 后缘线性速度差算子（初始化与 `signed_speed` 用） | $n_{\mathrm{TE}} \times (n_\mu + n_\Gamma)$ |
+| $p$ | 后缘逐站压力差向量 $\Delta C_p$ | $n_{\mathrm{TE}}$ |
+| $G$ | 逐面 P1 切向梯度算子：$v = G\mu$ | $n_{\mathrm{face}} \times 3 \times n_\mu$ |
+| $A_{\mathrm{ref}}, c_{\mathrm{ref}}$ | 参考面积、参考弦长（半模时均按全模口径） | 标量 |
 
-## 3 连续形式
+## 3 连续形式与 P1 Galerkin 离散
 
-不可压定常势流：扰动势满足 Laplace 方程，壁面不可穿透、尾迹面法向速度连续且压力连续、
-尖锐后缘满足 Kutta 条件（后缘上下表面压力相等）。DPanel 采用**偶极子（Dirichlet，内势为零）**
-形式：壁面上的总速度势由偶极分布表示，壁面条件写成第二类 Fredholm 方程；尾迹面上的势跳变
-等于该处环量，环量大小由 Kutta 条件确定。
+采用内势为零的 Dirichlet 偶极子公式：壁面总势由连续 P1 顶点偶极 $\mu$ 表示，尾迹面势跳变由展向线性（hat）基 $\Gamma$ 插值（自由翼尖处 $\Gamma = 0$，对称连续翼根可在光滑机身段保持常数势跃）。
 
-离散后得到线性系统与后缘约束：
+离散方程为：
 
-    A μ + W Γ = b            (壁面方程；Galerkin 弱形式或配点)
-    C μ − H Γ = 0            (尾迹势跳变：上下壁面 μ 差 = 站位环量)
+$$A \mu + W \Gamma = b, \qquad C \mu - H \Gamma = 0$$
 
-其中 H 是后缘站位 Γ 的线性（hat）插值，两端翼尖处 Γ 固定为 0。
+生产求解器唯一采用 **P1 Galerkin 弱壁面方程**：在 $M^{-1}$ 质量内积下最小化 $\|A\mu + W\Gamma - b\|_{M^{-1}}^2$（由 $M$ 的 Cholesky 因子白化实现，见 `panel/p1_galerkin_wall.py`）。多升力面由 `combine_wings` 合并为多 group 系统，各 group 独立持有 $\Gamma$ 分块。
 
-**定义（闭合）**：以上两式只确定"Γ 是势跳变"，不决定 Γ 的数值。把 Γ 定下来的附加条件称
-后缘闭合。DPanel 实现两种，见 §5。
+## 4 后缘闭合（Kutta 条件）
 
-## 4 离散
+上述方程仅确定 $\Gamma$ 为尾迹势跳变；确定 $\Gamma$ 数值的附加条件为后缘闭合：
 
-| 项 | 定义 | 实现 |
+| 特性 | `pressure`（生产默认） | `potential_jump`（可选对照） |
 |---|---|---|
-| 壁面未知量 | 顶点偶极 μ，P1（线性）基，每顶点 1 个自由度 | `panel/p1_lifting_g1.py` 网格层 |
-| 尾迹未知量 | 每展向站位 1 个 Γ，hat 基，端点 Γ=0 | group.gamma_hat / gamma_y |
-| 多组装配 | `combine_wings` 把多片升力面并成一组多 group 网格，Γ 按 group 分块 | `panel/p1_lifting_g2.py` |
-| 壁面方程（默认） | Galerkin 弱形式：min ‖A μ + W Γ − b‖² 在 P1 质量内积下，即 M⁻¹ 加权；实现为 M 的 Cholesky 白化 | `panel/p1_galerkin_wall.py` |
-| 壁面方程（对照） | 配点：每个面心 1 行，按面积开方加权 | `panel/p1_lifting_g2.py:190` `assemble_multi` |
-| 影响系数 | 源三角形 P1 双层位势解析核；目标积分用 Duffy 变换张量 Gauss 求积（默认 order=3）；目标面分批 | `panel/p1_galerkin_wall.py:15` |
-| 质量矩阵 | 精确装配 area/12·[[2,1,1],[1,2,1],[1,1,2]] | `panel/p1_galerkin_wall.py:31` |
+| 数学形式 | 软罚项最小二乘：$\min_{Js=0} \|Bs - b_w\|^2 + w^2 \|p(s)\|^2$（$w=5$） | 硬方程方阵：精确满足 $Js=0$，对 $\Gamma$ 用 Newton 求 $p(\Gamma)=0$ |
+| 鲁棒性 | 适用于超定/非方阵后缘及多翼接触，无纯展向近零模态 | 粗网格或复杂几何可能出现多根或维数不匹配 |
+| 失败行为 | 返回结构化状态字段（`pressure_status/success`） | 抛 `potential-jump Kutta ...`；未 pinned 时自动回退至 `pressure` |
 
-## 5 后缘闭合的两种定义
+## 5 后缘速度恢复
 
-| | pressure（默认） | potential_jump |
+后缘压差在同一后缘节点的上下岸分别恢复速度后再比较 $C_p = 1 - |v|^2$，按岸排除端盖：
+
+| 方法 | 定义 | 用途 |
 |---|---|---|
-| 数学定义 | 令 s=(μ,Γ)。min ‖B s − b_w‖² + w²‖p(s)‖²，w=5；约束 J s = 0 通过零空间降维精确满足 | J s = 0 精确成立；求 Γ 使 p(Γ) = 0（每站 ΔCp_TE = 0），μ 对 Γ 仿射，内层解一次最小二乘 |
-| 附加条件形式 | 罚项（软约束） | 方程（硬约束） |
-| 解的唯一性 | 超定最小二乘，无"整条展向 Γ 不变"的近零模态 | 方阵 + Newton；存在多个根（粗网格上不同初值收敛到不同根） |
-| 收敛判据 | `pressure_kutta_acceptance`（`panel/p1_lifting_g2.py:269`）：相对梯度 ≤1e-6、wall_rms ≤ 1.05×下界、pressure_rms ≤ 1e-4 | 无专用接受判据，只看 Newton 收敛标志 |
-| 失败行为 | 返回状态字段（status/success/message/nfev） | 抛 `potential-jump Kutta...`；未 pinned 时自动回退 pressure 并记录 kutta_requested/effective/fallback |
-| 默认值来源 | `PRODUCTION_KUTTA = 'pressure'`（`panel/p1_lifting_g2.py:330`） | 需显式 `kutta="potential_jump"` |
+| `area`（默认） | 节点同岸入射一面环的面积加权 P1 梯度：$v = \sum_f (A_f / \sum A) G_f \mu$ | 唯一生产默认（`panel/p1_te_recovery.py`） |
+| `quadratic` | 同岸局部二次曲面 6 项 QR 最小二乘（不足秩自动扩环至 5 环） | 研究对照 |
 
-两种闭合的差别只在"把 Δp_TE=0 塞进离散方程的方式"，因此其差异与壁面离散（Galerkin/配点）
-和速度恢复位置（§6）耦合。现役校准入口见 [VALIDATION.md](VALIDATION.md)。
+## 6 力与积分量
 
-## 6 后缘速度恢复
+| 量 | 定义 | 说明 |
+|---|---|---|
+| 面力与合力 | $f_f = -C_{p,f} A_f n_f$，$F = \sum f_f$，$M = \sum (x_f - x_{\mathrm{ref}}) \times f_f$ | `panel/p1_solve_torch.py` |
+| $C_L, C_{D,\mathrm{pressure}}, C_{M,y}$ | $F\cdot L / A_{\mathrm{ref}}$，$F\cdot U / A_{\mathrm{ref}}$，$M_y / (A_{\mathrm{ref}} c_{\mathrm{ref}})$ | 压力表面积分 |
+| $C_{L,\gamma}$ | $2 \int \Gamma \, dy / A_{\mathrm{ref}}$（按有向水平投影分 group 累加） | Kutta–Joukowski 环量升力 |
+| $C_{D,i}$（Trefftz） | 分段线性 $\Gamma$ 的精确解析 Trefftz 能量积分 | `panel/trefftz_energy_exact.py`；诱导阻力评估主口径 |
+| 展向效率 $e$ | $C_{L,\gamma}^2 / (\pi \cdot \mathrm{AR} \cdot C_{D,i})$ | 固定尾迹气动质量评估 |
 
-后缘压力差用同一个后缘节点处的上下岸速度计算。
+## 7 尾迹模型三轴架构（固定 / 自由尾迹）
 
-| 恢复 | 位置定义 | 算子定义 | 实现 |
+为避免把**物理表示**、**求积器**和**几何更新策略**混为一谈，DPanel 将尾迹建模显式划分为三个独立维度（注册表与守卫以 `panel/wake_velocity_methods.py` 为唯一事实来源）：
+
+| 轴 | 核心问题 | 选择项 | 不改变什么 |
 |---|---|---|---|
-| `area`（默认） | 上下岸分别取该节点的同岸入射一面环 | 面积加权：w_f = A_f / Σ A_f，v = Σ_f w_f (G_f μ)，只取同 face_bank 的入射面 | `matched_te_velocity_maps(method="area")`（`panel/p1_te_recovery.py`） |
-| `quadratic` | 同一个后缘节点 | 1,u,v,u²,uv,v² 六项 QR 最小二乘；秩比 > 1e-8 接受，否则扩环至 5 环；亏秩报错 | 同上，`method="quadratic"`；研究对照，非生产选项 |
+| **表示（Model）** | 尾迹是什么物理对象？ | 1. 未正则化 P1 面片（`analytic_edges`）<br>2. Rosenhead–Moore 正则化 P1 面片（`rm_regularized_p1`）<br>3. 有限核拉格朗日涡丝/涡带（独立求解器 `p1_filament_free_wake.py`） | 壁面方程、Kutta 条件 |
+| **求值器（Evaluator）** | 该对象的诱导速度如何积分？ | 仅正则化 P1 用 `area_quadrature`（`legacy_duffy` / `projection_fan` / `projection_fan_adaptive`）及阶数/条带/近远场参数 | 物理模型定义与尾迹拓扑 |
+| **更新（Update）** | 自由尾迹节点在迭代间如何推进？ | `solve_steady_free_wake`（面片材料线/流向边推进）或 `solve_filament_free_wake`（涡带推进）、松弛因子、局部步长与几何检查 | 固定几何下的速度场定义 |
 
-两种恢复都作用于同一组 P1 物理自由度，按岸处理并排除端盖。压力定义：
+### 两种现役自由尾迹路线
 
-    Cp = 1 − |v|²,   v = G μ
+1. **连续 P1 偶极子材料面片（`solve_steady_free_wake`）**：
+   - 每个尾迹三角形携带线性 $\mu$，诱导速度由边界线涡与面内分布涡 $\nabla_s \mu \times n$ 组成；
+   - 支持双侧势差分探针、解析核（`analytic_edges`）及显式核正则化（`rm_regularized_p1`，以显式 `core_radius` 替代随网格缩小的探针距离，见 [ROADMAP_P1.md](ROADMAP_P1.md) P1-3）；
+   - 天然支持下游实体裁切分段（多流体区间独立积分）。
+2. **有限核涡线/涡带（`solve_filament_free_wake`）**：
+   - 携带显式 Rosenhead–Moore 涡核 $a$ 的有向涡线段求和（Biot–Savart 正则化核），无需面片双侧势探针；
+   - 适合强翼尖卷起与大迎角快速推进，当前要求每条材料线为单一流体区间。
 
-`area` 先在同一个后缘节点分别恢复上下岸速度，再比较两岸恢复速度的平方。
-两种 Kutta 闭合都使用恢复后的速度计算后缘残差。壁面载荷由求解后的逐面 Cp 积分。
-旧 `face` 恢复仅用于冻结回归及历史对照。
-
-## 7 力与积分量
-
-| 量 | 定义 | 实现 |
-|---|---|---|
-| 面力 | f_f = −Cp_f · A_f · n_f | `panel/p1_solve_torch.py:174` |
-| 合力/力矩 | F = Σ f_f；M = Σ (x_f − x_ref) × f_f | :175-177 |
-| CL | F·L / A_ref，L = (−sin α, 0, cos α) | :178-181 |
-| CD_pressure | F·U / A_ref（压力阻力，含诱导与型阻的压力部分） | :203 |
-| CM_y | M_y / (A_ref · c_ref) | :204 |
-| CL_γ | 2 ∫ Γ dy / A_ref（Kutta–Joukowski，逐 group 求和；半模系数 2） | :186-202 |
-| CDi（Trefftz） | 精确片线积分：Di = −ρ/(4π) Σᵢⱼ mᵢmⱼJᵢⱼ，Jᵢⱼ = F(bᵢ−aⱼ) − F(aᵢ−aⱼ) − F(bᵢ−bⱼ) + F(aᵢ−bⱼ)，F(t)=t²(log|t|/2−3/4)，端点 Γ=0；CDi = Di/(½ρU²A_ref) | `panel/trefftz_energy_exact.py:31` |
-| 展向效率 | e = CL_γ²/(π·AR·CDi) | `tools/wake_closure_study.py:94` |
-| 环量锯齿 | Σ|ΔΓ| = Σᵢ|Γᵢ₊₁ − Γᵢ|；变号数 = ΔΓ 符号变化次数 | 验证脚本内联 |
+> `legacy_gauss` 仅为兼容旧快照重放保留，非公开模型；`lagrangian_filaments` 在 `p1_coupled_material_wake` 中显式拒绝（涡线自由尾迹走独立入口 `solve_filament_free_wake`）。
 
 ## 8 可微链定义
 
 | 项 | 定义 |
 |---|---|
-| 设计变量 | 固定拓扑下的几何参数：CST 系数；GRASS 截面参数（展长/弦长/后掠/上反/扭转/厚度/弯度/站数）；或导入面的 (x,z) 坐标 |
-| 前向 | 求解一次，并把平稳性残差记入 meta（`_FixedWakeImplicit.forward` `panel/p1_cst_gradient.py:324`，`_PotentialJumpImplicit.forward` :456） |
-| 反向 | 隐式函数定理：F(x,θ)=0 ⇒ dx/dθ = −(∂F/∂x)⁻¹ ∂F/∂θ。`pressure` 复用精确 Hessian 的 Cholesky，`potential_jump` 复用闭合 Jacobian 转置的 LU。多载荷 VJP 共享几何算子的重建和求解因子 |
-| 边界 | 顶点级 VJP 未实现；接触约束不支持（`fixed_wake_surface` 在存在 contact_pairs 时抛错，:230-231）；拓扑必须固定 |
+| 设计变量 | 固定拓扑下的外壁顶点坐标 $X$、参考面积，以及到外壁的可微映射（CST、GRASS 连续参数、隐式曲面 `panel/implicit_wall.py`） |
+| 固定尾迹隐式伴随 | 设平稳性条件 $F(s, \theta) = 0$，由隐式函数定理得 $ds/d\theta = -(\partial F/\partial s)^{-1}\partial F/\partial \theta$。`pressure` 复用精确 Hessian 的 Cholesky，`potential_jump` 复用闭合 Jacobian 转置 LU；多载荷批量 VJP 共享装配与因子（`panel/p1_cst_gradient.py`、`panel/automatic_wake.py`） |
+| 外壁定义域原则 | 形状导数只取决于流体可见外壁；内埋截面若通过样条影响外露外壁，则经样条传递，不按截面中心位置屏蔽变量。多活动隐式曲面 $\phi_i(X,q)=0$ 解法向/交线一阶运动 $\nabla\phi_i \cdot \delta X = -\partial_q \phi_i \delta q$ |
+| 自由尾迹优化口径 | 工程优化阶段默认**冻结末次收敛尾迹**复用固定尾迹伴随（快且稳）；精确平衡隐式伴随（`panel/material_adjoint.py`，解 $(I - T_y)^T \lambda = J_y$）仅限未裁切强平衡研究算例，P1 阶段不投入扩展 |
 
 ## 9 约定与不变量
 
-1. 归一化：|U|=1、ρ=1；力以 ½ρU²A_ref 无量纲化，故 CL = F·L/A_ref。
-2. 半模镜像：参考面积、参考弦长按全模给出；CL_γ 的系数 2 即镜像贡献。
-3. Γ 在两端翼尖为 0；每条尾迹的 Γ 独立，不跨 group 混合。
-4. 壁面方程与后缘约束在同一组算子上求解；不同时使用两种闭合。
-5. 所有解的输出恒带 `physical_accuracy_accepted = False`（:218）：本模型未通过气动精度验收，
-   验证范围见 [VALIDATION.md](VALIDATION.md)。
-6. `solution_status` 的判据是灾变门，不是精度门（[NUMERICS.md](NUMERICS.md) §6）。
+1. 无量纲化：$|U| = 1, \rho = 1$；所有力系数按 $\frac{1}{2}\rho U^2 A_{\mathrm{ref}}$ 归一化。
+2. 对称半模：$A_{\mathrm{ref}}$、$c_{\mathrm{ref}}$ 按全模给出；$C_{L,\gamma}$ 含镜像系数 2。
+3. 自由翼尖 $\Gamma = 0$；多升力面 $\Gamma$ 按 group 独立，不跨组混用。
+4. 自由尾迹区分**L1 工程收敛**与**L2 物理平衡诊断**（[NUMERICS.md](NUMERICS.md) §8），不再输出一刀切的 `physical_accuracy_accepted` 字段。
+5. `solution_status` 是数值灾变门，不是气动精度门（[NUMERICS.md](NUMERICS.md) §6）。

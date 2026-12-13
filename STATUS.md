@@ -1,45 +1,44 @@
 # 项目状态
 
-更新：2026-11-21。本文件是根目录唯一的状态入口；历史交接见 `docs/archive/`。
+更新：2026-12-13（分支：`master`，唯一状态入口；历史演变见 `git log`）。
 
-## 一句话
+## 当前主线能力
 
-低速主线是 Torch P1 源/偶极子面元。Web 默认固定尾迹、Galerkin 弱壁面、`pressure` Kutta 和 `area` 后缘速度恢复。固定尾迹、自由尾迹内层与固定拓扑的几何伴随共用 `area` 默认值。**物理精度尚未验收**（`physical_accuracy_accepted=false`）。
+- **固定尾迹主线（基本成熟）**：PyTorch P1 Galerkin 弱壁面 + `pressure` Kutta（默认）+ `area` 同节点后缘恢复，支持无标签闭合外壁自动尖脊识别、镜像对称装配、连续翼根势跃传递、六构型参数化放样库（`screen`/`design`/`check`）、精确 Trefftz 诱导阻力 `CDi`、固定拓扑外壁隐式伴随（逐源块 checkpoint 降显存）及本地浏览器工作台（`tools/web`）。
+- **自由尾迹主线（P0 已收口，进入 P1）**：
+  - 全仓活跃代码、测试、Web 与文档已彻底移除一刀切的 `physical_accuracy_accepted=False` 字段。
+  - [p1_steady_free_wake.py](panel/p1_steady_free_wake.py) 与 [p1_filament_free_wake.py](panel/p1_filament_free_wake.py) 已完成 **L1 工程收敛**（`engineering_converged` / `converged`，含 `stop_at_engineering=True`）与 **L2 物理平衡诊断**（`balance_diagnostics` / `physical_equilibrium`）解耦，并修复 `contacts` 因早期瞬态接触永久污染后续收敛步的缺陷。
+  - [Web 求解与界面](tools/web/solve_runner.py) 已启用 `stop_at_engineering=True`，分栏展示工程收敛状态与物理平衡诊断，并正常渲染 3D Cp/尾迹结果及面元法向敏感性云图。
+- **文档与仓库清理**：移除 `docs/archive/`、`docs/reference/`、`docs/DEFECTS.md`、`docs/RETIRED_RESEARCH.md` 与历史子包协议/结果流水账文档，将现役技术文档收敛为 `docs/` 下 6 篇面向未来的核心文档；清理 `test/_tmp`、`runs/scratch*`、`runs/wt-dih` 等临时产物，`.gitignore` 忽略 `papers/` 与 `test/_tmp/*/`。
 
-## 路线复核（2026-11-21）
+## 当前阻塞与下一步（P1 路线）
 
-- 当前主线与路线边界：固定尾迹 P1 有前向和几何伴随；自由尾迹有材料线推进与几何门禁，但缺跨构型平衡验收和耦合伴随。全势/P2 有受限算例前向证据，通用三维形状梯度与跨声速格式未完成。JAX、升力线和 VSPAERO 用作独立对照；WBCAero 仅作路线参考。
-- 现役 pytest 移除了 #92 端到端冻结回放、S1/S2/S3/S5 冻结答案、Torch 与旧 SciPy 求解器并排测试及旧载荷断言。测试保留解析极限、方程与约束、中心差分梯度和接口检查。原算例和移植过程见 [历史离散化对照](docs/archive/notes/DISCRETIZATION_COMPARISONS.md)。
-- 继续移除 4 项旧断言，涉及 Markdown 措辞、参照表行数、C01/C03 占位状态和旧 Gauss 后端的失效表现。CLI 选择检查改用现役 C02，解析速度保留独立面积积分和阶数无关性检查。
-- Windows/myml，Python 3.13.14、Torch 2.13.0+cu132、NumPy 2.4.6、SciPy 1.18.0，BLAS/OMP/MKL 单线程。`python -m pytest -q -p no:cacheprovider --strict-markers --tb=short -m "not macro" test` 为 **656 passed / 8 skipped**（146.26 s）。同参数的 `-m macro` 为 **8 passed / 2 xfailed**（90.87 s）。两项预期失败覆盖 `pressure` 配点闭合的升力斜率和弦向细化。本轮沿用已有 VSPAERO 报告。
+大迎角（12°–20°）与大梢根比/密网格自由尾迹仍存在三项工程阻塞，严格按 [docs/ROADMAP_P1.md](docs/ROADMAP_P1.md) 顺序推进：
 
-## 当前状态
+1. **[ ] P1-1**：解除 `cross · ref_cross > 0` 强卷起翻折锁死与全局单标量回溯冻结（改为增量角度约束 + 局部步长限幅 + 局部回溯）。
+2. **[ ] P1-2**：来流方向初始挤出与材料线弧长推进，消除大迎角首步大跳变与近后缘误接触。
+3. **[ ] P1-3**：显式核正则化（`core_radius` 解耦网格尺寸）与速度核批处理提速，固化面片/涡线双路线分工。
+4. **[ ] P1-4**：多翼强干扰与六构型设计库 −5°~20° 大迎角自由尾迹工程基准与 VSPAERO/Euler 趋势验收。
 
-- **固定尾迹与优化：** GRASS/CST 固定拓扑支持隐式梯度；尚需在多构型、网格细化下验收压力、环量、载荷和方向导数。梯度优化的计算成本与规模仍受稠密装配限制。
-- **共用内层与反传：** 固定和面片自由尾迹共用 `solve_multi`。壁面固定时，尾迹推进只重装 `W`。固定尾迹伴随删除重复的 NumPy 配点影响矩阵装配，保留源面块检查点，复用前向求解的伴随因子。Web 与 GRASS 优化将多载荷梯度合入一次批量 VJP。
-- **反传基准：** Windows/myml，CPU 单线程，792 面 30° 后掠翼，迎角 4°，`area`，返回 `CL` 与精确 Trefftz `CDi` 的两行梯度，各取 3 次的中位数。`pressure` 从 38.398 s 降至 24.663 s，载荷最大绝对差为 0，梯度为 1.261e-7。`potential_jump` 从 41.582 s 降至 27.085 s，载荷最大绝对差为 2.539e-13，梯度为 5.677e-12。梯度比较涵盖壁面坐标、尾迹坐标和参考面积。脚本、前后收据位于 `runs/scratch/area_adjoint_bench.py`、`area_adjoint_before.json`、`area_adjoint_after.json`。Web GRASS 两项测试通过。Web 优化和四截面研究脚本各完成两次目标与梯度评估，按设定在一次 SLSQP 迭代后达到迭代上限。
-- **尖翼梢：** 3096 面椭圆翼，4°，配点壁面，`potential_jump + area` 的闭合 Jacobian 条件数为 16.1。该几何仍触发后缘后掠告警。奇异根拒绝由代数测试覆盖。
-- **自由尾迹：** 结果依配置而异，部分 CAD 案例会几何阻塞或载荷异常。收敛必须同时检查未松弛映射残差、法向滑移、尾迹压差和几何有效性，不能只看载荷或迭代状态。
-- **物理校准：** 球体最细网格解析 \(C_p\) RMS 误差为 0.01316。默认固定尾迹薄翼升力斜率较升力线理论低 8.46%。椭圆翼 AR 6 三档网格由 272 面增至 1560 面，展向效率从 0.9737 升至 0.9819，升力偏差为 −1.81%、−1.80%、−2.32%。二维圆柱和 Joukowski 有独立原型的解析对照。复现和详细结果见 [标模校准](docs/reference/CALIBRATION.md)。
-- **测试分层：** 新增默认主线的球体、薄翼、椭圆翼和零迎角自由尾迹四项宏观检查。零迎角自由尾迹通过收敛判据，2° 工况四步后映射残差为 0.0548，仍待验证有载尾迹平衡。NACA 0012 风洞数据仅作归档。[测试与验证](docs/VALIDATION.md)
-- **VSPAERO：** OpenVSP 3.56.0 完成四构型、两档网格、每档四个迎角。细网格下矩形翼和椭圆翼的升力斜率差为 −5.41% 和 +0.15%。后掠和翼身融合体用于诊断，VSPAERO 重建省略弯度。翼身融合体的环量 RMS 差为 0.409，仍待对齐几何和条带口径。报告在 `runs/verification/current_vspaero/summary.json`。
-- **全势/P2：** 已有受限二维升力翼型、三维闭体和翼身前向算例；非线性跨声速方案未通过冻结验收，通用 CAD 体网格和几何伴随仍未完成。
-- **GitHub：** 2026-11-21 核对为 36 个开放 issue、2 个开放 PR。#115 的标模校准和 #103 的 P1 几何可微边界仍开放。推送被 GitHub 拒绝，待推送的 `503c767` 改了 `.github/workflows/issue77-gamma-support.yml` 的路径过滤条件，现有令牌缺少所需的 `workflow` 权限。
+### 本阶段冻结范围
+
+未经明确指令，暂停投入工时于：二维钝后缘变分环量（Taha / `base_pressure`）、全势流 P2（`potential/`/`volume/`）、高容差（`1e-9`）自由尾迹全耦合隐式伴随。
+
+## 最新验证基线
+
+- 环境：`C:/Users/zyx20/anaconda3/envs/myml/python.exe`（Python 3.13 + PyTorch cu132 + NumPy/SciPy + Gmsh；单线程 BLAS/OMP/MKL）。
+- 全量非宏观测试：`python -m pytest -q -p no:cacheprovider --strict-markers -m "not macro" test` → **707 passed, 8 skipped, 22 deselected（macro）**，耗时 275.82 s（0 失败）。
+- 20° 双翼自由尾迹工程收敛冒烟（`biplane(6, 8)`，`transport="edge"`，`stop_at_engineering=True`，CUDA）：第 14 步提前停机（8.81 s），`converged=True`、`engineering_converged=True`、`physical_equilibrium=False`；`CL=1.740616`（4 步极差 `2.58e-5`）、`CD_pressure=0.408308`（极差 `5.04e-6`）、`CM_y=-0.645767`（极差 `1.67e-5`）；L2 诊断 `area_normal_slip_rms=0.0391`（归一化 `0.0224`）、`area_cp_jump_rms=0.0496`（归一化 `0.0285`）。
+- 前端语法检查：`node --check tools/web/static/app.js` 通过。
 
 ## 文档入口
 
-| 想知道 | 看 |
-| --- | --- |
-| 协作、分支、验收规范 | [AGENTS.md](AGENTS.md) |
-| 现役文档与证据索引 | [docs/README.md](docs/README.md) |
-| 模型定义：方程、离散、两种闭合、后缘恢复、力与可微 | [docs/MODEL.md](docs/MODEL.md) |
-| 数值定义：装配、约束降维、求解器、判据、条件数、成本 | [docs/NUMERICS.md](docs/NUMERICS.md) |
-| 接口契约：调用链、默认值、输出字段、异常、数据位置 | [docs/INTERFACE.md](docs/INTERFACE.md) |
-| 实验、理论、数值及外部求解器验证入口 | [docs/VALIDATION.md](docs/VALIDATION.md) |
-| 缺陷登记 | [docs/DEFECTS.md](docs/DEFECTS.md) |
-| #77/#92 的原始数据与过程日志 | `verification/issue92/`、`verification/issue77/`，日志在 [docs/archive/issue/](docs/archive/issue/) |
-| 标模校准与验收比较 | [docs/reference/CALIBRATION.md](docs/reference/CALIBRATION.md)、[docs/reference/ACCEPTANCE.md](docs/reference/ACCEPTANCE.md) |
-| 尾迹模型和自由尾迹限制 | [docs/reference/ARCHITECTURE_WAKE_MODELS.md](docs/reference/ARCHITECTURE_WAKE_MODELS.md) |
-| 几何可微性 | [docs/reference/GEOMETRY_DIFFERENTIABILITY.md](docs/reference/GEOMETRY_DIFFERENTIABILITY.md) |
-| 2026-11-03 测试记录 | [docs/reference/TEST_STATUS.md](docs/reference/TEST_STATUS.md) |
-| 退役代码及历史研究 | [docs/RETIRED_RESEARCH.md](docs/RETIRED_RESEARCH.md)、[docs/archive/README.md](docs/archive/README.md) |
+| 文档 | 内容 |
+|---|---|
+| [AGENTS.md](AGENTS.md) | 协作规范、单一环境与工程优先准则 |
+| [docs/ROADMAP_P1.md](docs/ROADMAP_P1.md) | **P1 大迎角自由尾迹任务清单与 Astra 交接协议** |
+| [docs/MODEL.md](docs/MODEL.md) | 数学模型、P1 离散、Kutta 闭合、力与 Trefftz、尾迹三轴架构、可微链 |
+| [docs/NUMERICS.md](docs/NUMERICS.md) | 算子装配、非线性求解器、灾变门、反传内存、L1/L2 双层收敛判据 |
+| [docs/INTERFACE.md](docs/INTERFACE.md) | 目录职责、生产调用链、自动外壁/放样/VJP 接口、字段与异常契约 |
+| [docs/VALIDATION.md](docs/VALIDATION.md) | 微观/宏观测试、解析标模、概念扫角与 VSPAERO/Euler 对照入口 |
+| [tools/web/README.md](tools/web/README.md) | 本地浏览器工作台使用与 API 说明 |

@@ -1,126 +1,102 @@
 # 数值实现定义
 
-本文规定 DPanel 低速主线的离散装配、线性代数、非线性求解与数值判据。模型本身（未知量、
-方程、闭合、力的定义）见 [MODEL.md](MODEL.md)。
+本文规定 DPanel 低速主线的算子装配、约束降维、非线性求解、自由尾迹收敛判据、反传内存机制与运行约束。数学模型见 [MODEL.md](MODEL.md)，接口签名见 [INTERFACE.md](INTERFACE.md)。
 
 ## 1 算子装配
 
-| 项 | 定义 | 实现 |
+| 项 | 实现要点 | 位置 |
 |---|---|---|
-| 双层位势核 | 源三角形上 P1 偶极的解析核；奇异性按解析积分处理 | `panel/p1_lifting_g1.py` `_doublet_matrix` |
-| 目标求积 | Duffy 变换的张量 Gauss（默认 order=3，可调 `galerkin_order`）；权重含 (1−u) Jacobian | `panel/p1_galerkin_wall.py:15` `_duffy_rule` |
-| 批处理 | 目标面按批组装，核在每批内遍历一次源面 | `assemble_galerkin_multi` |
-| 质量矩阵 | 精确 P1 质量矩阵：每个三角面 area/12·[[2,1,1],[1,2,1],[1,1,2]] | `p1_mass_matrix`（:31） |
-| 尾迹影响 W | 每个 group 的尾迹面偶极对每个壁面目标点；无尾迹时为 0 列 | `assemble_multi` / Galerkin 版 |
-| 约束 J | 每站一行：Σⱼ cⱼ μⱼ − Σₖ hₖ Γₖ = 0（上下岸 μ 差 = 站位 Γ 的 hat 插值） | `panel/p1_lifting_g2.py:190` |
-| 线性速度差 K | 每站使用上/下岸最近面平均 P1 梯度的差。用于 `signed_speed` 和非线性闭合的初始化 | `assemble_te_constraints` |
+| 双层位势核 | 源三角形 P1 偶极解析核，奇异性解析积分 | `panel/p1_lifting_g1.py` / `panel/p1_assembly_torch.py` |
+| Galerkin 目标求积 | Duffy 变换张量 Gauss（默认 `galerkin_order=3`），目标面分批遍历源面 | `panel/p1_galerkin_wall.py` |
+| 质量矩阵 $M$ | 逐面精确装配 $\frac{A}{12}\begin{bmatrix}2&1&1\\1&2&1\\1&1&2\end{bmatrix}$ | `panel/p1_galerkin_wall.py` |
+| 约束矩阵 $J, K$ | $J$：上下岸 $\mu$ 差等于站位 $\Gamma$ hat 插值；$K$：线性速度差（初始化用） | `panel/p1_lifting_g2.py` |
 
-装配是确定性的：同样的网格、同样的 order 给出逐位相同的矩阵（无随机抽样、无并行归约次序
-依赖）。
+装配满足确定性：相同网格与求积阶数产生一致的矩阵。固定壁面下自由尾迹重解只重装尾迹影响矩阵 $W$，复用缓存的 $M$ 分解、白化壁面矩阵与后缘恢复算子。
 
-## 2 约束处理与降维
+## 2 约束处理与零空间降维
 
-壁面方程与后缘约束组成约束最小二乘：
+壁面方程与约束构成约束最小二乘：
 
-    min_s ‖L⁻¹(A s − b)‖²   s.t.  [J; K] s = 0,   s = (μ, Γ)
+$$\min_s \|L^{-1}(A_{\mathrm{full}} s - b)\|^2 \quad \text{s.t.} \quad C s = 0, \quad s = (\mu, \Gamma)$$
 
-其中 L 是质量矩阵的 Cholesky 因子（Galerkin）或面积开方权重（配点）。实现顺序：
+其中 $M = L L^T$ 为质量矩阵 Cholesky 分解：
+1. 构造约束零空间 $N = \mathrm{null}(C, \mathrm{rcond}=10^{-11})$；若零空间为空直接抛错。
+2. 白化：$B = L^{-1}[A \mid W]$，$b_w = L^{-1} b$。
+3. 在零空间求解 $B N z = b_w$，回填 $s = N z$。
 
-1. 约束矩阵 C = [J; K]；零空间 N = null(C, rcond=1e-11)。若 N 为空列直接报错
-   `All independent mu/Gamma DOFs consumed by constraints`。
-2. 白化：Galerkin 时 M = L Lᵀ，B = L⁻¹[A|W]，b_w = L⁻¹b；配点时 B = diag(√(A_f/Ā))[A|W]。
-3. 线性最小二乘：解 B N z = b_w（`lstsq`），s = N z；输出 `linear_constrained_rank`、
-   `linear_singular_min`。
+## 3 `pressure` 闭合求解器（默认）
 
-## 3 pressure 闭合的求解器
+外层仅对 $\Gamma$ 相关自由度做结构化 Gauss–Newton，内层预分解 $B$ 的 QR/Cholesky 并用 Woodbury 恒等式更新：
 
-结构：外层只对 Γ 的**零空间补空间**做非线性迭代，内层是带预分解的线性最小二乘。
+- 残差：$r(s) = [B s - b_w;\; w \cdot p(s)]$，默认权重 $w = 5$。
+- 接受判据（`pressure_kutta_acceptance`，相对量比较）：相对梯度 $\le 10^{-6}$、`wall_rms` $\le 1.05 \times$ 该算例下界、`pressure_rms` $\le 10^{-4}$。
+- 失败行为：不抛异常，通过 `pressure_status`、`pressure_success`、`pressure_message` 返回诊断并保留当前解。
+- 数值优势：罚项天然抑制纯展向近零模态，在复杂翼身接触和超定后缘下条件数显著优于 `potential_jump`。
 
-| 项 | 定义 |
-|---|---|
-| 残差 | r(s) = [B s − b_w ; w · p(s)]，w = `kut_weight` = 5，p 为逐站 ΔCp（恢复模型给出） |
-| 迭代 | 结构化 Gauss-Newton；B 部分预分解（QR/Cholesky），Γ 方向用 Woodbury 恒等式修正 |
-| 判据 | `pressure_kutta_acceptance`（`panel/p1_lifting_g2.py:269`）：相对梯度 ≤1e-6；wall_rms ≤ 1.05×该算例下界；pressure_rms ≤ 1e-4 |
-| 输出 | `pressure_status`、`pressure_success`、`pressure_message`、`pressure_nfev`、`pressure_seconds` |
-| 失败 | 不抛异常；状态字段记录，并保留当前迭代解 |
+## 4 `potential_jump` 闭合求解器（可选）
 
-判据中的三个量按相对量比较（相对于该算例自身的梯度范数与下界），不使用绝对阈值。
-
-## 4 potential_jump 闭合的求解器
-
-| 项 | 定义 |
-|---|---|
-| 结构 | 方阵：J s = 0 精确成立；对 Γ 做 Newton，求 p(Γ) = 0 |
-| 内层 | μ 对 Γ 仿射：一次最小二乘得 μ = μ₀ + MΓ，之后每步只解 n_Γ × n_Γ 系统 |
-| 收敛 | Newton 收敛即接受；无专用的后缘残差判据 |
-| 多根 | 粗网格上 Δp_TE(Γ)=0 有多个根，不同初值收敛到不同根（同一网格 CL 可差 3.4%） |
-| 失败 | 抛 `potential-jump Kutta ...`（区别于返回坏状态） |
-| 成本 | 782 面、6 段弦向、4 段展向：2–8 步，秒级；比 pressure 快，但没有罚项的鲁棒性 |
+- 精确满足 $J s = 0$，内层建立仿射关系 $\mu = \mu_0 + M_\Gamma \Gamma$，外层对 $n_\Gamma \times n_\Gamma$ 方阵系统做 Newton 求 $p(\Gamma) = 0$。
+- 局限：仅支持方阵后缘；粗网格可能出现多根或近零模态（高条件数）；失败时抛 `potential-jump Kutta ...`。
 
 ## 5 回退规则
 
-仅当（a）调用方未 pinned 闭合，（b）`kutta="potential_jump"` 抛出 `potential-jump Kutta ...`
-时，用同一组算子重解 pressure 闭合，并在输出写 `kutta_requested`、`kutta_effective`、
-`kutta_fallback`。回退永不静默：`kutta_effective` 与实际使用的闭合一致。
-可微路径（`p1_cst_gradient`）不设回退，失败即报错。
+仅当调用方未锁定（pinned）闭合且 `kutta="potential_jump"` 抛出求解失败异常时，复用同一组算子自动回退到 `pressure`，并显式记录 `kutta_requested`、`kutta_effective`、`kutta_fallback`。可微梯度路径不静默回退，失败即报错。
 
-## 6 灾变门（不是精度门）
+## 6 灾变门（`PlausibilityControls`）
 
-`panel/p1_solution_status.py` 定义 `PlausibilityControls`：
+`panel/p1_solution_status.py` 用于拦截数值发散或病态解（**不是气动精度门**）：
 
-| 判据 | 阈值 | 后果 |
+| 检查项 | 阈值 | 后果 |
 |---|---|---|
-| 非有限（解或条件数） | — | implausible_solution |
-| |CL| | > 20 | implausible_solution |
-| |CD_pressure| | > 1 | implausible_solution |
-| ‖Γ‖ / ‖μ‖ | > 50 | implausible_solution |
-| 约束系统条件数 | > 1e6 | implausible_solution |
-| 最小 Γ 列范数 / 中位数 | < 0.1 | 仅警告 `weak_gamma_column_support_proxy` |
-| 同算例 CD_pressure 回归 | > 5× 参考 | 仅警告 `same_case_pressure_drag_regression` |
+| 解或条件数非有限 | — | `implausible_solution` |
+| $|C_L| > 20$ 或 $|C_{D,\mathrm{pressure}}| > 1$ | 标量上限 | `implausible_solution` |
+| $\|\Gamma\| / \|\mu\| > 50$ 或约束条件数 $> 10^6$ | 病态代理 | `implausible_solution` |
+| 最小 $\Gamma$ 列范数 / 中位数 $< 0.1$ | 弱支撑 | 仅警告 `weak_gamma_column_support_proxy` |
 | 非线性未收敛 | `nonlinear.success = False` | `nonlinear_not_converged` |
 
-状态取 `solver_success` / `implausible_solution` / `nonlinear_not_converged`。这些阈值是尺度与
-基相关的代理量，用于拦截灾变，不构成精度验收；`physical_accuracy_accepted` 恒为 `False`。
+## 7 反传内存与显存架构
 
-## 7 条件数与已知数值事实
+固定尾迹可微链（`panel/p1_cst_gradient.py`、`panel/p1_assembly_torch.py`）通过两项机制将反向峰值内存控制在单块量级（典型 1700 面算例约 1.8 GB，而非整矩阵重算的 >15 GB）：
 
-| 算例 | 量 | 值 | 用途 |
-|---|---|---|---|
-| conv_s075 翼身（6224 面）修复前 | cond(B N) | ≈ 4.7e5 | 触发 #77 的支撑修复（[DEFECTS.md](DEFECTS.md) D-1） |
-| 椭圆 3096 面纯 pj | cond | 1.63e6，97.2% 质量集中 2 站 | 说明 pj 的近零模态 |
-| 椭圆 2328 面 | cond | 3.98e3，top3 73.9% | 同上 |
-| 同 3096 面 pressure | Kutta 残差 | 4.84e-14，γ 2 次变号 | 罚项抑制近零模态 |
+1. **自定义隐式节点 `_FixedWakeImplicit`**：前向在 `no_grad` 下求解并仅缓存状态与因子；反向解伴随方程 $H^T \lambda = \partial J / \partial z$ 后，对一阶标量目标 `coef·grad_coef - λ·residual` 执行单次一阶 VJP，避免二阶计算图。
+2. **逐源块 Checkpoint（`_doublet_block`）**：将 `torch.utils.checkpoint(use_reentrant=False)` 下沉到每个源面分块内，使反向按“单块重算 → 立即反传 → 释放”流水执行；同时复用前向壁面/尾迹弱形式矩阵并按共享自由度分块累计梯度。
 
-## 8 成本与硬件
+## 8 自由尾迹迭代与双层收敛判据
 
-| 项 | 数值 |
-|---|---|
-| 单次求解（782 壁面节点，固定尾迹） | 2–30 s（CPU 单线程，双精度） |
-| 设备 | CPU torch 为默认；CUDA fp64 可选（`device` 参数），无 CUDA 时须显式回退 |
-| 线程 | 证据脚本固定单线程（`torch.set_num_threads(1)`，OMP/MKL/OPENBLAS=1），保证可比 |
-| 内存 | 显存/内存随 DOF 增长；隐式可微路径的内存对照见 `docs/reference/DIFFERENTIABLE_MEMORY.md` |
+`solve_steady_free_wake`（面片）与 `solve_filament_free_wake`（涡线）均以固定尾迹解为第 0 步，外层迭代推进尾迹并重解壁面与环量。
 
-## 9 自由尾迹迭代
-
-`solve_steady_free_wake`（`panel/p1_steady_free_wake.py:537`）把固定尾迹解作为第 0 次迭代，
-之后按下式迭代：
-
-| 参数 | 默认 | 定义 |
+| 关键参数 | 默认值 | 说明 |
 |---|---|---|
-| iterations | 6 | 尾迹更新次数（第 0 次为固定尾迹解） |
-| relaxation | 0.25 | 顶点位移的松弛因子 |
-| probe_fraction, step_fraction | 0.055, 0.009 | 尾迹面探针位置与推进步长（按弦长比例） |
-| geometry_tol, slip_tol | 2e-3, 1e-2 | 几何收敛与滑移（法向速度）门限 |
-| min_axial | 0.08 | 轴向速度下界，防止尾迹回卷 |
-| frozen_guard | True | 几何门禁：某步若不合法则阻止该步更新 |
+| `iterations` | 6（面片）/ 16（涡线） | 最大更新次数 |
+| `relaxation` | 0.25 | 几何松弛因子 |
+| `geometry_tol` | `2e-3` | 未松弛映射残差与有效步长门限（参考弦长比） |
+| `load_window` | 4 | 载荷滑窗状态数（近 4 个连续状态） |
+| `load_cl_tol / cd_tol / cm_tol` | `1e-3 / 1e-4 / 5e-4` | 载荷滑窗极差门限（$C_L, C_{D,\mathrm{pressure}}, C_{M,y}$） |
+| `min_backtrack_factor` | `0.125` | 防止极小回溯步伪装收敛 |
+| `slip_tol / cp_jump_tol` | `1e-2 / 1e-2` | L2 物理平衡诊断参考门限（不阻塞 L1 工程收敛） |
+| `stop_at_engineering` | `False`（Web/工程入口按需开启 `True`） | 满足 L1 工程收敛后提前停机 |
 
-每次迭代在当前尾迹几何上重算 Γ 与壁面解；收敛只在最终状态上报告，不提前终止。该路径
-**没有**耦合伴随（几何随解变化不影响梯度），不进入生产默认链。
+### 双层收敛解耦规则（强制）
 
-## 10 进程约束
+大迎角强扭转区离散面片存在随 $|C_L|$ 增长的网格截断底板，因此**迭代停机与工程收敛判定严格解耦于局部连续平衡残差**：
 
-| 约束 | 原因 |
+1. **L1 工程收敛（`engineering_converged`，主返回值 `converged`）**：
+   - `inner`：内层壁面与 Kutta 求解通过，载荷有限；
+   - `contacts` / `geometry`：**当前步**无穿壁、无预存接触冲突、无非邻接自交（早期瞬态接触不永久污染后续步）；
+   - `mobile`：无轴向停滞冻结节点（面片路径）；
+   - `map` & `step`：未松弛映射残差与上一步有效步长均 `< geometry_tol`；
+   - `not_collapsed`：上一步几何回溯因子 $\ge$ `min_backtrack_factor`；
+   - `loads`：近 `load_window` 状态载荷极差满足 `CL < load_cl_tol`、`CD_pressure < load_cd_tol`、`CM_y < load_cm_tol`。
+2. **L2 物理平衡诊断（`balance_diagnostics`、`balance_checks`、`physical_equilibrium`）**：
+   - 独立报告全尾迹面积加权 `area_normal_slip_rms`、`area_cp_jump_rms`、均值绝对残差及载荷归一化值（除以 $\max(1, |C_L|)$），仅供网格加密与算法研究参考，**不阻塞单网格工程收敛**。
+   - 仅当调用方显式要求强平衡不动点（如 `stop_at_equilibrium=True` 或自由尾迹精确隐式伴随）时检查 `physical_equilibrium`。
+
+## 9 硬件、线程与进程约束
+
+| 约束 | 说明 |
 |---|---|
-| 同一进程内 torch 之后再调 SciPy LAPACK 可能 0xC0000005 | 见 `docs/archive/issue/ISSUE92_PHASE1_WAKE_EVALUATOR.md` §6f；证据脚本必须分进程跑 |
-| 单一解释器环境 | `C:/Users/zyx20/anaconda3/envs/myml/python.exe`（Python 3.13，torch 2.13，numpy/scipy） |
-| 不使用 JAX 于生产路径 | JAX 仅存在于 `core/` 与历史实验中（`docs/reference/GEOMETRY_DIFFERENTIABILITY.md`） |
+| 单一解释器 | `C:/Users/zyx20/anaconda3/envs/myml/python.exe`（Python 3.13 + PyTorch cu132 + NumPy/SciPy + Gmsh） |
+| 设备分工 | 装配与速度探针支持 CPU / CUDA FP64（自动或显式选择）；中小规模稠密线代（QR/SVD/Cholesky）在 CPU 上更快，默认保留 CPU 线代 |
+| 进程隔离 | 同一 Windows 进程内避免先调用 PyTorch 后调用 SciPy LAPACK（可能触发访问冲突）；基准与验证脚本按需分进程执行 |
+| 线程控制 | 对比测试与证据复算统一设 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`；Web/日常计算默认 4 线程 |
+| 非生产依赖 | 生产求解链不依赖 JAX；OpenVSP 仅通过 `PYTHONPATH` 供外部对照调用 |
