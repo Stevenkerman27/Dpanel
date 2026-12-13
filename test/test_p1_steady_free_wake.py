@@ -10,6 +10,43 @@ from panel.p1_steady_free_wake import (
     reassemble_wake_only,solve_steady_free_wake)
 
 
+def _rolled(degrees):
+    angle = np.deg2rad(degrees)
+    return np.array([[0., 0., 0.], [1., 0., 0.], [0., np.cos(angle), np.sin(angle)]])
+
+
+def test_incremental_roll_can_pass_ninety_degrees():
+    from panel.p1_steady_free_wake import _limit_wake_step
+    old = _rolled(0)
+    for angle in (35, 70, 105, 140):
+        old, info = _limit_wake_step(old, _rolled(angle), np.array([[0, 1, 2]]),
+                                     np.array([.5]), cap=1.)
+        np.testing.assert_allclose(old, _rolled(angle), atol=1e-15)
+
+
+def test_single_step_flip_and_area_collapse_are_limited():
+    from panel.p1_steady_free_wake import _limit_wake_step
+    flat = _rolled(0)
+    flat[2] *= 1e-5
+    for trial in (_rolled(120), flat):
+        new, info = _limit_wake_step(_rolled(0), trial, np.array([[0, 1, 2]]),
+                                     np.array([.5]), cap=2.)
+        assert new[2, 1] > abs(new[2, 2])
+        assert np.linalg.norm(new[2]) >= .25
+        assert info["local_backtracks"] > 0
+
+
+def test_tip_limiter_leaves_inner_nodes_free():
+    from panel.p1_steady_free_wake import _limit_wake_step
+    old = np.vstack((_rolled(0), [1., 1., 0.]))
+    trial = old.copy()
+    trial[[0, 3], 2] = [.04, 10.]
+    new, info = _limit_wake_step(old, trial, np.array([[0, 1, 2], [1, 3, 2]]),
+                                 np.array([.5, .5]), cap=.2)
+    np.testing.assert_array_equal(new[:3], trial[:3])
+    assert 0 < new[3, 2] <= .2
+
+
 def test_probe_stencil_shrinks_when_difference_crosses_another_face():
     centers=np.array([[0.,0.,0.]])
     normals=np.array([[0.,0.,1.]])

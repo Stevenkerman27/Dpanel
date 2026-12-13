@@ -876,6 +876,7 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
                 detail['contacts']['pairs_tested'] = pairs
                 return dict(reason='intersection_budget', detail=detail)
             if convex_overlap(hull, swept[j], tol):
+                detail["contacts"]["intersection_pair"] = [owners[i], owners[j]]
                 return dict(reason='intersection', detail=detail)
     detail['contacts']['pairs_tested'] = pairs
     return dict(reason=None, detail=detail)

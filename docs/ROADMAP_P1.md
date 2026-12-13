@@ -36,9 +36,12 @@
   2. 用**逐节点局部步长限幅**（复用 `p1_coupled_material_wake.clip_step_update` 思路，按局部边长或弦长上限裁剪超限节点步长）替代无差别的全局单标量回溯，仅在局部限幅后仍穿壁/自交时才启用温和全局缩步。
   3. 保持后缘附着点严格不动，保留对称镜像投影与非负面积不变量。
 - **验收标准**：
-  - `dense`（10 展向格双翼）20° 与 `taper10`（10:1 梯形翼）4°/12°/20° **不再触发 `blocked_geometry`**，实现 L1 工程收敛；
-  - 新增单元测试验证 >90° 渐进卷起允许通过、单步 >90° 剧烈翻转被拦截、局部超限节点裁剪不冻死内翼节点；
-  - 现有 `test_p1_steady_free_wake.py` 与 `test_p1_steady_free_wake_guards.py` 全绿。
+  - [x] 相邻步角度与面积门禁、逐节点步长限制和局部缩步；只对相交或穿壁尝试全局缩步。
+  - [x] `dense`（10 展向格双翼）20°、`taper10`（10:1 梯形翼）4° 材料边推进无 `blocked_geometry` 且达到 L1。
+  - [ ] `taper10` 12°/20° 材料边推进无 `blocked_geometry` 且达到 L1。固定展向仅作独立对照。
+  - [x] 渐进卷起超过 90°、单步翻转、面积坍缩、局部限幅不冻结内翼均有回归测试。
+  - [x] `test_p1_steady_free_wake.py` 与 `test_p1_steady_free_wake_guards.py` 全绿。
+  - 复现：`python -m tools.wake_step_study --case all --out verification/concept_sweep/wake_step.json`。
 - **交付动作**：更新 `STATUS.md`、勾选本项并独立 commit。
 
 ---

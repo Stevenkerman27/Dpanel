@@ -659,6 +659,37 @@ def _load_window_span(history: list[dict], window: int) -> dict:
     )
 
 
+def _limit_wake_step(old, target, faces, reference_area, *, cap, max_step_fold_deg=45.):
+    """Limit displacements, then shorten only incident moves on unsafe faces."""
+    from .p1_coupled_material_wake import clip_step_update
+    trial, info = clip_step_update(old, target, np.full(len(old), cap), unit="chord")
+    tri = old[faces]
+    cross = np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])
+    norm = np.linalg.norm(cross, axis=1)
+    cosine = np.cos(np.deg2rad(max_step_fold_deg))
+    # Cross products are twice the area. Keep 25% of the last and 1% of
+    # the original area, without constraining the accumulated rotation.
+    minimum = np.maximum(.25*norm, .02*reference_area)
+    for count in range(25):
+        t = trial[faces]
+        new = np.cross(t[:, 1]-t[:, 0], t[:, 2]-t[:, 0])
+        length = np.linalg.norm(new, axis=1)
+        dot = np.einsum("ij,ij->i", new, cross)
+        bad = (length < minimum) | (length <= 1e-14) | (dot <= cosine*length*norm)
+        if not bad.any():
+            requested = np.linalg.norm(target-old, axis=1)
+            accepted = np.linalg.norm(trial-old, axis=1)
+            factors = np.divide(accepted, requested, out=np.ones_like(accepted), where=requested>0)
+            info.update(local_backtracks=count, min_factor=float(factors.min()),
+                        accepted_max=float(accepted.max()), accepted_rms=float(np.sqrt(np.mean(accepted**2))),
+                        min_cos=float(np.min(dot/(length*norm))),
+                        min_area_ratio=float(np.min(length/norm)))
+            return trial, info
+        nodes = np.unique(faces[bad])
+        trial[nodes] = .5*(old[nodes]+trial[nodes])
+    raise ArithmeticError("Cannot bound incremental wake deformation")
+
+
 def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                            kutta='pressure', iterations=6, relaxation=.25,
                            probe_fraction=.055, step_fraction=.009,
@@ -668,10 +699,10 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                            probe_floor_fraction=0.0, relax_min_abs_y=0.0,
                            max_step_chord=0.0, slip_gate=0.0,
                            wake_potential_backend='numpy', wake_device='cpu',
-                           orientation_backtracking=True, galerkin_order=3,
+                           orientation_backtracking=True, max_step_fold_deg=45., galerkin_order=3,
                            fixed_span=False, assembly_device='cpu', intersection_guard=False,
                            cp_jump_tol=1e-2, stop_at_equilibrium=False, stop_at_map=False,
-                           stop_at_engineering=False,
+                           stop_at_engineering=False, continue_steps=0,
                            load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
                            load_window=4, min_backtrack_factor=0.125,
                            symmetry=None, transport="nodal", extrapolate=False):
@@ -695,7 +726,8 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
             and 0<relaxation<=1 and geometry_tol>0 and slip_tol>0 and cp_jump_tol>0
             and load_cl_tol>0 and load_cd_tol>0 and load_cm_tol>0
             and isinstance(load_window,int) and load_window>=2
-            and 0<min_backtrack_factor<=1):
+            and isinstance(continue_steps, int) and continue_steps >= 0
+            and 0<max_step_fold_deg<=90 and 0<min_backtrack_factor<=1):
         raise ValueError('Invalid relaxation/iteration count or convergence tolerances')
     if symmetry is None:
         symmetry = mesh.symmetry
@@ -704,7 +736,8 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
     t0=time.perf_counter();mat={g.name:prepare_wake_material(g,streamwise=transport=="nodal") for g in mesh.groups}
     if intersection_guard:
         from .p1_coupled_material_wake import GeometryGates, geometry_audit, wake_wall_attachments
-        gates = GeometryGates(max_step_fraction=float('inf'))
+        gates = GeometryGates(max_step_fraction=float('inf'), max_fold_deg=max_step_fold_deg,
+                              max_area_ratio=float('inf'))
         declared = wake_wall_attachments(mesh, gates.tolerance_fraction*mesh.reference_chord)
     from .p1_galerkin_wall import assemble_galerkin_multi
     fixed=assemble_galerkin_multi(mesh,order=galerkin_order,assembly_device=assembly_device,
@@ -719,6 +752,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
     history=[]
     state=None
     blocked_geometry=False
+    engineering_stop = None
     for i in range(iterations+1):
         ops=reassemble_wake_only(current,fixed) if i else fixed
         state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,operators=ops)
@@ -801,7 +835,9 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         current_contacts_ok = (not prev_contacts.get("pre_existing")
                                and not prev_contacts.get("violations_count"))
         prev_factor = prev_record.get("orientation_backtracking", {}).get("factor", 1.0)
-        not_collapsed = (i == 0) or (prev_factor >= min_backtrack_factor)
+        local_factor = min((d["min_factor"] for d in prev_record.get("orientation_diagnostics", {}).values()),
+                           default=1.)
+        not_collapsed = prev_factor*local_factor >= min_backtrack_factor
         inner_ok = (all(r["wake_activity"] != "unresolved" for r in state["group_results"])
                     and bool(np.isfinite([state["CL"], state["CD_pressure"], state["CM_y"]]).all()))
         map_ok = max(record["raw_map_residual"].values()) < geometry_tol
@@ -846,8 +882,10 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         checks = record["equilibrium_checks"]
         eng_checks = record["engineering_checks"]
         settled = all(eng_checks[k] for k in ("map", "step", "inner", "mobile", "contacts", "not_collapsed"))
+        if stop_at_engineering and engineering_stop is None and all(eng_checks.values()):
+            engineering_stop = i + continue_steps
         if (i == iterations
-                or (stop_at_engineering and all(eng_checks.values()))
+                or i == engineering_stop
                 or (stop_at_equilibrium and all(checks.values()))
                 or (stop_at_map and settled)):
             record['proposed_geometry_change']=record['wake_geometry_change']
@@ -861,54 +899,34 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                 target[name] = xyz[start:start+len(coordinates)]
                 start += len(coordinates)
         if orientation_backtracking or intersection_guard:
-            record['orientation_diagnostics']={}
-            for g in current.groups:
-                faces=g.wake_faces
-                reference=mat[g.name].reference_xyz[faces]
-                ref_cross=np.cross(reference[:,1]-reference[:,0],reference[:,2]-reference[:,0])
-                tri=g.wake_xyz[faces]
-                cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
-                trial=target[g.name][faces]
-                trial_cross=np.cross(trial[:,1]-trial[:,0],trial[:,2]-trial[:,0])
-                area2=np.einsum('fi,fi->f',ref_cross,ref_cross)
-                ratio=np.einsum('fi,fi->f',cross,ref_cross)/area2
-                trial_ratio=np.einsum('fi,fi->f',trial_cross,ref_cross)/area2
-                face=int(np.argmin(trial_ratio))
-                record['orientation_diagnostics'][g.name]=dict(
-                    face=face,nodes=faces[face].tolist(),
-                    centroid=tri[face].mean(axis=0).tolist(),
-                    velocity=panel_velocity[g.name][face].tolist(),
-                    current_ratio=float(ratio[face]),trial_ratio=float(trial_ratio[face]),
-                    minimum_current_ratio=float(ratio.min()))
-            for attempt in range(25):
-                factor=2.**(-attempt)
-                candidate={}
-                admissible=True
+            for attempt in range(5):
+                factor = .5**attempt
+                candidate = {}
+                record["orientation_diagnostics"] = {}
                 for g in current.groups:
-                    xyz=g.wake_xyz+factor*(target[g.name]-g.wake_xyz)
-                    tri=xyz[g.wake_faces]
-                    reference=mat[g.name].reference_xyz[g.wake_faces]
-                    cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
-                    ref_cross=np.cross(reference[:,1]-reference[:,0],reference[:,2]-reference[:,0])
-                    admissible &= bool(np.all(np.einsum('fi,fi->f',cross,ref_cross)>0.)
-                                       and np.all(np.linalg.norm(cross,axis=1)>1e-14))
-                    candidate[g.name]=xyz
-                reason = None if admissible else 'orientation'
-                if admissible and intersection_guard:
+                    trial = g.wake_xyz+factor*(target[g.name]-g.wake_xyz)
+                    trial[mat[g.name].attachments] = mat[g.name].reference_xyz[mat[g.name].attachments]
+                    candidate[g.name], info = _limit_wake_step(
+                        g.wake_xyz, trial, g.wake_faces, mat[g.name].panel_area,
+                        cap=.5*mesh.reference_chord, max_step_fold_deg=max_step_fold_deg)
+                    record["orientation_diagnostics"][g.name] = info
+                reason = None
+                if intersection_guard:
                     audit = geometry_audit(current, candidate, mat, gates, declared=declared)
                     reason = audit['reason']
                     record['geometry_contacts'] = audit['detail']['contacts']
-                    admissible = reason is None
-                if admissible:
+                if reason not in ("wall", "intersection"):
                     break
             record['orientation_backtracking']=dict(attempts=attempt+1,factor=factor,
-                                                     accepted=admissible, reason=reason)
-            if not admissible:
+                                                     accepted=reason is None, reason=reason)
+            if reason is not None:
                 blocked_geometry=True
                 record['wake_geometry_change']=0.
                 break
             target=candidate
-            record['wake_geometry_change']*=factor
+            record['wake_geometry_change']=max(
+                float(np.linalg.norm(target[g.name]-g.wake_xyz, axis=1).max()/mesh.reference_chord)
+                for g in current.groups)
         current=with_wake_xyz(current,target)
     engineering_converged=bool(not blocked_geometry and all(history[-1]["engineering_checks"].values()))
     physical_equilibrium=bool(not blocked_geometry and all(history[-1]["equilibrium_checks"].values()))

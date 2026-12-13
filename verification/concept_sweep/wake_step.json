@@ -1,0 +1,1289 @@
+{
+  "device": "cuda",
+  "results": {
+    "dense": {
+      "panels": 352,
+      "rows": [
+        {
+          "alpha": -5,
+          "fixed_span": false,
+          "seconds": 17.777269900001556,
+          "steps": 9,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0014928997094436351,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": -0.533876456027532,
+            "CD_pressure": 0.0052857094273728936,
+            "CM_y": 0.16231549166370562,
+            "aft_CL": -0.2680129559363936
+          },
+          "last": {
+            "CL": -0.5344567023258269,
+            "CD_pressure": 0.005605194071413279,
+            "CM_y": 0.1632837181951362,
+            "aft_CL": -0.27034676223038484
+          },
+          "window": {
+            "window": 4,
+            "count": 10,
+            "ready": true,
+            "CL": 3.0907421637582644e-06,
+            "CD_pressure": 3.739486353120103e-06,
+            "CM_y": 1.0416295623150162e-05
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.010610007921508671,
+            "area_cp_jump_rms": 0.0066895701960714765,
+            "area_mean_abs_slip": 0.006390514284659412,
+            "area_mean_abs_jump": 0.0032235868404748595,
+            "max_group_normal_slip_rms": 0.010676325339642198,
+            "max_group_cp_jump_rms": 0.004961430820692009,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.010610007921508671,
+            "normalized_cp_jump_rms": 0.0066895701960714765
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 1.0,
+          "drift": {
+            "CL": 2.0333148320617056e-07,
+            "CD_pressure": 4.475901927009085e-07,
+            "CM_y": 1.1065725816494787e-06
+          },
+          "continued": true
+        },
+        {
+          "alpha": 0,
+          "fixed_span": false,
+          "seconds": 1.1424125999983517,
+          "steps": 5,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0011157783150783007,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": -0.027787859641851965,
+            "CD_pressure": -0.03174968817631233,
+            "CM_y": -0.0032752186377216896,
+            "aft_CL": -0.0390884181303203
+          },
+          "last": {
+            "CL": -0.027748612270174684,
+            "CD_pressure": -0.03175025652934362,
+            "CM_y": -0.003304518150666592,
+            "aft_CL": -0.03903047515517594
+          },
+          "window": {
+            "window": 4,
+            "count": 6,
+            "ready": true,
+            "CL": 8.784292357986306e-06,
+            "CD_pressure": 1.3201121133732396e-07,
+            "CM_y": 6.577848750820726e-06
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.0009927070131329778,
+            "area_cp_jump_rms": 0.0007844354320668888,
+            "area_mean_abs_slip": 0.0006632311108339975,
+            "area_mean_abs_jump": 0.00040462681428378975,
+            "max_group_normal_slip_rms": 0.0011156734490096168,
+            "max_group_cp_jump_rms": 0.0007650749815622459,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.0009927070131329778,
+            "normalized_cp_jump_rms": 0.0007844354320668888
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 1.0,
+          "drift": {
+            "CL": 1.1950886883334289e-06,
+            "CD_pressure": 1.9376815034444217e-08,
+            "CM_y": 8.993086511185043e-07
+          },
+          "continued": true
+        },
+        {
+          "alpha": 2,
+          "fixed_span": false,
+          "seconds": 1.6509777000028407,
+          "steps": 7,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0015940427340699456,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 0.1764341827325488,
+            "CD_pressure": -0.028338672087608565,
+            "CM_y": -0.07283376408451588,
+            "aft_CL": 0.05639910285095729
+          },
+          "last": {
+            "CL": 0.17601630397342874,
+            "CD_pressure": -0.028310538364317996,
+            "CM_y": -0.07256737765043722,
+            "aft_CL": 0.05596803806593962
+          },
+          "window": {
+            "window": 4,
+            "count": 8,
+            "ready": true,
+            "CL": 2.2911872511688358e-05,
+            "CD_pressure": 1.4745624990625261e-06,
+            "CM_y": 1.4496713057657318e-05
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.0037126339333488374,
+            "area_cp_jump_rms": 0.002281850106068719,
+            "area_mean_abs_slip": 0.002295760050857739,
+            "area_mean_abs_jump": 0.0009812988909832486,
+            "max_group_normal_slip_rms": 0.004260192397603151,
+            "max_group_cp_jump_rms": 0.0023118744109616026,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.0037126339333488374,
+            "normalized_cp_jump_rms": 0.002281850106068719
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 1.0,
+          "drift": {
+            "CL": 3.2225291147214286e-06,
+            "CD_pressure": 1.9225107752984805e-07,
+            "CM_y": 2.0086056212870185e-06
+          },
+          "continued": true
+        },
+        {
+          "alpha": 4,
+          "fixed_span": false,
+          "seconds": 2.1599032999984047,
+          "steps": 8,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0017953344108444036,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 0.379671144598897,
+            "CD_pressure": -0.014482309343836618,
+            "CM_y": -0.14378322699687404,
+            "aft_CL": 0.15315310799043044
+          },
+          "last": {
+            "CL": 0.3786936430566823,
+            "CD_pressure": -0.014366962886613183,
+            "CM_y": -0.1429644891865394,
+            "aft_CL": 0.1515448575359852
+          },
+          "window": {
+            "window": 4,
+            "count": 9,
+            "ready": true,
+            "CL": 2.916750265585799e-05,
+            "CD_pressure": 2.868543621033226e-06,
+            "CM_y": 2.338763306136693e-05
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.007694711352989292,
+            "area_cp_jump_rms": 0.004835691888329509,
+            "area_mean_abs_slip": 0.004714841512374847,
+            "area_mean_abs_jump": 0.0021543750187652294,
+            "max_group_normal_slip_rms": 0.008386519681656506,
+            "max_group_cp_jump_rms": 0.004568504557914667,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.007694711352989292,
+            "normalized_cp_jump_rms": 0.004835691888329509
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 1.0,
+          "drift": {
+            "CL": 4.536516563902193e-06,
+            "CD_pressure": 3.506799677865935e-07,
+            "CM_y": 3.4381964363061623e-06
+          },
+          "continued": true
+        },
+        {
+          "alpha": 8,
+          "fixed_span": false,
+          "seconds": 3.2596121999995376,
+          "steps": 11,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0013896241144067635,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 0.7778935979475035,
+            "CD_pressure": 0.04382817658550468,
+            "CM_y": -0.28845627436409393,
+            "aft_CL": 0.3477562645046466
+          },
+          "last": {
+            "CL": 0.7763092204633648,
+            "CD_pressure": 0.04438899365360019,
+            "CM_y": -0.28616124207513804,
+            "aft_CL": 0.3421531628120533
+          },
+          "window": {
+            "window": 4,
+            "count": 12,
+            "ready": true,
+            "CL": 1.3892372045631873e-05,
+            "CD_pressure": 9.124468664661878e-07,
+            "CM_y": 1.2047719998353745e-05
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.015726975201449014,
+            "area_cp_jump_rms": 0.01169541663691603,
+            "area_mean_abs_slip": 0.009327218614387732,
+            "area_mean_abs_jump": 0.00558213690281269,
+            "max_group_normal_slip_rms": 0.01655052822227593,
+            "max_group_cp_jump_rms": 0.010396402257880607,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.015726975201449014,
+            "normalized_cp_jump_rms": 0.01169541663691603
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 1.0,
+          "drift": {
+            "CL": 2.8393225804945743e-06,
+            "CD_pressure": 2.4030717776790667e-08,
+            "CM_y": 2.0909512212785586e-06
+          },
+          "continued": true
+        },
+        {
+          "alpha": 12,
+          "fixed_span": false,
+          "seconds": 3.7330192000008537,
+          "steps": 13,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0014051513327763736,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 1.1565961035197077,
+            "CD_pressure": 0.14047687132686412,
+            "CM_y": -0.4344561850987199,
+            "aft_CL": 0.5392579760898022
+          },
+          "last": {
+            "CL": 1.1563943126678398,
+            "CD_pressure": 0.14227133098289735,
+            "CM_y": -0.4308787729576907,
+            "aft_CL": 0.5282473126120136
+          },
+          "window": {
+            "window": 4,
+            "count": 14,
+            "ready": true,
+            "CL": 1.3079010408256764e-05,
+            "CD_pressure": 6.910777075319618e-07,
+            "CM_y": 9.754778726500657e-06
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.0238403062619029,
+            "area_cp_jump_rms": 0.021619757116198384,
+            "area_mean_abs_slip": 0.013662148643027562,
+            "area_mean_abs_jump": 0.0107849276523387,
+            "max_group_normal_slip_rms": 0.024709555084498794,
+            "max_group_cp_jump_rms": 0.018646174162038124,
+            "load_scale": 1.1563943126678398,
+            "normalized_slip_rms": 0.020616070142114872,
+            "normalized_cp_jump_rms": 0.018695834871689132
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 0.9082591333785156,
+          "drift": {
+            "CL": 3.0079303106056443e-06,
+            "CD_pressure": 3.486437664679265e-07,
+            "CM_y": 1.9114244951823345e-06
+          },
+          "continued": true
+        },
+        {
+          "alpha": 16,
+          "fixed_span": false,
+          "seconds": 4.235260699999344,
+          "steps": 14,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0019869140356519183,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 1.5062759926547464,
+            "CD_pressure": 0.2708921972294278,
+            "CM_y": -0.5789178754191162,
+            "aft_CL": 0.7222650863590443
+          },
+          "last": {
+            "CL": 1.510842801305482,
+            "CD_pressure": 0.27557733580653276,
+            "CM_y": -0.5750914249454202,
+            "aft_CL": 0.7053799782887787
+          },
+          "window": {
+            "window": 4,
+            "count": 15,
+            "ready": true,
+            "CL": 1.9676712703198262e-05,
+            "CD_pressure": 3.2346864105581297e-06,
+            "CM_y": 1.3099952589801234e-05
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.03212615157967424,
+            "area_cp_jump_rms": 0.034311334186816374,
+            "area_mean_abs_slip": 0.018474689288977646,
+            "area_mean_abs_jump": 0.01765043536142235,
+            "max_group_normal_slip_rms": 0.033036122592100155,
+            "max_group_cp_jump_rms": 0.029354560535065122,
+            "load_scale": 1.510842801305482,
+            "normalized_slip_rms": 0.021263728795553598,
+            "normalized_cp_jump_rms": 0.022710062328899338
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 0.6746891990011414,
+          "drift": {
+            "CL": 4.617357702185743e-06,
+            "CD_pressure": 1.0831744967632062e-06,
+            "CM_y": 2.67186377589379e-06
+          },
+          "continued": true
+        },
+        {
+          "alpha": 20,
+          "fixed_span": false,
+          "seconds": 4.974202299999888,
+          "steps": 16,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0018737010041430771,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 1.8185920134892064,
+            "CD_pressure": 0.42883781226068984,
+            "CM_y": -0.7190045883091345,
+            "aft_CL": 0.8916749619668055
+          },
+          "last": {
+            "CL": 1.8324233953767275,
+            "CD_pressure": 0.43929760381522664,
+            "CM_y": -0.716813033824763,
+            "aft_CL": 0.8693751229515124
+          },
+          "window": {
+            "window": 4,
+            "count": 17,
+            "ready": true,
+            "CL": 1.6250544829787827e-05,
+            "CD_pressure": 5.044258511333055e-06,
+            "CM_y": 9.205769732179014e-06
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.04086293799283636,
+            "area_cp_jump_rms": 0.04891397694719572,
+            "area_mean_abs_slip": 0.023655159312404018,
+            "area_mean_abs_jump": 0.0260229223226086,
+            "max_group_normal_slip_rms": 0.04178792217722063,
+            "max_group_cp_jump_rms": 0.04210986417193265,
+            "load_scale": 1.8324233953767275,
+            "normalized_slip_rms": 0.02229994339514278,
+            "normalized_cp_jump_rms": 0.026693599891055478
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 0.5321600774607105,
+          "drift": {
+            "CL": 3.5193273548728143e-06,
+            "CD_pressure": 1.4540191741740927e-06,
+            "CM_y": 1.692683394338701e-06
+          },
+          "continued": true
+        }
+      ]
+    },
+    "taper10": {
+      "panels": 1020,
+      "rows": [
+        {
+          "alpha": -5,
+          "fixed_span": false,
+          "seconds": 18.63411300000007,
+          "steps": 26,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0018688216575572108,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": -0.3268996550646254,
+            "CD_pressure": 0.011585918109787716,
+            "CM_y": 0.22523775306312074
+          },
+          "last": {
+            "CL": -0.325314990468854,
+            "CD_pressure": 0.01174194487805467,
+            "CM_y": 0.22376858554188636
+          },
+          "window": {
+            "window": 4,
+            "count": 27,
+            "ready": true,
+            "CL": 1.5813882224269271e-06,
+            "CD_pressure": 5.3555055917753336e-08,
+            "CM_y": 1.243448683685422e-06
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.014388752415489644,
+            "area_cp_jump_rms": 0.00805753924270367,
+            "area_mean_abs_slip": 0.008215016477662035,
+            "area_mean_abs_jump": 0.0038325152889946744,
+            "max_group_normal_slip_rms": 0.013549592027307362,
+            "max_group_cp_jump_rms": 0.007951118401262574,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.014388752415489644,
+            "normalized_cp_jump_rms": 0.00805753924270367
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 0.06249999999999999,
+          "drift": {
+            "CL": 7.553227946988095e-07,
+            "CD_pressure": 2.749735679777321e-08,
+            "CM_y": 5.940015845862234e-07
+          },
+          "continued": true
+        },
+        {
+          "alpha": 0,
+          "fixed_span": false,
+          "seconds": 2.660381400000915,
+          "steps": 4,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0012850211430194805,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": -1.91265511803359e-06,
+            "CD_pressure": -0.0033345497418229286,
+            "CM_y": 3.6115608216628354e-06
+          },
+          "last": {
+            "CL": -1.9357478937583083e-06,
+            "CD_pressure": -0.003334549752650062,
+            "CM_y": 3.6329370194170173e-06
+          },
+          "window": {
+            "window": 4,
+            "count": 5,
+            "ready": true,
+            "CL": 1.0727469297135103e-08,
+            "CD_pressure": 5.013478347748457e-12,
+            "CM_y": 9.93492209642787e-09
+          },
+          "L2": {
+            "area_normal_slip_rms": 6.309817634783676e-06,
+            "area_cp_jump_rms": 1.1460921052216179e-06,
+            "area_mean_abs_slip": 1.7963088579755836e-06,
+            "area_mean_abs_jump": 5.7218940186008645e-08,
+            "max_group_normal_slip_rms": 8.14969584434739e-06,
+            "max_group_cp_jump_rms": 4.5129056078674745e-06,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 6.309817634783676e-06,
+            "normalized_cp_jump_rms": 1.1460921052216179e-06
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 1.0,
+          "drift": {
+            "CL": 1.4748377071107237e-09,
+            "CD_pressure": 6.506583466459048e-13,
+            "CM_y": 1.3685396655790206e-09
+          },
+          "continued": true
+        },
+        {
+          "alpha": 2,
+          "fixed_span": false,
+          "seconds": 7.57285839999895,
+          "steps": 14,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.001944464661944064,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 0.13133209660773706,
+            "CD_pressure": -0.000935782405357554,
+            "CM_y": -0.09047212143118792
+          },
+          "last": {
+            "CL": 0.13046595408057016,
+            "CD_pressure": -0.0009169647008842863,
+            "CM_y": -0.08968119073302004
+          },
+          "window": {
+            "window": 4,
+            "count": 15,
+            "ready": true,
+            "CL": 5.7719128115918394e-08,
+            "CD_pressure": 5.745797256495773e-09,
+            "CM_y": 8.025064747452237e-08
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.005063893210637805,
+            "area_cp_jump_rms": 0.002485966555571561,
+            "area_mean_abs_slip": 0.0025556991745351223,
+            "area_mean_abs_jump": 0.001145099431415969,
+            "max_group_normal_slip_rms": 0.005062858462299986,
+            "max_group_cp_jump_rms": 0.0018497223811150937,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.005063893210637805,
+            "normalized_cp_jump_rms": 0.002485966555571561
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 0.2499999999999982,
+          "drift": {
+            "CL": 1.4267378384280605e-07,
+            "CD_pressure": 5.964473602407087e-09,
+            "CM_y": 1.0280951483199186e-07
+          },
+          "continued": true
+        },
+        {
+          "alpha": 4,
+          "fixed_span": false,
+          "seconds": 11.836390199998277,
+          "steps": 19,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.001761096694330731,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 0.26200312292878997,
+            "CD_pressure": 0.006232874383893825,
+            "CM_y": -0.18050512211381886
+          },
+          "last": {
+            "CL": 0.260540423522867,
+            "CD_pressure": 0.00632227438483938,
+            "CM_y": -0.1791587613646713
+          },
+          "window": {
+            "window": 4,
+            "count": 20,
+            "ready": true,
+            "CL": 1.5171899329091687e-06,
+            "CD_pressure": 1.8110197820553342e-08,
+            "CM_y": 1.187116921791409e-06
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.011012977080813528,
+            "area_cp_jump_rms": 0.005962373034599315,
+            "area_mean_abs_slip": 0.006052197339409258,
+            "area_mean_abs_jump": 0.002848701099317786,
+            "max_group_normal_slip_rms": 0.01057325598758692,
+            "max_group_cp_jump_rms": 0.005422849877816568,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.011012977080813528,
+            "normalized_cp_jump_rms": 0.005962373034599315
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 0.25,
+          "drift": {
+            "CL": 7.374810522264852e-07,
+            "CD_pressure": 1.0118374435194588e-08,
+            "CM_y": 5.77528215250922e-07
+          },
+          "continued": true
+        },
+        {
+          "alpha": 8,
+          "fixed_span": false,
+          "seconds": 4.602960799998982,
+          "steps": 5,
+          "L1": false,
+          "status": "blocked_geometry",
+          "raw": 0.727730940463727,
+          "checks": {
+            "inner": true,
+            "map": false,
+            "step": false,
+            "loads": false,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": false
+          },
+          "fixed": {
+            "CL": 0.5187491187745337,
+            "CD_pressure": 0.034473057267167206,
+            "CM_y": -0.35749270927212934
+          },
+          "last": {
+            "CL": 0.5170342809384656,
+            "CD_pressure": 0.034873179149143424,
+            "CM_y": -0.3559261599837507
+          },
+          "window": {
+            "window": 4,
+            "count": 6,
+            "ready": true,
+            "CL": 6.766509831845902e-05,
+            "CD_pressure": 0.00017713535676394665,
+            "CM_y": 6.26961895781597e-05
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.0340307675252992,
+            "area_cp_jump_rms": 0.047936457911075966,
+            "area_mean_abs_slip": 0.017119484254764502,
+            "area_mean_abs_jump": 0.018675037020566266,
+            "max_group_normal_slip_rms": 0.03402831339858483,
+            "max_group_cp_jump_rms": 0.04360867514837294,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.0340307675252992,
+            "normalized_cp_jump_rms": 0.047936457911075966
+          },
+          "reason": "intersection",
+          "intersection": [
+            [
+              "ridge_0",
+              451
+            ],
+            [
+              "ridge_0",
+              448
+            ]
+          ],
+          "min_local_factor": 0.05792573108890373
+        },
+        {
+          "alpha": 8,
+          "fixed_span": true,
+          "seconds": 5.442671299999347,
+          "steps": 11,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0010201088836161998,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 0.5187491187745251,
+            "CD_pressure": 0.03447305726716558,
+            "CM_y": -0.35749270927212207
+          },
+          "last": {
+            "CL": 0.5218393260453076,
+            "CD_pressure": 0.035444106184741864,
+            "CM_y": -0.36020967293333545
+          },
+          "window": {
+            "window": 4,
+            "count": 12,
+            "ready": true,
+            "CL": 4.401334995884909e-05,
+            "CD_pressure": 1.0391770487935825e-05,
+            "CM_y": 3.8130305032468836e-05
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.01790365438511278,
+            "area_cp_jump_rms": 0.029667206501184762,
+            "area_mean_abs_slip": 0.011913147227583354,
+            "area_mean_abs_jump": 0.01587243099376875,
+            "max_group_normal_slip_rms": 0.01898827964025061,
+            "max_group_cp_jump_rms": 0.03072609144376661,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.01790365438511278,
+            "normalized_cp_jump_rms": 0.029667206501184762
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 0.125,
+          "drift": {
+            "CL": 6.876959247392733e-06,
+            "CD_pressure": 1.6681905777790607e-06,
+            "CM_y": 5.991056328147337e-06
+          },
+          "continued": true
+        },
+        {
+          "alpha": 12,
+          "fixed_span": false,
+          "seconds": 4.450002999998105,
+          "steps": 5,
+          "L1": false,
+          "status": "blocked_geometry",
+          "raw": 1.2979351603741367,
+          "checks": {
+            "inner": true,
+            "map": false,
+            "step": false,
+            "loads": false,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": false
+          },
+          "fixed": {
+            "CL": 0.7651836894729844,
+            "CD_pressure": 0.08001172585496971,
+            "CM_y": -0.5275143198808133
+          },
+          "last": {
+            "CL": 0.7649170999430573,
+            "CD_pressure": 0.08126948827577693,
+            "CM_y": -0.5273121603884597
+          },
+          "window": {
+            "window": 4,
+            "count": 6,
+            "ready": true,
+            "CL": 0.0012973847060638866,
+            "CD_pressure": 0.0006628748153029856,
+            "CM_y": 0.0011839800024060487
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.06911738322849163,
+            "area_cp_jump_rms": 0.16783669322467576,
+            "area_mean_abs_slip": 0.030251285722597433,
+            "area_mean_abs_jump": 0.041242926444726186,
+            "max_group_normal_slip_rms": 0.0702272339745601,
+            "max_group_cp_jump_rms": 0.25040233239873333,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.06911738322849163,
+            "normalized_cp_jump_rms": 0.16783669322467576
+          },
+          "reason": "intersection",
+          "intersection": [
+            [
+              "ridge_0",
+              387
+            ],
+            [
+              "ridge_0",
+              384
+            ]
+          ],
+          "min_local_factor": 0.03622865633134071
+        },
+        {
+          "alpha": 12,
+          "fixed_span": true,
+          "seconds": 7.049126599998999,
+          "steps": 14,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0011453138609782698,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 0.7651836894729535,
+            "CD_pressure": 0.08001172585496534,
+            "CM_y": -0.527514319880781
+          },
+          "last": {
+            "CL": 0.7760076679869775,
+            "CD_pressure": 0.0831979678058677,
+            "CM_y": -0.5370624475753851
+          },
+          "window": {
+            "window": 4,
+            "count": 15,
+            "ready": true,
+            "CL": 5.5714769985448775e-05,
+            "CD_pressure": 1.336405093163573e-05,
+            "CM_y": 4.800560020590261e-05
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.02601785089474862,
+            "area_cp_jump_rms": 0.05896327891769245,
+            "area_mean_abs_slip": 0.01756711823126179,
+            "area_mean_abs_jump": 0.033112353962216484,
+            "max_group_normal_slip_rms": 0.027778768725041994,
+            "max_group_cp_jump_rms": 0.06530152468636885,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.02601785089474862,
+            "normalized_cp_jump_rms": 0.05896327891769245
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 0.04149212288924109,
+          "drift": {
+            "CL": 9.552731913275991e-06,
+            "CD_pressure": 2.3124005713304197e-06,
+            "CM_y": 8.301619661699178e-06
+          },
+          "continued": true
+        },
+        {
+          "alpha": 16,
+          "fixed_span": false,
+          "seconds": 4.686404000000039,
+          "steps": 5,
+          "L1": false,
+          "status": "blocked_geometry",
+          "raw": 1.7095464449088607,
+          "checks": {
+            "inner": true,
+            "map": false,
+            "step": false,
+            "loads": false,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": false
+          },
+          "fixed": {
+            "CL": 0.9966448798413279,
+            "CD_pressure": 0.14062696950458298,
+            "CM_y": -0.6872607101406047
+          },
+          "last": {
+            "CL": 0.9999155054883411,
+            "CD_pressure": 0.143595754697635,
+            "CM_y": -0.6904980141958965
+          },
+          "window": {
+            "window": 4,
+            "count": 6,
+            "ready": true,
+            "CL": 0.0032807268045309534,
+            "CD_pressure": 0.0014642943604764036,
+            "CM_y": 0.003073240651250919
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.07420258861410259,
+            "area_cp_jump_rms": 0.39343557423423475,
+            "area_mean_abs_slip": 0.037389175129375,
+            "area_mean_abs_jump": 0.07608920852957719,
+            "max_group_normal_slip_rms": 0.07663766285125632,
+            "max_group_cp_jump_rms": 1.3210842878084044,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.07420258861410259,
+            "normalized_cp_jump_rms": 0.39343557423423475
+          },
+          "reason": "intersection",
+          "intersection": [
+            [
+              "ridge_0",
+              387
+            ],
+            [
+              "ridge_0",
+              384
+            ]
+          ],
+          "min_local_factor": 0.014023792664951316
+        },
+        {
+          "alpha": 16,
+          "fixed_span": true,
+          "seconds": 7.693695000001753,
+          "steps": 15,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0013567610885925063,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 0.9966448798413419,
+            "CD_pressure": 0.1406269695045875,
+            "CM_y": -0.6872607101406207
+          },
+          "last": {
+            "CL": 1.0223163348794169,
+            "CD_pressure": 0.14865971368512998,
+            "CM_y": -0.7100549712035333
+          },
+          "window": {
+            "window": 4,
+            "count": 16,
+            "ready": true,
+            "CL": 0.0001816224625659224,
+            "CD_pressure": 4.74792726009865e-05,
+            "CM_y": 0.00015682018103346795
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.03402179371159545,
+            "area_cp_jump_rms": 0.09381994646155936,
+            "area_mean_abs_slip": 0.02270517888966445,
+            "area_mean_abs_jump": 0.054539448951174976,
+            "max_group_normal_slip_rms": 0.036600968781838814,
+            "max_group_cp_jump_rms": 0.11361734789475524,
+            "load_scale": 1.0223163348794169,
+            "normalized_slip_rms": 0.03327912560020706,
+            "normalized_cp_jump_rms": 0.09177193326625804
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 0.04176026556000108,
+          "drift": {
+            "CL": 3.436789636301896e-05,
+            "CD_pressure": 9.024065649093638e-06,
+            "CM_y": 3.0052193893737034e-05
+          },
+          "continued": true
+        },
+        {
+          "alpha": 20,
+          "fixed_span": false,
+          "seconds": 4.536229400000593,
+          "steps": 5,
+          "L1": false,
+          "status": "blocked_geometry",
+          "raw": 3.5390496437610564,
+          "checks": {
+            "inner": true,
+            "map": false,
+            "step": false,
+            "loads": false,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": false
+          },
+          "fixed": {
+            "CL": 1.2090351559267667,
+            "CD_pressure": 0.21334747712743155,
+            "CM_y": -0.8336226339280973
+          },
+          "last": {
+            "CL": 1.2188225581980225,
+            "CD_pressure": 0.21967472907335722,
+            "CM_y": -0.8433337799498308
+          },
+          "window": {
+            "window": 4,
+            "count": 6,
+            "ready": true,
+            "CL": 0.007026950090014861,
+            "CD_pressure": 0.0031197861114456993,
+            "CM_y": 0.006676482091972469
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.1147734040053544,
+            "area_cp_jump_rms": 0.6108727329592857,
+            "area_mean_abs_slip": 0.05496127167741295,
+            "area_mean_abs_jump": 0.11473663805676376,
+            "max_group_normal_slip_rms": 0.2705556003665643,
+            "max_group_cp_jump_rms": 1.7338781217147603,
+            "load_scale": 1.2188225581980225,
+            "normalized_slip_rms": 0.09416744318799122,
+            "normalized_cp_jump_rms": 0.5011990702423781
+          },
+          "reason": "intersection",
+          "intersection": [
+            [
+              "ridge_0",
+              323
+            ],
+            [
+              "ridge_0",
+              320
+            ]
+          ],
+          "min_local_factor": 0.0019779599712723707
+        },
+        {
+          "alpha": 20,
+          "fixed_span": true,
+          "seconds": 8.184640200001013,
+          "steps": 19,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.001382490901016331,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 1.209035155926796,
+            "CD_pressure": 0.21334747712743862,
+            "CM_y": -0.833622633928126
+          },
+          "last": {
+            "CL": 1.2580812172043214,
+            "CD_pressure": 0.23038707549846804,
+            "CM_y": -0.8775812444958355
+          },
+          "window": {
+            "window": 4,
+            "count": 20,
+            "ready": true,
+            "CL": 4.925834618552116e-05,
+            "CD_pressure": 1.4576392231208102e-05,
+            "CM_y": 4.367771511892826e-05
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.041722640981565286,
+            "area_cp_jump_rms": 0.13297839385664834,
+            "area_mean_abs_slip": 0.026947544980889537,
+            "area_mean_abs_jump": 0.07880426175603794,
+            "max_group_normal_slip_rms": 0.045384447926539076,
+            "max_group_cp_jump_rms": 0.17526831127179562,
+            "load_scale": 1.2580812172043214,
+            "normalized_slip_rms": 0.03316371026846769,
+            "normalized_cp_jump_rms": 0.10569937142225985
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 0.01812463903913867,
+          "drift": {
+            "CL": 1.1122803687868554e-05,
+            "CD_pressure": 3.265314487743698e-06,
+            "CM_y": 9.958460754910803e-06
+          },
+          "continued": true
+        }
+      ]
+    },
+    "coarse": {
+      "panels": 224,
+      "rows": [
+        {
+          "alpha": 20,
+          "fixed_span": false,
+          "seconds": 1.9257733000013104,
+          "steps": 14,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0018948708072634567,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 1.725213420312507,
+            "CD_pressure": 0.3980203393639924,
+            "CM_y": -0.6465268421740734,
+            "aft_CL": 0.8487721224431399
+          },
+          "last": {
+            "CL": 1.740616314596867,
+            "CD_pressure": 0.40830844540497335,
+            "CM_y": -0.6457676498945107,
+            "aft_CL": 0.8284058340983037
+          },
+          "window": {
+            "window": 4,
+            "count": 15,
+            "ready": true,
+            "CL": 2.7812396591997413e-05,
+            "CD_pressure": 5.4650798244071375e-06,
+            "CM_y": 1.774503677931527e-05
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.039072974253623674,
+            "area_cp_jump_rms": 0.049610331459707585,
+            "area_mean_abs_slip": 0.02480201367474713,
+            "area_mean_abs_jump": 0.025442614535912615,
+            "max_group_normal_slip_rms": 0.04242432592885203,
+            "max_group_cp_jump_rms": 0.04202415365472469,
+            "load_scale": 1.740616314596867,
+            "normalized_slip_rms": 0.022447781240447075,
+            "normalized_cp_jump_rms": 0.028501589375943267
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 0.6227768846160985,
+          "drift": {
+            "CL": 7.258958705236296e-06,
+            "CD_pressure": 1.9516424636378815e-06,
+            "CM_y": 3.910293281284005e-06
+          },
+          "continued": true
+        }
+      ]
+    },
+    "tip": {
+      "panels": 352,
+      "rows": [
+        {
+          "alpha": 20,
+          "fixed_span": false,
+          "seconds": 3.125017200000002,
+          "steps": 16,
+          "L1": true,
+          "status": "completed",
+          "raw": 0.0016067240182087842,
+          "checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
+          "fixed": {
+            "CL": 1.8185920134892197,
+            "CD_pressure": 0.4288378122606933,
+            "CM_y": -0.7190045883091412,
+            "aft_CL": 0.8916749619668052
+          },
+          "last": {
+            "CL": 1.8319295837066645,
+            "CD_pressure": 0.4384771008018227,
+            "CM_y": -0.7166249952441759,
+            "aft_CL": 0.8709652936654037
+          },
+          "window": {
+            "window": 4,
+            "count": 17,
+            "ready": true,
+            "CL": 7.115237856458734e-06,
+            "CD_pressure": 3.0603355631875218e-06,
+            "CM_y": 4.1143470460580644e-06
+          },
+          "L2": {
+            "area_normal_slip_rms": 0.04213242629223791,
+            "area_cp_jump_rms": 0.042012482714852896,
+            "area_mean_abs_slip": 0.025052702486872757,
+            "area_mean_abs_jump": 0.023022449808925514,
+            "max_group_normal_slip_rms": 0.04342407802087105,
+            "max_group_cp_jump_rms": 0.037398568712998695,
+            "load_scale": 1.8319295837066645,
+            "normalized_slip_rms": 0.022998933292506026,
+            "normalized_cp_jump_rms": 0.02293345939086057
+          },
+          "reason": null,
+          "intersection": null,
+          "min_local_factor": 0.5512950074866045,
+          "drift": {
+            "CL": 8.392743793272928e-07,
+            "CD_pressure": 8.418258781728305e-07,
+            "CM_y": 2.705873044517304e-07
+          },
+          "continued": true
+        }
+      ]
+    }
+  }
+}
