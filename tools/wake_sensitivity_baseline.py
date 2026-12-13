@@ -63,7 +63,7 @@ manifest = dict(
                   frozen_guard=True, max_step_chord=0., slip_gate=0.,
                   probe_floor_fraction=0., relax_min_abs_y=0.),
     historical_initial_CL=reference["history"][0]["CL"], historical_final_CL=reference["CL"],
-    physical_accuracy_accepted=False, rows=[], status="running", exit_code=None)
+    rows=[], status="running", exit_code=None)
 if "surface" in spec:
     manifest["input_sha256"] = hashlib.sha256((root / spec["surface"]).read_bytes()).hexdigest()
     if manifest["input_sha256"] != spec["surface_sha256"]:

@@ -96,7 +96,7 @@ report = dict(
     row_ids={str(k): np.flatnonzero(top["rows"] == k).tolist()
              for k in sorted(set(top["rows"][top["used"]].tolist()))},
     constrained_ids=np.flatnonzero(allowance == 0).tolist(),
-    displacement_allowance=allowance.tolist(), rows=[], physical_accuracy_accepted=False,
+    displacement_allowance=allowance.tolist(), rows=[],
     status="running", command=[sys.executable, *sys.argv],
     source_sha256={str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
                    for p in (Path(__file__), root / "tools/wake_sensitivity_geometry.py",

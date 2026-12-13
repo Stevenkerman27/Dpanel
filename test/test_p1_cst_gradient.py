@@ -70,6 +70,15 @@ def test_potential_jump_matches_production_solver():
 
 
 @pytest.mark.parametrize("kutta", ["pressure", "potential_jump"])
+def test_fixed_wake_forward_can_capture_cp_for_each_optimization_step(kutta):
+    wing, xyz = cst_geometry(code(), chord_panels=3, span_panels=3)
+    _, info = fixed_wake_geometry(wing, xyz, None, wing.reference_area, 4., 160,
+                                  kutta=kutta, capture_cp=True)
+    assert info["cp_field"].shape == (len(wing.faces),)
+    assert torch.isfinite(info["cp_field"]).all()
+
+
+@pytest.mark.parametrize("kutta", ["pressure", "potential_jump"])
 def test_matched_recovery_production_and_implicit_gradient(kutta):
     value = code().requires_grad_(True)
     output, info = fixed_wake_cst(
@@ -106,6 +115,28 @@ def test_batched_load_gradients_match_independent_rows(kutta):
     actual = torch.autograd.grad(loads, targets, seeds, is_grads_batched=True)
     for rows, reference in zip(actual, zip(*expected)):
         torch.testing.assert_close(rows, torch.stack(reference), rtol=1e-8, atol=1e-10)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+@pytest.mark.parametrize("kutta", ["pressure", "potential_jump"])
+def test_cuda_weak_assembly_preserves_loads_and_batched_vjp(kutta):
+    wing, xyz = cst_geometry(code(), chord_panels=3, span_panels=3)
+    xyz.requires_grad_(True)
+    wake = torch.tensor(wing.wake_xyz, requires_grad=True)
+    area = torch.tensor(wing.reference_area, dtype=xyz.dtype, requires_grad=True)
+    options = dict(kutta=kutta, include_ideal_drag=True, include_circulation_lift=True,
+                   ideal_drag="exact")
+    cpu, _ = fixed_wake_geometry(wing, xyz, wake, area, 4., 160, **options)
+    gpu, _ = fixed_wake_geometry(wing, xyz, wake, area, 4., 160, assembly_device="cuda", **options)
+    seeds = cpu.new_tensor([[0., 0., 1., 0.], [0., 0., 0., 1.]])
+    targets = (xyz, wake, area)
+    cpu_vjp = torch.autograd.grad(cpu, targets, seeds, is_grads_batched=True)
+    gpu_vjp = torch.autograd.grad(gpu, targets, seeds, is_grads_batched=True)
+    torch.testing.assert_close(cpu, gpu, rtol=1e-8, atol=1e-10)
+    # The pressure fit amplifies assembly roundoff in the coordinate derivatives.
+    rtol, atol = (2e-5, 2e-7) if kutta == "pressure" else (1e-7, 1e-9)
+    for actual, expected in zip(gpu_vjp, cpu_vjp):
+        torch.testing.assert_close(actual, expected, rtol=rtol, atol=atol)
 
 
 def test_face_recovery_is_not_a_solver_option():

@@ -140,7 +140,7 @@ for factor in (1e-2, 1e-3, 1e-4):
 assert offsets[-1]["velocity_vs_exterior_trace_rms"] < offsets[0]["velocity_vs_exterior_trace_rms"]
 audit = dict(status="independently_audited", kernel_max_abs_errors=kernel_error,
              gradient_qr_max_abs_error=gradient_error, affine_reproduction_max_abs_error=affine_error,
-             independent_field=field, exterior_approach=offsets, physical_accuracy_accepted=False,
+             independent_field=field, exterior_approach=offsets,
              source_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
              elapsed_seconds=time.perf_counter() - started)
 (args.run / "independent_audit.json").write_text(json.dumps(audit, indent=2, allow_nan=False) + "\n", encoding="utf-8")

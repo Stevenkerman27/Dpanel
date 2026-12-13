@@ -36,9 +36,11 @@ SCHEMA = [
 ]
 INT_KEYS = frozenset(["sections"])
 GRASS_DEFAULTS = dict(
-    leading_edge_xyz=[[0., 0., 0.], [.2, 2., .2]],
-    chord=[1., .8], twist_radians=[0., .04],
-    cst=[[.17] * 8 + [-.17] * 8 + [0., 0.] for _ in range(2)])
+    leading_edge_xyz=[[0., 0., 0.], [.05, .5, .05], [.1, 1., .1],
+                      [.15, 1.5, .15], [.2, 2., .2]],
+    chord=[1., .95, .9, .85, .8],
+    twist_radians=[0., .01, .02, .03, .04],
+    cst=[[.17] * 8 + [-.17] * 8 + [0., 0.] for _ in range(5)])
 
 # Non-lifting bodies (fuselages) are separate parts; panel/cad_half.py takes
 # them through --body-cad and treats their wall faces as wetted but not lifting,
@@ -93,10 +95,10 @@ def normalise(raw):
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("GRASS 截面需要数值型前缘坐标、弦长、扭转和 CST") from exc
         n = len(chord)
-        if (not 2 <= n <= 4 or len(xyz) != n or len(twist) != n or len(cst) != n
+        if (not 2 <= n <= 5 or len(xyz) != n or len(twist) != n or len(cst) != n
                 or any(len(row) != 3 for row in xyz)
                 or any(len(row) != 18 for row in cst)):
-            raise ValueError("GRASS 截面需要 2 至 4 组，每组 3 个前缘坐标和 18 个 CST 值")
+            raise ValueError("GRASS 截面需要 2 至 5 组，每组 3 个前缘坐标和 18 个 CST 值")
         if (not all(math.isfinite(v) for row in xyz + cst for v in row)
                 or not all(math.isfinite(v) for v in chord + twist)
                 or xyz[0] != [0., 0., 0.]

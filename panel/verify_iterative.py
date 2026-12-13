@@ -39,7 +39,7 @@ def main():
     args=p.parse_args()
     if args.out.exists():raise FileExistsError('Preserve existing runs; choose a new output directory')
     args.out.mkdir(parents=True)
-    report=dict(status='started',physical_accuracy_accepted=False,mode=args.mode,
+    report=dict(status='started',mode=args.mode,
                 preconditioner=args.pc,half=args.half,jax=jax.__version__,
                 python=platform.python_version(),source_run=str(args.run))
     try:

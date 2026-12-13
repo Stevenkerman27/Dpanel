@@ -292,7 +292,6 @@ def main(argv=None):
                    area_quadrature=result.get("area_quadrature"),
                    fan_order=result.get("fan_order"),
                    fan_strips=result.get("fan_strips"),
-                   physical_accuracy_accepted=False,
                    wall_faces=int(len(mesh.faces)), seconds=seconds,
                    counter_definitions=dict(
                        root="len(material.roots) fixed to reference geometry",

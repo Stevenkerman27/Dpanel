@@ -27,7 +27,7 @@ def summarize(path):
     out = {key: payload[key] for key in ("schema", "python", "numpy", "case",
                                         "alpha_deg", "kutta", "iterations",
                                         "tolerances", "status", "converged",
-                                        "physical_accuracy_accepted", "wall_faces",
+                                        "wall_faces",
                                         "seconds", "counter_definitions", "increments_at")}
     out["iterations"] = []
     for entry in payload["iterations_out"]:

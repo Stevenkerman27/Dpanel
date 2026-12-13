@@ -45,12 +45,13 @@ torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS","1")))
 report=dict(command=[sys.executable,*sys.argv],platform=platform.platform(),
             python=sys.version,numpy=np.__version__,torch=torch.__version__,
             alpha_deg=4.,chord_panels=args.chord_panels,span_panels=args.span_panels,
-            wake_panels=args.wake_panels,order=args.order,iterations=args.iterations,
-            relaxation=args.relaxation,wall_formulation="galerkin",
+            wake_panels=args.wake_panels,wall_formulation="galerkin",
+            order=args.order,iterations=args.iterations,
+            relaxation=args.relaxation,
             probe_floor=args.probe_floor,fixed_span=args.fixed_span,
             trefftz_note="Gamma-only straight-sheet diagnostic; not a far-field calculation on the relaxed wake geometry.",
             warning="Joint wall/Gamma grid screen at 5c is not independent refinement or physical acceptance; wake streamwise resolution, free-wake convergence and length convergence are separate.",
-            physical_accuracy_accepted=False,records=[])
+            records=[])
 args.out.write_text(json.dumps(report,indent=2),encoding="utf-8")
 static=None
 for length in [float(value) for value in args.lengths.split(",")]:

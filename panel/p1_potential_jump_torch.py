@@ -68,6 +68,10 @@ def potential_jump_newton(pressure, mu_base, mapping, gamma, nm, max_nfev=12, to
     """
     state = torch.cat((mu_base + mapping @ gamma, gamma), dim=0)
     p = pressure(state)
+    if p.numel() != gamma.numel():
+        raise RuntimeError(
+            f"potential_jump requires as many Kutta rows as circulation DOFs "
+            f"(got {p.numel()} and {gamma.numel()}). Use the pressure closure for this mesh.")
     tiny = torch.finfo(gamma.dtype).tiny
     scale = max(pressure.reference_scale(state) if hasattr(pressure, "reference_scale")
                 else float(p.abs().max()), tiny)

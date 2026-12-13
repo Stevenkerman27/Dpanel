@@ -53,6 +53,14 @@ def test_exact_root_still_checks_its_jacobian():
     assert trace["correction_relative"] == 0.
 
 
+def test_newton_explains_why_it_cannot_solve_a_rectangular_cad_closure():
+    with pytest.raises(RuntimeError, match="got 2 and 1.*pressure closure"):
+        potential_jump_newton(
+            lambda state: state**2,
+            torch.zeros(1, dtype=torch.float64), torch.ones((1, 1), dtype=torch.float64),
+            torch.ones(1, dtype=torch.float64), 1)
+
+
 def test_singular_zero_residual_root_is_refused():
     # mu[0]=Gamma from J; mu[1]=0 from B; p=mu[0]^2 has a singular zero at Gamma=0.
     B = torch.tensor([[0., 1., 0.]], dtype=torch.float64)

@@ -126,7 +126,7 @@ def run(iterations=10, relaxation=0.25, planforms=("rect", "swept30", "elliptic"
         area = float(wing.reference_area)
         for kutta in closures:
             started = time.perf_counter()
-            state = g1.solve(wing, ALPHA_DEG, kutta=kutta, wall_formulation="collocation")
+            state = g1.solve(wing, ALPHA_DEG, kutta=kutta)
             rows.append(_row(wing, state, name, "fixed", kutta,
                              time.perf_counter() - started, aspect_ratio=ASPECT_RATIO,
                              extra=dict(geometry_sha256=digest)))
@@ -149,7 +149,6 @@ def run(iterations=10, relaxation=0.25, planforms=("rect", "swept30", "elliptic"
                 result = solve_steady_free_wake(mesh, ALPHA_DEG, kutta=kutta,
                                                 iterations=iterations,
                                                 relaxation=relaxation,
-                                                wall_formulation="collocation",
                                                 save_callback=save)
             except RuntimeError as error:
                 rows.append(dict(planform=name, wake="free", kutta=kutta, status="raised",
@@ -186,7 +185,7 @@ def main(argv=None):
     stamp = time.strftime("%Y%m%d-%H%M%S")
     payload = dict(protocol=dict(alpha_deg=ALPHA_DEG, span=SPAN,
                                  iterations=args.iterations, relaxation=args.relaxation,
-                                 wall_formulation="collocation",
+                                 wall_formulation="galerkin",
                                  drag="Trefftz plane, exact piecewise linear"),
                    environment=environment(), rows=rows)
     path = args.out / ("wake_closure_%s.json" % stamp)

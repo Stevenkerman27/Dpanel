@@ -1,0 +1,194 @@
+import json
+
+import numpy as np
+import pytest
+
+from panel.automatic_wake import candidate_mesh, fixed_candidate_loads, solve_active_wakes
+from panel.p1_lifting_g1 import make_wing
+from panel.p1_lifting_g2 import solve_multi
+from panel.p1_symmetry import mirror_faces
+from panel.run_p1_closed import icosphere
+from tools.web.solve_runner import solve_fixed, solve_free
+
+
+def test_automatic_fin_rotation_preserves_pressure_and_free_wake():
+    from panel.p1_steady_free_wake import solve_steady_free_wake
+
+    wing = make_wing(chord_panels=4, span_panels=6, camber=.02)
+    rotation = np.array([[1., 0., 0.], [0., 0., 1.], [0., -1., 0.]])
+    def run(x):
+        mesh = candidate_mesh(x, wing.faces, reference_area=4., reference_chord=1.,
+                              wake_chords=4., wake_panels=3, symmetry=False)
+        return solve_steady_free_wake(mesh, 0., iterations=1, intersection_guard=True)
+    wing_run, fin = run(wing.xyz), run(wing.xyz @ rotation)
+    assert fin["iterations"] == 1 and fin["state"]["CL_gamma"] == pytest.approx(0., abs=1e-12)
+    np.testing.assert_allclose(fin["state"]["cp"], wing_run["state"]["cp"], atol=1e-7)
+    np.testing.assert_allclose(fin["mesh"].groups[0].wake_xyz,
+                               wing_run["mesh"].groups[0].wake_xyz @ rotation, atol=1e-7)
+
+
+def test_folded_tip_with_span_reversal():
+    wing = make_wing(chord_panels=5, span_panels=8)
+    x = wing.xyz.copy()
+    tip = x[:, 1] > 1.49
+    y, z = x[tip, 1]-1., x[tip, 2]
+    x[tip, 1] = 1.35-.2*y-z
+    x[tip, 2] = y+.2*z
+    mesh = candidate_mesh(x, wing.faces, reference_area=4., reference_chord=1., symmetry=False)
+    assert len(mesh.groups) == 1 and np.diff(mesh.groups[0].gamma_y).min() < 0
+    state = solve_multi(mesh, 4.)
+    assert abs(state["CL_gamma"]) > .05 and state["pressure_kutta_rms"] < 1e-4
+
+
+def test_one_wall_two_ridges_and_reordered_nodes():
+    wing = make_wing(chord_panels=5, span_panels=8)
+    x = wing.xyz.copy()
+    mid = (x[:, 1] == 0) & (x[:, 0] > .89) & (x[:, 0] < 1.)
+    x[mid, 2] = .095*np.sign(x[mid, 2])
+    order = np.random.default_rng(42).permutation(len(x))
+    def build(ids):
+        return candidate_mesh(x[ids], np.argsort(ids)[wing.faces],
+                              reference_area=4., reference_chord=1., wake_panels=3, symmetry=False)
+    model = build(order)
+    assert len(model.groups) == 2
+    for g in model.groups:
+        np.testing.assert_allclose(g.wake_xyz[:, 1:], model.xyz[g.wake_wall_indices, 1:])
+    state = solve_multi(model, 4.)
+    assert all(r["CL_pressure"] is None for r in state["group_results"])
+    assert state["CL"] > .1
+    np.testing.assert_allclose(state["cp"], solve_multi(build(np.arange(len(x))), 4.)["cp"], atol=1e-8)
+
+
+def test_full_wall_material_sheet_ignores_labels(tmp_path):
+    wing = make_wing(chord_panels=4, span_panels=6)
+    path = tmp_path / "wall.json"
+    def run(x, f, tag):
+        path.write_text(json.dumps(dict(schema="dpanel.full_wall.v1", coordinates=x.tolist(),
+                        faces=f.tolist(), reference_area=4., reference_chord=1.,
+                        component_ids=[tag]*len(f))))
+        return solve_free(path, 4., 1, {})
+    a, b = [run(wing.xyz, mirror_faces(wing.xyz, wing.faces), tag) for tag in ("body", "wing")]
+    np.testing.assert_allclose(a["field"]["cp"], b["field"]["cp"])
+    assert a["iterations"] == 1 and a["history"][-1]["raw_map_residual"]
+    assert len(a["field"]["wake_faces"]) == 2*8*6
+    assert np.max(np.abs(np.array(a["field"]["vertices"])[len(wing.xyz):, 2])) > .01
+    x, f = icosphere(level=1, radius=1.)
+    closed = run(x, f, "wing")
+    assert closed["status"] == "no_sharp_ridge" and not closed["field"]["wake_faces"]
+
+
+def test_unlabeled_wall_no_lift_and_opposite_lift(tmp_path):
+    wing = make_wing(chord_panels=6, span_panels=8)
+    path = tmp_path / "wall.json"
+    path.write_text(json.dumps(dict(schema="dpanel.full_wall.v1", coordinates=wing.xyz.tolist(),
+                                    faces=mirror_faces(wing.xyz, wing.faces).tolist(),
+                                    reference_area=4., reference_chord=1.)))
+    unloaded = solve_fixed(path, 0., {})
+    assert unloaded["wake_selection"]["removed"] == ["ridge_0"]
+    assert unloaded["kutta"] == "none" and not unloaded["field"]["wake_faces"]
+    for alpha in (-4., 4.):
+        loaded = solve_fixed(path, alpha, {})
+        assert loaded["field"]["wake_faces"] and loaded["group_rows"][0]["wake_activity"] == "resolved"
+        assert loaded["CL"] * np.sign(alpha) > .2
+
+
+def test_sphere_no_sheet_and_analytic_pressure():
+    x, f = icosphere(level=2, radius=1.)
+    model = candidate_mesh(x, f, reference_area=np.pi, reference_chord=2., symmetry=False)
+    assert not model.groups
+    state = solve_multi(model, 0.)
+    tri = x[f]
+    center = tri.mean(axis=1)
+    nx = center[:, 0] / np.linalg.norm(center, axis=1)
+    area = np.linalg.norm(np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0]), axis=1)
+    assert np.sqrt(np.average((state["cp"] - (1.-2.25*(1.-nx*nx)))**2, weights=area)) < .07
+    with pytest.raises(ValueError, match="outward"):
+        candidate_mesh(x, f[:, ::-1], reference_area=np.pi, reference_chord=2.)
+
+
+def test_closed_wall_shape_derivative():
+    import torch
+
+    x, f = icosphere(level=1, radius=1.)
+    model = candidate_mesh(x, f, reference_area=np.pi, reference_chord=2., symmetry=False)
+    xyz = torch.tensor(x, dtype=torch.float64, requires_grad=True)
+    loads, _ = fixed_candidate_loads(model, xyz, 3.)
+    expected = solve_multi(model, 3.)
+    np.testing.assert_allclose(loads.detach(), [expected["CL"], expected["CD_pressure"]], atol=1e-9)
+    direction = np.zeros_like(x)
+    direction[0] = x[0]
+    grad, = torch.autograd.grad(loads[0], xyz)
+    delta = 1e-5
+    values = [solve_multi(candidate_mesh(x + sign*delta*direction, f,
+                         reference_area=np.pi, reference_chord=2., symmetry=False), 3.)["CL"] for sign in (-1, 1)]
+    assert float((grad * torch.tensor(direction)).sum()) == pytest.approx(
+        (values[1]-values[0])/(2*delta), rel=1e-4, abs=1e-7)
+
+
+def test_implicit_body_radius_and_plane_intersection():
+    import torch
+    from panel.implicit_wall import implicit_wall_xyz
+
+    wing = make_wing(chord_panels=4, span_panels=5)
+    unit, faces = icosphere(level=1, radius=1.)
+    center = np.array([.55, 0., .51])
+    ring = np.flatnonzero(np.isclose(unit[:, 2], -.5))
+    assert len(ring) >= 3
+    radius = .28
+    plane = radius*unit[ring[0], 2]
+    def build(r):
+        body = unit*r
+        body[ring, :2] *= np.sqrt((r*r-plane**2)/(radius**2-plane**2))*radius/r
+        body[ring, 2] = plane
+        return candidate_mesh(np.vstack((wing.xyz, center+body)),
+                              np.vstack((wing.faces, faces+len(wing.xyz))),
+                              reference_area=4., reference_chord=1., symmetry=False)
+    model = build(radius)
+    r = torch.tensor(radius, dtype=torch.float64, requires_grad=True)
+    sphere = (np.arange(len(unit))+len(wing.xyz),
+              lambda p: (p-p.new_tensor(center)).square().sum(1)-r*r)
+    clip = (ring+len(wing.xyz), lambda p: p[:, 2]-center[2]-plane)
+    xyz = implicit_wall_xyz(model.xyz, [sphere, clip])
+    loads, _ = fixed_candidate_loads(model, xyz, 4.)
+    grad, = torch.autograd.grad(loads, r, torch.eye(2, dtype=r.dtype), is_grads_batched=True)
+    h = 1e-5
+    states = [solve_multi(build(radius+s*h), 4.) for s in (-1, 1)]
+    fd = [(states[1][k]-states[0][k])/(2*h) for k in ("CL", "CD_pressure")]
+    assert abs(fd[0]) > 1e-4
+    np.testing.assert_allclose(grad, fd, rtol=3e-4, atol=2e-6)
+    with pytest.raises(ValueError, match="Tangent"):
+        implicit_wall_xyz(model.xyz, [sphere, sphere])
+
+
+def test_opposing_components_keep_both_sheets():
+    wing = make_wing(chord_panels=5, span_panels=6, camber=.03)
+    x = np.vstack((wing.xyz, wing.xyz*[1., 1., -1.] + [0., 0., 2.]))
+    f = np.vstack((wing.faces, wing.faces[:, ::-1] + len(wing.xyz)))
+    model = candidate_mesh(x, mirror_faces(x, f), reference_area=8., reference_chord=1.)
+    selected, state, _ = solve_active_wakes(model, 0.)
+    assert abs(state["CL_gamma"]) < .001 and len(selected.groups) == 2
+    assert np.prod([r["CL_gamma"] for r in state["group_results"]]) < 0.
+
+
+@pytest.mark.parametrize("kutta", ["pressure", "potential_jump"])
+def test_unlabeled_canard_incidence_gradient(kutta):
+    import torch
+
+    main = make_wing(chord_panels=4, span_panels=6)
+    fore = make_wing(chord_panels=4, span_panels=4, chord=.5, span=1.8)
+    x = np.vstack((main.xyz, fore.xyz+[-1., 0., .65]))
+    f = np.vstack((main.faces, fore.faces+len(main.xyz)))
+    def build(coords):
+        return candidate_mesh(coords, f, reference_area=4., reference_chord=1., symmetry=False)
+    mesh = build(x)
+    xyz = torch.tensor(x, dtype=torch.float64, requires_grad=True)
+    # Move only the foreplane, including its trailing edge and attached sheet.
+    direction = np.zeros_like(x)
+    direction[len(main.xyz):, 2] = fore.xyz[:, 0] - .125
+    out, _ = fixed_candidate_loads(mesh, xyz, 0., kutta=kutta)
+    grad, = torch.autograd.grad(out[0], xyz)
+    delta = 2e-5
+    cl = [solve_multi(build(x + sign*delta*direction), 0., kutta=kutta)["CL"]
+          for sign in (-1, 1)]
+    assert float((grad * torch.tensor(direction)).sum()) == pytest.approx(
+        (cl[1]-cl[0]) / (2*delta), rel=3e-4, abs=2e-5)

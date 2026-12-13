@@ -159,6 +159,77 @@ def doublet_matrix(triangles, targets, *, self_faces=None, face_dofs=None, ndof=
             A.scatter_add_(1, block[:, k][None, :].expand(n_target, f1 - f0), rows[:, :, k])
     return A
 
+
+class _CachedWeakDoublet(torch.autograd.Function):
+    """Keep the primal matrix and differentiate the unassembled blocks on demand."""
+
+    @staticmethod
+    def forward(ctx, matrix, tri, X, weights, source_dofs, target_dofs,
+                target_faces, face_chunk):
+        ctx.save_for_backward(tri, X, weights, source_dofs, target_dofs, target_faces)
+        ctx.face_chunk = face_chunk
+        return matrix
+
+    @staticmethod
+    def backward(ctx, matrix_grad):
+        tri, X, weights, source_dofs, target_dofs, target_faces = ctx.saved_tensors
+        n_face, _, n_quad = weights.shape
+        tri_grad = []
+        points_grad = torch.zeros_like(X)
+        weights_grad = torch.zeros_like(weights)
+        with torch.enable_grad():
+            points = X.detach().requires_grad_()
+            tests = weights.detach().requires_grad_()
+            for start in range(0, len(tri), ctx.face_chunk):
+                stop = min(start + ctx.face_chunk, len(tri))
+                block = tri[start:stop].detach().requires_grad_()
+                mask = (target_faces[:, None] == torch.arange(start, stop, device=tri.device)
+                        if target_faces.numel() else None)
+                rows = _doublet_block(block, points, mask).reshape(n_face, n_quad, -1)
+                local = torch.bmm(tests, rows).flatten(0, 1)
+                # Gather both DOF axes, the transpose of the forward scatter.
+                seed = matrix_grad.index_select(1, source_dofs[start:stop].reshape(-1))
+                seed = seed.index_select(0, target_dofs)
+                dt, dx, dw = torch.autograd.grad(local, (block, points, tests), seed)
+                tri_grad.append(dt)
+                points_grad = points_grad + dx
+                weights_grad = weights_grad + dw
+        return None, torch.cat(tri_grad), points_grad, weights_grad, None, None, None, None
+
+
+def weak_doublet_matrix(triangles, points, test_weights, source_dofs, target_dofs,
+                        source_size, target_size, *, self_faces=False,
+                        face_chunk=64, checkpoint_blocks=True, device=None,
+                        target_face_offset=0, cached_matrix=None):
+    """Integrate each source block on the target faces before scattering its DOFs."""
+    tri = triangles.to(device=device)
+    weights = test_weights.to(device=device).transpose(1, 2).contiguous()
+    X = points.reshape(-1, 3).to(device=device)
+    source_dofs = source_dofs.to(device=device)
+    target_dofs = target_dofs.to(device=device).reshape(-1)
+    n_face, n_quad = points.shape[:2]
+    target_faces = (torch.arange(n_face, device=tri.device) + target_face_offset).repeat_interleave(n_quad)
+    if cached_matrix is not None:
+        matrix = _CachedWeakDoublet.apply(
+            cached_matrix.to(device=tri.device), tri, X, weights, source_dofs, target_dofs,
+            target_faces if self_faces else target_faces[:0], face_chunk)
+        return matrix.to(device=points.device)
+    source_faces = torch.arange(len(tri), device=tri.device)
+    matrix = tri.new_zeros((target_size, source_size))
+    for start in range(0, len(tri), face_chunk):
+        stop = min(start + face_chunk, len(tri))
+        mask = (target_faces[:, None] == source_faces[None, start:stop]
+                if self_faces else None)
+        kernel = functools.partial(_doublet_block, mask=mask)
+        rows = (_checkpointed(kernel, tri[start:stop], X)
+                if checkpoint_blocks else kernel(tri[start:stop], X))
+        local = torch.bmm(weights, rows.reshape(n_face, n_quad, -1))
+        columns = tri.new_zeros((target_size, 3 * (stop - start))).index_add_(
+            0, target_dofs, local.flatten(0, 1))
+        matrix.index_add_(1, source_dofs[start:stop].reshape(-1), columns)
+    return matrix.to(device=points.device)
+
+
 def gradient_map(faces, dof_face, basis_gradients, *, ndof=None, device=None,
                  dtype=torch.float64):
     """Face gradient operator: (n_face, 3, ndof) with mode i holding d/dx_i on face f."""

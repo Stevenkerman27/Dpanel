@@ -115,7 +115,7 @@ def verify(surface, *, device, block_size, max_panels, rtol, atol,
         torch_hot_seconds=torch_hot_sec, torch_true_relative_residual=residual,
         fields=compare,
         passed_fields=sum(v["within_tolerance"] for v in compare.values()),
-        compared_fields=len(compare), physical_accuracy_accepted=False,
+        compared_fields=len(compare),
         checkpoint_kernel=bool(checkpoint_kernel),
     )
     if device == "cuda":
@@ -202,7 +202,7 @@ def main():
     if args.out.exists():
         raise FileExistsError("Output exists; do not overwrite archived runs")
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    report = dict(status="started", physical_accuracy_accepted=False,
+    report = dict(status="started",
                   source=str(args.surface), device=args.device)
     try:
         report.update(verify(args.surface, device=args.device,

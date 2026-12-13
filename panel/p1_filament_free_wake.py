@@ -8,7 +8,7 @@ from .p1_closed_body import influence_block
 from .p1_galerkin_wall import assemble_galerkin_multi
 from .p1_lifting_g1 import _interpolation_basis
 from .p1_lifting_g2 import _mesh, solve_multi
-from .p1_steady_free_wake import reassemble_wake_only, with_wake_xyz
+from .p1_steady_free_wake import prepare_wake_material, reassemble_wake_only, with_wake_xyz
 from .p1_geometry_contact import coplanar_overlap_area
 from .shed_groups import _segment_triangle_t
 
@@ -19,6 +19,8 @@ def structured_wake(group):
     if count < 2 or len(group.wake_xyz) % count:
         raise ValueError("filament experiment requires a structured wake")
     grid=np.arange(len(group.wake_xyz)).reshape(-1,count)
+    if group.material_station is not None:
+        grid[0] = group.wake_attachment_nodes
     if len(grid)<2 or not np.array_equal(np.sort(group.wake_attachment_nodes),grid[0]):
         raise ValueError("filament experiment requires an attached first wake row")
     expected=[]
@@ -26,9 +28,12 @@ def structured_wake(group):
         for j in range(count-1):
             a,b,c,d=grid[k,j],grid[k+1,j],grid[k+1,j+1],grid[k,j+1]
             expected.extend(((a,b,c),(a,c,d)))
-    if not np.array_equal(group.wake_faces,np.asarray(expected)):
+    cells = np.asarray(expected).reshape(-1, 2, 3)
+    faces = group.wake_faces.reshape(-1, 2, 3)
+    flipped = cells.reshape(-1,6)[:, [0,1,5,1,2,5]].reshape(-1,2,3)
+    if not np.all(np.all(faces == cells, axis=(1,2)) | np.all(faces == flipped, axis=(1,2))):
         raise ValueError("filament experiment requires the generated structured triangles")
-    basis=group.gamma_hat.reshape(len(grid),count,-1)
+    basis=group.gamma_hat[grid]
     if not np.allclose(basis,basis[0],atol=1e-13,rtol=0):
         raise ValueError("Gamma basis must be constant along material lines")
     return grid
@@ -63,13 +68,11 @@ def resample_structured_wake(mesh, wake_panels=8):
 
 
 def structure_cad_wake(mesh, wake_panels=8):
-    """Retessellate a contact-free, x-extruded wake without changing its sheet."""
+    """Retessellate a single fluid interval per span station."""
     if not isinstance(wake_panels,int) or wake_panels<1:
         raise ValueError("wake_panels must be a positive integer")
     groups=[]
     for group in mesh.groups:
-        if group.contact_pairs is not None and len(group.contact_pairs):
-            raise ValueError("涡线尾迹暂不支持尾迹与机身的接触约束")
         xyz=np.asarray(group.wake_xyz,float)
         faces=np.asarray(group.wake_faces,int)
         used=np.unique(faces)
@@ -114,7 +117,7 @@ def structure_cad_wake(mesh, wake_panels=8):
             raise ValueError("涡线尾迹仅支持平直流向拉伸且下游边界平齐的尾迹")
         for node in group.wake_attachment_nodes:
             if np.min(np.linalg.norm(start-xyz[node],axis=1))>tol:
-                raise ValueError("涡线尾迹无法保持后缘附着位置")
+                raise ValueError("有壁面附着点不在上游边界，涡线尾迹无法表示沿流向分段的尾迹")
         rows=[]
         for k in range(wake_panels+1):
             rows.append(start+(end-start)*(k/wake_panels))
@@ -147,21 +150,17 @@ def wake_ring_segments(group, gamma, subdivisions=1):
     grid=structured_wake(group)
     xyz=group.wake_xyz[grid]
     mu=(group.gamma_hat @ np.asarray(gamma,float))[grid]
-    starts=[];ends=[];strength=[]
-    for j in range(grid.shape[1]-1):
-        for q in range(subdivisions):
-            left=q/subdivisions
-            right=(q+1)/subdivisions
-            a=(1-left)*xyz[:,j]+left*xyz[:,j+1]
-            b=(1-right)*xyz[:,j]+right*xyz[:,j+1]
-            value=(1-(left+right)/2)*mu[0,j]+(left+right)/2*mu[0,j+1]
-            for k in range(len(grid)-1):
-                # Ring sign matches influence_block's doublet-potential convention.
-                vertices=(a[k],a[k+1],b[k+1],b[k])
-                for i in range(4):
-                    starts.append(vertices[i]);ends.append(vertices[(i+1)%4])
-                    strength.append(-value)
-    return np.asarray(starts),np.asarray(ends),np.asarray(strength)
+    # Oppositely oriented interior ring edges cancel for the same core.
+    # Adjacent ribbons share their streamwise edge and carry a strength jump.
+    t=np.arange(subdivisions)/subdivisions
+    inner=xyz[:,:-1,None,:]+(xyz[:,1:]-xyz[:,:-1])[:,:,None,:]*t[None,None,:,None]
+    lines=np.concatenate((inner.reshape(len(grid),-1,3),xyz[:,-1:]),axis=1)
+    values=(mu[0,:-1,None]+np.diff(mu[0])[:,None]*(t+.5/subdivisions)).ravel()
+    jumps=-np.diff(np.r_[0.,values,0.])
+    starts=np.concatenate((lines[:-1].reshape(-1,3),lines[0,:-1],lines[-1,:-1]))
+    ends=np.concatenate((lines[1:].reshape(-1,3),lines[0,1:],lines[-1,1:]))
+    strength=np.r_[np.tile(jumps,len(grid)-1),values,-values]
+    return starts,ends,strength
 
 
 def filament_velocity(points, start, end, strength, core_radius, block=32):
@@ -189,7 +188,7 @@ def filament_velocity(points, start, end, strength, core_radius, block=32):
     return out
 
 
-def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=1e-4):
+def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=1e-4, device="cpu"):
     """Freestream + exact P1 wall finite difference + regularized ribbon wake."""
     points=np.asarray(points,float)
     wall=_mesh(mesh)
@@ -197,7 +196,14 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
     theta=np.deg2rad(state["alpha_deg"])
     velocity=np.broadcast_to([np.cos(theta),0.,np.sin(theta)],points.shape).copy()
     step=step_fraction*mesh.reference_chord
-    for axis in range(3):
+    if device == "cuda":
+        from dataclasses import replace
+        from .p1_steady_free_wake import _potentials_at
+        probes = points[:, None, None, :] + step*np.array([-1., 1.])[None,None,:,None]*np.eye(3)[:,None,:]
+        values = _potentials_at(replace(mesh, groups=()), state, probes.reshape(-1,3),
+                                block=1024, backend="torch", device=device, cached_wall=wall)
+        velocity = np.diff(values.reshape(-1,3,2), axis=2)[:,:,0]/(2*step)
+    for axis in range(3) if device != "cuda" else ():
         offset=np.eye(3)[axis]*step
         for first in range(0,len(points),32):
             p=points[first:first+32]
@@ -257,26 +263,39 @@ def audit_nonadjacent_intersections(xyz, faces, tol=1e-9):
 def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.25,
                              core_radius=.05, subdivisions=2, galerkin_order=3,
                              geometry_tol=.002, direction_tol=.01, slip_tol=.01,
-                             max_nfev=80, save_callback=None, intersection_guard=False):
-    """Run a fixed update budget unless a geometry guard blocks the wake."""
-    if iterations<0 or not 0<relaxation<=1:
-        raise ValueError("invalid iteration count or relaxation")
+                             cp_jump_tol=.01, max_nfev=80, save_callback=None,
+                             intersection_guard=False, stop_at_engineering=False,
+                             load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
+                             load_window=4, min_backtrack_factor=0.125,
+                             assembly_device="cpu", kutta="pressure"):
+    """Run steady filament free-wake iterations with separated engineering/balance checks."""
+    if (iterations<0 or not 0<relaxation<=1 or geometry_tol<=0 or direction_tol<=0
+            or slip_tol<=0 or cp_jump_tol<=0 or load_cl_tol<=0 or load_cd_tol<=0
+            or load_cm_tol<=0 or not isinstance(load_window,int) or load_window<2
+            or not 0<min_backtrack_factor<=1):
+        raise ValueError("invalid iteration count, relaxation, or convergence tolerances")
+    from .p1_steady_free_wake import _aggregate_balance_diagnostics, _load_window_span
     start=time.perf_counter()
     grids={g.name:structured_wake(g) for g in mesh.groups}
     lengths={g.name:np.linalg.norm(np.diff(g.wake_xyz[grids[g.name]],axis=0),axis=2)
              for g in mesh.groups}
-    static=assemble_galerkin_multi(mesh,order=galerkin_order)
+    if intersection_guard:
+        from .p1_coupled_material_wake import GeometryGates, geometry_audit, wake_wall_attachments
+        materials = {g.name:prepare_wake_material(g) for g in mesh.groups}
+        gates = GeometryGates(max_step_fraction=float('inf'))
+        declared = wake_wall_attachments(mesh, gates.tolerance_fraction*mesh.reference_chord)
+    static=assemble_galerkin_multi(mesh,order=galerkin_order,assembly_device=assembly_device)
     current=mesh;history=[];status="completed"
     for iteration in range(iterations+1):
         ops=static if iteration==0 else reassemble_wake_only(current,static)
-        state=solve_multi(current,alpha_deg,kutta="pressure",max_nfev=max_nfev,
-                          operators=ops,wall_formulation="galerkin")
+        state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,
+                          operators=ops)
         midpoints=[(g.wake_xyz[grids[g.name]][:-1]
                     +g.wake_xyz[grids[g.name]][1:]).reshape(-1,3)/2
                    for g in current.groups]
         centers=[g.wake_xyz[g.wake_faces].mean(axis=1) for g in current.groups]
         points=np.concatenate(midpoints+centers)
-        velocity=wake_velocity(current,state,points,core_radius,subdivisions)
+        velocity=wake_velocity(current,state,points,core_radius,subdivisions,device=assembly_device)
         targets={};offset=0;direction_error=0.;map_error=0.;updates=0.
         face_offset=sum(len(p) for p in midpoints)
         slips=[];min_area=float("inf");min_projection=float("inf")
@@ -321,9 +340,34 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                     minimum_projection_ratio=min_projection,
                     proposed_geometry_change=updates)
         history.append(record)
+        prev_record = history[-2] if iteration > 0 else {}
+        prev_contacts = prev_record.get("geometry_contacts", {})
+        current_contacts_ok = (not prev_contacts.get("pre_existing")
+                               and not prev_contacts.get("violations_count"))
+        not_collapsed = (iteration == 0) or (prev_record.get("backtracking_factor", 1.0) >= min_backtrack_factor)
+        inner_ok = (all(r["wake_activity"] != "unresolved" for r in state["group_results"])
+                    and bool(np.isfinite([state["CL"], state["CD_pressure"], state["CM_y"]]).all()))
+        map_ok = map_error < geometry_tol
+        step_ok = iteration > 0 and prev_record["proposed_geometry_change"] < geometry_tol
+        span = _load_window_span(history, load_window)
+        loads_ok = bool(
+            span["ready"]
+            and span["CL"] < load_cl_tol
+            and span["CD_pressure"] < load_cd_tol
+            and span["CM_y"] < load_cm_tol
+        )
+        record["load_window_span"] = span
+        record["engineering_checks"] = dict(
+            inner=inner_ok,
+            map=map_ok,
+            step=step_ok,
+            loads=loads_ok,
+            contacts=current_contacts_ok,
+            not_collapsed=not_collapsed,
+        )
         if save_callback:
             save_callback(iteration,current,state,record)
-        if iteration==iterations:
+        if iteration==iterations or (stop_at_engineering and all(record["engineering_checks"].values())):
             break
         factor=1.
         reason="geometry"
@@ -340,11 +384,11 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 candidate[group.name]=xyz
             reason="geometry"
             if valid and intersection_guard:
-                for group in current.groups:
-                    if audit_nonadjacent_intersections(candidate[group.name],group.wake_faces):
-                        valid=False
-                        reason="intersection"
-                        break
+                audit = geometry_audit(current, candidate, materials, gates, declared=declared)
+                reason = audit['reason']
+                record['geometry_contacts'] = audit['detail']['contacts']
+                record['geometry_reason'] = reason
+                valid = reason is None
             if valid:
                 break
             if attempt<19:
@@ -354,15 +398,54 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             status="blocked_"+reason
             break
         current=with_wake_xyz(current,candidate)
-    converged=bool(status=="completed" and map_error<geometry_tol
-                   and direction_error<direction_tol and slip_rms<slip_tol)
-    if converged:
+    if status == "completed":
         for group in current.groups:
             if audit_nonadjacent_intersections(group.wake_xyz,group.wake_faces):
                 status="invalid_self_intersection"
-                converged=False
                 break
+    from .p1_steady_free_wake import mean_wake_velocity
+    _, wakes = mean_wake_velocity(current,state,device=assembly_device,
+        potential_backend="torch" if assembly_device=="cuda" else "numpy",
+        block=1024 if assembly_device=="cuda" else 24)
+    balance = _aggregate_balance_diagnostics(wakes, state["CL"])
+    balance.update(filament_direction_residual=direction_error,
+                   filament_normal_slip_rms=slip_rms)
+    eng_checks = dict(record["engineering_checks"], geometry=(status == "completed"))
+    engineering_converged = bool(status == "completed" and all(eng_checks.values()))
+    line_ok = bool(status == "completed" and len(history) > 1 and map_error < geometry_tol
+                   and eng_checks["contacts"]
+                   and direction_error < direction_tol and slip_rms < slip_tol)
+    slip_ok = balance["max_group_normal_slip_rms"] < slip_tol
+    pressure_ok = balance["max_group_cp_jump_rms"] < cp_jump_tol
+    balance_checks = dict(
+        line=line_ok,
+        direction=direction_error < direction_tol,
+        filament_slip=slip_rms < slip_tol,
+        slip=slip_ok,
+        pressure=pressure_ok,
+        area_slip=balance["area_normal_slip_rms"] < slip_tol,
+        area_pressure=balance["area_cp_jump_rms"] < cp_jump_tol,
+    )
+    checks = dict(line=line_ok, map=eng_checks["map"],
+                  step=eng_checks["step"],
+                  inner=eng_checks["inner"],
+                  slip=slip_ok,
+                  pressure=pressure_ok)
+    physical_equilibrium = bool(status == "completed" and all(checks.values()))
+    record.update(wakes=wakes, engineering_checks=eng_checks,
+                  balance_diagnostics=balance, balance_checks=balance_checks,
+                  equilibrium_checks=checks)
     return dict(mesh=current,state=state,history=history,status=status,
-                converged=converged,seconds=time.perf_counter()-start,
-                core_radius=core_radius,subdivisions=subdivisions,
-                physical_accuracy_accepted=False)
+                iterations=len(history)-1,
+                converged=engineering_converged,
+                engineering_converged=engineering_converged,
+                physical_equilibrium=physical_equilibrium,
+                balance_diagnostics=balance,
+                engineering_tolerances=dict(geometry_tol=geometry_tol,
+                                            load_cl_tol=load_cl_tol,
+                                            load_cd_tol=load_cd_tol,
+                                            load_cm_tol=load_cm_tol,
+                                            load_window=load_window,
+                                            min_backtrack_factor=min_backtrack_factor),
+                seconds=time.perf_counter()-start,
+                core_radius=core_radius,subdivisions=subdivisions)

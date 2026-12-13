@@ -1,0 +1,93 @@
+{
+  "rows": [
+    {
+      "span": 4,
+      "stream": 3,
+      "alpha": 2.0,
+      "CL": 0.08147296781673637,
+      "iterations": 6,
+      "status": "completed",
+      "converged": true,
+      "checks": {
+        "inner": true,
+        "map": true,
+        "slip": true,
+        "pressure": true,
+        "mobile": true,
+        "contacts": true,
+        "step": true
+      },
+      "raw": 2.127419246554137e-11,
+      "slip": 0.006655432688601187,
+      "jump": 0.0031039291474229545
+    },
+    {
+      "span": 4,
+      "stream": 3,
+      "alpha": 4.0,
+      "CL": 0.17615529337719557,
+      "iterations": 10,
+      "status": "completed",
+      "converged": false,
+      "checks": {
+        "inner": true,
+        "map": true,
+        "slip": false,
+        "pressure": true,
+        "mobile": true,
+        "contacts": true,
+        "step": true
+      },
+      "raw": 1.0451595933192569e-13,
+      "slip": 0.013510240520725102,
+      "jump": 0.006037717053915134
+    },
+    {
+      "span": 6,
+      "stream": 8,
+      "alpha": 2.0,
+      "CL": 0.08593270200300696,
+      "iterations": 6,
+      "status": "completed",
+      "converged": true,
+      "checks": {
+        "inner": true,
+        "map": true,
+        "slip": true,
+        "pressure": true,
+        "mobile": true,
+        "contacts": true,
+        "step": true
+      },
+      "raw": 1.408179136682028e-11,
+      "slip": 0.008122746357721375,
+      "jump": 0.0073120867842181945
+    },
+    {
+      "span": 6,
+      "stream": 8,
+      "alpha": 4.0,
+      "CL": 0.18525043868517188,
+      "iterations": 10,
+      "status": "completed",
+      "converged": false,
+      "checks": {
+        "inner": true,
+        "map": true,
+        "slip": false,
+        "pressure": false,
+        "mobile": true,
+        "contacts": true,
+        "step": true
+      },
+      "raw": 9.79063756888103e-14,
+      "slip": 0.01594444105714946,
+      "jump": 0.014202552136391272
+    }
+  ],
+  "repeated_inner": {
+    "cold_ms": 6.810499999119202,
+    "cached_ms": 5.548600001930026
+  },
+  "physical_accuracy_accepted": false
+}

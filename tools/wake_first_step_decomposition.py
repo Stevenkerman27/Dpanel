@@ -39,7 +39,7 @@ report = dict(case=args.case, schema="dpanel.wake_sensitivity.first_step.v1",
               command=[sys.executable, *sys.argv], frozen_initial_state_sha256=manifest["initial_state_sha256"],
               source_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               attached_ids=top["attached"].tolist(), graph_root_ids=top["graph_roots"].tolist(),
-              rows=[], physical_accuracy_accepted=False)
+              rows=[])
 for name, ids in (("attachment_only", top["attached"]),
                    ("free_only", np.setdiff1d(top["used"], top["attached"])),
                    ("all", top["used"])):

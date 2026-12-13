@@ -29,7 +29,7 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
 
 
 def _devices():
-    """Device choices for the solve form; availability is probed, never assumed."""
+    """Assembly device choices for the solver."""
     available = False
     try:
         import torch
@@ -37,8 +37,8 @@ def _devices():
         available = bool(torch.cuda.is_available())
     except Exception:  # noqa: BLE001 - torch may be missing or CPU-only
         available = False
-    return [dict(id="cpu", label="torch CPU", available=True),
-            dict(id="cuda", label="torch GPU", available=available)]
+    return [dict(id="cpu", label="CPU", available=True),
+            dict(id="cuda", label="CUDA GPU", available=available)]
 
 
 def _job(job_id):
@@ -78,6 +78,13 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             self._static("index.html")
             return
+        if path == "/review/wake":
+            page = pipeline.RUNS / "wake_review" / "index.html"
+            if page.is_file():
+                self._send(200, page.read_bytes(), TYPES[".html"])
+            else:
+                self._send(404, "请在项目环境运行 python -m tools.export_wake_review 生成结果页。", "text/plain; charset=utf-8")
+            return
         if path.startswith("/static/"):
             self._static(path[len("/static/"):])
             return
@@ -91,6 +98,26 @@ class Handler(BaseHTTPRequestHandler):
                                  runs=str(pipeline.RUNS), devices=_devices(),
                                  solve_threads=pipeline.SOLVE_THREADS,
                                  cpu_count=os.cpu_count() or 1))
+            return
+        if path == "/api/runs":
+            self._send(200, dict(runs=pipeline.list_runs()))
+            return
+        if path == "/api/run":
+            run_id = parse_qs(parsed.query).get("id", [""])[0]
+            try:
+                record = pipeline.load_run(run_id)
+                job = pipeline.Job(pipeline.RUNS / run_id)
+                job.build = record["build"]
+                job.mesh_info = record["mesh_info"]
+                job.mesh_options = record["mesh_options"]
+                job.result = record["result"]
+                job.log = record["log"]
+                job.state = "done" if job.result else ("meshed" if record["mesh"] else "built")
+                with LOCK:
+                    JOBS[run_id] = job
+                self._send(200, record)
+            except ValueError as exc:
+                self._send(400, {"error": str(exc)})
             return
         if path == "/api/job":
             job = _job(parse_qs(parsed.query).get("id", [""])[0])
@@ -118,7 +145,9 @@ class Handler(BaseHTTPRequestHandler):
                                  wake_panels=len(data.get("wake_faces") or []),
                                  mirror=data.get("mirror", True),
                                  size=(job.mesh_options or {}).get("size"),
-                                 alpha=(job.mesh_options or {}).get("alpha")))
+                                 alpha=(job.mesh_options or {}).get("alpha"),
+                                 preset=(job.mesh_options or {}).get("preset"),
+                                 wake_groups=(job.mesh_info or {}).get("wake_groups")))
             return
         self._send(404, {"error": "not found: " + path})
 
@@ -131,40 +160,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlparse(self.path).path
         try:
+            if path == "/api/design":
+                job = pipeline.new_job()
+                record = pipeline.load_design(job, body)
+                with LOCK:
+                    JOBS[job.run_dir.name] = job
+                self._send(200, record)
+                return
             if path == "/api/build":
                 job = pipeline.new_job()
                 payload = pipeline.build(job, body)
                 with LOCK:
                     JOBS[job.run_dir.name] = job
                 self._send(200, dict(job=job.run_dir.name, **payload))
-                return
-            if path == "/api/grass-gradient":
-                job = _job(str(body.get("job", "")))
-                if job is None:
-                    self._send(404, {"error": "unknown job"})
-                    return
-                if job.state in ("meshing", "solving"):
-                    self._send(409, {"error": "job already running"})
-                    return
-                job.cancel.clear()
-                job.error = None
-                job.state = "solving"
-                threading.Thread(target=pipeline.run_grass, args=(job, body), daemon=True).start()
-                self._send(200, dict(job=job.run_dir.name, state=job.state))
-                return
-            if path == "/api/optimize":
-                job = _job(str(body.get("job", "")))
-                if job is None:
-                    self._send(404, {"error": "unknown job"})
-                    return
-                if job.state in ("meshing", "solving"):
-                    self._send(409, {"error": "job already running"})
-                    return
-                job.cancel.clear()
-                job.error = None
-                threading.Thread(target=pipeline.run_optimize, args=(job, body),
-                                 daemon=True).start()
-                self._send(200, dict(job=job.run_dir.name, state=job.state))
                 return
             if path == "/api/mesh":
                 job = _job(str(body.get("job", "")))
@@ -198,9 +206,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not job.mesh_info or not job.mesh_options:
                     self._send(409, {"error": "请先生成计算网格"})
                     return
-                if (job.mesh_options.get("size") != requested_size or
-                        job.mesh_options.get("alpha") != requested_alpha):
-                    self._send(409, {"error": "网格尺寸或迎角已变化，请重新生成网格"})
+                if not pipeline.mesh_matches(job, requested_size, requested_alpha):
+                    self._send(409, {"error": "网格设置已变化，请重新生成网格"})
                     return
                 job.cancel.clear()
                 job.error = None

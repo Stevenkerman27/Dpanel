@@ -6,10 +6,10 @@ import sys
 import numpy as np
 import torch
 
-from .p1_assembly_torch import doublet_matrix, gradient_map, mesh_kernel
+from .p1_assembly_torch import gradient_map, mesh_kernel, weak_doublet_matrix
 from .p1_galerkin_wall import _duffy_rule
 from .p1_lifting_g1 import make_wing
-from .p1_lifting_g2 import assemble_te_constraints, combine_wings
+from .p1_lifting_g2 import MultiLiftingMesh, assemble_te_constraints, combine_wings
 from .p1_pressure_kutta_torch_driver import TorchPressureModel, solve_pressure_kutta_torch
 from .p1_potential_jump_torch import affine_state, solve_potential_jump
 from .p1_rank_aware_torch import null_space
@@ -111,11 +111,10 @@ def grass_section_geometry(geometry, chord_panels=4, span_panels_per_segment=2,
     return wing, xyz, wake, area
 
 
-def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None):
-    """Assemble the production weak operators with differentiable coordinates.
-
-    `recompute` defaults to on whenever the coordinates carry gradients."""
-    model = combine_wings([wing])
+def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None, assembly_device=None,
+                       saved_weak=None, save_weak=None):
+    """Assemble the weak operators, optionally attaching a VJP to saved matrices."""
+    model = wing if isinstance(wing, MultiLiftingMesh) else combine_wings([wing])
     base = assemble_te_constraints(model, model.xyz[model.faces].mean(axis=1))
     faces = torch.as_tensor(wing.faces, dtype=torch.long)
     dofs = torch.as_tensor(wing.dof_face, dtype=torch.long)
@@ -125,24 +124,33 @@ def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None):
     weights = torch.as_tensor(weights)
     points = torch.einsum("qk,fkj->fqj", bary, mesh["triangles"])
     quadrature = 2 * mesh["areas"][:, None] * weights[None, :]
-    flat = points.reshape(-1, 3)
-    self_faces = torch.arange(len(faces)).repeat_interleave(len(weights))
+    test_weights = quadrature[:, :, None] * bary[None, :, :]
     checkpoint_blocks = recompute is not False
-    wall = doublet_matrix(mesh["triangles"], flat, self_faces=self_faces,
-                          face_dofs=dofs, ndof=wing.ndof_mu, checkpoint_blocks=checkpoint_blocks)
-    wake_xyz = torch.as_tensor(wing.wake_xyz, dtype=xyz.dtype) if wake_xyz is None else wake_xyz
-    wake_faces = torch.as_tensor(wing.wake_faces, dtype=torch.long)
-    wake = doublet_matrix(wake_xyz[wake_faces], flat, face_dofs=wake_faces,
-                          ndof=len(wake_xyz), checkpoint_blocks=checkpoint_blocks) @ torch.as_tensor(wing.gamma_hat)
-    wall = wall.reshape(len(faces), len(weights), -1)
-    wake = wake.reshape(len(faces), len(weights), -1)
-    A = torch.zeros((wing.ndof_mu, wing.ndof_mu), dtype=xyz.dtype)
-    W = torch.zeros((wing.ndof_mu, wake.shape[-1]), dtype=xyz.dtype)
+    A = weak_doublet_matrix(mesh["triangles"], points, test_weights, dofs, dofs,
+                            wing.ndof_mu, wing.ndof_mu, self_faces=True,
+                            checkpoint_blocks=checkpoint_blocks, device=assembly_device,
+                            cached_matrix=None if saved_weak is None else saved_weak[0])
+    if isinstance(wing, MultiLiftingMesh):
+        if wake_xyz is None:
+            raise ValueError("Multi-group VJP requires the concatenated material wake coordinates")
+        offsets = np.cumsum([0] + [len(g.wake_xyz) for g in wing.groups])
+        wake_faces = torch.as_tensor(np.concatenate(
+            [g.wake_faces + off for g, off in zip(wing.groups, offsets)]), dtype=torch.long)
+        basis = torch.block_diag(*(torch.as_tensor(g.gamma_hat) for g in wing.groups))
+    else:
+        wake_xyz = torch.as_tensor(wing.wake_xyz, dtype=xyz.dtype) if wake_xyz is None else wake_xyz
+        wake_faces = torch.as_tensor(wing.wake_faces, dtype=torch.long)
+        basis = torch.as_tensor(wing.gamma_hat)
+    wake_matrix = weak_doublet_matrix(
+        wake_xyz[wake_faces], points, test_weights, wake_faces, dofs,
+        len(wake_xyz), wing.ndof_mu, checkpoint_blocks=checkpoint_blocks,
+        device=assembly_device, cached_matrix=None if saved_weak is None else saved_weak[1])
+    if save_weak is not None:
+        save_weak.extend((A, wake_matrix))
+    W = wake_matrix @ basis
     b = torch.zeros((wing.ndof_mu, 3), dtype=xyz.dtype)
     for k in range(3):
-        w = quadrature * bary[None, :, k]
-        A = A.index_add(0, dofs[:, k], torch.einsum("fq,fqj->fj", w, wall))
-        W = W.index_add(0, dofs[:, k], torch.einsum("fq,fqj->fj", w, wake))
+        w = test_weights[:, :, k]
         b = b.index_add(0, dofs[:, k], -torch.einsum("fq,fqj->fj", w, points))
     mass = torch.zeros_like(A)
     local = torch.tensor([[2., 1., 1.], [1., 2., 1.], [1., 1., 2.]])
@@ -236,11 +244,11 @@ def _coefficients(state, grad, areas, normals, reference_area, angle, wing, xyz,
         width = right - left
         centers = (left + right) / 2
         slope = torch.diff(gamma) / width
-        logs = torch.log(torch.abs((centers[:, None] - left[None, :]) /
-                                   (centers[:, None] - right[None, :])))
         if ideal_drag == "exact":
             drag = _exact_ideal_drag(gamma, y, reference_area)
         else:
+            logs = torch.log(torch.abs((centers[:, None] - left[None, :]) /
+                                       (centers[:, None] - right[None, :])))
             downwash = -(logs @ slope) / (4 * torch.pi)
             drag = -((gamma[:-1] + gamma[1:]) * downwash * width).sum() / reference_area
         coefficients = torch.cat((coefficients, drag.reshape(1)))
@@ -248,6 +256,11 @@ def _coefficients(state, grad, areas, normals, reference_area, angle, wing, xyz,
             coefficients = torch.cat((coefficients, 2. * torch.trapezoid(gamma, y)
                                      .reshape(1) / reference_area))
     return coefficients
+
+
+def _surface_cp(state, grad):
+    velocity = torch.einsum("fij,j->fi", grad, state[:grad.shape[2]])
+    return 1 - (velocity * velocity).sum(dim=1)
 
 
 def _stationarity(state, B, rhs, reduction, pressure):
@@ -291,9 +304,12 @@ class _FixedWakeImplicit(torch.autograd.Function):
         max_nfev = int(meta["max_nfev"])
         recompute = meta["recompute"]
         wake_xyz = wake if wake.numel() else None
+        saved_weak = []
         with torch.no_grad():
             model, base, mesh, A, W, b, mass, grad = galerkin_operators(
-                wing, xyz, wake_xyz=wake_xyz, recompute=recompute)
+                wing, xyz, wake_xyz=wake_xyz, recompute=recompute,
+                assembly_device=meta["assembly_device"],
+                save_weak=saved_weak if recompute is None else None)
             angle = torch.tensor(alpha_deg * np.pi / 180., dtype=xyz.dtype)
             U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
             L = torch.linalg.cholesky(mass)
@@ -316,17 +332,23 @@ class _FixedWakeImplicit(torch.autograd.Function):
             z = result.reduced
             state = reduction @ z
             stationarity = _stationarity(state, B, rhs, reduction, pressure)
-            wall = B @ reduction
             jac = pressure.jacobian(state) @ reduction
-            hessian = wall.T @ wall + 25. * (
-                jac.T @ jac + pressure.reduced_curvature(pressure(state), reduction))
+            # z = R^-1 y turns the full Gauss-Newton term into the identity.
+            # Compute the residual curvature separately in those coordinates.
+            Q, R = torch.linalg.qr(torch.cat((B @ reduction, 5. * jac)), mode="reduced")
+            adjoint_basis = torch.linalg.solve_triangular(R.T, reduction.T, upper=False).T
+            hessian = (torch.eye(len(z), dtype=z.dtype, device=z.device)
+                       + 25. * pressure.reduced_curvature(pressure(state), adjoint_basis))
             stationarity_inf = float(torch.linalg.vector_norm(stationarity, ord=float("inf")))
             factor, hessian_status = torch.linalg.cholesky_ex(hessian)
             # Scale-free gate.  |F| alone says nothing about convergence: the reduced
             # Hessian grows like O(faces^2) (8.9e3 at 132 faces, 4.6e7 at 6640), so the
             # same residual implies wildly different Newton steps.  Compare the step.
             if int(hessian_status) == 0 and bool(torch.isfinite(stationarity).all()):
-                step = torch.cholesky_solve(stationarity[:, None], factor)[:, 0]
+                scaled_residual = torch.linalg.solve_triangular(
+                    R.T, stationarity[:, None], upper=False)
+                scaled_step = torch.cholesky_solve(scaled_residual, factor)
+                step = torch.linalg.solve_triangular(R, scaled_step, upper=True)[:, 0]
                 relative_step = float(step.abs().max()) / max(float(z.abs().max()), 1e-30)
             else:
                 relative_step = float("inf")
@@ -340,21 +362,25 @@ class _FixedWakeImplicit(torch.autograd.Function):
                                       int(hessian_status)))
             coefficients = _coefficients(state, grad, mesh["areas"], mesh["normals"],
                                          reference_area, angle, wing, xyz, include_ideal_drag, circulation_lift, ideal_drag)
-        ctx.save_for_backward(xyz, wake, reference_area, z, reduction, factor)
+        ctx.save_for_backward(xyz, wake, reference_area, state, adjoint_basis, factor, Q, *saved_weak)
         ctx.meta = meta
         meta["sink"]["info"] = dict(
             status=result.result.status, success=result.result.success,
             stationarity=float(torch.linalg.vector_norm(stationarity)),
             relative_step=relative_step,
             pressure_recovery=meta["pressure_recovery"],
-            stationary_verified=True, evaluations=result.result.nfev,
-            physical_accuracy_accepted=False)
-        return coefficients
+            stationary_verified=True, evaluations=result.result.nfev)
+        if meta.get("capture_cp"):
+            meta["sink"]["info"]["cp_field"] = _surface_cp(state, grad).detach()
+        return torch.cat((coefficients, state)) if meta.get("include_state") else coefficients
 
     @staticmethod
     def backward(ctx, grad_coef):
-        xyz, wake, reference_area, z, reduction, factor = ctx.saved_tensors
+        xyz, wake, reference_area, state, adjoint_basis, factor, Q, *saved_weak = ctx.saved_tensors
         meta = ctx.meta
+        state_seed = 0.
+        if meta.get("include_state"):
+            grad_coef, state_seed = grad_coef[:-len(state)], grad_coef[-len(state):]
         wing = meta["wing"]
         alpha_deg = float(meta["alpha_deg"])
         include_ideal_drag = bool(meta["include_ideal_drag"])
@@ -366,7 +392,8 @@ class _FixedWakeImplicit(torch.autograd.Function):
             wg = wake.detach().clone().requires_grad_(True) if wake.numel() else wake
             ag = reference_area.detach().clone().requires_grad_(True)
             model, base, mesh, A, W, b, mass, grad = galerkin_operators(
-                wing, xg, wake_xyz=(wg if wg.numel() else None), recompute=recompute)
+                wing, xg, wake_xyz=(wg if wg.numel() else None), recompute=recompute,
+                assembly_device=meta["assembly_device"], saved_weak=saved_weak or None)
             angle = torch.tensor(alpha_deg * np.pi / 180., dtype=xyz.dtype)
             U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
             L = torch.linalg.cholesky(mass)
@@ -374,19 +401,26 @@ class _FixedWakeImplicit(torch.autograd.Function):
             rhs = torch.linalg.solve_triangular(L, (b @ U)[:, None], upper=False)[:, 0]
             pressure = _pressure_model(model, xg, B.shape[1],
                                         meta["pressure_recovery"])
-            state = reduction @ z
             coef_x = _coefficients(state, grad, mesh["areas"], mesh["normals"], ag,
                                    angle, wing, xg, include_ideal_drag, circulation_lift, ideal_drag)
-            residual_x = _stationarity(state, B, rhs, reduction, pressure)
-            zt = z.detach().clone().requires_grad_(True)
-            coef_z = _coefficients(reduction @ zt, grad.detach(), mesh["areas"].detach(),
+            wall_r = B @ state - rhs
+            pressure_r = pressure(state)
+            residual = torch.cat((wall_r, 5. * pressure_r))
+            # d(J.T @ r) = J.T @ dr + dJ.T @ r. In scaled coordinates
+            # J = Q, so contract dr with Q directly instead of reconstructing J.
+            residual_jacobian_term = B.T @ wall_r.detach() + 25. * (
+                pressure.jacobian(state).T @ pressure_r.detach())
+            state_grad = state.detach().requires_grad_(True)
+            coef_z = _coefficients(state_grad, grad.detach(), mesh["areas"].detach(),
                                    mesh["normals"].detach(), ag.detach(), angle, wing,
                                    xg.detach(), include_ideal_drag, circulation_lift, ideal_drag)
-            dz = torch.autograd.grad(coef_z, zt, grad_outputs=grad_coef)[0]
+            dz = adjoint_basis.T @ (torch.autograd.grad(coef_z, state_grad, grad_outputs=grad_coef)[0]
+                                    + state_seed)
             lam = torch.cholesky_solve(dz[:, None], factor)[:, 0]
             targets = [xg, ag] + ([wg] if wg.numel() else [])
-            grads = torch.autograd.grad((coef_x, residual_x), targets,
-                                        grad_outputs=(grad_coef, -lam), allow_unused=True)
+            grads = torch.autograd.grad((coef_x, residual, residual_jacobian_term), targets,
+                                        grad_outputs=(grad_coef, -(Q @ lam),
+                                                      -(adjoint_basis @ lam)), allow_unused=True)
         grad_wake = grads[2] if wg.numel() else None
         return grads[0], grad_wake, grads[1], None
 
@@ -422,9 +456,12 @@ class _PotentialJumpImplicit(torch.autograd.Function):
         max_nfev = int(meta["max_nfev"])
         recompute = meta["recompute"]
         wake_xyz = wake if wake.numel() else None
+        saved_weak = []
         with torch.no_grad():
             model, base, mesh, A, W, b, mass, grad = galerkin_operators(
-                wing, xyz, wake_xyz=wake_xyz, recompute=recompute)
+                wing, xyz, wake_xyz=wake_xyz, recompute=recompute,
+                assembly_device=meta["assembly_device"],
+                save_weak=saved_weak if recompute is None else None)
             angle = torch.tensor(alpha_deg * np.pi / 180., dtype=xyz.dtype)
             U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
             L = torch.linalg.cholesky(mass)
@@ -451,18 +488,19 @@ class _PotentialJumpImplicit(torch.autograd.Function):
             coefficients = _coefficients(state, grad, mesh["areas"], mesh["normals"],
                                          reference_area, angle, wing, xyz, include_ideal_drag, circulation_lift, ideal_drag)
             lu, pivots = torch.linalg.lu_factor(closure_jacobian.T.contiguous())
-        ctx.save_for_backward(xyz, wake, reference_area, gamma, lu, pivots)
+        ctx.save_for_backward(xyz, wake, reference_area, gamma, lu, pivots, *saved_weak)
         ctx.meta = meta
         meta["sink"]["info"] = dict(
             info, status=0, success=True, kutta="potential_jump",
             stationarity=info["stationarity_inf"], stationarity_scale=info["scale"],
-            stationary_verified=True, pressure_recovery=meta["pressure_recovery"],
-            physical_accuracy_accepted=False)
+            stationary_verified=True, pressure_recovery=meta["pressure_recovery"])
+        if meta.get("capture_cp"):
+            meta["sink"]["info"]["cp_field"] = _surface_cp(state, grad).detach()
         return coefficients
 
     @staticmethod
     def backward(ctx, grad_coef):
-        xyz, wake, reference_area, gamma, lu, pivots = ctx.saved_tensors
+        xyz, wake, reference_area, gamma, lu, pivots, *saved_weak = ctx.saved_tensors
         meta = ctx.meta
         wing = meta["wing"]
         alpha_deg = float(meta["alpha_deg"])
@@ -475,7 +513,8 @@ class _PotentialJumpImplicit(torch.autograd.Function):
             wg = wake.detach().clone().requires_grad_(True) if wake.numel() else wake
             ag = reference_area.detach().clone().requires_grad_(True)
             model, base, mesh, A, W, b, mass, grad = galerkin_operators(
-                wing, xg, wake_xyz=(wg if wg.numel() else None), recompute=recompute)
+                wing, xg, wake_xyz=(wg if wg.numel() else None), recompute=recompute,
+                assembly_device=meta["assembly_device"], saved_weak=saved_weak or None)
             angle = torch.tensor(alpha_deg * np.pi / 180., dtype=xg.dtype)
             U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
             L = torch.linalg.cholesky(mass)
@@ -502,7 +541,8 @@ class _PotentialJumpImplicit(torch.autograd.Function):
 def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
                         include_ideal_drag=False, include_circulation_lift=False,
                         ideal_drag="quadrature", recompute=None, kutta=None,
-                        pressure_recovery="area"):
+                        pressure_recovery="area", assembly_device=None, capture_cp=False,
+                        include_state=False):
     """Kutta-closed coefficients and the implicit gradient, at the cost of one assembly.
 
     kutta=None takes the production closure (PRODUCTION_KUTTA); pass
@@ -512,6 +552,10 @@ def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
     sections 8 and 11); this path never falls back, because a gradient must belong to
     one closure.
     pressure_recovery="area" reconstructs both bank velocities at the same TE node.
+    All load coefficients use the supplied reference_area. Pass a constant area
+    for fixed-reference shape optimization, or a tensor to differentiate its variation.
+    By default assembly adjoints reuse the forward matrices and stream one source
+    block at a time. Explicit recompute=True uses per-block checkpointing instead.
     """
     if kutta is None:
         from .p1_lifting_g2 import PRODUCTION_KUTTA
@@ -524,11 +568,14 @@ def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
         reference_area = torch.as_tensor(float(reference_area), dtype=xyz.dtype)
     if pressure_recovery not in ("area", "quadratic"):
         raise ValueError("pressure_recovery must be area or quadratic")
+    if include_state and kutta != "pressure":
+        raise ValueError("Differentiable flow state requires pressure Kutta")
     sink = {}
     meta = dict(wing=wing, alpha_deg=alpha_deg, include_ideal_drag=include_ideal_drag,
                 include_circulation_lift=include_circulation_lift, ideal_drag=ideal_drag,
                 max_nfev=max_nfev, recompute=recompute, sink=sink,
-                pressure_recovery=pressure_recovery)
+                pressure_recovery=pressure_recovery, assembly_device=assembly_device,
+                capture_cp=bool(capture_cp), include_state=include_state)
     if kutta == "potential_jump":
         coefficients = _PotentialJumpImplicit.apply(xyz, wake, reference_area, meta)
     elif kutta == "pressure":

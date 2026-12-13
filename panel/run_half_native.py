@@ -85,8 +85,7 @@ def main():
     jax.config.update("jax_enable_x64", True)
     report = dict(
         status="started", mode=args.mode, source_surface=str(args.surface),
-        JAX=jax.__version__, platform=platform.platform(),
-        physical_accuracy_accepted=False)
+        JAX=jax.__version__, platform=platform.platform())
     try:
         inputs, stencil_audit = load_half_surface(
             args.surface, stencil_rings=args.rings,

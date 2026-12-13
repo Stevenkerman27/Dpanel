@@ -11,7 +11,7 @@ from pathlib import Path
 import time
 import numpy as np
 from .p1_lifting_g1 import make_wing,from_dpanel_half_surface
-from .p1_lifting_g2 import combine_wings,assemble_multi,solve_multi,alpha_sensitivity_multi
+from .p1_lifting_g2 import combine_wings,solve_multi,alpha_sensitivity_multi
 
 
 def main(argv=None):
@@ -33,7 +33,6 @@ def main(argv=None):
     parser.add_argument('--wake-panels',type=int,default=2)
     parser.add_argument('--alpha',type=float,nargs='+',default=[0.,5.])
     parser.add_argument('--kutta',choices=('signed_speed','pressure'),default='pressure')
-    parser.add_argument('--wall-formulation',choices=('galerkin','collocation'),default='galerkin')
     parser.add_argument('--galerkin-order',type=int,default=3)
     parser.add_argument('--reference-area',type=float,default=None,
                         help='Optional fixed aircraft Sref; default is main + tail reference areas')
@@ -57,11 +56,8 @@ def main(argv=None):
         reference_area=(arg.reference_area if arg.reference_area is not None
                         else main_wing.reference_area+tail.reference_area),
         reference_point=main_wing.reference_point)
-    if arg.wall_formulation=='galerkin':
-        from .p1_galerkin_wall import assemble_galerkin_multi
-        ops=assemble_galerkin_multi(model,order=arg.galerkin_order)
-    else:
-        ops=assemble_multi(model)
+    from .p1_galerkin_wall import assemble_galerkin_multi
+    ops=assemble_galerkin_multi(model,order=arg.galerkin_order)
     arg.out.mkdir(parents=True,exist_ok=False)
     meshes=dict(xyz=model.xyz,faces=model.faces,dof_face=model.dof_face,
         face_bank=model.face_bank,face_group=model.face_group)
@@ -72,8 +68,7 @@ def main(argv=None):
     np.savez_compressed(arg.out/'mesh.npz',**meshes)
     entries=[]
     for alpha in arg.alpha:
-        result=solve_multi(model,alpha,kutta=arg.kutta,operators=ops,
-                           wall_formulation=arg.wall_formulation)
+        result=solve_multi(model,alpha,kutta=arg.kutta,operators=ops)
         tag=f'alpha_{alpha:+08.3f}'.replace('+','p').replace('-','m')
         np.savez_compressed(arg.out/f'{tag}.npz',mu=result['mu'],gamma=result['gamma'],cp=result['cp'])
         derivative=(alpha_sensitivity_multi(model,alpha,operators=ops)
@@ -86,13 +81,13 @@ def main(argv=None):
         print(f'alpha {alpha:+.2f}° total CL={result["CL"]:+.6f} '
               f'CLg={result["CL_gamma"]:+.6f} | {groups}')
     report=dict(schema='dpanel.p1_lifting_g2.research.v1',
-        physical_accuracy_accepted=False,source_sha256=source_sha,
+        source_sha256=source_sha,
         components=[dict(name=g.name,wall_faces=len(g.face_ids),
                          wake_triangles=len(g.wake_faces),gamma_dofs=g.gamma_hat.shape[1],
                          reference_area=g.reference_area) for g in model.groups],
         n_wall_faces=len(model.faces),n_wall_dofs=model.ndof_mu,
         reference_area=model.reference_area,reference_chord=model.reference_chord,
-        kutta=arg.kutta,wall_formulation=arg.wall_formulation,alpha=entries,
+        kutta=arg.kutta,wall_formulation='galerkin',alpha=entries,
         elapsed_seconds=time.perf_counter()-started,
         interpretation='coupled P1 doublet wall, independent Gamma sheet/Kutta per lifting component',
         limitations=['research mode','no viscous drag','fixed planar wakes',

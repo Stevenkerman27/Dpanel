@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DPanel · 气动检查</title>
+<style>
+*{box-sizing:border-box}body{max-width:1100px;margin:36px auto;padding:0 20px;color:#172e39;background:#f7f9fa;font:16px/1.6 Inter,"Microsoft YaHei",sans-serif}h1,h2{line-height:1.3}section{margin:22px 0;padding:20px;background:white;border:1px solid #dce3e6;border-radius:8px}select{font:inherit;max-width:100%}label{margin-right:18px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:6px;border-bottom:1px solid #dce3e6;white-space:nowrap}#scene{height:480px}#profiles{height:280px}small{color:#455b67}
+</style>
+<script>/* PLOTLY_BUNDLE */</script>
+<h1>DPanel 气动检查</h1>
+<p>2026-12-02 · 4° 迎角 · 固定与自由尾迹</p>
+<section><h2>壁面压力与尾迹</h2>
+<label>算例 <select id="case"></select></label>
+<label>Cp 色标 <select id="cpScale"><option value="shared">统一对比（−1.5 至 +1）</option><option value="full">当前工况全范围</option></select></label>
+<label><input type="checkbox" id="wake">显示完整尾迹</label>
+<p id="metrics"></p><div id="scene"></div><div id="profiles"></div>
+<small>蓝色为负压系数，白色为零，红色为正压系数。超出色标的面元使用端点颜色。拖动旋转，滚轮缩放。</small></section>
+<section><h2>固定尾迹与 Euler 对照</h2><p>双翼按总参考面积和共同翼展计算，诱阻计入上下翼互诱导，展向效率可以大于 1。梯形翼的两个 Euler 诱阻口径单列。</p>
+<div class="scroll" id="fixed"></div><div id="sections"></div><small>分翼曲线使用最细 pressure 网格。点为论文图 10–11 的近似读数，读图不确定度约 0.01。</small></section>
+<section><h2>自由尾迹与 BWB</h2><p>椭圆双翼四次更新后的原始残差和滑移见下表。BWB 仅检验无标签几何上的求解流程，尚缺独立压力参照。</p><div class="scroll" id="other"></div><p id="kernel"></p></section>
+<script id="data" type="application/json">/* REVIEW_DATA */</script>
+<script>
+"use strict";
+const review=JSON.parse(document.getElementById('data').textContent);
+const byId=id=>document.getElementById(id);
+const select=byId('case');
+const fmt=(v,n=5)=>v==null?'—':v.toFixed(n);
+const config={responsive:true,displaylogo:false,scrollZoom:true};
+const layout={margin:{l:52,r:18,t:34,b:45},font:{family:'Inter, Microsoft YaHei, sans-serif'}};
+const table=(headers,rows)=>'<table><thead><tr>'+headers.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+for(const [i,f] of review.fields.entries()) select.add(new Option(f.label,i));
+select.value=String(review.fields.findIndex(f=>f.mesh==='BWB'));
+function cpColors(lo,hi){
+  const zero=-lo/(hi-lo);
+  const cool=[[0,'#08306b'],[zero*0.5,'#2171b5'],[zero*0.82,'#75bbdc']];
+  const warm=[[zero+(1-zero)*0.35,'#f8ad79'],[1,'#a51e32']];
+  return [...(lo<0?cool:[]),[zero,'#fafafa'],...(hi>0?warm:[])];
+}
+function triangles(s){
+  const col=(rows,i)=>rows.map(r=>r[i]);
+  return {type:'mesh3d',x:col(s.vertices,0),y:col(s.vertices,1),z:col(s.vertices,2),
+    i:col(s.faces,0),j:col(s.faces,1),k:col(s.faces,2),flatshading:true};
+}
+function update(){
+  const f=review.fields[Number(select.value)], m=review.meshes[f.mesh];
+  const cpMin=Math.min(...f.cp), cpMax=Math.max(...f.cp);
+  const full=byId('cpScale').value==='full';
+  const lo=full?Math.min(0,cpMin): -1.5;
+  const hi=full?Math.max(0,cpMax)|| (lo===0?1:0):1;
+  const saturated=f.cp.filter(v=>v<lo||v>hi).length;
+  byId('metrics').textContent=m.wall.faces.length+' 个壁面 · 压力 CL '+fmt(f.loads[0])+' · 环量 CL '+fmt(f.loads[1])
+    +(f.raw!=null?' · 未收敛，原始残差 '+fmt(f.raw,3)+' c':'')+(f.stations?' · '+f.stations+' 个 Kutta 站':'')
+    +' · 实际 Cp '+fmt(cpMin,3)+' 至 '+fmt(cpMax,3)+' · 色标外 '+saturated+' 面';
+  const traces=[{...triangles(m.wall),intensitymode:'cell',intensity:f.cp,colorscale:cpColors(lo,hi),
+    cauto:false,cmin:lo,cmax:hi,name:'壁面',colorbar:{title:{text:'Cp'}},lighting:{ambient:1,diffuse:0,specular:0}}];
+  if(byId('wake').checked) for(const w of m.wakes) traces.push({...triangles(w),color:'#478e96',opacity:0.30,name:'尾迹',hoverinfo:'skip'});
+  Plotly.react('scene',traces,{...layout,margin:{l:0,r:0,t:0,b:0},scene:{aspectmode:'data',
+    camera:{eye:{x:-1.3,y:-1.1,z:1.2}},uirevision:f.mesh+byId('wake').checked}},config);
+  const profiles=byId('profiles');
+  profiles.hidden=!f.profiles;
+  if(f.profiles) Plotly.react(profiles,f.profiles.map(g=>({x:g.y,y:g.gamma,name:g.name,mode:'lines+markers'})),
+    {...layout,xaxis:{title:{text:'展向坐标 y (m)'}},yaxis:{title:{text:'环量 Γ (m²/s)'}}},config);
+}
+select.onchange=update; byId('wake').onchange=update; byId('cpScale').onchange=update;
+const fixed=review.fields.filter(f=>f.e!=null);
+const tapered=review.fields.filter(f=>f.CD!=null);
+byId('fixed').innerHTML=table(['构型 / 网格 / 闭包','DPanel e','Euler e','相对差','压力 CL','环量 CL','Trefftz CDi'],
+  fixed.map(f=>[f.label,fmt(f.e),fmt(f.reference_e),fmt(100*(f.e/f.reference_e-1),2)+'%',...f.loads.map(x=>fmt(x)),fmt(f.CDi,6)]))
+  +table(['梯形翼','压力 CL','压力 CD','环量法 CDi','尾迹积分 CDi'],
+  [...tapered.map(f=>[f.label,fmt(f.loads[0]),fmt(f.CD,6),fmt(f.CDi,6),'—']),
+   ['Euler 表 2',review.taper.surface_CL,review.taper.surface_CD,review.taper.circulation_CDi,review.taper.wake_CDi]]);
+const lines=[];
+for(const s of review.sections) for(const [g,v] of Object.entries(s.values)){
+  const name=s.case+' / '+g, x=review.readings.eta;
+  lines.push({x,y:v.normalized,name,mode:'lines',legendgroup:name},
+    {x,y:review.readings[s.case][g],name:name+' Euler',mode:'markers',legendgroup:name});
+}
+Plotly.newPlot('sections',lines,{...layout,xaxis:{title:{text:'半展长位置 2y/b'}},yaxis:{title:{text:'归一化剖面载荷'}},legend:{orientation:'h'}},config);
+byId('other').innerHTML=table(['方法','压力 CL','环量 CL','原始残差 / c','下翼滑移 RMS','上翼滑移 RMS','平衡'],
+  review.free.map(r=>[r.method,fmt(r.CL_pressure),fmt(r.CL_gamma),fmt(r.raw_map_residual,3),
+    fmt(r.group_probes.bottom.normal_slip_rms),fmt(r.group_probes.top.normal_slip_rms),r.kinematic_converged?'已达':'未达']));
+const k=review.kernel;
+byId('kernel').textContent='涡带诱导核 · '+k.targets+' 个目标点，共边合并前后中位耗时 '
+  +fmt(k.median_seconds.full_rings*1000,1)+' → '+fmt(k.median_seconds.wake_ring_segments*1000,1)+' ms。';
+update();
+</script></html>

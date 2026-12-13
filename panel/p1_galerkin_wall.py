@@ -3,7 +3,8 @@
 The source-triangle P1 double-layer integral uses the analytic kernel.
 Target test integration uses a Duffy-transformed tensor Gauss rule. Target
 faces are batched so the kernel traverses source faces once per batch rather
-than once per target face. The collocation assembler remains available for A/B.
+than once per target face. The legacy centroid-collocation assembler remains
+available for read-only diagnostics.
 """
 from __future__ import annotations
 import numpy as np
@@ -41,9 +42,10 @@ def p1_mass_matrix(wing):
 def _assemble_batched(tris, dof_face, areas, centers, xyz, ndof, U,
                       bary, qweights, *, wake_tris=None, wake_dofs=None,
                       wake_basis=None, nwake=0, target_face_batch=64,
-                      kernel_block=2048, wake_only=False):
+                      kernel_block=2048, wake_only=False, targets=None):
     """Shared target-batched P1 weak assembly; source integration is analytic."""
-    nface=len(tris);nq=len(qweights)
+    nface=len(tris) if targets is None else targets
+    nq=len(qweights)
     A=None if wake_only else np.zeros((ndof,ndof))
     n_gamma=0 if wake_basis is None else wake_basis.shape[1]
     W=np.zeros((ndof,n_gamma))
@@ -77,14 +79,45 @@ def _assemble_batched(tris, dof_face, areas, centers, xyz, ndof, U,
     return A,W,b
 
 
+def _assemble_cuda(tris, dofs, areas, ndof, bary, qweights, wake_tris,
+                   wake_dofs, wake_basis, wake_only, targets=None):
+    from .p1_assembly_torch import weak_doublet_matrix
+
+    tris, areas, bary, qweights, wake_tris, wake_basis = (
+        torch.as_tensor(value, dtype=torch.float64, device="cuda")
+        for value in (tris, areas, bary, qweights, wake_tris, wake_basis))
+    dofs = torch.as_tensor(dofs, dtype=torch.long, device="cuda")
+    wake_dofs = torch.as_tensor(wake_dofs, dtype=torch.long, device="cuda")
+    A = None if wake_only else tris.new_zeros((ndof, ndof))
+    W = tris.new_zeros((ndof, wake_basis.shape[1]))
+    b = None if wake_only else tris.new_zeros((ndof, 3))
+    # Bound temporary kernel storage as the number of wall faces grows.
+    count = len(tris) if targets is None else targets
+    for start in range(0, count, 1024):
+        batch = slice(start, min(count, start + 1024))
+        points = torch.einsum("qk,fkj->fqj", bary, tris[batch])
+        weights = (2 * areas[batch, None] * qweights)[:, :, None] * bary
+        if not wake_only:
+            A += weak_doublet_matrix(tris, points, weights, dofs, dofs[batch],
+                                     ndof, ndof, self_faces=True, target_face_offset=start)
+            b.index_add_(0, dofs[batch].flatten(), -(weights.transpose(1, 2) @ points).flatten(0, 1))
+        if wake_basis.shape[1]:
+            W += weak_doublet_matrix(wake_tris, points, weights, wake_dofs, dofs[batch],
+                                     len(wake_basis), ndof) @ wake_basis
+    return (None if wake_only else A.cpu().numpy(), W.cpu().numpy(),
+            None if wake_only else b.cpu().numpy())
+
+
 def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64,
-                            static=None):
+                            static=None, assembly_device="cpu", symmetry=None):
     """Assemble the P1 weak operators, or update only W for a changed wake."""
-    from .p1_lifting_g2 import assemble_multi
+    from .p1_lifting_g2 import _assemble_multi_geometry
+    if symmetry is None:
+        symmetry = mesh.symmetry
     if not isinstance(block,int) or block<1 or not isinstance(target_face_batch,int) or target_face_batch<1:
         raise ValueError("block and target_face_batch must be positive integers")
     bary,qweights=_duffy_rule(order)
-    base=assemble_multi(mesh) if static is None else static
+    base=_assemble_multi_geometry(mesh) if static is None else static
     ms=base["mesh"]; tris=ms.triangles; nm=int(mesh.ndof_mu)
     ng=sum(int(g.gamma_hat.shape[1]) for g in mesh.groups)
     H=np.zeros((sum(len(g.wake_xyz) for g in mesh.groups),ng))
@@ -94,20 +127,52 @@ def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64,
         wake_tris.append(xyz[faces]); wake_dofs.append(faces+node_offset)
         H[node_offset:node_offset+len(xyz),base["slices"][g.name]]=np.asarray(g.gamma_hat,float)
         node_offset+=len(xyz)
-    A,W,bxyz=_assemble_batched(
-        tris,np.asarray(mesh.dof_face,int),ms.areas,ms.centers,tris,nm,
-        np.zeros(3),bary,qweights,wake_tris=np.concatenate(wake_tris),
-        wake_dofs=np.concatenate(wake_dofs),wake_basis=H,nwake=node_offset,
-        target_face_batch=target_face_batch,kernel_block=block,wake_only=static is not None)
+    dofs=np.asarray(mesh.dof_face,int)
+    areas, targets = ms.areas, None
+    if symmetry and static is None:
+        from .p1_symmetry import symmetry_maps
+        index, G = symmetry_maps(mesh)
+        base["symmetry"] = index, G
+        for name in ("J", "K"):
+            op = base[name]
+            reduced = np.zeros((len(op), index.max()+1))
+            np.add.at(reduced.T, index, op[:, :nm].T)
+            base[name] = np.hstack((reduced, op[:, nm:] @ G))
+    if "symmetry" in base:
+        index, G = base["symmetry"]
+        nm = int(index.max()+1)
+        H = H @ G
+        # Both source halves contribute. Integrate only positive targets,
+        # with full-area weighting to preserve the pressure objective.
+        right = ms.centers[:, 1] > 0.
+        order_ids = np.r_[np.flatnonzero(right), np.flatnonzero(~right)]
+        targets = int(right.sum())
+        dofs = index[dofs[order_ids]]
+        tris = tris[order_ids]
+        areas = 2.*ms.areas[order_ids]
+    wake_tris=np.concatenate(wake_tris) if wake_tris else np.empty((0,3,3))
+    wake_dofs=np.concatenate(wake_dofs) if wake_dofs else np.empty((0,3),int)
+    if assembly_device == "cuda":
+        A,W,bxyz=_assemble_cuda(tris,dofs,areas,nm,bary,qweights,
+                                 wake_tris,wake_dofs,H,static is not None,targets)
+    elif assembly_device == "cpu":
+        A,W,bxyz=_assemble_batched(
+            tris,dofs,areas,ms.centers,tris,nm,np.zeros(3),bary,qweights,
+            wake_tris=wake_tris,wake_dofs=wake_dofs,wake_basis=H,nwake=node_offset,
+            target_face_batch=target_face_batch,kernel_block=block,wake_only=static is not None,
+            targets=targets)
+    else:
+        raise ValueError("assembly_device must be cpu or cuda")
     result=dict(base)
     result["W"]=W
     if static is None:
         M=np.zeros((nm,nm))
         local=np.array([[2.,1.,1.],[1.,2.,1.],[1.,1.,2.]])
-        for f,dofs in enumerate(np.asarray(mesh.dof_face,int)):
-            M[np.ix_(dofs,dofs)]+=(ms.areas[f]/12.)*local
+        for f,face_dofs in enumerate(dofs[:targets]):
+            M[np.ix_(face_dofs,face_dofs)]+=(areas[f]/12.)*local
         result.update(A=A,M=M,b_xyz=bxyz,order=order,block=block,
-                      target_face_batch=target_face_batch,wall_formulation="galerkin")
+                      target_face_batch=target_face_batch,wall_formulation="galerkin",
+                      assembly_device=assembly_device)
     return result
 
 
@@ -143,4 +208,4 @@ def assemble_galerkin_wall(wing,freestream=(1.,0.,0.),order=3,
         formulation="P1 Galerkin target-test projection (batched)",
         self_jump="exact -1/2 local P1 mass contribution",
         includes_wake=bool(include_wake),target_face_batch=target_face_batch,
-        kernel_block=block,physical_accuracy_accepted=False)
+        kernel_block=block)

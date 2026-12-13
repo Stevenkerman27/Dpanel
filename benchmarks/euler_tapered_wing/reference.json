@@ -1,0 +1,14 @@
+{
+  "source": "Chao & van Dam, Wing Drag Prediction and Decomposition, Journal of Aircraft 43(1), 2006, baseline wing and table 2",
+  "doi": "10.2514/1.12311",
+  "alpha_deg": 4,
+  "mach": 0.25,
+  "span_over_root_chord": 5.25,
+  "taper": 0.5,
+  "surface_CL": 0.349,
+  "surface_CD": 0.0056,
+  "wake_CDi": 0.0053,
+  "circulation_CDi": 0.0056,
+  "grids": [[4, 12], [8, 24], [12, 40]],
+  "limits": "DPanel is incompressible and uses flat tip caps at the nominal span. The published Euler wing includes rounded caps extending beyond the nominal span."
+}

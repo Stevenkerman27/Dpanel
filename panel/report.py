@@ -40,7 +40,6 @@ evidence = dict(status="paused_before_general_acceptance",
                 matrix_checks=matrix["checks"], topology_checks=topology["checks"],
                 derivative_scalar_comparisons=sum(row.get("scalar_comparisons", 0) for row in matrix["checks"]),
                 runs=records, rejections=matrix["rejections"],
-                physical_accuracy_accepted=False,
                 interpretation="Geometry gates and discrete derivatives passed; independent physical errors and mesh sensitivity remain.")
 (args.out / "summary.json").write_text(json.dumps(evidence, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 fig = plt.figure(figsize=(13, 5.4))

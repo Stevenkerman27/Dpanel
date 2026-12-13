@@ -109,7 +109,7 @@ def benchmark(levels=(1,2,3), *, samples=96, offsets=(.01,.02,.05,.2),
             entry['methods'][f'P{order}']=data
         report.append(entry)
     return dict(schema='dpanel.p1_closed_sphere.v1',implementation='continuous_P1_area_weighted_face_interior_QR',
-                physical_accuracy_accepted=False,probe_count=len(probe_dirs),derivative=derivative,
+                probe_count=len(probe_dirs),derivative=derivative,
                 independent_reference='analytic_sphere_not_VSPAERO',
                 geometry_caveat='polyhedral wall vs smooth sphere geometry; common P0/P1 mesh',cases=report)
 

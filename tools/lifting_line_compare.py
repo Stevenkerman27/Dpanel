@@ -18,7 +18,6 @@ parser.add_argument("--case", choices=("rect", "taper50", "ellipse85", "all"), d
 parser.add_argument("--out", type=Path, required=True)
 parser.add_argument("--span-panels-per-segment", type=int, default=4)
 parser.add_argument("--chord-panels", type=int, default=6)
-parser.add_argument("--wall", choices=("collocation", "galerkin"), default="galerkin")
 parser.add_argument("--kutta", choices=("pressure", "potential_jump"), default="potential_jump")
 parser.add_argument("--recovery", choices=("area", "quadratic"), default="area")
 args = parser.parse_args()
@@ -43,10 +42,8 @@ for name, chord in cases.items():
         geometry, 1., chord_panels=args.chord_panels,
         span_panels_per_segment=args.span_panels_per_segment)
     wing = load_grass_wing(data)
-    low = solve(wing, 0., kutta=args.kutta, wall_formulation=args.wall,
-                pressure_recovery=args.recovery)
-    high = solve(wing, 4., kutta=args.kutta, wall_formulation=args.wall,
-                 pressure_recovery=args.recovery)
+    low = solve(wing, 0., kutta=args.kutta, pressure_recovery=args.recovery)
+    high = solve(wing, 4., kutta=args.kutta, pressure_recovery=args.recovery)
     gamma = np.r_[0., high["gamma"], 0.]
     drag = exact_trefftz_piecewise_linear(
         wing.gamma_y, gamma, U=1., density=1., reference_area=wing.reference_area)
@@ -57,7 +54,7 @@ for name, chord in cases.items():
     slope = (high["CL"] - low["CL"]) / np.deg2rad(4.)
     mesh_audit = te_strip_diagnostics(wing)
     rows.append(dict(
-        case=name, wall=args.wall, kutta=args.kutta, recovery=args.recovery,
+        case=name, wall="galerkin", kutta=args.kutta, recovery=args.recovery,
         chord_panels=args.chord_panels, span_panels_per_segment=args.span_panels_per_segment,
         area=wing.reference_area,
         aspect_ratio=ar, faces=len(wing.faces), cl_pressure=high["CL"],
@@ -67,8 +64,7 @@ for name, chord in cases.items():
         panel_slope=slope, slope_gap=slope / ref["cl_alpha"] - 1.,
         drag_method=drag["method"], mesh_audit=dict(
             ok=mesh_audit["ok"], max_sweep_deg=mesh_audit["max_sweep_deg"],
-            max_strip_aspect=mesh_audit["max_strip_aspect"]),
-        physical_accuracy_accepted=False))
+            max_strip_aspect=mesh_audit["max_strip_aspect"])))
     np.savez_compressed(
         args.out / ("%s_gamma.npz" % name), y=wing.gamma_y, gamma=gamma,
         ll_y=ref["y"], ll_gamma=ref["gamma"])

@@ -41,7 +41,6 @@ def main(argv=None):
     parser.add_argument('--main-half-surface', type=Path)
     parser.add_argument('--alpha', type=float, default=5.)
     parser.add_argument('--kutta', choices=('pressure', 'signed_speed'), default='pressure')
-    parser.add_argument('--wall-formulation', choices=('galerkin', 'collocation'), default='galerkin')
     parser.add_argument('--galerkin-order', type=int, default=3)
     parser.add_argument('--chord-panels', type=int, default=4)
     parser.add_argument('--span-panels', type=int, default=4)
@@ -152,7 +151,7 @@ def main(argv=None):
                    python=sys.version, platform=platform.platform(), numpy=np.__version__,
                    thread_environment={k: os.environ.get(k) for k in
                        ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS')},
-                   parameters=parameters, physical_accuracy_accepted=False, snapshots=[])
+                   parameters=parameters, snapshots=[])
     receipt['implementation_sha256'] = hashlib.sha256(
         Path(__file__).with_name('p1_coupled_material_wake.py').read_bytes()).hexdigest()
     _write_json(args.out/'receipt.json', receipt)
@@ -227,7 +226,7 @@ def main(argv=None):
                                              state_sha256=record['state_sha256']))
             _write_json(args.out/'receipt.json', receipt)
         result = solve_coupled_material_wake(mesh, args.alpha, kutta=args.kutta,
-                   wall_formulation=args.wall_formulation, galerkin_order=args.galerkin_order,
+                   galerkin_order=args.galerkin_order,
                    iterations=args.iterations, relaxation=args.relaxation,
                    eps_fraction=args.eps_fraction, ladder=args.ladder,
                    order=args.quadrature_order, epsilon_tol=args.epsilon_tol,
@@ -263,7 +262,7 @@ def main(argv=None):
         # A blocked research run is valid evidence, NOT a successful integration run.
         receipt['exit_code'] = 2 if result['status'].startswith('blocked_') else 0
         receipt['status'] = result['status']
-        print(result['status']+'; physical_accuracy_accepted=false')
+        print(result['status'])
     except Exception as exc:
         receipt.update(exit_code=1, status='execution_error', error=repr(exc))
         (args.out/'failure.txt').write_text(traceback.format_exc(), encoding='utf-8')

@@ -199,7 +199,7 @@ def write_mesh_features(path, p):
     return data
 
 
-def write_step(path, p, count=41):
+def write_step(path, p, count=41, origin=(0., 0., 0.)):
     """Loft the sections into one closed OCC solid and write it as STEP."""
     import gmsh
 
@@ -238,6 +238,9 @@ def write_step(path, p, count=41):
         volume = gmsh.model.occ.getMass(3, solids[-1])
         if not volume > 0.0:
             raise RuntimeError("loft produced a non-positive volume")
+        if any(origin):
+            occ.translate([(3, tag) for tag in solids], *origin)
+            occ.synchronize()
         gmsh.write(str(path))
         return dict(volume=float(volume), sections=len(stations),
                     points_per_section=2 * count - 2)

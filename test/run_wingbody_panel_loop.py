@@ -268,7 +268,6 @@ result = dict(
     linear_true_relative_residual=float(np.linalg.norm(A @ mu - rhs) / np.linalg.norm(rhs)),
     condition_1_estimate=float(1 / rcond),
     normalized_source_flux=float(np.sum(area * saved["sigma"].reshape(-1)) / area.sum()),
-    physical_accuracy_accepted=False,
     scope="One fixed-topology joined wing/body family; CAD Boolean/remeshing is not differentiated",
     upstream_numerics="Original fixed collocation offset / kernel small constants retained; not claimed removed",
     pressure_reconstruction=dict(method="Unweighted affine least squares in each panel tangent plane",

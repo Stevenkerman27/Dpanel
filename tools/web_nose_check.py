@@ -25,6 +25,6 @@ report = dict(command=[sys.executable, *sys.argv], size_m=args.size, alpha_deg=a
               ncpu=args.ncpu, mesh=mesh, CL=result["CL"], CD_pressure=result["CD"],
               CM=result["CM"], linear_residual_relative=result["residual"],
               unknowns=result["unknowns"], solver_seconds=result["seconds"],
-              elapsed_seconds=time.perf_counter()-started, physical_accuracy_accepted=False)
+              elapsed_seconds=time.perf_counter()-started)
 (args.out / "summary.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 print(json.dumps(report, indent=2), flush=True)

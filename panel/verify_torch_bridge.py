@@ -30,7 +30,6 @@ def main():
         raise ValueError("max-panels must be positive")
     args.out.mkdir(parents=True, exist_ok=False)
     report = {"status": "running", "source_run": str(args.run.resolve()),
-              "physical_accuracy_accepted": False,
               "scope": "CPU float64; fixed topology; first-order Torch/JAX integration only"}
     try:
         import jax
@@ -78,7 +77,6 @@ def main():
             timing_seconds={"bridge_cold_forward": cold, "bridge_warm_forward": warm},
             environment=dict(python=platform.python_version(), jax=jax.__version__,
                              torch=torch.__version__, numpy=np.__version__, device="cpu", dtype="float64"),
-            source_physical_accuracy_accepted=metadata["result"].get("physical_accuracy_accepted", False),
             source_surface_sha256=hashlib.sha256((args.run / "surface_input.json").read_bytes()).hexdigest(),
         )
         if args.derivatives:

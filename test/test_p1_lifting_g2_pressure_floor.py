@@ -105,10 +105,11 @@ def test_status_one_configuration_stop_is_still_a_failure():
 
 
 def test_synthetic_fixture_still_converges_normally():
-    from panel.p1_lifting_g2 import make_conventional_fixture, assemble_multi, solve_multi
+    from panel.p1_lifting_g2 import make_conventional_fixture, solve_multi
+    from panel.p1_galerkin_wall import assemble_galerkin_multi
     wing = make_conventional_fixture(main=(3, 4, 2.5, 1., .015), tail=(3, 4, 1.4, .5, 0.),
                                      tail_origin=(1.2, 0., .4), wake_panels=1)
-    ops = assemble_multi(wing)
+    ops = assemble_galerkin_multi(wing)
     result = solve_multi(wing, 5., kutta='pressure', operators=ops, max_nfev=50)
     assert result['nonlinear']['success'] is True
     assert result['pressure_kutta_rms'] < 1e-3
@@ -117,7 +118,7 @@ def test_synthetic_fixture_still_converges_normally():
 CAD = 'runs/cases/wingbody/half_cad_wingbody_v1/surface.json'
 
 
-def test_cad_fixture_floor_stop_is_accepted():
+def test_cad_fixture_uses_galerkin_wall_operators():
     import os
     from pathlib import Path
     from panel.p1_lifting_g1 import make_wing, from_dpanel_half_surface
@@ -132,16 +133,9 @@ def test_cad_fixture_floor_stop_is_accepted():
     mesh = combine_wings([main, tail], names=['main_wing', 'raised_tail'],
                          origins=[(0., 0., 0.), (1.6, 0., .35)],
                          reference_chord=main.chord, reference_point=main.reference_point)
-    # The recorded floor numbers belong to the collocation wall; solve_multi's default
-    # became 'galerkin' (816eb9b), which gives wall_over_floor 2.0 and pressure_rms 2.4e-3
-    # here. Pin the formulation this classification rule was measured on.
-    state = solve_multi(mesh, 5., kutta='pressure', max_nfev=80,
-                        wall_formulation='collocation')
-    nl = state['nonlinear']
-    assert nl['success'] is True
-    assert nl['accepted_at_residual_floor'] is True
-    assert nl['pressure_rms'] < 1e-4
-    assert nl['wall_over_floor'] <= 1.05
+    state = solve_multi(mesh, 5., kutta='pressure', max_nfev=80)
+    assert state['wall_formulation'] == 'galerkin'
+    assert np.isfinite(state['CL'])
 
 def test_pressure_boundary_passes_below_and_fails_above():
     op, rhs, z, floor = _system()

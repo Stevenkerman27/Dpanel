@@ -149,14 +149,21 @@ def make_wing(*, chord_panels=6, span_panels=6, thickness=.12,
 
 
 def _interpolation_basis(values, stations):
-    values=np.asarray(values,float).reshape(-1)
-    stations=np.asarray(stations,float)
-    out=np.zeros((len(values),len(stations)))
-    for k in range(len(stations)-1):
-        hit=(values>=stations[k]-1e-12)&(values<=stations[k+1]+1e-12)
-        t=np.clip((values[hit]-stations[k])/(stations[k+1]-stations[k]),0,1)
-        out[hit,k]=1-t;out[hit,k+1]=t
-    if np.any(abs(out.sum(axis=1)-1)>1e-10):raise ValueError('Stations do not cover wake/TE y')
+    values = np.asarray(values, float).reshape(-1)
+    stations = np.asarray(stations, float)
+    if not np.all((values >= stations[0]-1e-12) & (values <= stations[-1]+1e-12)):
+        raise ValueError('Stations do not cover wake/TE y')
+    # Use one bracket per node. A tolerance on interior intervals can leave
+    # a third nonzero weight when CAD stations are close together.
+    values = np.clip(values, stations[0], stations[-1])
+    for endpoint in stations[[0, -1]]:
+        values[np.abs(values-endpoint) <= 1e-12] = endpoint
+    left = np.clip(np.searchsorted(stations, values, side='right')-1, 0, len(stations)-2)
+    t = (values-stations[left])/(stations[left+1]-stations[left])
+    rows = np.arange(len(values))
+    out = np.zeros((len(values), len(stations)))
+    out[rows, left] = 1-t
+    out[rows, left+1] = t
     return out
 
 
@@ -498,7 +505,7 @@ def assemble(wing, *, backend='numpy'):
 
 def solve(wing,alpha_deg=5., *, kutta=None, wall_weight=1.,
           jump_weight=6.,kutta_weight=5.,seed=None, max_nfev=100,
-          pressure_solver=None, backend=None, device='cpu',wall_formulation='galerkin',
+          pressure_solver=None, backend=None, device='cpu',
           pressure_recovery="area"):
     """Solve one lifting surface as the single group of the G2 solver.
 
@@ -523,7 +530,7 @@ def solve(wing,alpha_deg=5., *, kutta=None, wall_weight=1.,
     out=solve_multi(combine_wings([wing]),alpha_deg,kutta=kutta,
                     kut_weight=kutta_weight,max_nfev=max_nfev,
                     pressure_solver=pressure_solver,backend=backend,device=device,
-                    wall_formulation=wall_formulation,pressure_recovery=pressure_recovery)
+                    pressure_recovery=pressure_recovery)
     out['constrained_rank']=int(out['linear_constrained_rank'])
     # The multi kernel reports only the smallest singular value of the constrained
     # least-squares operator; keep a one-element spectrum under the legacy name.
@@ -536,57 +543,17 @@ def solve(wing,alpha_deg=5., *, kutta=None, wall_weight=1.,
                          +(0 if getattr(wing,'contact_pairs',None) is None
                            else len(wing.contact_pairs))),
         cp_min=float(np.min(out['cp'])),cp_max=float(np.max(out['cp'])),
-        reference_area=float(wing.reference_area),source=wing.section,
-        physical_accuracy_accepted=False)
+        reference_area=float(wing.reference_area),source=wing.section)
     return out
 
 
-def alpha_sensitivity(wing, alpha_deg=5., *, wall_formulation='galerkin'):
+def alpha_sensitivity(wing, alpha_deg=5.):
     """Analytic d(CL, CL_gamma, CM_y)/d(alpha_rad) for linear signed-speed Kutta.
 
     Fixed geometry, fixed wake, no finite-difference step or autodiff magic.
     Shape VJP and nonlinear pressure-Kutta implicit differentiation are separate.
     """
-    if wall_formulation=='galerkin':
-        from .p1_lifting_g2 import combine_wings, alpha_sensitivity_multi
-        result=alpha_sensitivity_multi(combine_wings([wing]),alpha_deg)
-        result.update(meaning='fixed-geometry exact linear-system sensitivity',
-                      physical_accuracy_accepted=False)
-        return result
-    if wall_formulation!='collocation':
-        raise ValueError("wall_formulation must be collocation or galerkin")
-    ops=assemble(wing)
-    A,W,C,K,GH=ops['A'],ops['W'],ops['C'],ops['K'],ops['GH']
-    ng=W.shape[1];nm=A.shape[1]
-    J=np.c_[C,-GH];E=np.c_[K,np.zeros((len(K),ng))]
-    N=_torch_null_space(np.vstack([J,E]),rcond=1e-11)
-    weights=np.sqrt(ops['mesh'].areas/np.mean(ops['mesh'].areas))
-    B=weights[:,None]*np.c_[A,W]
-    rad=np.deg2rad(alpha_deg)
-    U=np.array([np.cos(rad),0.,np.sin(rad)])
-    dU=np.array([-np.sin(rad),0.,np.cos(rad)])
-    RHS=-weights[:,None]*ops['mesh'].centers
-    # Same QR geometry/operator for both alpha RHS and its exact derivative.
-    BN=B@N
-    T=_torch_lstsq(BN,np.c_[RHS@U,RHS@dU])
-    X=N@T
-    mu,gamma=X[:nm,0],X[nm:,0]
-    dmu,dgamma=X[:nm,1],X[nm:,1]
-    vel=np.einsum('fij,j->fi',ops['grad'],mu)
-    dvel=np.einsum('fij,j->fi',ops['grad'],dmu)
-    cp=1-np.sum(vel**2,axis=1)
-    dcp=-2*np.sum(vel*dvel,axis=1)
-    force=-np.einsum('f,f,fi->i',cp,ops['mesh'].areas,ops['mesh'].normals)
-    dforce=-np.einsum('f,f,fi->i',dcp,ops['mesh'].areas,ops['mesh'].normals)
-    el=np.array([-np.sin(rad),0,np.cos(rad)])
-    del_=np.array([-np.cos(rad),0,-np.sin(rad)])
-    dcl=float((dforce@el+force@del_)/wing.reference_area)
-    dg=np.r_[0,dgamma,0]
-    dcl_gamma=float(2*np.trapezoid(dg,wing.gamma_y)/wing.reference_area)
-    dmom=np.sum(np.cross(ops['mesh'].centers-wing.reference_point,
-                          -(dcp*ops['mesh'].areas)[:,None]*ops['mesh'].normals),axis=0)
-    return dict(alpha_deg=alpha_deg,dCL_dalpha_rad=dcl,
-                dCL_gamma_dalpha_rad=dcl_gamma,
-                dCM_y_dalpha_rad=float(dmom[1]/(wing.reference_area*wing.chord)),
-                meaning='fixed-geometry exact linear-system sensitivity',
-                physical_accuracy_accepted=False)
+    from .p1_lifting_g2 import combine_wings, alpha_sensitivity_multi
+    result=alpha_sensitivity_multi(combine_wings([wing]),alpha_deg)
+    result.update(meaning='fixed-geometry exact linear-system sensitivity')
+    return result

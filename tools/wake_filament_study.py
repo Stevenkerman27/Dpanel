@@ -39,8 +39,9 @@ report=dict(command=[sys.executable,*sys.argv],platform=platform.platform(),
             python=sys.version,numpy=np.__version__,torch=torch.__version__,
             chord_panels=args.chord_panels,span_panels=args.span_panels,
             wake_panels=args.wake_panels,length_c=args.length,alpha_deg=4.,
-            order=args.order,relaxation=args.relaxation,core_radius_c=args.core,
-            subdivisions=args.subdivisions,wall_formulation="galerkin",
+            wall_formulation="galerkin",order=args.order,relaxation=args.relaxation,
+            core_radius_c=args.core,
+            subdivisions=args.subdivisions,
             intersection_guard=args.intersection_guard,
             kinematics="regularized midpoint vortex ribbons; unregularized P1 wall and P1 wake in wall solve",
             warning="Experimental structured wake; core and ribbon discretization alter velocity only; optional self-intersection guard skips shared-node pairs and wall crossings; no physical accuracy acceptance.",
@@ -62,8 +63,7 @@ try:
                 subdivisions=args.subdivisions,galerkin_order=args.order,save_callback=save,
                 intersection_guard=args.intersection_guard)
     report.update(status=result["status"],converged=result["converged"],
-                  seconds=result["seconds"],history=result["history"],
-                  physical_accuracy_accepted=False)
+                  seconds=result["seconds"],history=result["history"])
     group=result["mesh"].groups[0]
     report["nonadjacent_self_intersections"]=audit_nonadjacent_intersections(
         group.wake_xyz,group.wake_faces)

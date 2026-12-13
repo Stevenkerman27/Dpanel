@@ -2,7 +2,8 @@
 import numpy as np
 import pytest
 
-from panel.p1_lifting_g2 import make_conventional_fixture,assemble_multi,combine_wings
+from panel.p1_lifting_g2 import make_conventional_fixture,combine_wings
+from panel.p1_galerkin_wall import assemble_galerkin_multi
 from panel.p1_lifting_g1 import make_wing
 from panel.p1_steady_free_wake import (
     _potentials_at,_probe_segment_crosses_triangle,_safe_probe_scales,mean_wake_velocity,prepare_wake_material,
@@ -64,7 +65,7 @@ def test_full_velocity_of_zero_doublet_state_is_exact_uniform_flow():
 
 def test_only_wake_reassembly_reproduces_original_g2_operator():
     model=make_conventional_fixture(wake_panels=3)
-    static=assemble_multi(model)
+    static=assemble_galerkin_multi(model)
     update=reassemble_wake_only(model,static)
     np.testing.assert_allclose(update['W'],static['W'],atol=2e-14,rtol=0)
     for key in ['A','J','K','grad']:
@@ -75,11 +76,9 @@ def test_real_coupled_state_recomputed_after_both_wakes_relax():
     from panel.p1_lifting_g2 import solve_multi
 
     model=make_conventional_fixture(wake_panels=3,wake_length=5.)
-    a=solve_steady_free_wake(model,5,kutta='pressure',iterations=3,relaxation=.2,
-                             wall_formulation='collocation')
+    a=solve_steady_free_wake(model,5,kutta='pressure',iterations=3,relaxation=.2)
     assert len(a['history'])==4
-    fixed=solve_multi(model,5.,kutta='pressure',wall_formulation='collocation',
-                      pressure_recovery='area')
+    fixed=solve_multi(model,5.,kutta='pressure',pressure_recovery='area')
     assert abs(a['history'][0]['CL']-fixed['CL'])<1e-10
     assert a['state']['pressure_recovery']=='area'
     assert a['history'][0]['jump_rms']<1e-12
@@ -99,11 +98,50 @@ def test_real_coupled_state_recomputed_after_both_wakes_relax():
 
 def test_sheet_runs_full_budget_even_when_tolerances_already_met():
     mesh=combine_wings([make_wing(chord_panels=3,span_panels=4,wake_panels=2)])
-    result=solve_steady_free_wake(mesh,4.,iterations=3,geometry_tol=100.,slip_tol=100.)
+    result=solve_steady_free_wake(mesh,4.,iterations=3,geometry_tol=100.,slip_tol=100.,
+                                  load_cl_tol=100.,load_cd_tol=100.,load_cm_tol=100.)
     assert result["status"]=="completed"
-    assert result["converged"]
+    assert result["converged"] and result["engineering_converged"]
     assert [row["iteration"] for row in result["history"]]==[0,1,2,3]
     assert "raw_map_residual" in result["history"][-1]
+    assert "balance_diagnostics" in result
+
+
+def test_engineering_convergence_is_decoupled_from_physical_balance_floor():
+    mesh=combine_wings([make_wing(chord_panels=3,span_panels=4,wake_panels=2)])
+    result=solve_steady_free_wake(mesh,8.,iterations=12,relaxation=.5,
+                                  geometry_tol=10.,slip_tol=1e-9,cp_jump_tol=1e-9,
+                                  load_cl_tol=1.,load_cd_tol=1.,load_cm_tol=1.,
+                                  load_window=4,stop_at_engineering=True)
+    assert result["status"]=="completed"
+    assert result["iterations"]==3
+    assert result["engineering_converged"] is True
+    assert result["converged"] is True
+    assert result["physical_equilibrium"] is False
+    bal=result["balance_diagnostics"]
+    assert bal["area_normal_slip_rms"]>=0.
+    assert bal["normalized_slip_rms"]==pytest.approx(
+        bal["area_normal_slip_rms"]/max(1.,abs(result["state"]["CL"])))
+    assert all(result["history"][-1]["engineering_checks"].values())
+    assert not result["history"][-1]["balance_checks"]["slip"]
+
+
+def test_transient_contact_does_not_permanently_poison_later_clean_steps(monkeypatch):
+    import panel.p1_coupled_material_wake as audit
+    mesh=combine_wings([make_wing(chord_panels=3,span_panels=4,wake_panels=2)])
+    calls={"n":0}
+    def fake_audit(*args, **kwargs):
+        calls["n"]+=1
+        pre=1 if calls["n"]==1 else 0
+        return dict(reason=None, detail=dict(contacts=dict(pre_existing=pre, violations_count=0)))
+    monkeypatch.setattr(audit, "geometry_audit", fake_audit)
+    result=solve_steady_free_wake(mesh,0.,iterations=4,relaxation=.5,
+                                  intersection_guard=True,geometry_tol=1.,
+                                  load_cl_tol=1.,load_cd_tol=1.,load_cm_tol=1.)
+    assert result["history"][1]["engineering_checks"]["contacts"] is False
+    assert result["history"][2]["engineering_checks"]["contacts"] is True
+    assert result["engineering_converged"] is True
+    assert result["converged"] is True
 
 
 def test_single_group_steady_wake_and_cli_result(tmp_path):

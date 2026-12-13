@@ -301,6 +301,40 @@ def build_half_surface(points, wall_faces, wall_tags, wake_faces, *,
             wake_wall_contact_edges=len(cuts)-len(te_edges),
             wall_cut_kinds=cut_kind,
             no_artificial_symmetry_wall=True,
-            physical_accuracy_accepted=False,
         ),
     )
+
+
+def merge_half_wake_groups(fixtures, declarations, wall, wakes):
+    """Put the separately extended wakes back on the common OCC node IDs."""
+    original_ids = np.unique(np.r_[wall.ravel(), np.concatenate(wakes).ravel()])
+    xyz = np.empty((len(original_ids), 3))
+    extra = []
+    next_id = len(original_ids)
+    groups = []
+    for fixture, declaration, wake in zip(fixtures, declarations, wakes):
+        ids = np.unique(np.r_[wall.ravel(), wake.ravel()])
+        coordinates = np.asarray(fixture["coordinates"])
+        original = np.searchsorted(original_ids, ids)
+        xyz[original] = coordinates[:len(ids)]
+        extended = coordinates[len(ids):]
+        remap = np.r_[original, np.arange(next_id, next_id+len(extended))]
+        extra.extend(extended)
+        next_id += len(extended)
+        group = {key: fixture[key] for key in ("upper_te_faces", "lower_te_faces", "cut_kind",
+                                                "gamma_stations", "gamma_station_dof")}
+        for key in ("wake_faces", "trailing_edges", "cut_edges"):
+            group[key] = remap[np.asarray(fixture[key])].tolist()
+        group.update(name=declaration["name"], chord=declaration["chord"],
+                     reference_area=declaration["reference_area"],
+                     wall_tag=30 if not groups else 30+len(groups))
+        groups.append(group)
+        if len(groups) == 1:
+            faces = remap[np.asarray(fixture["faces"])].tolist()
+    base = fixtures[0]
+    return dict(schema="dpanel.half_wake_groups.v1", coordinates=xyz.tolist()+np.asarray(extra).tolist(),
+                faces=faces, component_ids=base["component_ids"], wake_groups=groups,
+                wake_faces=[face for group in groups for face in group["wake_faces"]],
+                reference_area=base["reference_area"], reference_chord=base["reference_chord"],
+                moment_reference=base["moment_reference"], freestream=base["freestream"],
+                density=base["density"])

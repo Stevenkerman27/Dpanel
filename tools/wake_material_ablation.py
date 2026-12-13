@@ -98,7 +98,7 @@ report=dict(case=args.case,mode=args.mode,command=[sys.executable,*sys.argv],
     potential_backend=args.potential_backend,device=args.device,block=args.block,
     orientation_backtracking=not args.unguarded,
     refinements=refinements,
-    iterations_requested=args.iterations,status="running",rows=[],physical_accuracy_accepted=False)
+    iterations_requested=args.iterations,status="running",rows=[])
 records=[]
 initial_cross=context["cross"]
 

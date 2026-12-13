@@ -162,7 +162,6 @@ try:
                     ["wall_normal_rms", "wall_normal_max", "cp_min", "cp_max", "wake_diagnostics",
                      "cl_pressure", "cl_jump", "component_loads", "weak_mass_residual_norm",
                      "raw_mass_by_tag"]}
-                manifest["physical_accuracy_accepted"] = False
                 load_path = (args.out/"pressure_loads.json").resolve()
                 command = [sys.executable, str(root/"lifting3d"/"loads.py"), "--run", str(target),
                            "--mesh", str(mesh), "--out", str(load_path)]

@@ -347,7 +347,6 @@ def main():
             right_independent_gamma=sum(int(np.max(item["station_dof"])) + 1
                                         for item in spec["groups"]),
             geometry_is_from_OCC_half_domain=True,
-            physical_accuracy_accepted=False,
             elapsed_seconds=time.perf_counter()-start)
         (args.out/"manifest.json").write_text(
             json.dumps(status, indent=2)+"\n", encoding="utf-8")

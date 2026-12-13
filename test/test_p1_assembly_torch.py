@@ -92,6 +92,37 @@ def test_scatter_shares_dofs_between_faces_like_the_numpy_kernel():
 
 
 @requires_torch
+def test_cached_weak_doublet_batched_vjp_matches_directional_differences():
+    import torch
+    from panel.p1_assembly_torch import weak_doublet_matrix
+
+    triangles = torch.from_numpy(_two_triangles()[0])
+    bary = triangles.new_tensor([[.2, .3, .5], [.3, .5, .2]])
+    points = bary @ triangles
+    weights = bary.expand(2, -1, -1).contiguous()
+    dofs = torch.tensor([[0, 1, 2], [1, 2, 3]])
+    inputs = tuple(t.requires_grad_() for t in (triangles, points, weights))
+    generator = torch.Generator().manual_seed(12)
+    direction = tuple(torch.randn(t.shape, generator=generator, dtype=t.dtype) for t in inputs)
+    seeds = torch.randn((2, 4, 4), generator=generator, dtype=triangles.dtype)
+
+    def assemble(values, cached=None):
+        return weak_doublet_matrix(*values, dofs, dofs, 4, 4, self_faces=True,
+                                   face_chunk=1, checkpoint_blocks=False, cached_matrix=cached)
+
+    with torch.no_grad():
+        saved = assemble(inputs)
+        eps = 1e-5
+        plus = assemble(tuple(x + eps * dx for x, dx in zip(inputs, direction)))
+        minus = assemble(tuple(x - eps * dx for x, dx in zip(inputs, direction)))
+    got = assemble(inputs, saved)
+    grads = torch.autograd.grad(got, inputs, grad_outputs=seeds, is_grads_batched=True)
+    adjoint = sum((g * dx).flatten(1).sum(1) for g, dx in zip(grads, direction))
+    difference = (seeds * (plus - minus)).flatten(1).sum(1) / (2 * eps)
+    torch.testing.assert_close(adjoint, difference, rtol=1e-7, atol=1e-8)
+
+
+@requires_torch
 def test_gradient_map_is_an_exact_scatter():
     triangles, _ = _two_triangles()
     faces = np.array([[0, 1, 2], [3, 4, 5]])

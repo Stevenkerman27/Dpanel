@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from .p1_geometry_contact import (classify_new_triangle, classify_swept_wall,
                                   declared_contact_pairs,
-                                 swept_hull)
+                                  swept_hull, _plane_distance, _point_inside_triangle_plane)
 from .p1_backend import resolve_backend
 from .wake_velocity_methods import (ACCEPTED_METHODS, AREA_QUADRATURES,
                                     ARCHITECTURE_DOC, DEFAULT_METHOD, describe,
@@ -737,10 +737,13 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
         mat = materials[group.name]
         if not np.isfinite(new).all():
             return dict(reason='nonfinite', detail=detail)
-        if not np.array_equal(new[mat.roots], mat.reference_xyz[mat.roots]):
+        attachments = getattr(mat, 'attachments', None)
+        if attachments is None:
+            attachments = mat.roots
+        if not np.array_equal(new[attachments], mat.reference_xyz[attachments]):
             return dict(reason='root', detail=detail)
         _s, root_ids = material_paths(mat)
-        free = np.setdiff1d(mat.used, mat.roots)
+        free = np.setdiff1d(mat.used, np.union1d(mat.roots, attachments))
         ref = mat.reference_xyz[free]-mat.reference_xyz[root_ids[free]]
         attachment = np.einsum('ij,ij->i', new[free]-mat.reference_xyz[root_ids[free]], ref) <= 0
         if np.any(attachment):
@@ -816,11 +819,13 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
             if declared_kind is not None:
                 # The WALL half of the shared simplex: the attachment is fixed,
                 # so a wake node may leave it only by the graze corridor.
-                region = np.asarray(mesh.xyz, float)[list(entry[1])]
+                region = entry[2] if len(entry) == 3 else mesh.xyz[list(entry[1])]
             graze = max(20.*tol, 0.02*float(wall_edge_min[j]))
             cls = classify_swept_wall(hull, tri, tol=tol, declared=declared_kind,
                                       declared_region=region, graze_tol=graze if region is not None else 0.)
             detail['contacts']['tested'] += 1
+            if cls.kind == 'contact' and cls.violation and not convex_overlap(hull, tri, tol):
+                continue
             if cls.kind != 'disjoint':
                 kinds = detail['contacts']['kinds']
                 kinds[cls.kind] = kinds.get(cls.kind, 0)+1
@@ -841,6 +846,8 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
                         graze_tol=graze if region is not None else 0.)
                     static_cache[key] = old_cls
                 if (old_cls.violation and old_cls.kind == cls.kind
+                        and (cls.kind != 'contact' or convex_overlap(
+                            old_coords[label][group_faces[label][face_id]], tri, tol))
                         and cls.depth <= old_cls.depth + 10.*tol):
                     detail['contacts']['pre_existing'] += 1
                     if len(detail['contacts']['pre_existing_pairs']) < 200:
@@ -872,6 +879,31 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
                 return dict(reason='intersection', detail=detail)
     detail['contacts']['pairs_tested'] = pairs
     return dict(reason=None, detail=detail)
+
+
+def wake_wall_attachments(mesh, tolerance):
+    """Map physical anchors to wall triangles, including retessellated edge points."""
+    wall = mesh.xyz[mesh.faces]
+    lower, upper = wall.min(axis=1), wall.max(axis=1)
+    pairs = {}
+    for group in mesh.groups:
+        at_wall = {}
+        for node in group.wake_attachment_nodes:
+            point = group.wake_xyz[node]
+            nearby = np.flatnonzero(np.all((lower-tolerance <= point)
+                                           & (point <= upper+tolerance), axis=1))
+            at_wall[node] = [j for j in nearby
+                             if abs(_plane_distance(point[None], wall[j])[0][0]) <= tolerance
+                             and _point_inside_triangle_plane(point, wall[j], tolerance)]
+        for i, face in enumerate(group.wake_faces):
+            face_contacts = {}
+            for node in face:
+                for j in at_wall.get(node, ()):
+                    face_contacts.setdefault(j, []).append(group.wake_xyz[node])
+            for j, points in face_contacts.items():
+                pairs[group.name, i, j] = (
+                    'vertex' if len(points) == 1 else 'edge', (), np.asarray(points))
+    return pairs
 
 
 def geometry_failure(mesh, candidates, materials, gates):
@@ -908,8 +940,7 @@ def solve_coupled_material_wake(mesh, alpha_deg=5., *, kutta='pressure', iterati
                                  analytic_chunk=64, solve_backend=None,
                                  solve_device="cpu", pressure_solver=None,
                                  rm_backend="numpy", rm_device="cpu",
-                                 save_callback=None, wall_formulation="galerkin",
-                                 galerkin_order=3):
+                                 save_callback=None, galerkin_order=3):
     """Coupled B2 experiment; callback(iteration, mesh, state, record, arrays).
 
     The returned `converged` is deliberately False: a kinematic candidate is
@@ -921,7 +952,7 @@ def solve_coupled_material_wake(mesh, alpha_deg=5., *, kutta='pressure', iterati
     if solve_backend not in (None, "torch"):
         raise ValueError("solve_backend must be None or 'torch'; the NumPy solve chain "
                          "was retired in S9 and its code is tag numpy-path-frozen-s8")
-    from .p1_lifting_g2 import assemble_multi, solve_multi
+    from .p1_lifting_g2 import solve_multi
     from .p1_steady_free_wake import (prepare_wake_material, reassemble_wake_only,
                                      wake_material_graph_audit, with_wake_xyz)
 
@@ -999,13 +1030,8 @@ def solve_coupled_material_wake(mesh, alpha_deg=5., *, kutta='pressure', iterati
     # Identity comes from shared vertex ids, never from coordinate proximity.
     declared = declared_contact_pairs([g.wake_faces for g in mesh.groups], mesh.faces,
                                       group_labels=[g.name for g in mesh.groups])
-    if wall_formulation == "galerkin":
-        from .p1_galerkin_wall import assemble_galerkin_multi
-        static = assemble_galerkin_multi(mesh,order=galerkin_order)
-    elif wall_formulation == "collocation":
-        static = assemble_multi(mesh)
-    else:
-        raise ValueError("wall_formulation must be galerkin or collocation")
+    from .p1_galerkin_wall import assemble_galerkin_multi
+    static = assemble_galerkin_multi(mesh,order=galerkin_order)
     fixed = _solve(mesh, static)
     current, history, incoming = mesh, [], None
     status = 'iteration_limit'
@@ -1326,7 +1352,6 @@ def solve_coupled_material_wake(mesh, alpha_deg=5., *, kutta='pressure', iterati
                 initial_equivalence_method="operator_gate_and_reused_canonical_state",
                 seconds=time.perf_counter()-started, converged=False,
                 kinematic_candidate=history[-1]['kinematic_candidate'],
-                physical_accuracy_accepted=False,
                 method='P1-coupled-rooted-material-arclength-Picard',
                 gate_mode=gate_mode,
                 kernel=("analytic_P1_straight_edges_with_shared_trace_cancellation"
@@ -1499,5 +1524,4 @@ def replay_snapshot(arrays, expected_sha, *, velocity_method=None, core_radius=N
                              and selected_rm_device == recorded_rm_device
                              else "alternate_velocity_on_frozen_state"),
                 evaluation_finite=all(np.isfinite(v) for v in differences.values()),
-                strength_solve_kernel="frozen_unregularized_P1_BEM_state",
-                physical_accuracy_accepted=False)
+                strength_solve_kernel="frozen_unregularized_P1_BEM_state")

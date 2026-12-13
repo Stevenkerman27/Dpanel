@@ -75,7 +75,6 @@ def test_structured_experiment_solves_and_keeps_material_gamma():
     np.testing.assert_array_equal(new.wake_xyz[grid[0]],group.wake_xyz[grid[0]])
     np.testing.assert_array_equal(new.gamma_hat,group.gamma_hat)
     assert np.max(np.abs(new.wake_xyz-group.wake_xyz))>1e-4
-    assert not result["physical_accuracy_accepted"]
 
 
 def test_resample_swept_structured_wake_keeps_sheet_and_gamma():
@@ -113,11 +112,17 @@ def test_cad_regrid_preserves_sheet_potential_and_attachment():
                                atol=1e-12,rtol=0)
 
 
-def test_cad_regrid_rejects_contact_and_nonmaterial_basis():
+def test_cad_regrid_preserves_first_row_contact_and_rejects_interior_anchor():
     mesh=combine_wings([make_wing(chord_panels=3,span_panels=4,wake_panels=2)])
     group=mesh.groups[0]
-    with pytest.raises(ValueError,match="接触"):
-        structure_cad_wake(replace(mesh,groups=(replace(group,contact_pairs=np.array([[0,1]])),)))
+    group=replace(group,contact_pairs=np.array([[0,1]]))
+    rebuilt=structure_cad_wake(replace(mesh,groups=(group,))).groups[0]
+    np.testing.assert_array_equal(rebuilt.contact_pairs,group.contact_pairs)
+    np.testing.assert_array_equal(rebuilt.wake_xyz[rebuilt.wake_attachment_nodes],
+                                  group.wake_xyz[group.wake_attachment_nodes])
+    interior=replace(group,wake_attachment_nodes=np.r_[group.wake_attachment_nodes,5])
+    with pytest.raises(ValueError,match="fluid|上游边界"):
+        structure_cad_wake(replace(mesh,groups=(interior,)))
     basis=group.gamma_hat.copy()
     basis[-2,0]+=.1
     with pytest.raises(ValueError,match="环量基函数"):
@@ -135,8 +140,10 @@ def test_nonadjacent_intersection_audit_detects_crossing_and_overlap():
 
 def test_intersection_guard_reports_blocked_without_moving_root(monkeypatch):
     import panel.p1_filament_free_wake as module
+    import panel.p1_coupled_material_wake as audit
     mesh=combine_wings([make_wing(chord_panels=3,span_panels=4,wake_panels=2)])
-    monkeypatch.setattr(module,"audit_nonadjacent_intersections",lambda *args: [[0,1,"test"]])
+    monkeypatch.setattr(audit,"geometry_audit",lambda *args, **kwargs:
+                        dict(reason="intersection", detail=dict(contacts={})))
     result=module.solve_filament_free_wake(mesh,4.,iterations=1,core_radius=.08,
                                           intersection_guard=True)
     assert result["status"]=="blocked_intersection"
@@ -157,10 +164,26 @@ def test_residual_convergence_does_not_accept_intersecting_wake(monkeypatch):
 def test_filament_runs_full_budget_even_when_tolerances_already_met():
     mesh=combine_wings([make_wing(chord_panels=3,span_panels=4,wake_panels=2)])
     result=solve_filament_free_wake(mesh,4.,iterations=3,core_radius=.08,
-                                   geometry_tol=100.,direction_tol=100.,slip_tol=100.)
+                                   geometry_tol=100.,direction_tol=100.,slip_tol=100.,
+                                   load_cl_tol=100.,load_cd_tol=100.,load_cm_tol=100.)
     assert result["status"]=="completed"
-    assert result["converged"]
+    assert result["converged"] and result["engineering_converged"]
     assert [row["iteration"] for row in result["history"]]==[0,1,2,3]
+
+
+def test_filament_engineering_convergence_decouples_from_sheet_probe_balance():
+    mesh=combine_wings([make_wing(chord_panels=3,span_panels=4,wake_panels=2)])
+    result=solve_filament_free_wake(mesh,6.,iterations=10,relaxation=.5,core_radius=.08,
+                                    geometry_tol=10.,direction_tol=1e-9,slip_tol=1e-9,cp_jump_tol=1e-9,
+                                    load_cl_tol=1.,load_cd_tol=1.,load_cm_tol=1.,
+                                    load_window=4,stop_at_engineering=True)
+    assert result["status"]=="completed"
+    assert result["iterations"]==3
+    assert result["engineering_converged"] is True
+    assert result["converged"] is True
+    assert result["physical_equilibrium"] is False
+    assert all(result["history"][-1]["engineering_checks"].values())
+    assert "normalized_slip_rms" in result["balance_diagnostics"]
 
 
 def test_filament_study_cli_saves_audited_result(tmp_path):

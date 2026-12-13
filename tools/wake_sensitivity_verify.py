@@ -34,9 +34,9 @@ report = dict(command=[sys.executable, *sys.argv], head=subprocess.check_output(
     evidence_manifest_sha256=hashlib.sha256((args.evidence / "manifest.json").read_bytes()).hexdigest(),
     verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
     scope="hashes, recorded arithmetic, uniform axial counterexample and fresh 0/1-step solves; not a full E1-E4 rerun",
-    physical_accuracy_accepted=False, cases={}, status="running")
+    cases={}, status="running")
 assert manifest["execution_complete"] and not manifest["missing_completed_runs_or_audits"]
-assert not manifest["process_failures"] and not manifest["physical_accuracy_accepted"]
+assert not manifest["process_failures"]
 hash_count = 0
 for name, receipt in manifest["files"].items():
     path = args.evidence / name

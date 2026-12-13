@@ -205,7 +205,6 @@ def verify(surface_path, *, derivatives=False, max_half_panels=1000):
         CM=_error(full_out["CM"], half_out["CM"]),
         full_lift_coefficient=float(full_out["CL"]),
         half_lift_coefficient=float(half_out["CL"]),
-        physical_accuracy_accepted=False,
     )
     # Assembly comparison is the strictest: do not accept a reduced system
     # that only agrees in total lift due to an accidental cancellation.
@@ -268,7 +267,7 @@ def main():
     jax.config.update("jax_enable_x64", True)
     report = dict(status="started", source=str(args.surface),
                   source_sha256=hashlib.sha256(args.surface.read_bytes()).hexdigest(),
-                  JAX=jax.__version__, physical_accuracy_accepted=False)
+                  JAX=jax.__version__)
     try:
         report.update(verify(args.surface, derivatives=args.derivatives,
                              max_half_panels=args.max_half_panels))

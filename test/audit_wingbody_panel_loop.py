@@ -157,7 +157,7 @@ audit = dict(
     moment_reference_shift_error=moment_shift_error,
     wing_body_AIC_crossblock_l2=float(np.linalg.norm(data["AIC_mu"][0][np.ix_(tags == 30, tags == 20)])),
     pressure_reconstruction_is_not_independent_wall_validation=True,
-    physical_accuracy_accepted=False, elapsed_seconds=time.perf_counter() - started,
+    elapsed_seconds=time.perf_counter() - started,
     source_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
 )
 (args.run / "independent_audit.json").write_text(json.dumps(audit, indent=2, allow_nan=False) + "\n", encoding="utf-8")

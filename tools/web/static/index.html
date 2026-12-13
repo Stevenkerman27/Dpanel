@@ -2,13 +2,19 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DPanel 可微气动工作台</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <header>
   <div class="brand">DPanel <span>可微气动工作台</span></div>
-  <div id="server" class="status">连接中…</div>
+  <div class="header-actions">
+    <a href="/review/wake" target="_blank" rel="noopener">气动检查</a>
+    <select id="runHistory" aria-label="读取运行记录"><option value="">历史记录</option></select>
+    <button id="newWorkbench" type="button">新建</button>
+    <div id="server" class="status">连接中…</div>
+  </div>
 </header>
 <main>
   <section class="left">
@@ -16,7 +22,13 @@
       <button class="tab active" data-tab="geom">几何</button>
       <button class="tab" data-tab="mesh">网格</button>
       <button class="tab" data-tab="result">结果</button>
-      <button class="tab" data-tab="opt">优化</button>
+      <select id="resultViewMode" class="result-view-mode" aria-label="气动结果视图">
+        <option value="cp">壁面 Cp</option>
+        <option value="dCL_dn">CL 法向敏感性</option>
+        <option value="dCD_dn">CD 法向敏感性</option>
+        <option value="lift">升力展向分布</option>
+        <option value="drag">阻力展向分布</option>
+      </select>
       <span id="viewHint" class="hint">左键旋转 · 滚轮缩放</span>
     </div>
     <div class="viewport">
@@ -27,34 +39,6 @@
         <div class="legend-note">左=吸力峰（低 Cp）</div>
       </div>
       <div id="viewEmpty" class="view-empty">先点「生成几何」</div>
-      <div id="optPanel" class="opt-panel hidden">
-        <div class="opt-head">
-          <span class="opt-title">优化历史</span>
-          <span id="optStatus" class="muted"></span>
-          <span class="spacer"></span>
-          <span id="optSummary" class="badge"></span>
-        </div>
-        <div class="opt-grid">
-          <div class="chartwrap">
-            <div class="chart-title">目标值（越小越好）</div>
-            <canvas id="optObjChart"></canvas>
-          </div>
-          <div class="chartwrap">
-            <div class="chart-title">约束：升力与环量升力</div>
-            <canvas id="optConChart"></canvas>
-          </div>
-          <div class="opt-side">
-            <div class="chart-title">气动结果（初始 → 最终）</div>
-            <table id="optTable"></table>
-            <div id="optGeometry" class="opt-geometry"></div>
-          </div>
-        </div>
-        <div class="opt-foot">
-          <span class="chart-title">最终几何（侧视，按优化后的弦长与扭转）</span>
-          <canvas id="optGeomChart"></canvas>
-          <pre id="optGeometryText" class="opt-text"></pre>
-        </div>
-      </div>
     </div>
     <section class="resultbar">
       <div class="resultbar-head">
@@ -64,12 +48,26 @@
       </div>
       <div class="resultbar-body">
         <table id="resultTable"></table>
-        <div class="plotwrap"><canvas id="plot"></canvas></div>
         <pre id="log"></pre>
       </div>
     </section>
   </section>
   <aside class="right">
+    <section class="card">
+      <div class="card-head">设计案例 <span id="designStatus" class="muted"></span></div>
+      <div class="row">
+        <select id="designName" aria-label="设计构型">
+          <option value="crm">类 CRM 客机</option>
+          <option value="bwb">翼身融合</option>
+          <option value="joined_wing">联翼</option>
+          <option value="box_wing">箱翼</option>
+          <option value="twin_tail">双垂尾</option>
+          <option value="downstream_body">下游钝体</option>
+        </select>
+        <button id="loadDesign" class="primary" disabled>加载</button>
+        <button id="editParts" type="button" hidden>返回几何编辑</button>
+      </div>
+    </section>
     <section class="card grow">
       <div class="card-head">部件</div>
       <ul id="partList" class="partlist"></ul>
@@ -78,78 +76,38 @@
         <button id="addBody">+ 机身</button>
         <button id="delPart" class="danger">删除</button>
       </div>
-      <p class="note">求解器只有一套尾迹系统：升力面恰好一个，机身可多个（椭球，挂在翼下）。</p>
     </section>
     <section class="card">
       <div class="card-head"><span id="editorTitle">部件参数</span></div>
       <div id="editor" class="editor"></div>
     </section>
     <section class="card">
-      <div class="card-head">截面视图 <span id="sectionCount" class="muted"></span></div>
-      <div class="section-view"><canvas id="sectionView"></canvas></div>
-      <p class="note">沿展向侧视：各截面翼型叠画，当前编辑截面高亮。</p>
+      <div class="card-head">求解器配置</div>
+      <div class="grid2">
+          <label class="wide">影响矩阵装配
+          <select id="device"><option value="cpu">CPU</option><option value="cuda" disabled>CUDA GPU</option></select>
+        </label>
+        <label>Kutta 闭包<select id="kutta"><option value="pressure">pressure</option><option value="potential_jump">potential_jump</option></select></label>
+        <label id="cpuSetting">CPU 线程<input id="ncpu" type="number" value="4" step="1" min="1"></label>
+      </div>
     </section>
     <section class="card">
       <div class="card-head">求解</div>
-      <p class="note">橙线：前缘特征线；单翼 GRASS 网格在前缘采用余弦分布。</p>
       <div class="grid2">
         <label>迎角 α<input id="alpha" type="number" value="4" step="0.5"></label>
-        <label>网格尺寸 m<input id="size" type="number" value="0.35" step="0.05" min="0.05"></label>
+        <label id="sizeSetting">网格尺寸 m<input id="size" type="number" value="0.35" step="0.01" min="0.05"></label>
         <label>尾迹
           <select id="wake"><option value="fixed">固定</option><option value="free">自由（面元）</option><option value="free_filament">自由（涡线）</option></select>
         </label>
-        <label>壁面离散
-          <select id="wallFormulation"><option value="galerkin">P1 弱形式</option><option value="collocation">P1 配点（对照）</option></select>
-        </label>
         <label>迭代<input id="iterations" type="number" value="4" step="1" min="1"></label>
-        <label>设备
-          <select id="device"><option value="cpu">torch CPU</option><option value="cuda">torch GPU</option></select>
-        </label>
-        <label>CPU 线程<input id="ncpu" type="number" value="8" step="1" min="1"></label>
       </div>
+      <label class="sensitivity"><input type="checkbox" id="sensitivity">面元法向敏感性 · CL / CD</label>
       <div class="row">
         <button id="build" class="primary">生成几何</button>
         <button id="mesh" class="primary">生成网格</button>
         <button id="solve" class="primary">求解</button>
         <button id="cancel" class="danger">取消</button>
       </div>
-    </section>
-    <section class="card">
-      <div class="card-head">截面优化 · SLSQP</div>
-      <div class="grid2">
-        <label>优化目标
-          <select id="optObjective">
-            <option value="induced">远场特雷夫茨诱导阻力</option>
-            <option value="pressure">近场压力积分阻力</option>
-            <option value="lift">升力（最大化）</option>
-          </select>
-        </label>
-        <label>迭代次数<input id="optIterations" type="number" value="20" step="1" min="1" max="200"></label>
-        <label>升力约束
-          <select id="optClMode">
-            <option value="min">不低于</option>
-            <option value="target">等于</option>
-            <option value="none">不加约束</option>
-          </select>
-        </label>
-        <label>约束值<input id="optClValue" type="number" step="0.001" placeholder="例如 0.36"></label>
-        <label class="wide">近远一致性容差 %<input id="optTolerance" type="number" value="0" step="1" min="0" max="99"></label>
-      </div>
-      <label class="wide">Kutta 闭包<select id="optKutta"><option value="pressure">pressure（默认，慢）</option><option value="potential_jump">potential_jump（快，尖端掠角大时会拒绝）</option></select></label>
-      <label class="check"><input id="optKeepArea" type="checkbox" checked> 保持参考面积不变</label>
-      <div class="row">
-        <button id="optRun" class="primary">运行优化</button>
-        <button id="optApply" disabled>应用最优截面</button>
-      </div>
-      <pre id="optResult" class="grass-result"></pre>
-      <p class="note">变量：各截面弦长 ±25%、扭转 ±3°、CST 权重 ±0.04；前缘坐标与尾缘厚度固定。需要先按当前参数生成网格，优化沿用该网格拓扑。</p>
-      <p class="note">远场特雷夫茨只看尾迹环量分布，稳健；近场压力积分依赖前缘吸力，弦向至少 16 段才与远场对得上（4 段会给出负阻力）。容差 &gt; 0 时，近远差超限的设计点判为失败点。</p>
-    </section>
-    <section class="card">
-      <div class="card-head">GRASS 截面梯度 · 固定尾迹</div>
-      <p class="note">使用当前计算网格和 P1 弱形式；气动精度尚未验收。</p>
-      <div class="row"><button id="grassSolve" class="primary">计算截面梯度</button></div>
-      <pre id="grassResult" class="grass-result"></pre>
     </section>
   </aside>
 </main>

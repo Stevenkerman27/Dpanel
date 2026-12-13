@@ -48,8 +48,7 @@ def main():
     add = lines.append
     add("# Issue #84 P0: where the coupled material-wake solve actually spends time")
     add("")
-    add("Status: measurement only. No solver, default or gate changed. "
-        "physical_accuracy_accepted=false still holds for every number below.")
+    add("Status: measurement only. No solver, default or gate changed.")
     add("")
     add("## 1. Retracted estimate")
     add("")

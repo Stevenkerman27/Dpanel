@@ -51,7 +51,7 @@ def _positive_trailing_edge(te, *, tolerance):
         raise ValueError("Missing positive-y trailing-edge stations")
     # If exact root is already declared it must match the interpolated x/z.
     x0 = float(np.interp(0., te[:, 1], te[:, 0]))
-    root = np.asarray([x0, 0., 0.])
+    root = np.asarray([x0, 0., np.interp(0., te[:, 1], te[:, 2])])
     at0 = te[np.abs(te[:, 1]) <= tolerance]
     if len(at0) and np.max(np.linalg.norm(at0-root, axis=1)) > tolerance:
         raise ValueError("Declared TE does not pass through a unique x at y=0")
@@ -72,32 +72,47 @@ def _mesh_triangles(gmsh_module, surface_tags, node_index):
     return np.asarray(faces, dtype=np.int64).reshape(-1, 3)
 
 
+def _wake_stations(te_y, strips, size, contact_endpoints=()):
+    # Keep CAD section breaks and contact endpoints. A nearby uniform
+    # station would split the conforming wall into an avoidable sliver.
+    required = np.array(te_y, dtype=float, copy=True)
+    for endpoint in np.asarray(contact_endpoints, dtype=float).ravel():
+        nearest = np.argmin(abs(required-endpoint))
+        if abs(required[nearest]-endpoint) < 1e-7:
+            required[nearest] = endpoint
+        else:
+            required = np.sort(np.r_[required, endpoint])
+    uniform = np.linspace(0., te_y[-1], strips+1)[1:-1]
+    clearance = 0.25*min(size, te_y[-1]/strips)
+    keep = np.min(abs(uniform[:, None]-required), axis=1) >= clearance
+    return np.sort(np.r_[required, uniform[keep]])
+
+
 def _build(args, stage):
     declaration = json.loads(args.trailing_edge.read_text(encoding="utf-8"))
     chord = float(declaration["chord"])
     area = float(declaration["reference_area"])
     origin = np.asarray(declaration.get("origin", [0., 0., 0.]), dtype=float)
-    full_te = np.asarray(declaration["points"], dtype=float)
+    groups = declaration.get("groups") or [dict(name="wing", points=declaration["points"],
+                                                  chord=chord, reference_area=area)]
+    names = [group["name"] for group in groups]
+    if len(set(names)) != len(names):
+        raise ValueError("Lifting group names must be unique")
+    full_te = [np.asarray(group["points"], dtype=float) for group in groups]
     if (chord <= 0 or area <= 0 or origin.shape != (3,)
             or abs(origin[1]) > 1e-12 or
             not np.isfinite(origin).all() or
-            not np.isfinite(full_te).all()):
+            not all(np.isfinite(points).all() for points in full_te)):
         raise ValueError("Require symmetric physical origin, positive chord and full Sref")
-    normalized_te = (full_te-origin)/chord
-    te = _positive_trailing_edge(normalized_te, tolerance=1e-9)
+    tes = [_positive_trailing_edge((points-origin)/chord, tolerance=1e-9) for points in full_te]
     if (not np.isfinite([args.size, args.far_size, args.radius, args.speed,
                          args.density, args.wake_length]).all()
             or min(args.size, args.far_size, args.radius, args.speed,
                    args.density, args.wake_length) <= 0
             or args.wake_strips < 4 or args.ncpu < 1
-            or max(abs(te).ravel()) >= args.radius-args.size):
+            or max(np.max(abs(te)) for te in tes) >= args.radius-args.size):
         raise ValueError("Invalid CAD meshing/flight parameters")
-    stations = np.unique(np.r_[
-        np.linspace(0., te[-1, 1], args.wake_strips+1),
-        te[:, 1],
-    ])
-    if abs(stations[0]) > 1e-12:
-        raise ValueError("Circulation half stations must start at y=0")
+    stations = [_wake_stations(te[:, 1], args.wake_strips, args.size) for te in tes]
 
     gmsh.initialize()
     gmsh.logger.start()
@@ -118,7 +133,10 @@ def _build(args, stage):
         gmsh.model.add("dpanel_positive_half_fluid")
         occ = gmsh.model.occ
         roles = {}
-        for role, path in (("wing", args.wing_cad), ("body", args.body_cad)):
+        wing_roles = ["wing"] + [f"wing_{i}" for i in range(1, len(tes))]
+        wing_files = [args.wing_cad] + [args.wing_cad.with_name(f"{role}.step")
+                                        for role in wing_roles[1:]]
+        for role, path in [*zip(wing_roles, wing_files), ("body", args.body_cad)]:
             if path is None:
                 continue
             imported = occ.importShapes(str(path.resolve()), highestDimOnly=True)
@@ -131,8 +149,9 @@ def _build(args, stage):
         occ.synchronize()
         # Validate against the ORIGINAL imported wing CAD, not an invented
         # straightened TE in a half model.
-        te_check = cad_te.validate_declared_te(
-            gmsh, roles["wing"], te, 1e-7)
+        te_checks = [cad_te.validate_declared_te(gmsh, roles[role], te, 1e-7)
+                     for role, te in zip(wing_roles, tes)]
+        te_check = te_checks[0] if len(tes) == 1 else dict(zip(names, te_checks))
         (args.out/f"te_check_{attempt}.json").write_text(
             json.dumps(te_check, indent=2), encoding="utf-8")
         for role, solids in roles.items():
@@ -167,23 +186,17 @@ def _build(args, stage):
         if len(fluid) != 1:
             raise ValueError("Expected one connected positive half-fluid volume")
 
-        wake_inputs = []
-        for left, right in zip(stations[:-1], stations[1:]):
-            # Each strip carries the declared TE height of its two stations.
-            # The four corners stay coplanar because z is linear in y inside a
-            # strip, so a dihedral (or any spanwise TE curve) needs no new
-            # surface type; with a planar TE this is bit-for-bit the old z=0.
-            z_left = float(np.interp(left, te[:, 1], te[:, 2]))
-            z_right = float(np.interp(right, te[:, 1], te[:, 2]))
-            corners = [
-                (float(np.interp(left, te[:, 1], te[:, 0])), left, z_left),
-                (args.radius, left, z_left),
-                (args.radius, right, z_right),
-                (float(np.interp(right, te[:, 1], te[:, 0])), right, z_right),
-            ]
-            v = [occ.addPoint(float(x), float(y), float(z)) for x, y, z in corners]
-            curves = [occ.addLine(v[k], v[(k+1)%4]) for k in range(4)]
-            wake_inputs.append((2, occ.addPlaneSurface([occ.addWire(curves)])))
+        wake_inputs, owners = [], []
+        for group_index, (te, ys) in enumerate(zip(tes, stations)):
+            for left, right in zip(ys[:-1], ys[1:]):
+                z_left, z_right = np.interp([left, right], te[:, 1], te[:, 2])
+                x_left, x_right = np.interp([left, right], te[:, 1], te[:, 0])
+                corners = [(x_left, left, z_left), (args.radius, left, z_left),
+                           (args.radius, right, z_right), (x_right, right, z_right)]
+                v = [occ.addPoint(float(x), float(y), float(z)) for x, y, z in corners]
+                curves = [occ.addLine(v[k], v[(k+1)%4]) for k in range(4)]
+                wake_inputs.append((2, occ.addPlaneSurface([occ.addWire(curves)])))
+                owners.append(group_index)
         fragments, ancestry = occ.fragment(fluid, wake_inputs)
         fluid = [item for item in fragments if item[0] == 3]
         occ.synchronize()
@@ -192,17 +205,16 @@ def _build(args, stage):
             tag for dim, volume in fluid
             for k, tag in gmsh.model.mesh.getEmbedded(3, volume) if k == 2
         }
-        candidates = sorted({
-            tag for entries in ancestry[1:]
-            for dim, tag in entries if dim == 2
-        })
-        wake_surfaces = []
-        for tag in candidates:
-            adjacent = set(int(v) for v in gmsh.model.getAdjacencies(2, tag)[0])
-            if tag in embedded or bool(fluid_ids & adjacent):
-                wake_surfaces.append(tag)
-        if not wake_surfaces:
-            raise ValueError("No actual half wake incident to positive fluid volume")
+        candidates = [set() for te in tes]
+        for owner, entries in zip(owners, ancestry[1:]):
+            candidates[owner].update(tag for dim, tag in entries if dim == 2)
+        wake_groups = []
+        for surfaces in candidates:
+            wake_groups.append(sorted(tag for tag in surfaces if tag in embedded or
+                               fluid_ids.intersection(gmsh.model.getAdjacencies(2, tag)[0])))
+        wake_surfaces = [tag for group in wake_groups for tag in group]
+        if not all(wake_groups) or len(set(wake_surfaces)) != len(wake_surfaces):
+            raise ValueError("Missing or coincident CAD wake groups")
         component_tags, component_diagnostics = cad_components.classify_wall_surfaces(
             gmsh, fluid, reference_copies, 1e-7,
             ambiguity_rule="body_precedence")
@@ -232,40 +244,42 @@ def _build(args, stage):
         plane_faces = plane_candidates
         if set(plane_faces) & set(wall_surfaces):
             raise ValueError("Artificial symmetry cap classified as real wetted wall")
-        contact_intervals, contact_diag = cad_contact.discover_contact_intervals(
-            wall_surfaces, wake_surfaces, te, te_tolerance=1e-7)
-        contact_intervals = np.asarray(contact_intervals, dtype=float).reshape(-1, 2)
+        contact_intervals, contact_diag = [], []
+        for te, surfaces in zip(tes, wake_groups):
+            _, diag = cad_contact.discover_contact_intervals(
+                wall_surfaces, surfaces, te, te_tolerance=1e-7)
+            te_points = {point for item in diag["components"] if item["status"] == "excluded_te_only"
+                         for point in item["endpoint_point_tags"]}
+            intervals = sorted(item["y_interval"] for item in diag["components"]
+                               if item["status"] == "contact_candidate"
+                               and te_points.intersection(item["endpoint_point_tags"]))
+            intervals = np.asarray(intervals, dtype=float).reshape(-1, 2)
+            intervals[np.abs(intervals) < 1e-7] = 0.
+            contact_intervals.append(intervals)
+            contact_diag.append(diag)
         history.append(dict(
             pass_index=attempt,
             fluid_volumes=len(fluid),
             wake_surfaces=len(wake_surfaces),
             wall_surfaces=len(wall_surfaces),
             symmetry_plane_faces=len(plane_faces),
-            contact_intervals=contact_intervals.tolist(),
+            contact_intervals=(contact_intervals[0].tolist() if len(tes) == 1
+                               else [intervals.tolist() for intervals in contact_intervals]),
             component_classification=component_diagnostics,
-            contact_diagnostics=contact_diag,
+            contact_diagnostics=contact_diag[0] if len(tes) == 1 else contact_diag,
         ))
         if attempt == 0:
             contacts = contact_intervals
-            for endpoint in contacts.ravel():
-                # The root station must remain EXACTLY y=0 for the
-                # half-native circulation basis; OCC contact curves
-                # within its tolerance are attached to this fixed root.
-                endpoint = 0. if abs(endpoint) < 1e-7 else float(endpoint)
-                nearest = int(np.argmin(abs(stations-endpoint)))
-                if abs(stations[nearest]-endpoint) < 1e-7:
-                    stations[nearest] = endpoint
-                else:
-                    stations = np.sort(np.r_[stations, endpoint])
+            stations = [_wake_stations(te[:, 1], args.wake_strips, args.size, intervals)
+                        for te, intervals in zip(tes, contacts)]
             continue
-        if contacts.shape != contact_intervals.shape or (
-                len(contacts) and np.max(abs(contacts-contact_intervals)) > 1e-7):
+        if any(a.shape != b.shape or not np.allclose(a, b, atol=1e-7, rtol=0.)
+               for a, b in zip(contacts, contact_intervals)):
             raise ValueError("Contact span intervals changed after refinement")
-        contacts = contact_intervals.copy()
-        contacts[np.abs(contacts) < 1e-7] = 0.
+        contacts = contact_intervals
         removal = cad_components.remove_source_copies_before_mesh(
             gmsh, fluid, reference_copies)
-        stale_wake = [(2, tag) for tag in candidates if tag not in wake_surfaces]
+        stale_wake = [(2, tag) for tag in set.union(*candidates) - set(wake_surfaces)]
         if stale_wake:
             occ.remove(stale_wake, recursive=True)
             occ.synchronize()
@@ -297,14 +311,14 @@ def _build(args, stage):
                 component_tags[tag], dtype=np.int32)
         for tag in wall_surfaces
     ])
-    wake = _mesh_triangles(gmsh, wake_surfaces, index)
-    if not len(wall) or not len(wake):
+    wakes = [_mesh_triangles(gmsh, surfaces, index) for surfaces in wake_groups]
+    if not len(wall) or not all(len(wake) for wake in wakes):
         raise ValueError("Positive-half OCC mesh has no physical wall/wake triangles")
     # Strict plane and sign checks on the generated nodes, not on the
     # inflated OCC bounding boxes: the artificial cap must be exactly on
     # y=0 and no physical wall/wake node may cross to the negative side.
     wall_nodes = np.unique(wall)
-    wake_nodes = np.unique(wake)
+    wake_nodes = np.unique(np.concatenate(wakes))
     if points[wall_nodes, 1].min() < -1e-12 or points[wake_nodes, 1].min() < -1e-12:
         raise ValueError("Positive-half mesh has a physical node below y=0")
     cap_nodes = []
@@ -318,30 +332,32 @@ def _build(args, stage):
                 "Artificial symmetry cap nodes are not exactly on y=0")
     # The Gmsh arrays are normalized; convert once to physical SI.
     physical_points = points*chord + origin
-    physical_te = te*chord + origin
-    physical_stations = stations*chord + origin[1]
-    physical_contacts = contacts*chord + origin[1]
-    half_wake_end = (float(te[:, 0].max())+args.wake_length)*chord+origin[0]
     alpha = math.radians(args.alpha_deg)
     flow = np.asarray([args.speed*math.cos(alpha), 0.,
                        args.speed*math.sin(alpha)])
     stage["name"] = "half_mesh_topology_and_kutta_export"
-    fixture = build_half_surface(
-        physical_points, wall, wall_tags, wake,
-        te_polyline=physical_te, stations=physical_stations,
-        contact_intervals=physical_contacts,
-        reference_area=area, reference_chord=chord,
-        reference_point=np.array([origin[0]+.25*chord, 0., origin[2]]),
-        freestream=flow, density=args.density,
-        wake_end_x=half_wake_end,
-    )
+    fixtures = []
+    for te, ys, intervals, wake in zip(tes, stations, contacts, wakes):
+        fixtures.append(build_half_surface(
+            physical_points, wall, wall_tags, wake,
+            te_polyline=te*chord + origin, stations=ys*chord + origin[1],
+            contact_intervals=intervals*chord + origin[1],
+            reference_area=area, reference_chord=chord,
+            reference_point=np.array([origin[0]+.25*chord, 0., origin[2]]),
+            freestream=flow, density=args.density,
+            wake_end_x=(float(te[:, 0].max())+args.wake_length)*chord+origin[0]))
+    fixture = fixtures[0]
+    if len(tes) > 1:
+        from .half_surface_mesh import merge_half_wake_groups
+        fixture = merge_half_wake_groups(fixtures, groups, wall, wakes)
     fixture["provenance"] = dict(
         type="OCC positive-y fluid domain, not a clipped full mesh",
         wing_cad=str(args.wing_cad.resolve()),
         body_cad=None if args.body_cad is None else str(args.body_cad.resolve()),
         te_declaration=str(args.trailing_edge.resolve()),
         mesh_features=(None if args.mesh_features is None else str(args.mesh_features.resolve())),
-        CAD_contact_intervals=physical_contacts.tolist(),
+        CAD_contact_intervals=(contacts[0]*chord + origin[1]).tolist() if len(tes) == 1 else
+            {name: (intervals*chord + origin[1]).tolist() for name, intervals in zip(names, contacts)},
         CAD_passes=history,
         half_fluid_symmetry_caps_excluded=plane_faces,
         physical_wall_surface_tags=wall_surfaces,
@@ -383,9 +399,9 @@ def main():
                       right_wall_panels=len(fixture["faces"]),
                       right_wake_panels=len(fixture["wake_faces"]),
                       right_independent_mu=len(fixture["faces"]),
-                      right_independent_gamma=max(fixture["gamma_station_dof"])+1,
+                      right_independent_gamma=sum(max(group["gamma_station_dof"])+1
+                                                  for group in fixture.get("wake_groups", [fixture])),
                       geometry_is_from_OCC_half_domain=True,
-                      physical_accuracy_accepted=False,
                       elapsed_seconds=time.perf_counter()-start)
         (args.out/"manifest.json").write_text(
             json.dumps(status, indent=2)+"\n", encoding="utf-8")

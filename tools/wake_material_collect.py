@@ -44,8 +44,7 @@ neighbor=np.array([[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]])
 assert overlap_area(control,neighbor,1e-10)<=1e-14
 assert abs(overlap_area(control,control,1e-10)-.5)<1e-14
 assert abs(_segment_triangle_t(np.array([.2,.2,-1.]),np.array([.2,.2,1.]),control,1e-10)-.5)<1e-14
-report=dict(runs={},self_audit_controls="disjoint adjacent triangles, identical area, transverse segment",
-            physical_accuracy_accepted=False)
+report=dict(runs={},self_audit_controls="disjoint adjacent triangles, identical area, transverse segment")
 for folder in sorted(args.runs.iterdir()):
     if not folder.is_dir() or not (folder/"history.json").exists():
         continue

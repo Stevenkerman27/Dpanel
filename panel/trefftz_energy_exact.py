@@ -77,5 +77,4 @@ def exact_trefftz_piecewise_linear(stations, gamma, *, U, density,
                 circulation_lift_N=float(density * U * circulation_integral),
                 station_count=int(len(y)),
                 span=float(y[-1] - y[0]),
-                method="analytic_logarithmic_energy_full_span_P1_gamma",
-                physical_accuracy_accepted=False)
+                method="analytic_logarithmic_energy_full_span_P1_gamma")

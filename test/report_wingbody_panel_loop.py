@@ -47,7 +47,6 @@ summary = dict(
     status="first_fixed_topology_wingbody_loop_complete",
     records=records, failure_comparison=failure_comparison,
     scalar_derivative_comparisons=sum(len(row["ad"]) for row in base["geometry_and_angle_derivatives"]),
-    physical_accuracy_accepted=False,
     source_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
 )
 (args.out / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8")

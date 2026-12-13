@@ -36,7 +36,7 @@ receipt = dict(command=[sys.executable, *sys.argv], geometry_source_sha256=sourc
                frozen_initial_state_sha256=manifest["initial_state_sha256"],
                original_numerical_outputs_preserved=True,
                correction="actual triangle intersections; exclude only declared shared-point/edge contact; no tolerance change",
-               initial_geometry=geometry0, rows=[], physical_accuracy_accepted=False)
+               initial_geometry=geometry0, rows=[])
 for row in manifest["rows"]:
     path = out / row["snapshot"]
     with np.load(path) as data:

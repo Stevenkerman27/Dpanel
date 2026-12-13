@@ -83,10 +83,10 @@ def test_cuda_matches_cpu_when_a_device_is_present():
     torch = _torch()
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device on this host")
-    from panel.p1_lifting_g2 import assemble_multi
+    from panel.p1_galerkin_wall import assemble_galerkin_multi
     from panel.p1_solve_torch import solve_multi_torch
     mesh = _mesh()
-    operators = assemble_multi(mesh)
+    operators = assemble_galerkin_multi(mesh)
     cpu = solve_multi_torch(mesh, 5., operators=operators, device="cpu")
     cuda = solve_multi_torch(mesh, 5., operators=operators, device="cuda")
     assert cpu["device"] == "cpu" and cuda["device"] == "cuda"

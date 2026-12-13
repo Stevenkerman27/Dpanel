@@ -939,7 +939,6 @@ def audit(surface_path, *, max_half_panels=2000, offsets=DEFAULT_OFFSETS,
     report = dict(
         schema=SCHEMA,
         status="independently_audited",
-        physical_accuracy_accepted=False,
         source_surface=context["surface_path"],
         surface_sha256=context["surface_sha256"],
         state_sha256=_sha256_arrays(context["mu"], context["wake_mu"],

@@ -57,7 +57,7 @@ with np.load(args.snapshot) as data:
         state_source = "snapshot"
     else:
         state = solve_multi(mesh, 4., kutta="pressure", max_nfev=80,
-                            wall_formulation="galerkin", galerkin_order=args.order)
+                            galerkin_order=args.order)
         state_source = "recomputed Galerkin wall and pressure Kutta"
         gamma_difference = float(np.max(np.abs(state["gamma"]-data["gamma"]))) if "gamma" in data else None
 group = mesh.groups[0]

@@ -1,0 +1,19 @@
+{
+  "source": "Schirra & Watmuff, DLRK 2013, document 301284, equations 9-11 and tables 1-4",
+  "url": "https://www.dglr.de/publikationen/2013/301284.pdf",
+  "span_m": 5.491,
+  "root_chord_m": 1.0,
+  "tip_chord_m": 0.051,
+  "single_area_m2": 4.318,
+  "gap_over_span": 0.2,
+  "mach": 0.2,
+  "alpha_deg": 4.0,
+  "e_farfield": {"ellipse": 0.995, "crescent": 1.001, "ellipse-double": 1.342, "crescent-double": 1.352},
+  "spanload_figure_readings": {
+    "description": "Approximate visual readings of normalized sectional loading in figures 10 and 11, estimated reading uncertainty 0.01. Compare the positive half-span. CL and mean chord use the complete system.",
+    "eta": [0.0, 0.2, 0.4, 0.6, 0.8],
+    "ellipse-double": {"bottom": [0.68, 0.67, 0.62, 0.54, 0.41], "top": [0.58, 0.58, 0.55, 0.50, 0.39]},
+    "crescent-double": {"bottom": [0.69, 0.68, 0.65, 0.58, 0.44], "top": [0.53, 0.53, 0.51, 0.47, 0.38]}
+  },
+  "grids_chord_span": [[4, 12], [6, 20], [8, 32]]
+}

@@ -187,7 +187,6 @@ def build_manifest(*, surface_path, fixture, result, residual_absolute,
         "code": code_digest(code_root),
         "environment": environment_digest(),
         "metrics": metrics,
-        "physical_accuracy_accepted": False,
     }
     if extra:
         manifest.update(extra)

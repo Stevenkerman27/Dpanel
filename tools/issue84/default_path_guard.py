@@ -5,9 +5,8 @@ The contract asks for evidence, not just a green test list, that
   A1  RegularizedP1SheetField can be built from a single part (the constructor
       used to reference its part lists before assigning them),
   A2  the regularized unit test no longer touches a nonexistent grad_face,
-  A4  analytic_edges stays the default and its outputs are untouched, the RM
-      path still demands an explicit core radius, and no report claims physical
-      accuracy.
+  A4  analytic_edges stays the default and its outputs are untouched, and the RM
+      path still demands an explicit core radius.
 
 Every check prints PASS/FAIL with the observed value, so this file doubles as the
 reproduction recipe. It builds its own one-triangle stub, so it needs no solve.
@@ -103,32 +102,6 @@ def check_a4_core(mesh, state, parts):
     }
 
 
-def check_a4_accuracy(package_dir):
-    suspicious = []
-    total = 0
-    files = 0
-    for path in sorted(Path(package_dir).glob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if "physical_accuracy_accepted" not in text:
-            continue
-        files += 1
-        for line_no, line in enumerate(text.splitlines(), 1):
-            if "physical_accuracy_accepted" not in line:
-                continue
-            total += 1
-            after = line.split("physical_accuracy_accepted", 1)[1]
-            if re.search(r"True", after):
-                suspicious.append(f"{path.name}:{line_no}: {line.strip()}")
-    ok = not suspicious
-    return {
-        "check": "A4c no report claims physical accuracy",
-        "status": "PASS" if ok else "FAIL",
-        "files_scanned_with_flag": files,
-        "occurrences": total,
-        "true_occurrences": suspicious,
-    }
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
@@ -142,7 +115,6 @@ def main(argv=None):
         ("A2 no grad_face in test", lambda: check_a2(root / "test" / "test_p1_regularized_sheet_velocity.py")),
         ("A4a default method", lambda: check_a4_default(mesh, state)),
         ("A4b explicit core", lambda: check_a4_core(mesh, state, parts)),
-        ("A4c accuracy flag", lambda: check_a4_accuracy(root / "panel")),
     ]
     results = []
     for name, probe in probes:

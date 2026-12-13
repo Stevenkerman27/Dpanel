@@ -220,7 +220,6 @@ def build_half_groups_surface(points, wall_faces, wall_tags, groups, *,
             exposed_te_edges=int(sum(len(item["shed_edges"]) for item in declared)),
             wake_wall_contact_edges=len(cuts) - int(sum(len(item["shed_edges"]) for item in declared)),
             no_artificial_symmetry_wall=True,
-            physical_accuracy_accepted=False,
         ),
     )
     spec = dict(schema="dpanel.half_shed_groups.v2",

@@ -31,8 +31,6 @@ parser.add_argument("--span", type=float, default=4.)
 parser.add_argument("--thickness", type=float, default=.12)
 parser.add_argument("--alpha", type=float, default=4.)
 parser.add_argument("--recovery", choices=("area", "quadratic"), default="area")
-parser.add_argument("--walls", nargs="+", choices=("collocation", "galerkin"),
-                    default=["collocation", "galerkin"])
 args = parser.parse_args()
 args.out.mkdir(parents=True, exist_ok=True)
 torch.set_num_threads(1)
@@ -47,11 +45,10 @@ metadata = dict(
     case=args.case, python=sys.executable, environment=platform.platform(),
     torch=torch.__version__, threads=torch.get_num_threads(),
     alpha_deg=args.alpha, span=args.span, thickness=args.thickness,
-    span_panels=args.span_panels, chords=args.chords, walls=args.walls,
+    span_panels=args.span_panels, chords=args.chords, walls=["galerkin"],
     recovery=args.recovery, fixed_gamma="0.22*sqrt(1-(2*y/span)^2)",
     probes_x=[.05, .2, .5, .8, .95],
-    probes_y=.113 * args.span, ll_cl=reference["cl"], ll_e=reference["e"],
-    physical_accuracy_accepted=False)
+    probes_y=.113 * args.span, ll_cl=reference["cl"], ll_e=reference["e"])
 
 for chord_panels in args.chords:
     wing = g1.make_wing(
@@ -59,27 +56,19 @@ for chord_panels in args.chords:
         thickness=args.thickness, span=args.span, chord=1.,
         wake_length=10., wake_panels=2)
     mesh = g2.combine_wings([wing])
-    collocation = g2.assemble_multi(mesh)
-    for wall in args.walls:
-        ops = collocation if wall == "collocation" else assemble_galerkin_multi(
-            mesh, static=None, order=3)
+    for wall in ("galerkin",):
+        ops = assemble_galerkin_multi(mesh, static=None, order=3)
         A = torch.as_tensor(ops["A"], dtype=torch.float64)
         W = torch.as_tensor(ops["W"], dtype=torch.float64)
         J = torch.as_tensor(ops["J"], dtype=torch.float64)
         grad = torch.as_tensor(ops["grad"], dtype=torch.float64)
         ms = ops["mesh"]
         nm, ng = A.shape[1], W.shape[1]
-        if wall == "galerkin":
-            mass = torch.as_tensor(ops["M"], dtype=torch.float64)
-            factor = torch.linalg.cholesky(mass)
-            B = torch.linalg.solve_triangular(factor, torch.hstack((A, W)), upper=False)
-            wall_rhs = torch.as_tensor(ops["b_xyz"], dtype=torch.float64) @ flow
-            rhs = torch.linalg.solve_triangular(factor, wall_rhs[:, None], upper=False)[:, 0]
-        else:
-            weight = torch.sqrt(torch.as_tensor(ms.areas) / np.mean(ms.areas))
-            B = weight[:, None] * torch.hstack((A, W))
-            wall_rhs = -(torch.as_tensor(ms.centers) @ flow)
-            rhs = weight * wall_rhs
+        mass = torch.as_tensor(ops["M"], dtype=torch.float64)
+        factor = torch.linalg.cholesky(mass)
+        B = torch.linalg.solve_triangular(factor, torch.hstack((A, W)), upper=False)
+        wall_rhs = torch.as_tensor(ops["b_xyz"], dtype=torch.float64) @ flow
+        rhs = torch.linalg.solve_triangular(factor, wall_rhs[:, None], upper=False)[:, 0]
         mu_base, mapping = affine_state(B, rhs, J, nm, ng)
         from panel.p1_te_recovery import matched_te_velocity_maps
         top, bottom, recovery_receipt = matched_te_velocity_maps(mesh, method=args.recovery)
@@ -96,7 +85,7 @@ for chord_panels in args.chords:
             for kutta in ("pressure", "potential_jump"):
                 try:
                     solved = g2.solve_multi(
-                        mesh, args.alpha, operators=ops, wall_formulation=wall, kutta=kutta,
+                        mesh, args.alpha, operators=ops, kutta=kutta,
                         pressure_recovery=args.recovery)
                     states.append((kutta, torch.cat((torch.as_tensor(solved["mu"]),
                                                     torch.as_tensor(solved["gamma"]))), solved))

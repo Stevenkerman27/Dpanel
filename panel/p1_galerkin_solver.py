@@ -2,7 +2,6 @@
 
 Uses the shared geometry, wake interpolation, TE jump and Kutta definitions.
 The wall residual is reported in both raw weak form and the dual mass norm.
-The collocation path remains available for regression and A/B comparisons.
 """
 from __future__ import annotations
 import numpy as np
@@ -27,7 +26,6 @@ def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64):
     ops["te_face_pairs"]=[p for group in ops["te_face_pairs"] for p in group]
     top, bottom, _ = matched_te_velocity_maps(mesh)
     ops["te_velocity_maps"] = top.numpy(), bottom.numpy()
-    ops["physical_accuracy_accepted"]=False
     return ops
 
 
@@ -100,7 +98,7 @@ def solve_galerkin_multi(mesh, alpha_deg=5., *, kutta="signed_speed",
         fg=faceforces[g.face_ids].sum(axis=0)
         G=gamma[ops["slices"][g.name]]
         Gfull=np.r_[0.,G,0.]
-        group_results.append(dict(name=g.name,CL_pressure=float(fg@lift/mesh.reference_area),
+        group_results.append(dict(name=g.name,CL_pressure=None if g.shared_wall else float(fg@lift/mesh.reference_area),
             CL_gamma=float(2*np.trapezoid(Gfull,g.gamma_y)/mesh.reference_area),
             Gamma_integral=float(np.trapezoid(Gfull,g.gamma_y)),
             gamma=G.tolist(),gamma_y=g.gamma_y.tolist()))
@@ -143,5 +141,4 @@ def solve_galerkin_multi(mesh, alpha_deg=5., *, kutta="signed_speed",
         diagnostic_warnings=screening['diagnostic_warnings'],
         plausibility_controls=screening['plausibility_controls'],
         contact_jump=contact_jump_report(mesh,mu,gamma,ops['slices']),
-        nonlinear=nonlinear,order=int(ops["order"]),
-        physical_accuracy_accepted=False)
+        nonlinear=nonlinear,order=int(ops["order"]))

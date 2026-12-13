@@ -13,7 +13,7 @@ from panel.p1_lifting_g1 import make_wing, solve
 def test_fixed_gamma_physical_probes_improve_under_galerkin_refinement(tmp_path):
     subprocess.run(
         [sys.executable, "-m", "tools.lifting_line_study", "--case", "fixed-gamma",
-         "--out", str(tmp_path), "--chords", "4", "8", "16", "--walls", "galerkin"],
+         "--out", str(tmp_path), "--chords", "4", "8", "16"],
         cwd=Path(__file__).resolve().parents[1], check=True, capture_output=True, text=True)
     rows = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["rows"]
     assert all(row["gamma_fixed_error"] == 0. and row["jump_max"] < 1e-12 for row in rows)

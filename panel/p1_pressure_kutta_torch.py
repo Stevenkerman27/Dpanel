@@ -259,7 +259,16 @@ class TorchStructuredPressureKutta:
                 r_t = torch.cat((wall_t, self.weight * p_t))
                 cost_t = 0.5 * float(r_t @ r_t)
                 nfev += 1
-                if cost_t <= cost + armijo * alpha * slope:
+                reduction = cost - cost_t
+                if abs(reduction) < 1e-10 * cost and hasattr(self.pressure, "paired_velocity"):
+                    # Squared-speed Kutta is exactly quadratic. At tiny steps
+                    # evaluate the cost increment without subtracting two
+                    # nearly equal objectives (or two nearby wall fields).
+                    dw = self._M @ w
+                    dp2 = self.weight * self.pressure(self.N @ w)
+                    dr = alpha * torch.cat((dw, F @ w + alpha * dp2))
+                    reduction = -alpha*slope - alpha**2 * float(self.weight*p @ dp2) - .5*float(dr @ dr)
+                if reduction >= -armijo * alpha * slope:
                     accepted = True
                     break
                 alpha *= 0.5
@@ -270,7 +279,6 @@ class TorchStructuredPressureKutta:
                 status = 0
                 message = "line search failed to reduce the residual"
                 break
-            reduction = cost - cost_t
             step_norm = float(torch.linalg.vector_norm(alpha * w))
             z, v, wall, p, r, cost = trial, v_t, wall_t, p_t, r_t, cost_t
             g, F = self.gradient(z)

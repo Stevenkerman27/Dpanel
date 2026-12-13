@@ -65,6 +65,7 @@ def solve_fixed_p0(surface):
                      wake_faces=data.get("wake_faces") or [],
                      chord=data.get("reference_chord"))
     return dict(mode="fixed", CL=solve["CL"], CD=solve["CD_pressure"], CM=solve["CM"],
+                reference_area=data.get("reference_area"),
                 cp=[solve["Cp_min"], solve["Cp_max"]],
                 residual=solve["linear_residual_relative"],
                 seconds=solve["hot_seconds"], unknowns=solve["unknowns"],
@@ -73,25 +74,86 @@ def solve_fixed_p0(surface):
                 field=field)
 
 
-def solve_fixed(surface, alpha, reference, wall_formulation="galerkin", kutta=None):
-    """Fixed wake with the same full-span P1 model as the free-wake solver."""
-    from panel.p1_lifting_g1 import from_dpanel_half_surface
-    from panel.p1_lifting_g2 import combine_wings, solve_multi
+def _automatic_wall(data, reference, *, wake_panels):
+    from panel.automatic_wake import candidate_mesh
 
-    data = json.loads(Path(surface).read_text(encoding="utf-8"))
-    structured = data.get("schema") == "dpanel.grass_fixed_topology.v1"
-    if structured:
+    return candidate_mesh(data["coordinates"], data["faces"],
+                          reference_area=reference.get("area", data["reference_area"]),
+                          reference_chord=reference.get("chord", data["reference_chord"]),
+                          reference_point=reference.get("point", data.get("moment_reference", [0, 0, 0])),
+                          wake_panels=wake_panels, symmetry=data.get("symmetry", True))
+
+
+def _full_field(model, cp):
+    vertices = model.xyz.tolist()
+    wakes = []
+    for group in model.groups:
+        wakes.extend((group.wake_faces + len(vertices)).tolist())
+        vertices.extend(group.wake_xyz.tolist())
+    return dict(vertices=vertices, faces=model.faces.tolist(), cp=cp.tolist(),
+                wake_faces=wakes, mirror=False, chord=model.reference_chord)
+
+
+def load_p1_model(surface, data, reference):
+    from panel.p1_lifting_g1 import from_dpanel_half_surface
+    from panel.p1_lifting_g2 import combine_wings, from_grouped_half_surface
+
+    if data.get("schema") == "dpanel.half_wake_groups.v1":
+        return from_grouped_half_surface(data, reference), None
+    if data.get("schema") == "dpanel.grass_fixed_topology.v1":
         from panel.grass_mesh import load_grass_wing
         wing = load_grass_wing(data)
     else:
         wing = from_dpanel_half_surface(surface)
     model = combine_wings([wing], reference_area=reference.get("area", wing.reference_area),
                           reference_chord=reference.get("chord", wing.chord),
-                          reference_point=tuple(reference.get("point", wing.reference_point)))
-    print("P1 %s 固定尾迹（半翼镜像为全翼）" % wall_formulation, flush=True)
+                          reference_point=tuple(reference.get("point", wing.reference_point)),
+                          origins=[(0., 0., 0.)])
+    return model, wing
+
+
+def _sensitivity(field, model, state, device):
+    import numpy as np
+    from panel.face_sensitivity import face_sensitivity
+    print("计算面元法向敏感性：CL / CD", flush=True)
+    loads, fields = face_sensitivity(model, state["alpha_deg"], kutta=state["kutta"], device=device)
+    if not np.allclose(loads, [state["CL"], state["CD_pressure"]], atol=2e-6, rtol=2e-5):
+        raise ValueError("伴随解与当前载荷不一致，无法显示敏感性")
+    field.update({k: v[:len(field["faces"])].tolist() for k,v in fields.items()})
+    return field
+
+
+def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", sensitivity=False):
+    """Fixed wake with the same full-span P1 model as the free-wake solver."""
+    from panel.p1_lifting_g2 import solve_multi
+
+    data = json.loads(Path(surface).read_text(encoding="utf-8"))
+    if data.get("schema") == "dpanel.full_wall.v1":
+        from panel.automatic_wake import solve_active_wakes
+        model = _automatic_wall(data, reference, wake_panels=1)
+        model, state, receipt = solve_active_wakes(model, alpha, kutta=kutta, assembly_device=assembly_device)
+        cp = state["cp"]
+        field = _full_field(model, cp)
+        if sensitivity:
+            _sensitivity(field, model, state, assembly_device)
+        return dict(mode="fixed", wall_formulation="galerkin", kutta=state["kutta"], wake_selection=receipt,
+                    CL=state["CL"], CL_gamma=state["CL_gamma"], lift_area=state["lift_area"],
+                    CD=state["CD_pressure"], CM=state["CM_y"], cp=[float(cp.min()), float(cp.max())],
+                    reference_area=model.reference_area, residual=state["wall_dual_rms"],
+                    seconds=state["solve_seconds"], nonlinear=state["nonlinear"],
+                    unknowns=len(state["mu"])+len(state["gamma"]), panels=len(model.faces),
+                    warning=("Kutta 解未通过数值判据，仅供诊断。" if any(
+                        g["wake_activity"]=="unresolved" for g in state["group_results"]) else None),
+                    history=None, group_rows=[dict(group=g["name"], CL_pressure=g["CL_pressure"],
+                        CL_gamma=g["CL_gamma"], wake_activity=g["wake_activity"],
+                        peak_gamma_over_Uc=g["peak_gamma_over_Uc"]) for g in state["group_results"]],
+                    field=field)
+    structured = data.get("schema") == "dpanel.grass_fixed_topology.v1"
+    model, wing = load_p1_model(surface, data, reference)
+    print("P1 Galerkin 固定尾迹（半翼镜像为全翼）", flush=True)
     # kutta=None follows the production closure (panel/p1_lifting_g2.PRODUCTION_KUTTA) so the
     # forward job cannot silently report a different closure than the differentiable path.
-    state = solve_multi(model, alpha, kutta=kutta, wall_formulation=wall_formulation)
+    state = solve_multi(model, alpha, kutta=kutta, assembly_device=assembly_device)
     faces = data.get("faces") or []
     cp = state["cp"][:len(faces)]
     vertices = data["coordinates"]
@@ -101,44 +163,64 @@ def solve_fixed(surface, alpha, reference, wall_formulation="galerkin", kutta=No
         vertices = vertices + wing.wake_xyz.tolist()
         wake_faces = (wing.wake_faces + offset).tolist()
     field = dict(vertices=vertices, faces=faces, cp=cp.tolist(),
-                 wake_faces=wake_faces, chord=wing.chord, mirror=not structured)
+                 wake_faces=wake_faces, chord=model.reference_chord, mirror=not structured)
+    if structured:
+        import numpy as np
+
+        half = (len(wing.gamma_y) - 1) // 2
+        # make_wing emits upper/lower banks in chord, span, triangle order, then both tip caps.
+        strips = np.concatenate((np.arange(half - 1, -1, -1), np.arange(half)))
+        face_strips = np.tile(np.repeat(strips, 2), 2 * data["chord_panels"])
+        face_strips = np.pad(face_strips, (0, len(faces) - len(face_strips)),
+                             constant_values=half - 1)
+        field.update(span_edges=wing.gamma_y[half:].tolist(), face_strips=face_strips.tolist())
     rows = []
     for group in state["group_results"]:
         gamma = group["gamma"]
         n = len(gamma)
         rows.append(dict(group=group["name"],
                          gamma=[[i / max(n - 1, 1), float(g)] for i, g in enumerate(gamma)],
-                         gamma_sum=group["Gamma_integral"], CL_gamma=group["CL_gamma"]))
+                         gamma_sum=group["Gamma_integral"], CL_gamma=group["CL_gamma"],
+                         CL_pressure=group["CL_pressure"]))
+    if sensitivity:
+        _sensitivity(field, model, state, assembly_device)
     nonlinear = state.get("nonlinear") or {}
-    warning = None if nonlinear.get("success") else "压力 Kutta 求解未通过数值终止条件，结果仅供诊断。"
+    warning = None
+    if not nonlinear.get("success"):
+        warning = "%s Kutta 求解未通过数值终止条件，结果仅供诊断。" % state["kutta"]
+    elif nonlinear.get("criteria", {}).get("kutta") is False:
+        warning = "后缘压力差 RMS %.3g 超过容差 %.3g，结果仅供诊断。" % (
+            nonlinear["pressure_rms"], nonlinear["tolerances"]["pressure_rms"])
     return dict(mode="fixed", wall_formulation=state["wall_formulation"],
-                CL=state["CL"], CD=state["CD_pressure"], CM=state["CM_y"],
+                kutta=state["kutta"],
+                CL=state["CL"], CL_gamma=state["CL_gamma"],
+                lift_area=state["lift_area"],
+                reference_area=float(model.reference_area),
+                CD=state["CD_pressure"], CM=state["CM_y"],
                 cp=[float(cp.min()), float(cp.max())],
-                residual=(state["wall_dual_rms"] if state["wall_formulation"]=="galerkin"
-                          else state["wall_rms"]),
+                residual=state["wall_dual_rms"],
                 nonlinear=nonlinear, warning=warning, seconds=state["solve_seconds"],
                 unknowns=len(state["mu"])+len(state["gamma"]), panels=len(faces),
-                group_rows=rows, history=None, field=field,
-                physical_accuracy_accepted=False)
+                group_rows=rows, history=None, field=field)
 
 
-def solve_free(surface, alpha, iterations, reference, wall_formulation="galerkin",
-               wake_method="sheet", kutta=None):
+def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta=None,
+               assembly_device="cpu", sensitivity=False):
     """Steady free wake: the wake shape and mu/Gamma are solved together."""
-    from panel.p1_lifting_g1 import from_dpanel_half_surface
-    from panel.p1_lifting_g2 import combine_wings
     from panel.p1_steady_free_wake import solve_steady_free_wake
 
-    print("装载半域面板", flush=True)
     data = json.loads(Path(surface).read_text(encoding="utf-8"))
-    if data.get("schema") == "dpanel.grass_fixed_topology.v1":
-        from panel.grass_mesh import load_grass_wing
-        wing = load_grass_wing(data)
+    automatic = data.get("schema") == "dpanel.full_wall.v1"
+    if automatic:
+        model = _automatic_wall(data, reference, wake_panels=8)
+        if not model.groups:
+            result = solve_fixed(surface, alpha, reference, kutta, assembly_device)
+            result.update(mode="free", wake_method=wake_method, wake_method_requested=wake_method,
+                          status="no_sharp_ridge", iterations=0, history=[], converged=None,
+                          geometry_stable=None, group_results=[])
+            return result
     else:
-        wing = from_dpanel_half_surface(surface)
-    model = combine_wings([wing], reference_area=reference.get("area", wing.reference_area),
-                          reference_chord=reference.get("chord", wing.chord),
-                          reference_point=tuple(reference.get("point", wing.reference_point)))
+        model, _ = load_p1_model(surface, data, reference)
     print("自由尾迹: method=%s, alpha=%g, iterations=%d, 每轮同时重解 mu/Gamma" % (wake_method, alpha, iterations),
           flush=True)
 
@@ -150,30 +232,58 @@ def solve_free(surface, alpha, iterations, reference, wall_formulation="galerkin
             "-" if cl is None else "%+.6f" % float(cl),
             "-" if jump is None else "%.2e" % float(jump)), flush=True)
 
+    requested_method = wake_method
+    warning = None
     if wake_method == "filament":
-        if wall_formulation != "galerkin":
-            raise ValueError("涡线自由尾迹目前只支持 P1 弱形式壁面")
         from panel.p1_filament_free_wake import (resample_structured_wake, structure_cad_wake,
                                                  solve_filament_free_wake)
-        if data.get("schema") == "dpanel.grass_fixed_topology.v1":
+        if automatic:
+            pass
+        elif data.get("schema") == "dpanel.grass_fixed_topology.v1":
             model = resample_structured_wake(model, wake_panels=8)
         else:
-            model = structure_cad_wake(model, wake_panels=8)
+            try:
+                model = structure_cad_wake(model, wake_panels=8)
+            except ValueError as error:
+                wake_method = "sheet"
+                warning = "已改用面片自由尾迹：" + str(error)
+                print(warning, flush=True)
+    if wake_method == "filament":
         print("涡线尾迹: 重建为 8 段结构化尾迹，涡核=0.05c，展向细分=2", flush=True)
         value = solve_filament_free_wake(model, alpha, iterations=int(iterations),
                     relaxation=0.25, core_radius=0.05*model.reference_chord,
-                    subdivisions=2, intersection_guard=True, save_callback=save)
+                    subdivisions=2, intersection_guard=True,
+                    stop_at_engineering=bool(automatic and data.get("design")),
+                    save_callback=save,
+                    assembly_device=assembly_device, kutta=kutta)
     elif wake_method == "sheet":
+        settings = {}
+        if automatic and data.get("design"):
+            settings.update(transport="edge", stop_at_engineering=True)
+            if assembly_device == "cuda":
+                settings.update(wake_potential_backend="torch", wake_device="cuda", wake_velocity_block=1024)
         value = solve_steady_free_wake(model, alpha, kutta=kutta,
-                                       iterations=int(iterations), relaxation=0.25,
-                                       wall_formulation=wall_formulation,
-                                       save_callback=save)
+                                       iterations=int(iterations), relaxation=1. if settings else .25,
+                                       intersection_guard=True,
+                                       save_callback=save, assembly_device=assembly_device, **settings)
     else:
         raise ValueError("未知自由尾迹方法")
     history = []
     for row in value["history"]:
         history.append(dict(iteration=row.get("iteration"), CL=row.get("CL"),
-                            CD=row.get("CD_pressure"), jump_rms=row.get("jump_rms")))
+                            CD=row.get("CD_pressure"), jump_rms=row.get("jump_rms"),
+                            raw_map_residual=row.get("raw_map_residual"),
+                            normal_slip_rms={k: v["normal_slip_rms"] for k, v in row.get("wakes", {}).items()},
+                            pressure_kutta_rms=row.get("pressure_kutta_rms"),
+                            engineering_checks=row.get("engineering_checks"),
+                            balance_diagnostics=row.get("balance_diagnostics"),
+                            balance_checks=row.get("balance_checks"),
+                            equilibrium_checks=row.get("equilibrium_checks"),
+                            wake_cp_jump_rms={k: v.get("wake_cp_jump_rms") for k, v in row.get("wakes", {}).items()},
+                            geometry_update=row.get("orientation_backtracking"),
+                            geometry_reason=row.get("geometry_reason"),
+                            backtracking_factor=row.get("backtracking_factor"),
+                            pre_existing_wall_pairs=row.get("geometry_contacts", {}).get("pre_existing")))
     final = value["state"]
     rows = []
     for result in final.get("group_results", []):
@@ -182,18 +292,29 @@ def solve_free(surface, alpha, iterations, reference, wall_formulation="galerkin
         rows.append(dict(group=result["name"],
                          gamma=[[i / max(n - 1, 1), g] for i, g in enumerate(gamma)],
                          gamma_sum=result.get("Gamma_integral"),
-                         CL_gamma=result.get("CL_gamma")))
+                         CL_gamma=result.get("CL_gamma"),
+                         CL_pressure=result.get("CL_pressure")))
+    field = _full_field(value["mesh"], final["cp"])
+    if sensitivity:
+        _sensitivity(field, value["mesh"], final, assembly_device)
     last = history[-1] if history else {}
-    return dict(mode="free", wake_method=wake_method, wall_formulation=final["wall_formulation"],
-                CL=last.get("CL"), CD=last.get("CD"),
+    return dict(mode="free", wake_method=wake_method, wake_method_requested=requested_method,
+                warning=warning, wall_formulation=final["wall_formulation"],
+                kutta=final["kutta"],
+                CL=last.get("CL"), CL_gamma=final["CL_gamma"], lift_area=final["lift_area"],
+                reference_area=float(model.reference_area), CD=last.get("CD"),
                 CM=final.get("CM_y"), cp=None, residual=None,
                 seconds=value.get("seconds"),
-                converged=bool(value.get("converged")),
+                converged=bool(value.get("engineering_converged", value.get("converged"))),
+                engineering_converged=bool(value.get("engineering_converged", value.get("converged"))),
+                physical_equilibrium=bool(value.get("physical_equilibrium", False)),
+                balance_diagnostics=value.get("balance_diagnostics"),
                 geometry_stable=(bool(value["geometry_stable"])
                                  if "geometry_stable" in value else None),
                 status=value.get("status"), iterations=len(history)-1, history=history,
                 group_rows=rows, group_results=_plain(final.get("group_results")),
-                physical_accuracy_accepted=False)
+                field=field, **(dict(
+                        wake_selection=dict(candidates=len(model.groups), removed=[])) if automatic else {}))
 
 
 def main(argv=None):
@@ -201,19 +322,27 @@ def main(argv=None):
     parser.add_argument("--surface", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--wake", default="fixed", choices=["fixed", "free", "free_filament"])
-    parser.add_argument("--wall-formulation", default="galerkin",
-                        choices=["galerkin", "collocation", "p0"])
+    parser.add_argument("--wall-formulation", default="galerkin", choices=["galerkin", "p0"],
+                        help="P1 uses the Galerkin weak wall form; P0 is a separate fixed-wake solver")
     parser.add_argument("--alpha", type=float, default=4.0)
     parser.add_argument("--iterations", type=int, default=12)
     parser.add_argument("--reference", default="{}")
     parser.add_argument("--kutta", default="production",
                         choices=["production", "pressure", "potential_jump"])
     parser.add_argument("--ncpu", type=int, default=min(8, os.cpu_count() or 1))
+    parser.add_argument("--sensitivity", action="store_true")
+    parser.add_argument("--assembly-device", choices=["cpu", "cuda"], default="cpu")
     args = parser.parse_args(argv)
     if not 1 <= args.ncpu <= (os.cpu_count() or 1):
         parser.error("--ncpu must be between 1 and the logical CPU count")
     for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[key] = str(args.ncpu)
+    if args.assembly_device == "cuda":
+        if args.wall_formulation != "galerkin":
+            parser.error("CUDA assembly requires the P1 Galerkin wall form")
+        import torch
+        if not torch.cuda.is_available():
+            parser.error("--assembly-device cuda requires an available CUDA device")
     kutta = None if args.kutta == "production" else args.kutta
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -222,16 +351,17 @@ def main(argv=None):
         if args.wall_formulation == "p0":
             parser.error("p0 is only available for a fixed wake")
         result = solve_free(Path(args.surface), args.alpha, args.iterations,
-                            json.loads(args.reference), args.wall_formulation,
+                            json.loads(args.reference),
                             wake_method="filament" if args.wake=="free_filament" else "sheet",
-                            kutta=kutta)
+                            kutta=kutta, assembly_device=args.assembly_device, sensitivity=args.sensitivity)
     elif args.wall_formulation == "p0":
         result = solve_fixed_p0(Path(args.surface))
     else:
         result = solve_fixed(Path(args.surface), args.alpha, json.loads(args.reference),
-                             args.wall_formulation, kutta=kutta)
+                             kutta=kutta, assembly_device=args.assembly_device, sensitivity=args.sensitivity)
     result["runner_seconds"] = time.time() - started
     result["ncpu"] = args.ncpu
+    result["assembly_device"] = args.assembly_device
     (out / "result.json").write_text(json.dumps(_plain(result)), encoding="utf-8")
     print("求解完成: CL=%s" % ("-" if result.get("CL") is None else "%+.6f" % result["CL"]),
           flush=True)

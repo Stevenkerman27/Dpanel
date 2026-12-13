@@ -104,37 +104,58 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             offset += width
     ms = operators["mesh"]
     nm, ng = int(A.shape[1]), int(W.shape[1])
+    symmetry = operators.get("symmetry")
+    if symmetry is not None:
+        mirror_index, gamma_map = _i(symmetry[0], device), _t(symmetry[1], device)
+        if kutta == "potential_jump":
+            raise ValueError("Mirror reduction supports pressure and signed_speed")
     alpha = math.radians(float(alpha_deg))
     U = torch.tensor([math.cos(alpha), 0., math.sin(alpha)], dtype=DTYPE, device=device)
     centers, areas = _t(ms.centers, device), _t(ms.areas, device)
     normals = _t(ms.normals, device)
-    weak = operators.get("wall_formulation") == "galerkin"
-    if weak:
-        rhs = _t(operators["b_xyz"], device) @ U
+    if operators.get("wall_formulation") != "galerkin":
+        raise ValueError("solve_multi_torch requires Galerkin wall operators")
+    rhs = _t(operators["b_xyz"], device) @ U
+    cache = operators.get("_material_wall_cache")
+    key = (str(device), pressure_recovery)
+    cached = None if cache is None else cache.get(key)
+    if cached is None:
         L = torch.linalg.cholesky(_t(operators["M"], device))
         B = torch.linalg.solve_triangular(L, torch.hstack((A, W)), upper=False)
-        bw = torch.linalg.solve_triangular(L, rhs[:, None], upper=False)[:, 0]
     else:
-        rhs = -(centers @ U)
-        weights = torch.sqrt(areas/areas.mean())
-        B = weights.unsqueeze(-1)*torch.hstack((A, W))
-        bw = weights*rhs
-    constraint = torch.vstack((J, K))
-    basis = null_space(constraint, rcond=1e-11, device=device)
-    if int(basis.shape[1]) == 0:
-        raise ValueError("All independent mu/Gamma DOFs consumed by constraints")
-    solved = lstsq(B @ basis, bw, device=device)
-    x = basis @ solved.x
+        L, wall, basis, model, recovery_receipt = cached
+        B = torch.hstack((wall, torch.linalg.solve_triangular(L, W, upper=False)))
+    bw = torch.linalg.solve_triangular(L, rhs[:, None], upper=False)[:, 0]
+    if ng:
+        if cached is None:
+            basis = null_space(torch.vstack((J, K)), rcond=1e-11, device=device)
+        if int(basis.shape[1]) == 0:
+            raise ValueError("All independent mu/Gamma DOFs consumed by constraints")
+        solved = lstsq(B @ basis, bw, device=device)
+        x = basis @ solved.x
+    else:
+        solved = lstsq(B, bw, device=device)
+        x = solved.x
     rank = int(solved.rank)
     singular = solved.singular
     from .p1_te_recovery import matched_te_velocity_maps
-    top, bottom, recovery_receipt = matched_te_velocity_maps(
-        mesh, device=device, method=pressure_recovery)
-    model = TorchPressureModel((top, bottom), nm+ng, device=device)
+    if not ng:
+        recovery_receipt = []
+    elif cached is None:
+        top, bottom, recovery_receipt = matched_te_velocity_maps(
+            mesh, device=device, method=pressure_recovery)
+        if symmetry is not None:
+            top, bottom = (op.new_zeros((*op.shape[:2], nm)).index_add_(2, mirror_index, op)
+                           for op in (top, bottom))
+        model = TorchPressureModel((top, bottom), nm+ng, device=device)
+        if cache is not None:
+            cache[key] = L, B[:, :nm], basis, model, recovery_receipt
     nonlinear, pressure_seconds = None, None
     rr = None
-    if kutta == "pressure":
-        reduction = null_space(J, rcond=1e-11, device=device)
+    if not ng:
+        kutta = "none"
+        nonlinear = dict(success=True, message="Closed wall without circulation unknowns")
+    elif kutta == "pressure":
 
         def fun(z):
             state = reduction @ z
@@ -149,6 +170,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             wall_operator=B, wall_rhs=bw, kutta_operator=J, x0=x, weight=kut_weight,
             max_nfev=max_nfev, device=device, pressure_model=model)
         rr = pressure.result
+        reduction = pressure.reduction
         pressure_seconds = time.perf_counter()-t_pressure
         x = pressure.state
         nonlinear = _acceptance_torch(result=rr, fun=fun, jac=jac, z=rr.x,
@@ -164,6 +186,9 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         x, nonlinear = solve_potential_jump(B, bw, J, model, x[nm:], nm, max_nfev=max_nfev)
         pressure_seconds = time.perf_counter()-t_closure
     mu, gamma = x[:nm], x[nm:]
+    wall_residual = A @ mu + W @ gamma - rhs
+    if symmetry is not None:
+        mu, gamma = mu[mirror_index], gamma_map @ gamma
     velocity = torch.einsum("fij,j->fi", grad, mu)
     cp = 1.-(velocity*velocity).sum(dim=1)
     faceforces = -(cp*areas).unsqueeze(-1)*normals
@@ -182,8 +207,16 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
                           torch.zeros(1, dtype=DTYPE, device=device)))
         stations = _t(group.gamma_y, device)
         gamma_integral = float(torch.trapezoid(full, stations))
-        per.append(dict(name=group.name,
-                        CL_pressure=float(force @ lift/reference_area),
+        # U_inf = 1 in this solver. A signed span integral can cancel on a
+        # loaded group. Use the maximum local potential jump for visibility.
+        intensity = float(G.abs().max()) / group.chord
+        activity_tol = 1e-3  # reporting resolution in Gamma/(U c), not a force-law switch
+        per.append(dict(name=group.name, peak_gamma_over_Uc=intensity,
+                        wake_activity=("unresolved" if nonlinear and (
+                            not nonlinear["success"] or not nonlinear.get("criteria", {}).get("kutta", True))
+                            else "resolved" if intensity > activity_tol else "below_tolerance"),
+                        wake_activity_tolerance=activity_tol,
+                        CL_pressure=None if group.shared_wall else float(force @ lift/reference_area),
                         CL_gamma=2.*gamma_integral/reference_area,
                         gamma=G.detach().cpu().tolist(),
                         gamma_y=list(group.gamma_y),
@@ -192,25 +225,27 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
                         wake_triangles=len(group.wake_faces)))
     mu_cpu = mu.detach().cpu()
     gamma_cpu = gamma.detach().cpu()
+    lift_area = 2. * sum(item["Gamma_integral"] for item in per)
     return dict(
         alpha_deg=float(alpha_deg), kutta=kutta, CL=total_cl,
-        CL_gamma=float(sum(item["CL_gamma"] for item in per)),
+        CL_gamma=lift_area/reference_area, lift_area=lift_area,
         CD_pressure=float(net @ U/reference_area),
         CM_y=float(moment[1]/(reference_area*float(mesh.reference_chord))),
         force=net.detach().cpu().tolist(), mu=mu_cpu, cp=cp.detach().cpu(),
         gamma=gamma_cpu, group_results=per,
-        jump_rms=float(torch.linalg.vector_norm(J @ x)/math.sqrt(int(J.shape[0]))),
-        signed_kutta_rms=float(torch.linalg.vector_norm(K @ x)/math.sqrt(int(K.shape[0]))),
+        jump_rms=float(torch.linalg.vector_norm(J @ x)/math.sqrt(int(J.shape[0]))) if ng else 0.,
+        signed_kutta_rms=float(torch.linalg.vector_norm(K @ x)/math.sqrt(int(K.shape[0]))) if ng else 0.,
         pressure_kutta_rms=float(torch.linalg.vector_norm(model(x))
-                                 /math.sqrt(int(K.shape[0]))),
-        wall_rms=float(torch.linalg.vector_norm(A @ mu + W @ gamma - rhs)
+                                 /math.sqrt(int(K.shape[0]))) if ng else 0.,
+        wall_unknowns=nm, circulation_unknowns=ng, symmetry=symmetry is not None,
+        wall_rms=float(torch.linalg.vector_norm(wall_residual)
                        /math.sqrt(int(rhs.shape[0]))),
-        wall_dual_rms=(float(torch.linalg.vector_norm(B @ x - bw)/math.sqrt(int(rhs.shape[0])))
-                       if weak else None),
-        wall_formulation="galerkin" if weak else "collocation",
+        wall_dual_rms=float(torch.linalg.vector_norm(B @ x - bw)
+                            /math.sqrt(int(rhs.shape[0]))),
+        wall_formulation="galerkin",
         linear_constrained_rank=rank,
         linear_singular_min=float(singular[-1]) if len(singular) else float("nan"),
-        nonlinear=nonlinear, physical_accuracy_accepted=False,
+        nonlinear=nonlinear,
         pressure_solver="structured" if kutta == "pressure" else None,
         pressure_recovery=pressure_recovery, pressure_recovery_receipt=recovery_receipt,
         pressure_status=(rr.status if rr is not None else None),

@@ -278,7 +278,6 @@ def main(argv=None):
     available = [name for name, entry in manifest["fixtures"].items() if entry["status"] == "ok"]
     names = args.only or available
     payload = {"schema": "dpanel.issue92.phase0_profile.v1",
-               "physical_accuracy_accepted": False,
                "command": "python -m tools.issue92.profile_production",
                "environment": _versions(), "threads": _threads(),
                "profile_overhead_note": ("cProfile rows are for attribution only; "

@@ -396,8 +396,7 @@ def check_full_oracle(surface, topology, out, *, max_panels=400):
                      "circulation DOF; only its first ng entries are the half DOFs",
                 mu_relative_to_peak=_relative(np.asarray(full["mu"], float)[:nf], out["mu_half"]),
                 gamma_relative_to_peak=_relative(
-                    np.asarray(full["gamma"], float)[: group.ng], out["gamma_groups"][0]),
-                physical_accuracy_accepted=False)
+                    np.asarray(full["gamma"], float)[: group.ng], out["gamma_groups"][0]))
 
 
 # --------------------------------------------------------------------------
@@ -452,7 +451,6 @@ def run(surface_path, *, groups_path=None, full_oracle=False,
     report = dict(
         schema=SCHEMA,
         status="numerical_solve_completed_not_physical_validation",
-        physical_accuracy_accepted=False,
         inputs=dict(
             surface=str(surface_path),
             surface_sha256=_sha256_file(surface_path),
@@ -477,8 +475,7 @@ def run(surface_path, *, groups_path=None, full_oracle=False,
                    CL=float(out["CL"]), CD_pressure=float(out["CD_pressure"]),
                    CM=[float(v) for v in np.asarray(out["CM"], dtype=float)],
                    Cp_min=float(np.min(cp)), Cp_max=float(np.max(cp)),
-                   Cp_faces=[float(v) for v in cp],
-                   physical_accuracy_accepted=False),
+                   Cp_faces=[float(v) for v in cp]),
         group_rows=[dict(group_id=r["group_id"],
                          circulation_unknowns=r["circulation_unknowns"],
                          gamma=[float(v) for v in np.asarray(r["gamma"], dtype=float)],
@@ -518,7 +515,7 @@ def self_check(out_path, *, shift=0.4, full_oracle_panels=400):
     out_path = Path(out_path)
     workdir = out_path.parent
     workdir.mkdir(parents=True, exist_ok=True)
-    report = dict(schema=SCHEMA, status="self_check", physical_accuracy_accepted=False,
+    report = dict(schema=SCHEMA, status="self_check",
                   code=code_manifest(), cases=[], checks={})
     cases = {}
     for label, ngroups, dz in (("G0", 0, 0.0), ("G1", 1, 0.0),
@@ -598,8 +595,7 @@ def main(argv=None):
     except Exception as exc:  # noqa: BLE001
         out_path.write_text(json.dumps(dict(
             schema=SCHEMA, status="refused", exit_code=2,
-            error=f"{type(exc).__name__}: {exc}", traceback=traceback.format_exc(),
-            physical_accuracy_accepted=False), indent=2), encoding="utf-8")
+            error=f"{type(exc).__name__}: {exc}", traceback=traceback.format_exc()), indent=2), encoding="utf-8")
         raise
     print(f"OK {out_path} unknowns={report.get('solve', {}).get('unknowns')}")
     return 0

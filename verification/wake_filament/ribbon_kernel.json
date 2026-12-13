@@ -1,0 +1,14 @@
+{
+  "case": "curved",
+  "targets": 512,
+  "segments": {
+    "full_rings": 2048,
+    "wake_ring_segments": 648
+  },
+  "median_seconds": {
+    "full_rings": 0.03481929999543354,
+    "wake_ring_segments": 0.012556300003780052
+  },
+  "repeats": 5,
+  "max_velocity_difference": 2.886579864025407e-15
+}

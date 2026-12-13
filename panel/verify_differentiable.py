@@ -28,7 +28,7 @@ def main():
     if args.out.exists():
         raise FileExistsError('Use a fresh output directory; preserve earlier evidence')
     args.out.mkdir(parents=True)
-    report={'status':'started','physical_accuracy_accepted':False,'source_run':str(args.run)}
+    report={'status':'started','source_run':str(args.run)}
     try:
         jax.config.update('jax_enable_x64',True)
         inp,meta=load_prepared_run(args.run)

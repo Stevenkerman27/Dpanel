@@ -98,8 +98,7 @@ def compare_runs(reference, candidate, *, state_atol=1e-10, state_rtol=1e-10):
         velocity_differences=velocity_differences,
         slip_rms=slip,
         same_frozen_case=(not parameter_differences and not geometry_differences
-                          and not state_differences and not missing and loads_match),
-        physical_accuracy_accepted=False)
+                          and not state_differences and not missing and loads_match))
 
 
 def main(argv=None):

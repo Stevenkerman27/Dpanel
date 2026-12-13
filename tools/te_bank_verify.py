@@ -60,8 +60,7 @@ receipt = dict(
     new_source_sha256=hashlib.sha256((root/"panel/half_surface_mesh.py").read_bytes()).hexdigest(),
     corrected_CLI_fields_identical_to_frozen_mesh_replay=list(compared) if args.corrected is not None else None,
     original_control_dictionary_exactly_unchanged=True,
-    exported_wall_faces=len(topology.faces), exported_te_edges=len(result["trailing_edges"]),
-    physical_accuracy_accepted=False)
+    exported_wall_faces=len(topology.faces), exported_te_edges=len(result["trailing_edges"]))
 if args.logs is not None:
     current_log = (args.logs/"full_pytest.log").read_text(encoding="utf-8")
     previous_log = (root/"runs/verification/native_blas/fixed_pytest.log").read_text(encoding="utf-8")

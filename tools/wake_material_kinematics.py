@@ -22,7 +22,7 @@ report = dict(schema="dpanel.wake_sensitivity.uniform_axial.v1",
                              for p in (Path(__file__), root / "panel/p1_steady_free_wake.py")},
               imposed_velocity=[1., 0., 0.], min_axial=.08, freeze=True,
               interpretation="kinematic identity check only; no aerodynamic solve or physical accuracy acceptance",
-              cases={}, physical_accuracy_accepted=False)
+              cases={})
 for case in ("rect", "swept30", "elliptic"):
     folder = args.out / case
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))

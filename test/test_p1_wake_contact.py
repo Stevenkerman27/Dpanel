@@ -109,6 +109,22 @@ def test_conv_splits_contact_but_keeps_te_kutta_and_gamma_dimensions():
     np.testing.assert_array_equal(mesh.groups[1].contact_gamma_hat,wing.contact_gamma_hat)
 
 
+def test_material_wake_anchors_all_declared_wall_cut_vertices():
+    from panel.p1_lifting_g1 import from_dpanel_half_surface
+    from panel.p1_lifting_g2 import combine_wings
+    from panel.p1_steady_free_wake import prepare_wake_material, _one_wake_target
+
+    path = ROOT/'cases/geom_robust/surfaces/conv_s075/surface.json'
+    group = combine_wings([from_dpanel_half_surface(path)]).groups[0]
+    cut_nodes = np.unique([edge['vertices'] for edge in group.trace_audit['oriented_edge_records']])
+    material = prepare_wake_material(group, streamwise=True)
+    np.testing.assert_array_equal(material.attachments, cut_nodes)
+    velocity = np.broadcast_to([1., 0., .1], group.wake_xyz.shape)
+    target, _ = _one_wake_target(group, material, velocity)
+    np.testing.assert_array_equal(target[cut_nodes], group.wake_xyz[cut_nodes])
+    assert np.max(target[material.used, 2]-group.wake_xyz[material.used, 2]) > 0.1
+
+
 @pytest.mark.parametrize('name', ['elliptic_s075','swept30_s075','bwb_s055'])
 def test_no_contact_fixtures_are_an_exact_noop(name):
     from panel.p1_lifting_g1 import _from_dpanel_half_surface_te_only

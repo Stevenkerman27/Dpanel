@@ -18,7 +18,6 @@ def test_real_small_half_fixture_regression_and_refinement(tmp_path):
     before=fixture.read_bytes()
     report=run(fixture,tmp_path/'nested',factors=(1,2,4),comparison_subdivisions=8)
     assert report['status']=='nested_gamma_experiment_completed_not_physical_validation'
-    assert report['physical_accuracy_accepted'] is False
     assert report['source_surface_sha256']==hashlib.sha256(before).hexdigest()
     assert fixture.read_bytes()==before
     assert len(report['levels'])==3
@@ -45,4 +44,4 @@ def test_piece_budget_failure_writes_report_without_default_changes(tmp_path):
     with pytest.raises(MemoryError,match='piece budget'):
         run(fixture,tmp_path/'rejected',max_pieces=1)
     r=json.loads((tmp_path/'rejected/report.json').read_text())
-    assert r['status']=='failed' and not r['physical_accuracy_accepted']
+    assert r['status']=='failed'

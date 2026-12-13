@@ -247,7 +247,7 @@ def budget(fixture, original_cp, candidate_cp, patches, point, radii):
         mask_rows.append(np.where(masks['inside'], 0, np.where(masks['crossing'], 1, 2)))
     report = dict(schema='dpanel.pressure_region_budget.v1',
                   status='read_only_partition_not_physical_validation',
-                  physical_accuracy_accepted=False, feature_point=np.asarray(point).tolist(),
+                  feature_point=np.asarray(point).tolist(),
                   reference_chord=float(fixture['reference_chord']),
                   classification='exact triangle/sphere bounds; crossing faces kept separate',
                   whole=whole, partitions=partitions,

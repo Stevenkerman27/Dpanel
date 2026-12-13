@@ -6,7 +6,7 @@ import torch
 
 from panel.p1_galerkin_wall import assemble_galerkin_multi
 from panel.p1_lifting_g1 import make_wing
-from panel.p1_lifting_g2 import combine_wings, solve_multi
+from panel.p1_lifting_g2 import assemble_multi, combine_wings, solve_multi
 from panel.p1_steady_free_wake import reassemble_wake_only, solve_steady_free_wake, with_wake_xyz
 
 
@@ -45,9 +45,9 @@ def test_changed_wake_cached_assembly_matches_full(two):
 
 def test_free_wake_initial_state_uses_galerkin():
     mesh=fixture()
-    fixed=solve_multi(mesh,5.,kutta="signed_speed",wall_formulation="galerkin",galerkin_order=2)
+    fixed=solve_multi(mesh,5.,kutta="signed_speed",galerkin_order=2)
     result=solve_steady_free_wake(mesh,5.,kutta="signed_speed",iterations=1,
-                                  wall_formulation="galerkin",galerkin_order=2)
+                                  galerkin_order=2)
     np.testing.assert_allclose(result["history"][0]["CL"],fixed["CL"],rtol=1e-10,atol=1e-10)
     assert result["state"]["wall_formulation"]=="galerkin"
     assert result["history"][0]["wall_dual_rms"] is not None
@@ -57,8 +57,8 @@ def test_free_wake_initial_state_uses_galerkin():
 def test_galerkin_cuda_matches_cpu():
     mesh=fixture()
     ops=assemble_galerkin_multi(mesh,order=2)
-    cpu=solve_multi(mesh,5.,operators=ops,wall_formulation="galerkin",device="cpu")
-    gpu=solve_multi(mesh,5.,operators=ops,wall_formulation="galerkin",device="cuda")
+    cpu=solve_multi(mesh,5.,operators=ops,device="cpu")
+    gpu=solve_multi(mesh,5.,operators=ops,device="cuda")
     for key in ("mu","gamma","CL","CD_pressure","CM_y","wall_dual_rms"):
         np.testing.assert_allclose(cpu[key],gpu[key],rtol=3e-5,atol=3e-7,err_msg=key)
 
@@ -70,7 +70,7 @@ def test_live_fixed_wake_chord_refinement():
         wing=make_wing(chord_panels=chord,span_panels=8,wake_length=5.,wake_panels=2)
         mesh=combine_wings([wing],reference_chord=1.,reference_area=4.,
                            reference_point=np.array([.25,0.,0.]))
-        state=solve_multi(mesh,4.,wall_formulation="galerkin",max_nfev=150)
+        state=solve_multi(mesh,4.,max_nfev=150)
         assert state["nonlinear"]["success"]
         values.append(state["CL"])
     assert all(.2 < value < .3 for value in values)
@@ -85,7 +85,10 @@ def test_defaults_and_zero_incidence_quadrature_sensitivity():
     assert default["wall_formulation"]=="galerkin"
     assert abs(default["CL"]) < .001
     assert abs(fine["CL"]) < abs(default["CL"])/5
-    assert solve_multi(mesh,5.,wall_formulation="collocation")["wall_formulation"]=="collocation"
+    with pytest.raises(TypeError,match="wall_formulation"):
+        solve_multi(mesh,5.,wall_formulation="collocation")
+    with pytest.raises(ValueError,match="requires Galerkin"):
+        solve_multi(mesh,5.,operators=assemble_multi(mesh))
 
 
 def test_web_fixed_and_free_start_on_same_weak_model(tmp_path):
@@ -110,12 +113,13 @@ def test_web_fixed_and_free_start_on_same_weak_model(tmp_path):
     free=solve_free(surface,4.,0,reference)
     filament=solve_free(surface,4.,1,reference,wake_method="filament")
     assert fixed["wall_formulation"]==free["wall_formulation"]=="galerkin"
+    assert fixed["CL_gamma"] > 0. and free["CL_gamma"] > 0.
     np.testing.assert_allclose(fixed["CL"],free["CL"],rtol=1e-12,atol=1e-12)
+    np.testing.assert_allclose(fixed["CL_gamma"],free["CL_gamma"],rtol=1e-12,atol=1e-12)
     np.testing.assert_allclose(fixed["CL"],filament["history"][0]["CL"],rtol=1e-10,atol=1e-10)
     assert filament["wake_method"]=="filament"
     assert filament["geometry_stable"] is None
     assert filament["iterations"]==1
-    assert filament["physical_accuracy_accepted"] is False
-    with pytest.raises(ValueError,match="只支持"):
+    with pytest.raises(TypeError,match="wall_formulation"):
         solve_free(surface,4.,1,reference,wall_formulation="collocation",wake_method="filament")
     assert len(fixed["field"]["cp"])==len(wall_half)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,68 @@ from . import params as params_module
 ROOT = Path(__file__).resolve().parents[2]
 RUNS = ROOT / "runs" / "web"
 ENV = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
-SOLVE_THREADS = min(8, os.cpu_count() or 1)
+SOLVE_THREADS = min(4, os.cpu_count() or 1)
+def list_runs():
+    runs = []
+    if not RUNS.is_dir():
+        return runs
+    for run_dir in sorted(RUNS.glob("????????-??????-??????"), reverse=True):
+        if run_dir.is_dir() and (run_dir / "params.json").is_file() and (run_dir / "build.json").is_file():
+            runs.append(dict(id=run_dir.name))
+    return runs
+
+
+def load_run(run_id):
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}", str(run_id)):
+        raise ValueError("无效的运行记录编号")
+    run_dir = (RUNS / run_id).resolve()
+    if run_dir.parent != RUNS.resolve():
+        raise ValueError("无效的运行记录路径")
+    required = ("params.json", "bodies.json", "build.json")
+    if any(not (run_dir / name).is_file() for name in required):
+        raise ValueError("运行记录缺少必要文件：" + str(run_id))
+    try:
+        data = dict(
+            id=run_dir.name,
+            params=json.loads((run_dir / "params.json").read_text(encoding="utf-8")),
+            bodies=json.loads((run_dir / "bodies.json").read_text(encoding="utf-8")),
+            build=json.loads((run_dir / "build.json").read_text(encoding="utf-8")),
+            mesh_info=json.loads((run_dir / "mesh_info.json").read_text(encoding="utf-8"))
+                if (run_dir / "mesh_info.json").is_file() else None,
+            mesh_options=json.loads((run_dir / "mesh_options.json").read_text(encoding="utf-8"))
+                if (run_dir / "mesh_options.json").is_file() else None,
+            mesh=json.loads((run_dir / "mesh" / "surface.json").read_text(encoding="utf-8"))
+                if (run_dir / "mesh" / "surface.json").is_file() else None,
+            result=json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+                if (run_dir / "summary.json").is_file() else None,
+        )
+        logs = []
+        for name in ("build.log", "mesh.log", "solve.log", "opt.log", "grass.log"):
+            path = run_dir / name
+            if path.is_file():
+                logs.extend(line for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip())
+        data["log"] = logs
+        if data["mesh"]:
+            data["mesh"] = dict(coordinates=data["mesh"].get("coordinates") or [],
+                                faces=data["mesh"].get("faces") or [],
+                                wake_panels=len(data["mesh"].get("wake_faces") or []),
+                                mirror=data["mesh"].get("mirror", True),
+                                size=(data["mesh_options"] or {}).get("size"),
+                                alpha=(data["mesh_options"] or {}).get("alpha"))
+        if data["mesh_info"] is None and data["mesh"]:
+            data["mesh_info"] = dict(panels=len(data["mesh"]["faces"]),
+                                      wake_panels=data["mesh"]["wake_panels"],
+                                      vertices=len(data["mesh"]["coordinates"]))
+        if data["mesh_options"] is None:
+            result = data["result"] or {}
+            options = result.get("options") or {}
+            if "size" in options and "alpha" in options:
+                data["mesh_options"] = dict(size=options["size"], alpha=options["alpha"])
+            elif "mesh_size" in result and "alpha" in result:
+                data["mesh_options"] = dict(size=result["mesh_size"], alpha=result["alpha"])
+        return data
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("运行记录文件无法读取：%s" % exc) from exc
 
 
 class Cancelled(RuntimeError):
@@ -77,7 +139,7 @@ def _plain(value):
 
 
 def split_parts(payload):
-    """Split the request into one lifting wing and any number of fuselages.
+    """Read the lifting surfaces in reference order, followed by fuselages.
 
     Backwards compatible: a bare parameter dictionary (the original API) is one
     wing part with no bodies.
@@ -85,24 +147,24 @@ def split_parts(payload):
     payload = payload or {}
     parts = payload.get("parts") if isinstance(payload, dict) else None
     if not parts:
-        return (payload.get("params") if isinstance(payload, dict) else payload) or {}, []
+        raw = (payload.get("params") if isinstance(payload, dict) else payload) or {}
+        return [dict(params=raw, origin=[0., 0., 0.])], []
     wings = [part for part in parts if str(part.get("kind", "wing")) == "wing"]
     bodies = [part for part in parts if str(part.get("kind")) == "body"]
     unknown = [part for part in parts
                if str(part.get("kind", "wing")) not in ("wing", "body")]
     if unknown:
         raise ValueError("未知的部件类型: " + ", ".join(str(p.get("kind")) for p in unknown))
-    if len(wings) != 1:
-        raise ValueError("需要且只需要一个升力面部件（求解器只有一套尾迹系统），"
-                         "现在有 %d 个" % len(wings))
-    return (wings[0].get("params") or wings[0] or {},
-            [body.get("params") or body for body in bodies])
+    if not wings:
+        raise ValueError("至少需要一个升力面")
+    return ([dict(params=wing.get("params") or wing, origin=wing.get("origin", [0., 0., 0.]))
+             for wing in wings], [body.get("params") or body for body in bodies])
 
 
 def build(job, payload, count=41):
     """Write STEP + TE declaration and return the display mesh payload."""
-    raw, raw_bodies = split_parts(payload)
-    params, clamped = params_module.normalise(raw)
+    wings, raw_bodies = split_parts(payload)
+    params, clamped = params_module.normalise(wings[0]["params"])
     bodies = []
     for item in raw_bodies:
         body, body_clamped = params_module.normalise_body(item)
@@ -114,12 +176,14 @@ def build(job, payload, count=41):
     # gmsh 只能在主线程 initialize（它装 SIGINT handler），而这里跑在 HTTP 线程，
     # 所以建体走子进程。子进程 stdout 同样落文件（沙箱禁止管道 stdio）。
     params_path = job.run_dir / "params.json"
-    params_path.write_text(json.dumps(raw), encoding="utf-8")
+    params_path.write_text(json.dumps(wings[0]["params"]), encoding="utf-8")
+    wings_path = job.run_dir / "wings.json"
+    wings_path.write_text(json.dumps(wings), encoding="utf-8")
     bodies_path = job.run_dir / "bodies.json"
     bodies_path.write_text(json.dumps(bodies), encoding="utf-8")
     log_path = job.run_dir / "build.log"
     command = [sys.executable, "-m", "tools.web.step_builder",
-               "--params", str(params_path), "--bodies", str(bodies_path),
+               "--params", str(params_path), "--wings", str(wings_path), "--bodies", str(bodies_path),
                "--out", str(job.run_dir), "--count", str(int(count))]
     with open(log_path, "w", encoding="utf-8", errors="replace") as fh:
         job.proc = subprocess.Popen(command, cwd=str(ROOT),
@@ -142,7 +206,7 @@ def build(job, payload, count=41):
         mesh["vertices"].extend(body_mesh["vertices"])
         mesh["faces"].extend([[index + offset for index in face] for face in body_mesh["faces"]])
         mesh["bodies"] = len(bodies)
-    payload = _plain(dict(payload, parts=dict(wing=params, bodies=bodies), mesh=mesh))
+    payload = _plain(dict(payload, parts=dict(wing=params, wings=payload["wings"], bodies=bodies), mesh=mesh))
     (job.run_dir / "build.json").write_text(json.dumps(payload), encoding="utf-8")
     job.build = payload
     job.state = "built"
@@ -173,7 +237,9 @@ def mesh_surface(job, params, size, alpha_deg, ncpu=8):
     out = job.run_dir / "mesh"
     if out.exists():
         shutil.rmtree(out)
-    if "grass_sections" in params and not (job.run_dir / "body.step").exists():
+    wings = (job.build or {}).get("parts", {}).get("wings") or []
+    if ("grass_sections" in params and not (job.run_dir / "body.step").exists()
+            and len(wings) <= 1 and not any(wings[0]["origin"] if wings else [])):
         out.mkdir(parents=True)
         source = job.run_dir / "grass_mesh_input.json"
         source.write_text(json.dumps(params, allow_nan=False), encoding="utf-8")
@@ -189,8 +255,9 @@ def mesh_surface(job, params, size, alpha_deg, ncpu=8):
         return surface, dict(panels=len(data["faces"]), wake_panels=len(data["wake_faces"]),
                              vertices=len(data["coordinates"]), mesh_type="grass_fixed_topology")
     chord = params_module.reference(params)["chord"]
-    te = (job.build or {}).get("trailing_edge") or geometry.trailing_edge_points(params)
-    reach = max(max(abs(point[0]), abs(point[1])) for point in te)
+    mesh = (job.build or {}).get("mesh") or {}
+    points = mesh.get("vertices") or geometry.trailing_edge_points(params)
+    reach = max(abs(v) for point in points for v in point) / chord
     size_norm = float(size) / chord
     radius_norm = 1.5 * reach + 4.0 * size_norm
     far_norm = 0.3 * radius_norm
@@ -238,7 +305,7 @@ def mesh_surface(job, params, size, alpha_deg, ncpu=8):
     panels = len(data.get("faces") or [])
     wake = len(data.get("wake_faces") or [])
     job.say("网格完成: 壁面 %d 面板, 尾迹 %d 面板" % (panels, wake))
-    return surface, dict(panels=panels, wake_panels=wake,
+    return surface, dict(panels=panels, wake_panels=wake, wake_groups=len(data.get("wake_groups") or [data]),
                          vertices=len(data.get("coordinates") or []))
 
 
@@ -281,7 +348,7 @@ def _spawn(job, command, log_path):
 
 
 def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
-          ncpu=SOLVE_THREADS, wall_formulation="galerkin", kutta="production"):
+          ncpu=SOLVE_THREADS, kutta="production", assembly_device="cpu", sensitivity=False):
     """Run the solve in a child process, retrying native crashes.
 
     Isolation keeps the HTTP server alive when a native dependency crashes.
@@ -300,11 +367,14 @@ def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
                    "--wake", wake, "--alpha", "%g" % float(alpha),
                    "--iterations", str(int(iterations)),
                    "--reference", json.dumps(reference or {}),
-                   "--wall-formulation", wall_formulation, "--ncpu", str(ncpu),
+                   "--wall-formulation", "galerkin", "--ncpu", str(ncpu),
+                   "--assembly-device", assembly_device,
                    "--kutta", kutta]
+        if sensitivity:
+            command.append("--sensitivity")
         if attempt == 0:
-            job.say("求解进程启动: wake=%s, alpha=%g, 闭合=%s, 设备=CPU, 线程=%d"
-                    % (wake, float(alpha), kutta, ncpu))
+            job.say("求解进程启动: wake=%s, alpha=%g, 闭合=%s, 装配=%s, CPU 线程=%d"
+                    % (wake, float(alpha), kutta, assembly_device.upper(), ncpu))
         code, log_path = _spawn(job, command, log_path)
         result_path = directory / "result.json"
         if code == 0 and result_path.exists():
@@ -312,11 +382,42 @@ def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
         lines = [line.strip() for line in
                  log_path.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
         if code not in CRASH_CODES:
-            raise RuntimeError("求解进程异常退出 (exit %s %s)：%s。%s"
-                               % (code, _exit_text(code), " | ".join(lines[-4:]), CRASH_HINT))
+            raise RuntimeError("求解进程异常退出 (exit %s)：%s"
+                               % (code, " | ".join(lines[-4:])))
         last = code
     raise RuntimeError("求解进程连续 %d 次崩溃 (exit %s %s)，已放弃。%s"
                        % (attempts, last, _exit_text(last), CRASH_HINT))
+
+
+def load_design(job, options):
+    from tools.design_library import DESIGNS, design_mesh
+    name = options.get("name")
+    if name not in DESIGNS:
+        raise ValueError("未知设计构型")
+    # This low-cost surface is only a visual preview; the solver mesh is built
+    # later from the user's selected resolution in run_mesh().
+    preview = design_mesh(name, config="screen", wake_panels=1)
+    job.build = dict(design=dict(name=name),
+                     mesh=dict(vertices=preview.xyz.tolist(), faces=preview.faces.tolist()),
+                     reference=dict(area=preview.reference_area, chord=preview.reference_chord,
+                                    point=preview.reference_point.tolist()))
+    job.mesh_info = None
+    job.mesh_options = None
+    job.result = None
+    job.state = "built"
+    job.log = []
+    job.say("已加载设计几何：%s；设置网格尺寸后点击「生成网格」" % name)
+    for key, value in {"params": {}, "bodies": [], "build": job.build,
+                       "mesh_info": None, "mesh_options": None}.items():
+        (job.run_dir/(key+".json")).write_text(json.dumps(value), encoding="utf-8")
+    record = load_run(job.run_dir.name)
+    record["log"] = list(job.log)
+    return record
+
+
+def mesh_matches(job, size, alpha):
+    return bool(job.mesh_options and job.mesh_options.get("size") == size
+                and ((job.build or {}).get("design") or job.mesh_options.get("alpha") == alpha))
 
 
 def run_mesh(job, options):
@@ -327,12 +428,38 @@ def run_mesh(job, options):
         job.mesh_info = None
         job.mesh_options = None
         job.result = None
+        (job.run_dir / "summary.json").unlink(missing_ok=True)
         job.state = "meshing"
-        _, mesh_info = mesh_surface(job, (job.build or {}).get("params") or
-                                    params_module.normalise({})[0], size, alpha)
+        design = (job.build or {}).get("design")
+        if design:
+            from tools.design_library import design_mesh
+            from panel.loft_mesh import MeshConfig
+            if not .05 <= size <= 10.:
+                raise ValueError("案例网格尺寸需在 0.05 至 10 m 内")
+            cfg = MeshConfig(max(4, round(1./size)), max(4, round(2./size)), max(6, round(1./size)))
+            model = design_mesh(design["name"], config=cfg)
+            out = job.run_dir / "mesh"
+            if out.exists():
+                shutil.rmtree(out)
+            out.mkdir(parents=True)
+            surface = dict(schema="dpanel.full_wall.v1", design=design,
+                           coordinates=model.xyz.tolist(), faces=model.faces.tolist(),
+                           mirror=False, symmetry=True, reference_area=model.reference_area,
+                           reference_chord=model.reference_chord,
+                           moment_reference=model.reference_point.tolist())
+            (out / "surface.json").write_text(json.dumps(surface), encoding="utf-8")
+            mesh_info = dict(panels=len(model.faces), vertices=len(model.xyz),
+                             wake_groups=len(model.groups),
+                             wake_panels=sum(len(g.wake_faces) for g in model.groups),
+                             mesh_type="design_library")
+        else:
+            _, mesh_info = mesh_surface(job, (job.build or {}).get("params") or
+                                         params_module.normalise({})[0], size, alpha)
         job.check()
         job.mesh_info = mesh_info
         job.mesh_options = dict(size=size, alpha=alpha)
+        (job.run_dir / "mesh_info.json").write_text(json.dumps(mesh_info), encoding="utf-8")
+        (job.run_dir / "mesh_options.json").write_text(json.dumps(job.mesh_options), encoding="utf-8")
         job.state = "meshed"
         job.say("网格已生成，可以开始求解")
     except Cancelled as exc:
@@ -393,90 +520,10 @@ def run_grass(job, options):
         job.finished = time.time()
 
 
-def run_optimize(job, options):
-    """Run the SLSQP section optimization on the current fixed-topology mesh."""
-    try:
-        source = job.run_dir / "mesh" / "surface.json"
-        if not source.is_file() or not job.mesh_info or not job.mesh_options:
-            raise ValueError("请先生成当前 GRASS 计算网格")
-        if job.mesh_info.get("mesh_type") != "grass_fixed_topology":
-            raise ValueError("当前网格不是 GRASS 固定拓扑网格，机身/CAD 网格暂不支持截面优化")
-        alpha = float(job.mesh_options["alpha"])
-        if float(options.get("alpha", alpha)) != alpha:
-            raise ValueError("迎角已变化，请重新生成网格")
-        objective = str(options.get("objective", "induced"))
-        if objective not in ("induced", "pressure", "lift"):
-            raise ValueError("未知优化目标")
-        iterations = int(options.get("iterations", 20))
-        if not 1 <= iterations <= 200:
-            raise ValueError("迭代次数必须在 1 到 200 之间")
-        command = [sys.executable, "-m", "tools.web.optimize_runner",
-                   "--surface", str(source), "--out", str(job.run_dir / "opt_result.json"),
-                   "--alpha", "%g" % alpha, "--objective", objective,
-                   "--iterations", str(iterations)]
-        cl_min = options.get("cl_min")
-        cl_target = options.get("cl_target")
-        for name, value in (("升力下限", cl_min), ("升力等式", cl_target)):
-            if value not in (None, "") and not -2.0 < float(value) < 4.0:
-                raise ValueError(name + "超出合理范围")
-        if cl_min not in (None, ""):
-            command += ["--cl-min", "%g" % float(cl_min)]
-        if cl_target not in (None, ""):
-            command += ["--cl-target", "%g" % float(cl_target)]
-        tolerance = options.get("consistency_tolerance", 0)
-        tolerance = 0.0 if tolerance in (None, "") else float(tolerance)
-        if not 0.0 <= tolerance < 1.0:
-            raise ValueError("近场/远场一致性容差必须在 0 到 1 之间")
-        if tolerance > 0:
-            command += ["--consistency-tolerance", "%g" % tolerance]
-        if options.get("keep_area"):
-            command.append("--keep-area")
-        kutta = str(options.get("kutta", "pressure"))
-        if kutta not in ("pressure", "potential_jump"):
-            raise ValueError("未知 Kutta 闭包")
-        command += ["--kutta", kutta]
-        job.state = "solving"
-        if cl_target not in (None, ""):
-            lift_text = "等式 %g" % float(cl_target)
-        elif cl_min not in (None, ""):
-            lift_text = "下限 %g" % float(cl_min)
-        else:
-            lift_text = "-"
-        job.say("截面优化启动: 目标=%s, 迭代=%d, 升力约束=%s, 保面积=%s, 一致性容差=%s, 闭包=%s"
-                % (objective, iterations, lift_text,
-                   "是" if options.get("keep_area") else "否",
-                   "-" if tolerance <= 0 else "%.1f%%" % (100 * tolerance), kutta))
-        output = job.run_dir / "opt_result.json"
-        code, log = _spawn(job, command, job.run_dir / "opt.log")
-        if code != 0 or not output.is_file():
-            lines = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()
-            raise RuntimeError("截面优化失败: " + " | ".join(lines[-5:]))
-        report = json.loads(output.read_text(encoding="utf-8"))
-        report["mesh_size"] = job.mesh_options.get("size")
-        report["alpha"] = alpha
-        (job.run_dir / "opt_summary.json").write_text(json.dumps(report), encoding="utf-8")
-        job.result = report
-        job.state = "done"
-        job.say("优化结束: %s，目标 %s → %s"
-                % (report.get("message", ""),
-                   "%.6f" % report.get("initial", {}).get("objective", float("nan")),
-                   "%.6f" % report.get("final", {}).get("objective", float("nan"))))
-    except Cancelled as exc:
-        job.state = "cancelled"
-        job.say(str(exc))
-    except Exception as exc:  # noqa: BLE001 - reported to the browser
-        job.state = "error"
-        job.error = "%s: %s" % (type(exc).__name__, exc)
-        job.say(job.error)
-    finally:
-        job.finished = time.time()
-
-
 def run_job(job, options):
     """Solve using the previously generated mesh."""
     alpha = float(options.get("alpha", 4.0))
     wake = str(options.get("wake", "fixed"))
-    wall_formulation = str(options.get("wall_formulation", "galerkin"))
     device = str(options.get("device", "cpu"))
     size = float(options.get("size", 0.3))
     iterations = int(options.get("iterations", 12))
@@ -484,15 +531,13 @@ def run_job(job, options):
     try:
         if wake not in ("fixed", "free", "free_filament"):
             raise ValueError("未知尾迹方法")
-        if wall_formulation not in ("galerkin", "collocation"):
-            raise ValueError("未知壁面离散方法")
-        if wake == "free_filament" and wall_formulation != "galerkin":
-            raise ValueError("涡线自由尾迹目前只支持 P1 弱形式壁面")
+        if device not in ("cpu", "cuda"):
+            raise ValueError("未知装配设备")
         surface = job.run_dir / "mesh" / "surface.json"
         if not surface.is_file() or not job.mesh_info or not job.mesh_options:
             raise ValueError("请先生成计算网格")
-        if job.mesh_options.get("size") != size or job.mesh_options.get("alpha") != alpha:
-            raise ValueError("网格尺寸或迎角已变化，请重新生成网格")
+        if not mesh_matches(job, size, alpha):
+            raise ValueError("网格设置已变化，请重新生成网格")
         mesh_info = job.mesh_info
         job.check()
         job.state = "solving"
@@ -502,7 +547,7 @@ def run_job(job, options):
         if kutta not in ("production", "pressure", "potential_jump"):
             raise ValueError("未知 Kutta 闭合")
         result = solve(job, surface, wake, alpha, iterations, reference, ncpu=ncpu,
-                       wall_formulation=wall_formulation, kutta=kutta)
+                       kutta=kutta, assembly_device=device, sensitivity=options.get("sensitivity", False))
         result = _plain(result)
         if wake in ("free", "free_filament") and (not result.get("converged") or result.get("geometry_stable") is False):
             history = result.get("history") or []
@@ -515,12 +560,10 @@ def run_job(job, options):
             else:
                 result["warning"] = "自由尾迹未收敛：数值仅供诊断。"
             job.say(result["warning"])
-        result["options"] = dict(alpha=alpha, wake=wake, wall_formulation=wall_formulation,
+        result["options"] = dict(alpha=alpha, wake=wake, wall_formulation="galerkin",
                                  size=size, iterations=iterations,
                                  ncpu=ncpu,
-                                 device_requested=device, device_used="cpu")
-        if device != "cpu":
-            result["device_note"] = "Web 固定和自由尾迹求解目前均使用 CPU。"
+                                 sensitivity=bool(options.get("sensitivity")), device_requested=device, device_used=result["assembly_device"])
         result["mesh_info"] = mesh_info
         result["alpha"] = alpha
         result["seconds_total"] = time.time() - job.started

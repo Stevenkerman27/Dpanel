@@ -1,0 +1,25 @@
+{
+  "input": "cases/geom_robust/surfaces/bwb_s055/surface.json",
+  "case": "bwb",
+  "faces": 2454,
+  "alpha_deg": 4.0,
+  "kutta_rows": [
+    63
+  ],
+  "wake_selection": {
+    "candidates": 1,
+    "removed": [],
+    "pilot_activity": [
+      {
+        "name": "ridge_0",
+        "wake_activity": "resolved",
+        "peak_gamma_over_Uc": 0.14349173466795967,
+        "wake_activity_tolerance": 0.001
+      }
+    ]
+  },
+  "CL_pressure": 0.32332252586110316,
+  "CL_gamma": 0.3298209755534319,
+  "pressure_kutta_rms": 1.8107517581821854e-12,
+  "physical_accuracy_accepted": false
+}

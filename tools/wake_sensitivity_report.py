@@ -26,7 +26,7 @@ manifest = dict(schema="dpanel.wake_sensitivity.manifest.v1", issue=113,
                                  numpy=np.__version__, scipy=scipy.__version__,
                                  jax=jax.__version__, torch=torch.__version__,
                                  collector_blas=threadpool_info()),
-                physical_accuracy_accepted=False, cases={}, files={}, failures=[],
+                cases={}, files={}, failures=[],
                 material_passport=dict(origin_skill="experiment-agent", mode="run", date="2026-11-05",
                                        verification_status="UNVERIFIED", output_schema="exp_result_v1",
                                        scope="physical accuracy; local numerical executions have separate receipts"),
@@ -34,7 +34,7 @@ manifest = dict(schema="dpanel.wake_sensitivity.manifest.v1", issue=113,
                 source_sha256={p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                                for p in sorted((root / "tools").glob("wake_*.py"))})
 collections = {phase: dict(schema="dpanel.wake_sensitivity."+phase+".collection.v1",
-                           cases={}, physical_accuracy_accepted=False) for phase in ("e1", "e2", "e3", "e4")}
+                           cases={}) for phase in ("e1", "e2", "e3", "e4")}
 for phase in ("e1", "e4"):
     collections[phase]["operator_definition"] = dict(
         unchanged="body A, J, signed-speed K, grad, wall RHS",

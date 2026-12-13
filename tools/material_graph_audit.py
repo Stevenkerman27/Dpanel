@@ -48,7 +48,6 @@ chord = float(mesh.reference_chord)
 report = dict(
     schema="dpanel.wake_material_graph.v1", case=args.case, reference_chord=chord,
     alpha_deg=alpha, graph_stage="frozen_pre_iteration", flow_solve_performed=False,
-    physical_accuracy_accepted=False,
     case_builder="tools.issue84.wake_node_rejection.build_case",
     generated_tail=(dict(chord_panels=4, span_panels=4, wake_panels=3,
                          span=1.8, chord=.55, origin=[1.6, 0., .35])

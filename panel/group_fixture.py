@@ -89,11 +89,9 @@ def as_surface_json(raw, vertices, faces, component_ids, groups):
         moment_reference=[float(v) for v in raw["moment_reference"]],
         freestream=[float(v) for v in raw["freestream"]],
         density=float(raw["density"]),
-        audit=dict(fixture="thick_wing_two_strip", groups=[g.group_id for g in groups],
-                   physical_accuracy_accepted=False),
+        audit=dict(fixture="thick_wing_two_strip", groups=[g.group_id for g in groups]),
         provenance=dict(type="stacked two-layer numerical fixture",
-                        shift=float(groups[1].wake_z) if len(groups) > 1 else 0.0,
-                        physical_accuracy_accepted=False),
+                        shift=float(groups[1].wake_z) if len(groups) > 1 else 0.0),
     )
 
 

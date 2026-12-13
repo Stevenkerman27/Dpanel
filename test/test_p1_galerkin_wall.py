@@ -96,3 +96,28 @@ def test_batched_wall_assembly_matches_original_per_face_quadrature():
     np.testing.assert_allclose(fast["A"],A,rtol=2e-12,atol=2e-12)
     np.testing.assert_allclose(fast["W"],W,rtol=2e-12,atol=2e-12)
     np.testing.assert_allclose(fast["b"],b,rtol=2e-12,atol=2e-12)
+
+
+def test_cuda_weak_assembly_and_wake_only_update():
+    import torch
+    from panel.p1_galerkin_wall import assemble_galerkin_multi
+    from panel.p1_lifting_g1 import make_wing
+    from panel.p1_lifting_g2 import combine_wings
+    from panel.p1_steady_free_wake import reassemble_wake_only, with_wake_xyz
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable")
+    mesh = combine_wings([make_wing(chord_panels=4, span_panels=4, wake_panels=2)])
+    cpu = assemble_galerkin_multi(mesh)
+    gpu = assemble_galerkin_multi(mesh, assembly_device="cuda")
+    for key in ("A", "W", "b_xyz", "M"):
+        np.testing.assert_allclose(gpu[key], cpu[key], rtol=1e-9, atol=1e-12)
+
+    group = mesh.groups[0]
+    moved = with_wake_xyz(mesh, {group.name: group.wake_xyz + [0., 0., .02]})
+    updated_cpu = reassemble_wake_only(moved, cpu)
+    updated_gpu = reassemble_wake_only(moved, gpu)
+    assert updated_gpu["assembly_device"] == "cuda"
+    assert updated_gpu["A"] is gpu["A"]
+    assert not np.allclose(updated_gpu["W"], gpu["W"])
+    np.testing.assert_allclose(updated_gpu["W"], updated_cpu["W"], rtol=1e-9, atol=1e-12)

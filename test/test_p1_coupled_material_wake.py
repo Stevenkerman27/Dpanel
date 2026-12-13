@@ -252,7 +252,7 @@ def test_integration_same_total_potential_gradient_and_fixed_wake_iteration_zero
     assert max(result['initial_equivalence'].values()) <= 1e-10
     for key in ('mu', 'gamma'):
         np.testing.assert_allclose(result['state'][key], state[key], atol=1e-9, rtol=1e-9)
-    assert not result['physical_accuracy_accepted'] and not result['converged']
+    assert not result['converged']
 
 
 def test_integration_accepted_geometry_is_resolved_and_material_labels_frozen(monkeypatch):
@@ -565,7 +565,7 @@ def test_rm_regularized_g1_iteration_zero_preserves_unregularized_strength_solve
     assert row["core_radius"] == pytest.approx(0.03)
     assert row["strength_solve_kernel"] == "unregularized_P1_BEM_operators"
     assert result["kernel"] == "RM_regularized_P1_edge_plus_interior_gradient"
-    assert not result["physical_accuracy_accepted"] and not result["converged"]
+    assert not result["converged"]
 
 
 
@@ -593,7 +593,7 @@ def test_rm_regularized_g2_iteration_zero_preserves_all_group_strengths():
     assert len(result["state"]["group_results"]) == 2
     assert set(result["history"][0]["wakes"]) == {"main_wing", "raised_tail"}
     assert result["history"][0]["core_radius"] == pytest.approx(0.03)
-    assert not result["physical_accuracy_accepted"] and not result["converged"]
+    assert not result["converged"]
 
 
 

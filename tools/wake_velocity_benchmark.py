@@ -47,7 +47,7 @@ report = dict(case=args.case,head=subprocess.check_output(["git","rev-parse","HE
     cuda=torch.cuda.get_device_name() if torch.cuda.is_available() else None,
     input_sha256=hashlib.sha256(snapshot.read_bytes()).hexdigest(),targets=len(points),
     repeats=args.repeats,statistic="median of warmed complete calls including source setup and transfers",
-    potential=[],analytic_velocity=[],physical_accuracy_accepted=False)
+    potential=[],analytic_velocity=[])
 configs=[("numpy/24","numpy","cpu",24),("numpy/96","numpy","cpu",96),
          ("torch/cpu/256","torch","cpu",256)]
 if torch.cuda.is_available():

@@ -78,7 +78,6 @@ def compare(fixture, state, *, max_rings):
         raise ValueError(f'Candidate mirror equivariance failed: max_abs={mirror_error}')
     result = dict(
         status='postprocessing_comparison_not_physical_validation',
-        physical_accuracy_accepted=False,
         solver_equations_changed=False,
         baseline_cp_max_abs_error=control_error,
         candidate_vs_original_cp_max_abs=float(np.max(np.abs(candidate_cp-original))),
@@ -111,7 +110,7 @@ def main():
     if args.max_half_panels < 1 or args.max_rings < 0:
         raise ValueError('Invalid resource/patch budget')
     args.out.mkdir(parents=True)
-    report = dict(status='started', physical_accuracy_accepted=False,
+    report = dict(status='started',
                   Python=sys.version, NumPy=np.__version__, platform=platform.platform(),
                   max_rings=args.max_rings, max_half_panels=args.max_half_panels)
     start = time.perf_counter()
@@ -181,8 +180,7 @@ def main():
     report['elapsed_seconds'] = time.perf_counter()-start
     write_json(args.out/'report.json', report)
     print(json.dumps({k:report[k] for k in ('status','half_wall_panels',
-                     'baseline_cp_max_abs_error','candidate_vs_original_cp_max_abs',
-                     'physical_accuracy_accepted')}, indent=2))
+                     'baseline_cp_max_abs_error','candidate_vs_original_cp_max_abs')}, indent=2))
 
 
 if __name__ == '__main__':

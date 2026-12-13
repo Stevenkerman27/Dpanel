@@ -14,7 +14,7 @@ import torch
 
 from panel.p1_galerkin_wall import assemble_galerkin_multi
 from panel.p1_lifting_g1 import make_wing
-from panel.p1_lifting_g2 import assemble_multi, combine_wings
+from panel.p1_lifting_g2 import combine_wings
 from panel.p1_potential_jump_torch import affine_state, potential_jump_newton
 from panel.p1_pressure_kutta_torch_driver import TorchPressureModel
 from panel.p1_rank_aware_torch import null_space
@@ -26,7 +26,6 @@ parser.add_argument("--out", type=Path, required=True)
 parser.add_argument("--chords", nargs="+", type=int, default=[4, 8, 16])
 parser.add_argument("--alphas", nargs="+", type=float, default=[-4., -2., 0., 2., 4.])
 parser.add_argument("--span-panels", type=int, default=12)
-parser.add_argument("--wall", choices=("collocation", "galerkin"), default="galerkin")
 parser.add_argument("--recovery", choices=("area", "quadratic"), default="area")
 args = parser.parse_args()
 args.out.mkdir(parents=True, exist_ok=True)
@@ -34,28 +33,21 @@ torch.set_num_threads(1)
 started = time.perf_counter()
 rows = []
 metadata = dict(python=sys.executable, environment=platform.platform(), torch=torch.__version__,
-                wall=args.wall, recovery=args.recovery, alphas=args.alphas,
-                span_panels=args.span_panels, chords=args.chords,
-                physical_accuracy_accepted=False)
+                wall="galerkin", recovery=args.recovery, alphas=args.alphas,
+                span_panels=args.span_panels, chords=args.chords)
 
 for chord_panels in args.chords:
     wing = make_wing(chord_panels=chord_panels, span_panels=args.span_panels,
                      span=4., chord=1., thickness=.12, wake_length=10., wake_panels=2)
     mesh = combine_wings([wing])
-    ops = assemble_galerkin_multi(mesh, static=None, order=3) if args.wall == "galerkin" \
-        else assemble_multi(mesh)
+    ops = assemble_galerkin_multi(mesh, static=None, order=3)
     A, W, J, K, grad = (torch.as_tensor(ops[key], dtype=torch.float64)
                         for key in ("A", "W", "J", "K", "grad"))
     nm, ng = A.shape[1], W.shape[1]
-    if args.wall == "galerkin":
-        factor = torch.linalg.cholesky(torch.as_tensor(ops["M"], dtype=torch.float64))
-        B = torch.linalg.solve_triangular(factor, torch.hstack((A, W)), upper=False)
-        rhs_xyz = torch.linalg.solve_triangular(
-            factor, torch.as_tensor(ops["b_xyz"], dtype=torch.float64), upper=False)
-    else:
-        weights = torch.sqrt(torch.as_tensor(ops["mesh"].areas) / np.mean(ops["mesh"].areas))
-        B = weights[:, None] * torch.hstack((A, W))
-        rhs_xyz = -weights[:, None] * torch.as_tensor(ops["mesh"].centers)
+    factor = torch.linalg.cholesky(torch.as_tensor(ops["M"], dtype=torch.float64))
+    B = torch.linalg.solve_triangular(factor, torch.hstack((A, W)), upper=False)
+    rhs_xyz = torch.linalg.solve_triangular(
+        factor, torch.as_tensor(ops["b_xyz"], dtype=torch.float64), upper=False)
     # Geometry is fixed: build the affine map once, with zero flow.
     _, mapping = affine_state(B, torch.zeros(B.shape[0], dtype=B.dtype), J, nm, ng)
     mu_basis = null_space(J[:, :nm])

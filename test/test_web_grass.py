@@ -22,10 +22,13 @@ def test_grass_web_job_uses_same_mesh_for_solve_and_gradient(tmp_path):
     # They never did: the forward number was the pressure closure.
     lift = {}
     for kutta in ("production", "potential_jump"):
-        pipeline.run_job(job, dict(size=1.1, alpha=4, wake="fixed",
-                                   wall_formulation="galerkin", ncpu=1, kutta=kutta))
+        pipeline.run_job(job, dict(size=1.1, alpha=4, wake="fixed", ncpu=1, kutta=kutta))
         assert job.state == "done", job.error
         forward = job.result
+        assert forward["lift_area"] == pytest.approx(
+            2. * sum(group["gamma_sum"] for group in forward["group_rows"]))
+        assert forward["lift_area"] == pytest.approx(
+            forward["CL_gamma"] * forward["reference_area"])
         pipeline.run_grass(job, dict(alpha=4, kutta=kutta))
         assert job.state == "done", job.error
         assert job.result["CL"] == pytest.approx(forward["CL"], abs=2e-9)
@@ -36,7 +39,7 @@ def test_grass_web_job_uses_same_mesh_for_solve_and_gradient(tmp_path):
     assert abs(lift["production"] - lift["potential_jump"]) > 1e-6
     assert job.result["gradients"]["CL"]["leading_edge_xyz"][0] == [None, None, None]
     assert job.result["gradients"]["CD"]["cst"][0][-1] is None
-    assert len(job.result["gradients"]["CL"]["chord"]) == 2
+    assert len(job.result["gradients"]["CL"]["chord"]) == len(params.GRASS_DEFAULTS["chord"])
 
 
 def test_grass_web_job_rejects_missing_mesh(tmp_path):

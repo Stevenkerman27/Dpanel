@@ -389,7 +389,7 @@ result = dict(
                                  rings_min=min(ring_counts), rings_max=max(ring_counts), max_neighbors=width,
                                  base_minimum_singular_ratio=min(ratios), regularization=None, cutoff=None),
     input_validation=validation,
-    geometry_robustness_accepted=True, physical_accuracy_accepted=False,
+    geometry_robustness_accepted=True,
     references=dict(area=sref * chord**2, chord=chord, moment=fixture["moment_reference"],
                     origin=fixture["origin"], density=2., speed=1., dynamic_pressure=1.),
     timings=dict(compile_and_first_seconds=cold_seconds, warm_forward_seconds=warm_seconds),

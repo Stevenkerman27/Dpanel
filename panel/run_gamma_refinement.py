@@ -54,7 +54,7 @@ def run(surface, out, *, factors=(1, 2, 4), max_half_panels=1500,
     if 2*(len(y0)-1)*comparison_subdivisions+1 > 4001:
         raise MemoryError('Fixed ideal-Trefftz comparison grid exceeds 4001 stations')
     out.mkdir(parents=True)
-    report = dict(status='started', physical_accuracy_accepted=False,
+    report = dict(status='started',
                   source_surface_sha256=hashlib.sha256(raw).hexdigest(),
                   wall_panels=nf, factors=list(factors), levels=[],
                   fixed=['wall coordinates/faces', 'pressure stencil and formula',
@@ -201,7 +201,7 @@ def main():
                  max_half_panels=a.max_half_panels, max_pieces=a.max_pieces,
                  block=a.block, max_pairs=a.max_pairs,
                  comparison_subdivisions=a.comparison_subdivisions)
-    print(json.dumps({k: result[k] for k in ('status', 'wall_panels', 'physical_accuracy_accepted')}))
+    print(json.dumps({k: result[k] for k in ('status', 'wall_panels')}))
 
 
 if __name__ == '__main__':

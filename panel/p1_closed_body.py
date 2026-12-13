@@ -222,8 +222,7 @@ def solve(vertices, faces, freestream=(1.,0.,0.), *, order=1, samples_per_face=1
                 gauge_applied=False,weighted_bie_relative_residual=float(np.linalg.norm(weighted)/norm_rhs),
                 max_bie_residual=float(abs(residual).max()),
                 qr_stationarity_relative_residual=float(stationarity),
-                source_flux=float(sigma@mesh.areas),
-                physical_accuracy_accepted=False)
+                source_flux=float(sigma@mesh.areas))
     return dict(mesh=mesh,mu=mu,sigma=sigma,freestream=flow,order=order,
                 operators=ops,diagnostics=report)
 

@@ -42,6 +42,8 @@ def test_grass_sections_drive_display_te_features_and_fixed_topology(tmp_path):
 def test_grass_step_surface_and_te_match_section_geometry(tmp_path, three_sections):
     gmsh = pytest.importorskip("gmsh")
     data = json.loads(json.dumps(params.GRASS_DEFAULTS))
+    for key in ("leading_edge_xyz", "chord", "twist_radians", "cst"):
+        data[key] = [data[key][0], data[key][-1]]
     if three_sections:
         data["leading_edge_xyz"].insert(1, [.09, .9, .12])
         data["chord"].insert(1, .92)

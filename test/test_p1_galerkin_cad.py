@@ -15,6 +15,20 @@ CASES={
 }
 
 
+def test_cad_wake_stations_preserve_section_breaks_and_contact_endpoints():
+    from panel.cad_half import _wake_stations
+
+    declared = np.array([0., .50015, 1.0002, 1.50015, 2.])
+    contact = np.array([[0., .2501]])
+    stations = _wake_stations(declared, 8, .1, contact)
+    np.testing.assert_array_equal(
+        stations, [0., .2501, .50015, .75, 1.0002, 1.25, 1.50015, 1.75, 2.])
+    shifted_contact = np.array([[0., .50015001]])
+    stations = _wake_stations(declared, 8, .1, shifted_contact)
+    assert stations[np.argmin(abs(stations-.5))] == shifted_contact[0, 1]
+    assert declared[1] == .50015
+
+
 @pytest.mark.parametrize("name",list(CASES))
 def test_cad_half_surface_mirrors_with_finite_wake_and_consistent_gamma(name):
     path=CASES[name]

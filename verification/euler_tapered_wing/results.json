@@ -1,0 +1,135 @@
+{
+  "rows": [
+    {
+      "nc": 4,
+      "ns": 12,
+      "faces": 208,
+      "surface_CL": 0.3359736984404803,
+      "surface_CD": 0.0006827496733552677,
+      "circulation_CDi": 0.00468940511468767,
+      "CL_gamma": 0.3130596417840754,
+      "relative_error": {
+        "surface_CL": -0.03732464630234866,
+        "surface_CD": -0.8780804154722737,
+        "circulation_CDi": -0.162606229520059
+      },
+      "relative_to_wake_CDi": -0.11520658213440194,
+      "closure": {
+        "success": true,
+        "message": "ftol termination condition is satisfied",
+        "nfev": 10,
+        "status": 2,
+        "cost": 5.37477650341313e-10,
+        "optimality": 9.74476182880712e-11,
+        "floor_method": "torch lstsq of min ||B null(J) z - bw||",
+        "accepted_at_residual_floor": false,
+        "gradient_absolute": 9.744761297724079e-11,
+        "gradient_relative": 8.490795277503327e-09,
+        "residual_norm": 3.278651095625987e-05,
+        "wall_rms": 3.0311140036626196e-06,
+        "wall_floor_rms": 3.717896606777562e-16,
+        "wall_over_floor": 8152765728.172839,
+        "pressure_rms": 1.2948276401454628e-10,
+        "criteria": {
+          "stationary": true,
+          "wall_at_floor": false,
+          "kutta": true
+        },
+        "tolerances": {
+          "gradient_relative": 1e-06,
+          "pressure_rms": 0.0001,
+          "wall_floor_ratio": 1.05
+        }
+      },
+      "physical_accuracy_accepted": false
+    },
+    {
+      "nc": 8,
+      "ns": 24,
+      "faces": 800,
+      "surface_CL": 0.33847313462054984,
+      "surface_CD": 0.004801063965034675,
+      "circulation_CDi": 0.005191598716447796,
+      "CL_gamma": 0.33337546199941986,
+      "relative_error": {
+        "surface_CL": -0.030162938050000365,
+        "surface_CD": -0.1426671491009509,
+        "circulation_CDi": -0.07292880063432217
+      },
+      "relative_to_wake_CDi": -0.020453072368340486,
+      "closure": {
+        "success": true,
+        "message": "ftol termination condition is satisfied",
+        "nfev": 9,
+        "status": 2,
+        "cost": 6.999219867151453e-12,
+        "optimality": 3.729378468371776e-11,
+        "floor_method": "torch lstsq of min ||B null(J) z - bw||",
+        "accepted_at_residual_floor": false,
+        "gradient_absolute": 3.7293785311931246e-11,
+        "gradient_relative": 5.415059069686342e-09,
+        "residual_norm": 3.7414488816844404e-06,
+        "wall_rms": 1.8148692860988478e-07,
+        "wall_floor_rms": 1.744751905323139e-16,
+        "wall_over_floor": 1040187593.7557567,
+        "pressure_rms": 7.821332228133234e-13,
+        "criteria": {
+          "stationary": true,
+          "wall_at_floor": false,
+          "kutta": true
+        },
+        "tolerances": {
+          "gradient_relative": 1e-06,
+          "pressure_rms": 0.0001,
+          "wall_floor_ratio": 1.05
+        }
+      },
+      "physical_accuracy_accepted": false
+    },
+    {
+      "nc": 12,
+      "ns": 40,
+      "faces": 1968,
+      "surface_CL": 0.3374924329908167,
+      "surface_CD": 0.005575865797287629,
+      "circulation_CDi": 0.005287916026146883,
+      "CL_gamma": 0.33788715098149086,
+      "relative_error": {
+        "surface_CL": -0.03297297137301791,
+        "surface_CD": -0.004309679055780502,
+        "circulation_CDi": -0.055729281045199364
+      },
+      "relative_to_wake_CDi": -0.002279995066625795,
+      "closure": {
+        "success": true,
+        "message": "xtol termination condition is satisfied",
+        "nfev": 11,
+        "status": 3,
+        "cost": 2.4373549706771527e-13,
+        "optimality": 2.181670571840216e-10,
+        "floor_method": "torch lstsq of min ||B null(J) z - bw||",
+        "accepted_at_residual_floor": false,
+        "gradient_absolute": 2.1816705635977656e-10,
+        "gradient_relative": 6.031946225852338e-08,
+        "residual_norm": 6.981912303457507e-07,
+        "wall_rms": 2.1807830192120937e-08,
+        "wall_floor_rms": 1.5982567821017996e-16,
+        "wall_over_floor": 136447599.887187,
+        "pressure_rms": 3.392160535014632e-14,
+        "criteria": {
+          "stationary": true,
+          "wall_at_floor": false,
+          "kutta": true
+        },
+        "tolerances": {
+          "gradient_relative": 1e-06,
+          "pressure_rms": 0.0001,
+          "wall_floor_ratio": 1.05
+        }
+      },
+      "physical_accuracy_accepted": false
+    }
+  ],
+  "device": "cuda",
+  "limits": "DPanel is incompressible and uses flat tip caps at the nominal span. The published Euler wing includes rounded caps extending beyond the nominal span."
+}

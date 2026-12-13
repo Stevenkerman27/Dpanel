@@ -38,6 +38,9 @@ class LiftingGroup:
     trace_audit: object = None
     te_face_pairs: object = None
     wake_attachment_nodes: object = None
+    wake_wall_indices: object = None
+    shared_wall: bool = False
+    material_station: object = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +55,76 @@ class MultiLiftingMesh:
     reference_area: float
     reference_chord: float
     reference_point: np.ndarray
+    symmetry: bool = False
+
+
+def from_grouped_half_surface(data, reference=None):
+    """Mirror one conforming exterior and assemble every declared cut on it."""
+    from .p1_lifting_g1 import _gamma_stations_on_te_support
+    from .p1_wake_contact import split_wall_trace_fans
+
+    reference = reference or {}
+    half_xyz = np.asarray(data["coordinates"], float)
+    half_faces = np.asarray(data["faces"], int)
+    tol = 1e-10 * max(1., np.ptp(half_xyz, axis=0).max())
+    other = np.flatnonzero(half_xyz[:, 1] > tol)
+    mirror = np.arange(len(half_xyz))
+    mirror[other] = len(half_xyz) + np.arange(len(other))
+    xyz = np.vstack((half_xyz, half_xyz[other]*[1., -1., 1.]))
+    faces = np.vstack((half_faces, mirror[half_faces][:, ::-1]))
+    tags = np.tile(data["component_ids"], 2)
+    all_wakes, all_edges, all_kinds, all_basis, all_stations = [], [], [], [], []
+    cut_owners = set()
+    for raw in data["wake_groups"]:
+        wake = np.asarray(raw["wake_faces"], int)
+        edges = np.asarray(raw["cut_edges"], int)
+        kinds = np.tile(raw["cut_kind"], 2)
+        wake = np.vstack((wake, mirror[wake][:, ::-1]))
+        edges = np.vstack((edges, mirror[edges]))
+        nodes = set(np.unique(edges))
+        if nodes & cut_owners:
+            raise ValueError("Two wake groups share a wall cut vertex")
+        cut_owners.update(nodes)
+        half_stations = _gamma_stations_on_te_support(raw["gamma_stations"],
+            xyz[np.unique(edges[kinds == "trailing_edge"]), 1], raw, tol)
+        start = 1 if abs(half_stations[0]) <= tol else 0
+        stations = np.r_[-half_stations[start:][::-1], half_stations]
+        used = np.unique(wake)
+        basis = np.zeros((len(xyz), len(stations)-2))
+        basis[used] = _interpolation_basis(xyz[used, 1], stations)[:, 1:-1]
+        all_wakes.append(wake)
+        all_edges.append(edges)
+        all_kinds.append(kinds)
+        all_basis.append(basis)
+        all_stations.append(stations)
+
+    trace = split_wall_trace_fans(xyz, faces, np.concatenate(all_wakes),
+                                 np.concatenate(all_edges), np.concatenate(all_kinds),
+                                 np.concatenate(all_basis, axis=1))
+    groups = []
+    face_group = np.full(len(faces), -1, int)
+    for index, raw in enumerate(data["wake_groups"]):
+        edges, kinds = all_edges[index], all_kinds[index]
+        face_ids = np.flatnonzero(tags == raw["wall_tag"])
+        face_group[face_ids] = index
+        te = np.isin(trace["te_geo"], edges[kinds == "trailing_edge"])
+        contact = np.isin(trace["contact_geo"], edges[kinds == "smooth_wall_contact"])
+        te_xyz = xyz[trace["te_geo"][te]]
+        groups.append(LiftingGroup(
+            name=raw["name"], face_ids=face_ids, te_pairs=trace["te_pairs"][te],
+            te_xyz=te_xyz, te_pair_y=te_xyz[:, 1], wake_xyz=xyz, wake_faces=all_wakes[index],
+            gamma_y=all_stations[index], gamma_hat=all_basis[index], chord=raw["chord"],
+            reference_area=raw["reference_area"], contact_pairs=trace["contact_pairs"][contact],
+            contact_gamma_hat=all_basis[index][trace["contact_geo"][contact]],
+            te_face_pairs=tuple(pair for pair, keep in zip(trace["te_face_pairs"], te) if keep),
+            wake_attachment_nodes=np.unique(edges)))
+    tri = xyz[faces]
+    face_bank = np.sign(np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])[:, 2]).astype(int)
+    return MultiLiftingMesh(
+        xyz, faces, face_bank, face_group, trace["dof_face"], trace["ndof_mu"], tuple(groups),
+        float(reference.get("area", data["reference_area"])),
+        float(reference.get("chord", data["reference_chord"])),
+        np.asarray(reference.get("point", data["moment_reference"]), float))
 
 
 def combine_wings(wings: Sequence[Wing], *, origins=None, names=None,
@@ -105,6 +178,11 @@ def combine_wings(wings: Sequence[Wing], *, origins=None, names=None,
             if node in attachment_nodes:
                 raise ValueError(f"{name}: duplicate wake node maps to multiple TE nodes")
             attachment_nodes.append(node)
+        if wing.trace_audit is not None:
+            # Conforming cuts share wall and wake vertex IDs, including
+            # smooth-body contact and unsplit zero-circulation endpoints.
+            for edge in wing.trace_audit['oriented_edge_records']:
+                attachment_nodes.extend(edge['vertices'])
         groups.append(LiftingGroup(
             name=str(name),face_ids=np.arange(face_offset,face_offset+len(faces)),
             te_pairs=np.asarray(wing.te_pairs,int)+dof_offset,
@@ -121,7 +199,7 @@ def combine_wings(wings: Sequence[Wing], *, origins=None, names=None,
             te_face_pairs=(None if wing.te_face_pairs is None else tuple(
                 (np.asarray(a,int)+face_offset,np.asarray(b,int)+face_offset)
                 for a,b in wing.te_face_pairs)),
-            wake_attachment_nodes=np.asarray(attachment_nodes,int)))
+            wake_attachment_nodes=np.unique(np.asarray(attachment_nodes,int))))
         node_offset+=len(xyz);dof_offset+=int(wing.ndof_mu);face_offset+=len(faces)
     if reference_area is None:
         reference_area=sum(g.reference_area for g in groups)
@@ -198,7 +276,10 @@ def assemble_te_constraints(mesh, centers):
         c=np.zeros((len(group.te_pairs),nm))
         for i,(up,down) in enumerate(group.te_pairs):
             c[i,up]+=1.;c[i,down]-=1.
-        H=_interpolation_basis(group.te_pair_y,group.gamma_y)[:,1:-1]
+        # Automatic ridges have one unknown per interior vertex, in chain
+        # order. Physical y can repeat or reverse at fins and folded tips.
+        H=(np.eye(ng) if group.material_station is not None else
+           _interpolation_basis(group.te_pair_y,group.gamma_y)[:,1:-1])
         if group.contact_pairs is not None and len(group.contact_pairs):
             cc=np.zeros((len(group.contact_pairs),nm))
             for i,(up,down) in enumerate(group.contact_pairs):
@@ -233,13 +314,26 @@ def assemble_te_constraints(mesh, centers):
     for group,(c,h) in zip(mesh.groups,J_parts):
         part=np.zeros((len(c),offset));part[:,slices[group.name]]=-h
         J.append(np.column_stack((c,part)))
-    return dict(J=np.concatenate(J,axis=0),
+    return dict(J=np.concatenate(J,axis=0) if J else np.empty((0,nm)),
                 slices=slices,te_face_pairs=TEface,group_info=groups_receipt)
 
 
+def _assemble_multi_geometry(mesh: MultiLiftingMesh):
+    """Assemble geometry, Kutta topology, and face-gradient data shared by wall forms."""
+    ms=_mesh(mesh);nm=mesh.ndof_mu
+    grad=_gradient_map(mesh,ms)
+    te=assemble_te_constraints(mesh,ms.centers)
+    signed=[np.mean(grad[top,0,:],axis=0)-np.mean(grad[bot,0,:],axis=0)
+            for group in te["te_face_pairs"] for top,bot in group]
+    ng=sum(int(group.gamma_hat.shape[1]) for group in mesh.groups)
+    K=np.column_stack((np.asarray(signed).reshape(len(signed),nm),np.zeros((len(signed),ng))))
+    return dict(K=K,grad=grad,mesh=ms,**te)
+
+
 def assemble_multi(mesh: MultiLiftingMesh, *, backend='numpy'):
-    """Assemble all wall/wake interactions in one coupled potential system."""
-    ms=_mesh(mesh);nf=len(mesh.faces);nm=mesh.ndof_mu
+    """Assemble the legacy centroid-collocation operator for diagnostics only."""
+    base=_assemble_multi_geometry(mesh)
+    ms=base['mesh'];nf=len(mesh.faces);nm=mesh.ndof_mu
     if backend not in ('numpy','torch'):
         raise ValueError("backend must be 'numpy' or 'torch'")
     if backend=='numpy':
@@ -249,18 +343,13 @@ def assemble_multi(mesh: MultiLiftingMesh, *, backend='numpy'):
         from .p1_batched_influence import influence_matrix
         A=influence_matrix(ms.triangles,ms.centers,self_faces=np.arange(nf),
                            face_dofs=mesh.dof_face,ndof=nm)
-    grad=_gradient_map(mesh,ms)
     W_parts=[]
     for group in mesh.groups:
         coefficients=_doublet_matrix(group.wake_xyz[group.wake_faces],ms.centers,
             face_dofs=group.wake_faces,ndof=len(group.wake_xyz))
         W_parts.append(_blocked_matmul(coefficients,np.asarray(group.gamma_hat,float)))
-    W=np.column_stack(W_parts)
-    te=assemble_te_constraints(mesh,ms.centers)
-    signed=[np.mean(grad[top,0,:],axis=0)-np.mean(grad[bot,0,:],axis=0)
-            for group in te["te_face_pairs"] for top,bot in group]
-    K=np.column_stack((np.asarray(signed).reshape(len(signed),nm),np.zeros((len(signed),W.shape[1]))))
-    return dict(A=A,W=W,K=K,grad=grad,mesh=ms,**te)
+    base.update(A=A,W=np.column_stack(W_parts),wall_formulation='collocation')
+    return base
 
 
 def pressure_kutta_acceptance(*,result,fun,jac,z,wall_operator,wall_rhs,pressure_residual,
@@ -329,8 +418,8 @@ PRODUCTION_KUTTA = 'pressure'
 
 def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
                 max_nfev=80,operators=None,pressure_solver=None,
-                backend=None, device='cpu', wall_formulation=None,
-                galerkin_order=3, pressure_recovery="area"):
+                backend=None, device='cpu', galerkin_order=3,
+                pressure_recovery="area", assembly_device="cpu", symmetry=None):
     """Solve wall P1 mu and ALL independent wake Gamma simultaneously, on torch.
 
     The NumPy/SciPy implementation of this equation set was retired in S9; it is
@@ -351,18 +440,14 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
     if kutta not in ('pressure', 'signed_speed', 'potential_jump'):
         raise ValueError("kutta=pressure, signed_speed or potential_jump")
     backend,backend_source=resolve_backend(backend)
-    if wall_formulation is None:
-        wall_formulation=(operators.get('wall_formulation','collocation')
-                          if operators is not None else 'galerkin')
-    if wall_formulation not in ('collocation','galerkin'):
-        raise ValueError("wall_formulation must be collocation or galerkin")
-    if operators is None and wall_formulation=='galerkin':
+    if operators is None:
         from .p1_galerkin_wall import assemble_galerkin_multi
-        operators=assemble_galerkin_multi(mesh,order=galerkin_order)
-    elif operators is None:
-        operators=assemble_multi(mesh)
-    if operators is not None and (operators.get('wall_formulation','collocation') != wall_formulation):
-        raise ValueError("operators do not match wall_formulation")
+        operators=assemble_galerkin_multi(mesh,order=galerkin_order,
+                                          assembly_device=assembly_device, symmetry=symmetry)
+    elif symmetry and "symmetry" not in operators:
+        raise ValueError("Assemble symmetric operators before reuse")
+    if operators.get('wall_formulation') != 'galerkin':
+        raise ValueError("solve_multi requires Galerkin wall operators")
     if kutta=='pressure' and pressure_solver not in (None,'structured'):
         raise ValueError(
             "pressure_solver=%r was retired with the NumPy chain; its recorded answers "
@@ -405,20 +490,17 @@ def alpha_sensitivity_multi(mesh,alpha_deg=5.,*,operators=None):
         ops=assemble_galerkin_multi(mesh)
     else:
         ops=operators
+    if ops.get('wall_formulation') != 'galerkin':
+        raise ValueError("alpha_sensitivity_multi requires Galerkin wall operators")
     A,W,J,K=ops['A'],ops['W'],ops['J'],ops['K'];ms=ops['mesh']
     nm=A.shape[1];theta=np.deg2rad(alpha_deg)
     U=np.array([np.cos(theta),0.,np.sin(theta)])
     dU=np.array([-np.sin(theta),0.,np.cos(theta)])
     N=_torch_null_space(np.vstack((J,K)),rcond=1e-11)
-    if ops.get('wall_formulation')=='galerkin':
-        import torch
-        L=torch.linalg.cholesky(torch.as_tensor(ops['M'],dtype=torch.float64))
-        B=torch.linalg.solve_triangular(L,torch.as_tensor(np.column_stack((A,W)),dtype=torch.float64),upper=False).numpy()@N
-        RHS=torch.linalg.solve_triangular(L,torch.as_tensor(ops['b_xyz'],dtype=torch.float64),upper=False).numpy()
-    else:
-        weights=np.sqrt(ms.areas/ms.areas.mean())
-        B=(weights[:,None]*np.column_stack((A,W)))@N
-        RHS=-weights[:,None]*ms.centers
+    import torch
+    L=torch.linalg.cholesky(torch.as_tensor(ops['M'],dtype=torch.float64))
+    B=torch.linalg.solve_triangular(L,torch.as_tensor(np.column_stack((A,W)),dtype=torch.float64),upper=False).numpy()@N
+    RHS=torch.linalg.solve_triangular(L,torch.as_tensor(ops['b_xyz'],dtype=torch.float64),upper=False).numpy()
     coeff=_torch_lstsq(B,np.column_stack((RHS@U,RHS@dU)))
     X=N@coeff;mu,dmu=X[:nm,0],X[:nm,1]
     dg=X[nm:,1]

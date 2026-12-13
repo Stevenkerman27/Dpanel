@@ -177,7 +177,7 @@ report = dict(
     spacing=spacing(mesh), attachment_ids=attached.tolist(), prepared_root_ids=top["graph_roots"].tolist(),
     row_definition="unweighted mesh-edge BFS distance from all initially wall-coincident TE vertices; row 0 is attachment",
     regions={k: v.tolist() for k, v in regions.items()}, rows=[], derivatives=[],
-    physical_accuracy_accepted=False, status="running", command=[sys.executable, *sys.argv],
+    status="running", command=[sys.executable, *sys.argv],
     source_sha256={str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
                    for p in (Path(__file__), root / "tools/wake_sensitivity_geometry.py")})
 report["operator_definition"] = dict(

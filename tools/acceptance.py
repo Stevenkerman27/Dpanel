@@ -67,7 +67,7 @@ def _wing(aspect_ratio, chord_panels=8, thickness=0.12):
 
 def _solve(wing, kutta, alpha_deg=ALPHA_DEG):
     started = time.perf_counter()
-    state = g1.solve(wing, alpha_deg, kutta=kutta, wall_formulation="collocation")
+    state = g1.solve(wing, alpha_deg, kutta=kutta)
     return state, time.perf_counter() - started
 
 
@@ -128,7 +128,7 @@ def closures():
             for key, unit in (("CL", "-"), ("CL_gamma", "-"), ("CD", "-"), ("CDi", "-"),
                               ("CL_circulation", "-"), ("seconds", "s"))]
     return dict(configs=configs, baseline="pressure", rows=rows,
-                notes=["make_wing(AR 16, chord_panels 8, span_panels 64), alpha 2 deg, collocation wall."])
+                notes=["make_wing(AR 16, chord_panels 8, span_panels 64), alpha 2 deg, Galerkin wall."])
 
 
 @case("refinement", "Chordwise refinement by closure",

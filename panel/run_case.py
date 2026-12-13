@@ -18,7 +18,7 @@ args.out.mkdir(parents=True, exist_ok=True)
 root = Path(__file__).resolve().parents[1]
 started = time.perf_counter()
 manifest = dict(status="failed", commands=[], geometry_accepted=False,
-                physical_accuracy_accepted=False, case_path=str(args.case.resolve()),
+                case_path=str(args.case.resolve()),
                 driver_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 stage = "case_validation"
 try:
@@ -81,8 +81,7 @@ try:
                     linear_true_relative_residual=result["linear_true_relative_residual"],
                     objectives=result["objectives"], components=result["components"],
                     derivatives_passed=result.get("derivatives_passed"),
-                    surface_sha256=result["surface_sha256"], solution=str(target),
-                    physical_accuracy_accepted=result["physical_accuracy_accepted"])
+                    surface_sha256=result["surface_sha256"], solution=str(target))
 except Exception as error:
     manifest.update(status=stage + "_rejected", exception=type(error).__name__, message=str(error))
 finally:

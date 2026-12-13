@@ -64,5 +64,4 @@ def assess_solution(state, *, controls=None, reference_cd=None):
     else:
         status = 'solver_success'
     return dict(solution_status=status, implausible_reasons=reasons,
-                diagnostic_warnings=warnings, plausibility_controls=asdict(c),
-                physical_accuracy_accepted=False)
+                diagnostic_warnings=warnings, plausibility_controls=asdict(c))

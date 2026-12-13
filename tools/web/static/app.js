@@ -5,9 +5,8 @@ const state = {
   schema: [], bodySchema: [], bodyDefaults: {},
   parts: [], selected: 0,
   build: null, result: null, mesh: null, meshLoading: false, jobId: null,
-  tab: 'geom', busy: false, dirty: true, poll: null, grassJobId: null,
-  sections: null, sectionIndex: 0, optJobId: null, optResult: null,
-  optStartedAt: 0, optLogTail: '', optEvaluations: 0,
+  tab: 'geom', resultViewMode: 'cp', busy: false, dirty: true, poll: null,
+  sections: null, sectionIndex: 0,
 };
 const SECTION_FIELDS = ['leading_edge_xyz', 'chord', 'twist_radians', 'cst'];
 function deepClone(value) { return JSON.parse(JSON.stringify(value)); }
@@ -39,15 +38,34 @@ function clearLog() { el('log').textContent = ''; }
 function wingDefaults() {
   return { grass_sections: cloneSections(state.sections) };
 }
+function selectPart(index) {
+  state.selected = index;
+  const part = state.parts[index];
+  if (part && part.kind === 'wing') {
+    state.sections = part.params.grass_sections;
+    state.sectionIndex = Math.min(state.sectionIndex, state.sections.chord.length - 1);
+  }
+}
 function addPart(kind) {
-  if (kind === 'wing' && state.parts.some((p) => p.kind === 'wing')) return;
   const params = kind === 'wing' ? wingDefaults() : Object.assign({}, state.bodyDefaults);
   const count = state.parts.filter((p) => p.kind === kind).length + 1;
-  state.parts.push({ kind, name: (kind === 'wing' ? '主翼' : '机身 ') + (kind === 'wing' ? '' : count), params });
-  state.selected = state.parts.length - 1;
+  let origin;
+  if (kind === 'wing') {
+    origin = [0, 0, 0];
+    if (count > 1) {
+      const main = state.parts.find((part) => part.kind === 'wing');
+      params.grass_sections = cloneSections(main.params.grass_sections);
+      const sections = params.grass_sections;
+      sections.chord = sections.chord.map((chord) => chord * 0.55);
+      sections.leading_edge_xyz = sections.leading_edge_xyz.map((point) => point.map((v) => v * 0.52));
+      origin = [(main.origin || [0, 0, 0])[0] + 1.6, 0, (main.origin || [0, 0, 0])[2] + 0.65 * (count - 1)];
+    }
+  }
+  state.parts.push({ kind, name: kind === 'body' ? '机身 ' + count : count === 1 ? '主翼' : '升力面 ' + count, params, origin });
+  selectPart(state.parts.length - 1);
   renderParts();
   renderEditor();
-  drawSectionView();
+  draw();
   markDirty();
 }
 function renderParts() {
@@ -64,11 +82,11 @@ function renderParts() {
     li.appendChild(label);
     li.appendChild(kind);
     li.addEventListener('click', () => {
-      state.selected = index; renderParts(); renderEditor(); drawSectionView();
+      selectPart(index); renderParts(); renderEditor(); draw();
     });
     list.appendChild(li);
   });
-  el('addWing').disabled = state.parts.some((p) => p.kind === 'wing');
+  el('addWing').disabled = state.busy;
   el('delPart').disabled = !state.parts.length;
   if (!state.parts.length) {
     const li = document.createElement('li');
@@ -85,6 +103,12 @@ function renderEditor() {
   if (!part) { el('editorTitle').textContent = '部件参数'; return; }
   el('editorTitle').textContent = part.name + ' · ' + (part.kind === 'wing' ? '升力面' : '机身');
   if (part.kind === 'wing') {
+    [0, 2].forEach((axis) => box.appendChild(numberField(axis === 0 ? '纵向位置 x (m)' : '高度 z (m)',
+      () => part.origin[axis], (value) => {
+        part.origin[axis] = value;
+        markDirty();
+        draw();
+      }, 0.01)));
     renderSectionEditor(box);
     return;
   }
@@ -152,7 +176,7 @@ function cstGroup(title, weightStart, box) {
       (value) => {
         state.sections.cst[state.sectionIndex][weightStart + k] = value;
         markDirty();
-        drawSectionView();
+        draw();
         return { ok: true };
       }, 0.005));
   }
@@ -180,7 +204,7 @@ function renderSectionEditor(box) {
     button.addEventListener('click', () => {
       state.sectionIndex = i;
       renderEditor();
-      drawSectionView();
+      draw();
     });
     tabs.appendChild(button);
   }
@@ -203,7 +227,7 @@ function renderSectionEditor(box) {
       if (!(value > 0.01)) return { ok: false, message: '弦长必须大于 0.01 m' };
       sections.chord[index] = value;
       markDirty();
-      drawSectionView();
+      draw();
       refreshSectionTabs();
       return { ok: true };
     }, 0.01));
@@ -212,7 +236,7 @@ function renderSectionEditor(box) {
     (value) => {
       sections.twist_radians[index] = value * Math.PI / 180;
       markDirty();
-      drawSectionView();
+      draw();
       return { ok: true };
     }, 0.1));
 
@@ -225,7 +249,7 @@ function renderSectionEditor(box) {
     (value) => {
       sections.cst[index][16] = value;
       markDirty();
-      drawSectionView();
+      draw();
       return { ok: true };
     }, 0.005));
   box.appendChild(leadingWeight);
@@ -241,7 +265,7 @@ function renderSectionEditor(box) {
   row.className = 'row';
   const add = document.createElement('button');
   add.textContent = '+ 截面';
-  add.disabled = count >= 4;
+  add.disabled = count >= 5;
   add.addEventListener('click', () => mutateSectionCount(1));
   const remove = document.createElement('button');
   remove.className = 'danger';
@@ -267,7 +291,7 @@ function setLeadingEdge(index, axis, value) {
   }
   sections.leading_edge_xyz[index][axis] = value;
   markDirty();
-  drawSectionView();
+  draw();
   refreshSectionTabs();
   return { ok: true };
 }
@@ -286,7 +310,7 @@ function mutateSectionCount(delta) {
   const sections = state.sections;
   const count = sections.chord.length;
   if (delta > 0) {
-    if (count >= 4) return;
+    if (count >= 5) return;
     const last = count - 1;
     sections.leading_edge_xyz.push([sections.leading_edge_xyz[last][0],
       sections.leading_edge_xyz[last][1] + 1, sections.leading_edge_xyz[last][2]]);
@@ -304,13 +328,10 @@ function mutateSectionCount(delta) {
   }
   markDirty();
   renderEditor();
-  drawSectionView();
+  draw();
 }
 
 /* ---------------- section side view ---------------- */
-const cstView = el('sectionView');
-const cstCtx = cstView.getContext('2d');
-
 function cstValue(weights, leadingWeight, teThickness, x, sign) {
   let bernstein = 0;
   const y = 1 - x;
@@ -324,14 +345,12 @@ function cstValue(weights, leadingWeight, teThickness, x, sign) {
   return shape + leading + sign * x * teThickness / 2;
 }
 
-/* Section frames follow GRASS-plane/wing_geometry_encoder.py: the airfoil is
-   rotated by (twist - root twist), the section z is rotated by the mean
-   dihedral, and the whole wing is rotated by the root twist about the span axis.
-   The side view drops the span coordinate and keeps (x, z). */
+/* Section frames follow GRASS-plane/wing_geometry_encoder.py. */
 function sectionFrames(sections) {
   const le = sections.leading_edge_xyz;
   const count = sections.chord.length;
   const dihedral = [];
+  const cumY = [0];
   const cumZ = [0];
   let y = 0;
   let z = 0;
@@ -341,12 +360,13 @@ function sectionFrames(sections) {
     dihedral.push(angle);
     y += span * Math.cos(angle);
     z += span * Math.sin(angle);
+    cumY.push(y);
     cumZ.push(z);
   }
   const frame = [0];
   for (let i = 1; i < count - 1; i += 1) frame.push((dihedral[i - 1] + dihedral[i]) / 2);
   if (count > 1) frame.push(dihedral[dihedral.length - 1]);
-  return { frame, cumZ, rootTwist: sections.twist_radians[0] };
+  return { frame, cumY, cumZ, rootTwist: sections.twist_radians[0] };
 }
 
 function projectSection(sections, frames, index, xLocal, zLocal) {
@@ -377,83 +397,32 @@ function sectionOutline(sections, frames, index, count) {
   return { upper, lower, leading: projectSection(sections, frames, index, 0, 0) };
 }
 
-function drawSectionView() {
-  const part = state.parts[state.selected];
-  const ratio = window.devicePixelRatio || 1;
-  const width = cstView.clientWidth || 360;
-  const height = cstView.clientHeight || 180;
-  if (cstView.width !== Math.round(width * ratio) || cstView.height !== Math.round(height * ratio)) {
-    cstView.width = Math.round(width * ratio);
-    cstView.height = Math.round(height * ratio);
+function projectSection3D(sections, frames, index, xLocal, zLocal) {
+  const relative = sections.twist_radians[index] - frames.rootTwist;
+  const localX = Math.cos(relative) * xLocal + Math.sin(relative) * zLocal;
+  const localZ = -Math.sin(relative) * xLocal + Math.cos(relative) * zLocal;
+  const x = sections.leading_edge_xyz[index][0] + localX;
+  const y = frames.cumY[index] - Math.sin(frames.frame[index]) * localZ;
+  const z = frames.cumZ[index] + Math.cos(frames.frame[index]) * localZ;
+  const cosRoot = Math.cos(frames.rootTwist);
+  const sinRoot = Math.sin(frames.rootTwist);
+  return [cosRoot * x + sinRoot * z, y,
+    -sinRoot * x + cosRoot * z];
+}
+
+function sectionOutline3D(sections, frames, index, count) {
+  const code = sections.cst[index];
+  const chord = sections.chord[index];
+  const upper = [];
+  const lower = [];
+  for (let i = 0; i <= count; i += 1) {
+    const x = 0.5 * (1 - Math.cos(Math.PI * i / count));
+    const yu = cstValue(code.slice(0, 8), code[16], code[17], x, 1);
+    const yl = cstValue(code.slice(8, 16), code[16], code[17], x, -1);
+    upper.push(projectSection3D(sections, frames, index, chord * x, chord * yu));
+    lower.push(projectSection3D(sections, frames, index, chord * x, chord * yl));
   }
-  cstCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  cstCtx.clearRect(0, 0, width, height);
-  cstCtx.fillStyle = '#0d1116';
-  cstCtx.fillRect(0, 0, width, height);
-  if (!part || part.kind !== 'wing' || !state.sections) {
-    el('sectionCount').textContent = '';
-    return;
-  }
-  const sections = state.sections;
-  const count = sections.chord.length;
-  const frames = sectionFrames(sections);
-  const outlines = [];
-  for (let i = 0; i < count; i += 1) outlines.push(sectionOutline(sections, frames, i, 61));
-  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-  outlines.forEach((outline) => {
-    outline.upper.concat(outline.lower).forEach((point) => {
-      minX = Math.min(minX, point[0]); maxX = Math.max(maxX, point[0]);
-      minZ = Math.min(minZ, point[1]); maxZ = Math.max(maxZ, point[1]);
-    });
-  });
-  const pad = 14;
-  const spanX = Math.max(maxX - minX, 1e-6);
-  const spanZ = Math.max(maxZ - minZ, 1e-6);
-  const scale = Math.min((width - 2 * pad) / spanX, (height - 2 * pad) / spanZ);
-  const originX = pad + (width - 2 * pad - spanX * scale) / 2;
-  const originY = pad + (height - 2 * pad - spanZ * scale) / 2;
-  const map = (point) => [originX + (point[0] - minX) * scale, originY + (maxZ - point[1]) * scale];
-
-  cstCtx.strokeStyle = 'rgba(90,110,135,.5)';
-  cstCtx.setLineDash([3, 4]);
-  cstCtx.beginPath();
-  const [ax0, ay0] = map([minX, 0]);
-  const [ax1, ay1] = map([maxX, 0]);
-  cstCtx.moveTo(ax0, ay0); cstCtx.lineTo(ax1, ay1);
-  cstCtx.stroke();
-  cstCtx.setLineDash([]);
-
-  outlines.forEach((outline, i) => {
-    const current = i === state.sectionIndex;
-    cstCtx.beginPath();
-    outline.upper.forEach((point, k) => {
-      const [x, y] = map(point);
-      if (k === 0) cstCtx.moveTo(x, y); else cstCtx.lineTo(x, y);
-    });
-    for (let k = outline.lower.length - 1; k >= 0; k -= 1) {
-      const [x, y] = map(outline.lower[k]);
-      cstCtx.lineTo(x, y);
-    }
-    cstCtx.closePath();
-    if (current) {
-      cstCtx.fillStyle = 'rgba(79,195,247,.16)';
-      cstCtx.fill();
-      cstCtx.strokeStyle = '#4fc3f7';
-      cstCtx.lineWidth = 2;
-    } else {
-      cstCtx.strokeStyle = 'rgba(150,166,186,.55)';
-      cstCtx.lineWidth = 1;
-    }
-    cstCtx.stroke();
-    const [lx, ly] = map(outline.leading);
-    cstCtx.fillStyle = current ? '#8fdcff' : 'rgba(150,166,186,.75)';
-    cstCtx.font = '10px Consolas, monospace';
-    cstCtx.fillText(String(i + 1), lx - 2, ly + (i % 2 ? 12 : -6));
-  });
-
-  el('sectionCount').textContent = '共 ' + count + ' 个截面 · 当前 ' + (state.sectionIndex + 1) +
-    ' · 弦长 ' + formatNumber(sections.chord[state.sectionIndex]) + ' m · 扭转 ' +
-    formatNumber(sections.twist_radians[state.sectionIndex] * 180 / Math.PI) + '°';
+  return { upper, lower };
 }
 
 function markDirty() { state.dirty = true; updateHint(); }
@@ -464,10 +433,17 @@ function updateHint() {
   else if (state.tab === 'geom') hint.textContent = '左键旋转 · 滚轮缩放';
   else if (state.tab === 'mesh') {
     if (!state.mesh) hint.textContent = '尚无计算网格';
+    else if (state.build?.design && state.mesh.size !== Number(el('size').value))
+      hint.textContent = '网格尺寸已变化，请重新生成网格';
+    else if (state.build?.design) hint.textContent = '壁面 ' + state.mesh.faces.length +
+      ' 面 · 候选尾迹 ' + state.mesh.wake_groups + ' 组';
     else if (state.dirty || state.mesh.size !== Number(el('size').value) ||
              state.mesh.alpha !== Number(el('alpha').value)) hint.textContent = '网格参数已变化，请重新生成';
     else hint.textContent = '壁面 ' + state.mesh.faces.length + ' 面板 · 尾迹 ' + state.mesh.wake_panels + ' 面板';
-  } else hint.textContent = state.result && state.result.field ? 'Cp 云图 · 半域镜像显示' : '先求解一次';
+  } else if (state.tab === 'result') {
+    hint.textContent = state.result && state.result.field
+      ? (state.resultViewMode.startsWith('dC') ? '沿外法向 · 对称位移' + (state.result.mode === 'free' ? ' · 冻结尾迹' : '') : state.resultViewMode === 'cp' ? '壁面 Cp' : '压力积分 · 半展向') : '先求解一次';
+  }
 }
 
 /* ---------------- viewer ---------------- */
@@ -551,8 +527,6 @@ function resize() {
 }
 window.addEventListener('resize', () => {
   resize();
-  drawSectionView();
-  if (state.tab === 'opt') renderOptimizePanel();
 });
 
 let dragging = null;
@@ -571,12 +545,13 @@ view.addEventListener('wheel', (event) => {
   draw();
 }, { passive: false });
 
-function viewMatrix(point) {
-  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+function viewMatrix(point, camera) {
+  camera = camera || cam;
+  const cy = Math.cos(camera.yaw), sy = Math.sin(camera.yaw);
   const x = point[0] * cy - point[1] * sy;
   const y = point[0] * sy + point[1] * cy;
   const z = point[2];
-  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  const cp = Math.cos(camera.pitch), sp = Math.sin(camera.pitch);
   return { sx: x, sy: -(z * cp - y * sp), depth: y * cp + z * sp };
 }
 
@@ -608,6 +583,7 @@ function cpColor(value, lo, hi, alpha) {
 }
 
 function sceneGeometry() {
+  if (!state.build?.mesh && state.build?.design && state.mesh) return { ...sceneMesh(), mode: 'plain' };
   if (!state.build || !state.build.mesh) return null;
   return { vertices: state.build.mesh.vertices, faces: state.build.mesh.faces, mode: 'plain', mirror: false };
 }
@@ -619,8 +595,110 @@ function sceneMesh() {
 function sceneField() {
   const field = state.result && state.result.field;
   if (!field || !field.cp || !field.cp.length) return null;
-  return { vertices: field.vertices, faces: field.faces, cp: field.cp,
-           wake: field.wake_faces || [], mode: 'cp', mirror: field.mirror !== false, fitFacesOnly: true };
+  const key = state.resultViewMode;
+  if (!field[key]) return null;
+  return { vertices: field.vertices, faces: field.faces, cp: field[key], sensitivity: key !== 'cp',
+           wake: field.wake_faces || [], mode: 'cp', mirror: false, fitFacesOnly: true };
+}
+
+function triangleAreaBelow(y, ymin, ymid, ymax) {
+  // The spanwise cross-section length varies linearly between the triangle vertices.
+  if (y <= ymin) return 0;
+  if (y >= ymax) return 1;
+  if (y < ymid) return (y - ymin) ** 2 / ((ymid - ymin) * (ymax - ymin));
+  return 1 - (ymax - y) ** 2 / ((ymax - ymid) * (ymax - ymin));
+}
+
+function spanwisePressure(field, alpha, referenceArea) {
+  let edges = field.span_edges;
+  if (!edges) {
+    const levels = new Set([0]);
+    for (const face of field.faces) {
+      for (const id of face) levels.add(Math.abs(field.vertices[id][1]));
+    }
+    edges = Array.from(levels).sort((a, b) => a - b);
+  }
+  const count = edges.length - 1;
+  if (count < 1) return null;
+  const lift = new Array(count).fill(0);
+  const drag = new Array(count).fill(0);
+  const scale = (field.mirror ? 2 : 1) / referenceArea;
+  const sin = Math.sin(alpha), cos = Math.cos(alpha);
+  for (let f = 0; f < field.faces.length; f += 1) {
+    const [a, b, c] = field.faces[f].map(id => field.vertices[id]);
+    const nx = ((b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1])) / 2;
+    const nz = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2;
+    const cl = -field.cp[f] * (-sin * nx + cos * nz) * scale;
+    const cd = -field.cp[f] * (cos * nx + sin * nz) * scale;
+    if (field.face_strips) {
+      const i = field.face_strips[f];
+      lift[i] += cl;
+      drag[i] += cd;
+      continue;
+    }
+    const [ymin, ymid, ymax] = [a[1], b[1], c[1]].sort((u, v) => u - v);
+    if (ymin === ymax) continue; // The face has zero lift and drag projection.
+    const near = ymin <= 0 && ymax >= 0 ? 0 : Math.min(Math.abs(ymin), Math.abs(ymax));
+    const far = Math.max(Math.abs(ymin), Math.abs(ymax));
+    let first = 0, last = count;
+    while (first + 1 < last) {
+      const mid = Math.floor((first + last) / 2);
+      if (edges[mid] <= near) first = mid;
+      else last = mid;
+    }
+    for (let i = first; i < count && edges[i] < far; i += 1) {
+      const lo = edges[i], hi = edges[i + 1];
+      const weight = triangleAreaBelow(hi, ymin, ymid, ymax) - triangleAreaBelow(lo, ymin, ymid, ymax)
+        + triangleAreaBelow(-lo, ymin, ymid, ymax) - triangleAreaBelow(-hi, ymin, ymid, ymax);
+      lift[i] += weight * cl;
+      drag[i] += weight * cd;
+    }
+  }
+  for (let i = 0; i < count; i += 1) {
+    const width = edges[i + 1] - edges[i];
+    lift[i] /= width;
+    drag[i] /= width;
+  }
+  return { edges, lift, drag };
+}
+
+function drawSpanwisePressure(kind, width, height, result, targetContext) {
+  const context = targetContext || ctx;
+  const field = result && result.field;
+  if (!field || !field.cp || !field.faces || !field.vertices) return false;
+  const alpha = Number(result.alpha ?? result.options?.alpha ?? 0) * Math.PI / 180;
+  const referenceArea = Number(field.reference_area || result.reference_area || (result.mesh_info && result.mesh_info.reference_area) || 1);
+  const distribution = spanwisePressure(field, alpha, referenceArea);
+  if (!distribution) return false;
+  const { edges } = distribution;
+  const yMax = edges[edges.length - 1];
+  const values = distribution[kind];
+  const maxAbs = values.reduce((largest, value) => Math.max(largest, Math.abs(value)), 1e-9);
+  const pad = { left: 58, right: 18, top: 28, bottom: 42 };
+  const plotWidth = width - pad.left - pad.right, plotHeight = height - pad.top - pad.bottom;
+  context.fillStyle = '#0d1116'; context.fillRect(0, 0, width, height);
+  context.strokeStyle = '#34404e'; context.lineWidth = 1; context.beginPath();
+  context.moveTo(pad.left, pad.top); context.lineTo(pad.left, height - pad.bottom); context.lineTo(width - pad.right, height - pad.bottom); context.stroke();
+  const zeroY = pad.top + plotHeight / 2;
+  context.strokeStyle = '#283340'; context.beginPath(); context.moveTo(pad.left, zeroY); context.lineTo(width - pad.right, zeroY); context.stroke();
+  context.fillStyle = '#9aa7b8'; context.font = '12px sans-serif';
+  context.fillText(kind === 'lift' ? '压力积分升力展向分布' : '压力积分阻力展向分布', pad.left, 18);
+  context.fillStyle = '#6b7789'; context.font = '10px sans-serif';
+  context.fillText((kind === 'lift' ? 'dCL/d|y|' : 'dCD/d|y|') + '  [1/m]', 6, pad.top + 4);
+  context.fillText('0', pad.left - 14, zeroY + 3);
+  context.fillText(field.span_edges ? '尾缘站位 |y| [m]' : '半展向 |y| [m]', width / 2 - 42, height - 10);
+  context.fillText('0', pad.left - 3, height - pad.bottom + 15);
+  context.fillText(yMax.toFixed(2), width - pad.right - 28, height - pad.bottom + 15);
+  context.strokeStyle = kind === 'lift' ? '#58c98a' : '#e0a15c'; context.lineWidth = 2; context.beginPath();
+  values.forEach((value, i) => {
+    const x1 = pad.left + plotWidth * edges[i] / yMax;
+    const x2 = pad.left + plotWidth * edges[i + 1] / yMax;
+    const y = zeroY - value / maxAbs * (plotHeight * 0.46);
+    if (i === 0) context.moveTo(x1, y); else context.lineTo(x1, y);
+    context.lineTo(x2, y);
+  });
+  context.stroke();
+  return true;
 }
 
 function draw() {
@@ -629,12 +707,20 @@ function draw() {
   const width = view.width / ratio, height = view.height / ratio;
   ctx.fillStyle = '#0d1116';
   ctx.fillRect(0, 0, width, height);
+  if (state.tab === 'result' && ['lift','drag'].includes(state.resultViewMode)) {
+    const drawn = drawSpanwisePressure(state.resultViewMode, width, height, state.result, ctx);
+    el('viewEmpty').style.display = drawn ? 'none' : 'flex';
+    if (!drawn) el('viewEmpty').textContent = '该求解结果没有可用的壁面 Cp 分布';
+    el('legend').classList.add('hidden');
+    return;
+  }
   let scene = sceneGeometry();
   if (state.tab === 'mesh') scene = sceneMesh();
-  if (state.tab === 'result') scene = sceneField() || sceneGeometry();
+  if (state.tab === 'result') scene = sceneField();
   el('viewEmpty').style.display = scene ? 'none' : 'flex';
   if (!scene) {
-    el('viewEmpty').textContent = state.tab === 'mesh' ? '点击「生成网格」' : '先点「生成几何」';
+    el('viewEmpty').textContent = state.tab === 'mesh' ? '点击「生成网格」'
+      : (state.tab === 'result' ? '该求解结果没有可用的壁面 Cp 分布' : '先点「生成几何」');
     drawAxes(width, height);
     return;
   }
@@ -645,14 +731,18 @@ function draw() {
   el('legend').classList.toggle('hidden', !(scene.mode === 'cp'));
 }
 
-function renderScene(scene, width, height) {
+function renderScene(scene, width, height, targetOptions) {
+  const options = targetOptions || {};
+  const target = options.context || ctx;
+  const camera = options.camera || cam;
+  const center = options.center || viewFit.center;
+  const radius = options.radius || viewFit.radius;
+  const project = (point) => viewMatrix([point[0] - center[0], point[1] - center[1], point[2] - center[2]], camera);
   const vertices = scene.vertices;
   const count = vertices.length;
-  const center = viewFit.center;
-  const toLocal = (p) => [p[0] - center[0], p[1] - center[1], p[2] - center[2]];
   const projected = new Array(count);
-  for (let i = 0; i < count; i += 1) projected[i] = viewMatrix(toLocal(vertices[i]));
-  const scale = 0.46 * Math.min(width, height) / viewFit.radius * cam.zoom;
+  for (let i = 0; i < count; i += 1) projected[i] = project(vertices[i]);
+  const scale = 0.46 * Math.min(width, height) / radius * camera.zoom;
 
   const faces = [];
   const push = (vertices2, faces2, offset, mirror) => {
@@ -670,46 +760,83 @@ function renderScene(scene, width, height) {
   if (scene.mirror) {
     mirrored = vertices.map((p) => [p[0], -p[1], p[2]]);
     const offset = count;
-    for (let i = 0; i < count; i += 1) projected.push(viewMatrix(toLocal(mirrored[i])));
+    for (let i = 0; i < count; i += 1) projected.push(project(mirrored[i]));
     push(mirrored, scene.faces, offset, true);
   }
   faces.sort((a, b) => b.depth - a.depth);
 
+  let cpLo = 0, cpHi = 1;
   if (scene.cp) {
-    const field = state.result.field;
-    let lo = Infinity, hi = -Infinity;
-    for (let i = 0; i < field.cp.length; i += 1) {
-      lo = Math.min(lo, field.cp[i]); hi = Math.max(hi, field.cp[i]);
+    cpLo = Math.min(...scene.cp);
+    cpHi = Math.max(...scene.cp);
+    if (scene.sensitivity) {
+      cpHi = Math.max(-cpLo, cpHi, 1e-14);
+      cpLo = -cpHi;
     }
-    el('cpMax').textContent = lo.toFixed(2);
-    el('cpMin').textContent = hi.toFixed(2);
+    el('legend').classList.toggle('signed', scene.sensitivity);
+    el('cpMax').textContent = cpLo.toPrecision(3);
+    el('cpMin').textContent = cpHi.toPrecision(3);
+    el('legend').querySelector('.legend-note').textContent = scene.sensitivity
+      ? (state.resultViewMode === 'dCL_dn' ? '∂CL/∂n' : '∂CD/∂n') + ' · m⁻¹'
+      : '壁面 Cp';
   }
-  const cpLo = scene.cp ? Math.min.apply(null, scene.cp) : 0;
-  const cpHi = scene.cp ? Math.max.apply(null, scene.cp) : 1;
 
   const toScreen = (p) => [width / 2 + p.sx * scale, height / 2 + p.sy * scale];
 
   for (let i = 0; i < faces.length; i += 1) {
     const item = faces[i];
     const pts = item.face.map((index) => toScreen(projected[item.offset + index]));
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (let k = 1; k < pts.length; k += 1) ctx.lineTo(pts[k][0], pts[k][1]);
-    ctx.closePath();
+    target.beginPath();
+    target.moveTo(pts[0][0], pts[0][1]);
+    for (let k = 1; k < pts.length; k += 1) target.lineTo(pts[k][0], pts[k][1]);
+    target.closePath();
     if (scene.mode === 'cp') {
-      ctx.fillStyle = cpColor(scene.cp[item.index], cpLo, cpHi, 0.95);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(0,0,0,0.18)';
-      ctx.lineWidth = 0.4;
-      ctx.stroke();
+      const scalar = scene.cp[item.index];
+      if (scene.sensitivity) {
+        const end = scalar < 0 ? [24,91,193] : [208,38,42];
+        const t = Math.sqrt(Math.abs(scalar/cpHi));
+        target.fillStyle = 'rgb(' + end.map(v => Math.round(245+(v-245)*t)).join(',') + ')';
+      } else target.fillStyle = cpColor(scalar, cpLo, cpHi, 0.95);
+      target.fill();
+      target.strokeStyle = 'rgba(0,0,0,0.18)';
+      target.lineWidth = 0.4;
+      target.stroke();
     } else {
       const s = shade(item.normal);
-      ctx.fillStyle = 'rgb(' + Math.round(238 * s) + ',' + Math.round(242 * s) + ',' + Math.round(248 * s) + ')';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(120,135,155,0.35)';
-      ctx.lineWidth = 0.5;
-      ctx.stroke();
+      target.fillStyle = 'rgb(' + Math.round(238 * s) + ',' + Math.round(242 * s) + ',' + Math.round(248 * s) + ')';
+      target.fill();
+      target.strokeStyle = 'rgba(120,135,155,0.35)';
+      target.lineWidth = 0.5;
+      target.stroke();
     }
+  }
+
+  const selectedPart = state.parts[state.selected];
+  if (!state.build?.design && state.tab === 'geom' && selectedPart && selectedPart.kind === 'wing' && state.sections) {
+    const index = Math.min(state.sectionIndex, state.sections.chord.length - 1);
+    const frames = sectionFrames(state.sections);
+    const outline = sectionOutline3D(state.sections, frames, index, 64);
+    const placed = (point) => toScreen(project(point.map((v, axis) => v + selectedPart.origin[axis])));
+    const upper = outline.upper.map(placed);
+    const lower = outline.lower.map(placed);
+    target.save();
+    target.beginPath();
+    target.moveTo(upper[0][0], upper[0][1]);
+    for (let i = 1; i < upper.length; i += 1) target.lineTo(upper[i][0], upper[i][1]);
+    for (let i = lower.length - 1; i >= 0; i -= 1) target.lineTo(lower[i][0], lower[i][1]);
+    target.closePath();
+    target.fillStyle = 'rgba(38, 198, 235, 0.16)';
+    target.fill();
+    target.strokeStyle = '#4fdcff';
+    target.lineWidth = 2.5;
+    target.stroke();
+    target.font = '11px sans-serif';
+    target.lineWidth = 3;
+    target.strokeStyle = 'rgba(7, 15, 22, 0.9)';
+    target.strokeText('截面 ' + (index + 1), upper[0][0] + 6, upper[0][1] - 7);
+    target.fillStyle = '#9aeaff';
+    target.fillText('截面 ' + (index + 1), upper[0][0] + 6, upper[0][1] - 7);
+    target.restore();
   }
 
   if (scene.mirror && scene.wake && scene.wake.length) {
@@ -722,34 +849,34 @@ function renderScene(scene, width, height) {
     };
     collectWake(vertices, 0, false);
     if (mirrored) collectWake(mirrored, count, true);
-    ctx.save();
+    target.save();
     for (const item of wakeFaces) {
       const pts = item.face.map((index) => toScreen(projected[item.offset + index]));
-      ctx.beginPath();
-      ctx.moveTo(pts[0][0], pts[0][1]);
-      for (let k = 1; k < pts.length; k += 1) ctx.lineTo(pts[k][0], pts[k][1]);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(90,170,255,0.10)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(90,170,255,0.28)';
-      ctx.lineWidth = 0.5;
-      ctx.stroke();
+      target.beginPath();
+      target.moveTo(pts[0][0], pts[0][1]);
+      for (let k = 1; k < pts.length; k += 1) target.lineTo(pts[k][0], pts[k][1]);
+      target.closePath();
+      target.fillStyle = 'rgba(90,170,255,0.10)';
+      target.fill();
+      target.strokeStyle = 'rgba(90,170,255,0.28)';
+      target.lineWidth = 0.5;
+      target.stroke();
     }
-    ctx.restore();
+    target.restore();
   }
-  if (state.tab !== 'result' && state.build && state.build.mesh_features) {
+  if (options.overlays !== false && state.tab !== 'result' && state.build && state.build.mesh_features) {
     const features = state.build.mesh_features.features || [];
     for (const feature of features) {
-      const points = feature.points.map((point) => toScreen(viewMatrix(toLocal(point))));
+      const points = feature.points.map((point) => toScreen(project(point)));
       if (points.length < 2) continue;
-      ctx.save();
-      ctx.strokeStyle = '#ffb454';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(points[0][0], points[0][1]);
-      for (let i = 1; i < points.length; i += 1) ctx.lineTo(points[i][0], points[i][1]);
-      ctx.stroke();
-      ctx.restore();
+      target.save();
+      target.strokeStyle = '#ffb454';
+      target.lineWidth = 2;
+      target.beginPath();
+      target.moveTo(points[0][0], points[0][1]);
+      for (let i = 1; i < points.length; i += 1) target.lineTo(points[i][0], points[i][1]);
+      target.stroke();
+      target.restore();
     }
   }
 }
@@ -776,6 +903,9 @@ function setResultRow(label, value, warn) {
 }
 
 function renderResult() {
+  const modes = el('resultViewMode');
+  for (const key of ['dCL_dn','dCD_dn']) modes.querySelector('[value="'+key+'"]').disabled = !state.result?.field?.[key];
+  if (modes.selectedOptions[0]?.disabled) state.resultViewMode = modes.value = 'cp';
   const table = el('resultTable');
   table.innerHTML = '';
   const result = state.result;
@@ -787,7 +917,25 @@ function renderResult() {
   el('resultTime').textContent = solveSeconds ? Number(solveSeconds).toFixed(1) + ' s' : '';
   const fmt = (v, digits) => (v === null || v === undefined ? '-' : Number(v).toFixed(digits === undefined ? 5 : digits));
   setResultRow('CL', fmt(result.CL));
-  if (result.wall_formulation) setResultRow('壁面离散', result.wall_formulation === 'galerkin' ? 'P1 弱形式' : 'P1 配点');
+  if ((result.group_rows || []).length > 1) {
+    result.group_rows.forEach((group, index) => {
+      const label = index === 0 ? '主翼' : '升力面 ' + (index + 1);
+      setResultRow(label + ' CL（压力 / 环量）', fmt(group.CL_pressure) + ' / ' + fmt(group.CL_gamma));
+    });
+  }
+  if (result.mode === 'free') {
+    const engOk = result.engineering_converged !== undefined ? result.engineering_converged : result.converged;
+    const status = engOk ? '工程收敛'
+      : String(result.status).startsWith('blocked') ? '几何检查中止' : '未收敛';
+    setResultRow('稳态尾迹', result.iterations + ' 次更新 · ' + status, !engOk);
+    if (result.balance_diagnostics) {
+      const b = result.balance_diagnostics;
+      const balText = result.physical_equilibrium ? '已平衡'
+        : '滑移 ' + Number(b.area_normal_slip_rms).toFixed(4) + ' / 压差 ' + Number(b.area_cp_jump_rms).toFixed(4) + '（诊断）';
+      setResultRow('物理平衡（诊断）', balText, false);
+    }
+  }
+  if (result.wall_formulation) setResultRow('壁面离散', 'P1 弱形式（Galerkin）');
   setResultRow('CD', fmt(result.CD));
   if (Array.isArray(result.CM)) setResultRow('CM_y', fmt(result.CM[1]));
   else setResultRow('CM_y', fmt(result.CM));
@@ -800,83 +948,20 @@ function renderResult() {
   const requested = options.device_requested;
   const deviceText = !used ? '-' : (requested && requested !== used
     ? used + '（请求 ' + requested + '，不可用已回退）' : used);
-  setResultRow('设备', deviceText, Boolean(used && requested && requested !== used));
+  setResultRow('装配设备', deviceText, Boolean(used && requested && requested !== used));
+  if (result.kutta) setResultRow('Kutta 闭包', result.kutta);
   if (result.ncpu !== undefined) setResultRow('CPU 线程', String(result.ncpu));
   if (result.warning) setResultRow('', result.warning, true);
   if (result.device_note) setResultRow('', result.device_note, true);
-  drawPlot();
-}
-
-function drawPlot() {
-  const canvas = el('plot');
-  const ratio = window.devicePixelRatio || 1;
-  const box = canvas.getBoundingClientRect();
-  if (box.width < 10 || box.height < 10) return;
-  canvas.width = Math.round(box.width * ratio);
-  canvas.height = Math.round(box.height * ratio);
-  const c = canvas.getContext('2d');
-  c.setTransform(ratio, 0, 0, ratio, 0, 0);
-  c.clearRect(0, 0, box.width, box.height);
-  const result = state.result;
-  if (!result) return;
-  const rows = result.group_rows || [];
-  const width = box.width, height = box.height;
-  const pad = 26;
-  c.strokeStyle = '#2a3441';
-  c.lineWidth = 1;
-  c.beginPath();
-  c.moveTo(pad, 8); c.lineTo(pad, height - 18); c.lineTo(width - 6, height - 18);
-  c.stroke();
-  c.fillStyle = '#6b7789';
-  c.font = '10px sans-serif';
-
-  if (result.mode === 'free' && result.history && result.history.length) {
-    const values = result.history.map((r) => r.CL).filter((v) => v !== null && v !== undefined);
-    if (!values.length) return;
-    const lo = Math.min.apply(null, values), hi = Math.max.apply(null, values);
-    const span = Math.max(hi - lo, 1e-6);
-    c.strokeStyle = '#5ea8ff';
-    c.beginPath();
-    values.forEach((value, i) => {
-      const x = pad + (width - pad - 8) * (values.length === 1 ? 0.5 : i / (values.length - 1));
-      const y = (height - 18) - (height - 30) * (value - lo) / span;
-      if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
-    });
-    c.stroke();
-    c.fillStyle = '#8d9aab';
-    c.fillText('CL 迭代历史', pad + 4, 12);
-    c.fillText(hi.toFixed(3), 2, 16);
-    c.fillText(lo.toFixed(3), 2, height - 20);
-    return;
-  }
-  if (!rows.length) return;
-  const gamma = rows[0].gamma || [];
-  if (!gamma.length) return;
-  let lo = Infinity, hi = -Infinity;
-  gamma.forEach((pair) => { lo = Math.min(lo, pair[1]); hi = Math.max(hi, pair[1]); });
-  const span = Math.max(hi - lo, 1e-9);
-  c.strokeStyle = '#58c98a';
-  c.beginPath();
-  gamma.forEach((pair, i) => {
-    const x = pad + (width - pad - 8) * pair[0];
-    const y = (height - 18) - (height - 30) * (pair[1] - lo) / span;
-    if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
-  });
-  c.stroke();
-  c.fillStyle = '#8d9aab';
-  c.fillText('Γ 展向分布', pad + 4, 12);
-  c.fillText(hi.toExponential(2), 2, 16);
-  c.fillText(lo.toExponential(2), 2, height - 20);
 }
 
 /* ---------------- build / solve ---------------- */
 function setBusy(value) {
+  ['loadDesign', 'designName'].forEach(id => el(id).disabled = value);
   state.busy = value;
-  ['build', 'mesh', 'solve', 'grassSolve', 'optRun', 'optApply', 'addWing', 'addBody', 'delPart'].forEach((id) => { el(id).disabled = value; });
+  ['runHistory', 'newWorkbench', 'mesh', 'solve', 'editParts', 'build', 'addWing', 'addBody', 'delPart'].forEach((id) => { el(id).disabled = value; });
   if (!value) {
     renderParts();
-    el('addWing').disabled = state.parts.some((p) => p.kind === 'wing');
-    el('optApply').disabled = !state.optResult;
   }
   updateHint();
 }
@@ -884,14 +969,14 @@ function setBusy(value) {
 async function buildGeometry() {
   try {
     const payload = { parts: state.parts.map((p) => ({
-      kind: p.kind, params: p.kind === 'wing' ? wingDefaults() : p.params,
+      kind: p.kind, params: p.params, origin: p.origin,
     })) };
     const data = await api('/api/build', payload);
     state.build = data;
     state.jobId = data.job;
     state.result = null;
     state.mesh = null;
-    state.dirty = false;
+    state.dirty = true;
     renderResult();
     logLine('几何已生成：体积 ' + Number(data.step.volume).toFixed(4) + ' m³，' +
             data.step.sections + ' 个截面' + (data.bodies && data.bodies.length ? '，' + data.bodies.length + ' 个机身' : ''));
@@ -915,10 +1000,10 @@ async function doBuild() {
 }
 
 async function doMesh() {
-  if (!state.parts.some((p) => p.kind === 'wing')) { logLine('[错误] 需要至少一个升力面'); return; }
+  if (!state.build?.design && !state.parts.some((p) => p.kind === 'wing')) { logLine('[错误] 需要至少一个升力面'); return; }
   setBusy(true);
   try {
-    if (!state.jobId || state.dirty) {
+    if (!state.build?.design && (!state.jobId || state.dirty)) {
       clearLog();
       const ok = await buildGeometry();
       if (!ok) return;
@@ -930,9 +1015,11 @@ async function doMesh() {
     };
     state.result = null;
     state.mesh = null;
+    state.dirty = false;
     renderResult();
     clearLog();
-    logLine('网格生成中：尺寸=' + body.size + ' m，迎角=' + body.alpha + '°');
+    logLine(
+      '网格生成中：尺寸=' + body.size + ' m，迎角=' + body.alpha + '°');
     await api('/api/mesh', body);
     await pollMesh();
   } catch (error) {
@@ -943,10 +1030,11 @@ async function doMesh() {
 }
 
 async function doSolve() {
-  if (!state.parts.some((p) => p.kind === 'wing')) { logLine('[错误] 需要至少一个升力面'); return; }
-  if (!state.mesh || state.dirty || state.mesh.size !== Number(el('size').value) ||
-      state.mesh.alpha !== Number(el('alpha').value)) {
-    logLine('[错误] 请先为当前几何、网格尺寸和迎角生成网格');
+  if (!state.build?.design && !state.parts.some((p) => p.kind === 'wing')) { logLine('[错误] 需要至少一个升力面'); return; }
+  if (!state.mesh || state.dirty || (state.build?.design && state.mesh.size !== Number(el('size').value)) ||
+      (!state.build?.design && (state.mesh.size !== Number(el('size').value) ||
+      state.mesh.alpha !== Number(el('alpha').value)))) {
+    logLine('[错误] 请先按当前网格设置生成网格');
     return;
   }
   setBusy(true);
@@ -955,10 +1043,10 @@ async function doSolve() {
       job: state.jobId,
       alpha: Number(el('alpha').value),
       size: Number(el('size').value),
-      wake: el('wake').value,
-      wall_formulation: el('wallFormulation').value,
+      wake: el('wake').value, sensitivity: el('sensitivity').checked,
       iterations: Number(el('iterations').value),
       device: el('device').value,
+      kutta: el('kutta').value,
       ncpu: Number(el('ncpu').value),
     };
     clearLog();
@@ -989,6 +1077,7 @@ function pollMesh() {
         await loadMesh();
         state.tab = 'mesh';
         document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'mesh'));
+        el('resultViewMode').classList.remove('visible');
         updateHint();
         draw();
         resolve();
@@ -1022,6 +1111,7 @@ function pollJob() {
         state.result = data.result;
         state.tab = 'result';
         document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'result'));
+        el('resultViewMode').classList.add('visible');
         renderResult();
         draw();
         resolve();
@@ -1045,6 +1135,10 @@ async function loadMesh() {
   state.meshLoading = true;
   try {
     state.mesh = await api('/api/mesh?id=' + encodeURIComponent(state.jobId));
+    if (state.build?.design) {
+      el('designStatus').textContent = el('designName').selectedOptions[0].textContent +
+        ' · 已生成 ' + state.mesh.faces.length + ' 面网格';
+    }
     draw();
     updateHint();
   } catch (error) {
@@ -1063,7 +1157,7 @@ function renderLog(lines) {
 }
 
 async function doCancel() {
-  const job = state.optJobId || state.grassJobId || state.jobId;
+  const job = state.jobId;
   if (!job) return;
   try {
     await api('/api/cancel', { job });
@@ -1073,446 +1167,138 @@ async function doCancel() {
   }
 }
 
-el('grassSolve').addEventListener('click', async () => {
-  if (!state.mesh || state.dirty || state.mesh.size !== Number(el('size').value) ||
-      state.mesh.alpha !== Number(el('alpha').value)) {
-    logLine('[错误] 请先为当前参数、网格尺寸和迎角生成网格');
-    return;
-  }
-  if (el('wake').value !== 'fixed' || el('wallFormulation').value !== 'galerkin') {
-    logLine('[错误] GRASS 梯度目前要求固定尾迹和 P1 弱形式');
-    return;
-  }
-  setBusy(true);
-  el('grassResult').textContent = '计算中…';
-  try {
-    const data = {job: state.jobId, alpha: Number(el('alpha').value)};
-    const started = await api('/api/grass-gradient', data);
-    state.grassJobId = started.job;
-    while (true) {
-      const job = await api('/api/job?id=' + encodeURIComponent(started.job));
-      if (job.state === 'done') {
-        el('grassResult').textContent = JSON.stringify({
-          CL: job.result.CL, CD: job.result.CD, gradients: job.result.gradients,
-          solver_success: job.result.success, solver_status: job.result.status,
-          stationarity: job.result.stationarity, stationary_verified: job.result.stationary_verified,
-          constraints: job.result.gradient_constraints,
-        }, null, 2);
-        break;
-      }
-      if (job.state === 'error' || job.state === 'cancelled') {
-        throw new Error(job.error || '已取消');
-      }
-      await new Promise((resolve) => setTimeout(resolve, 700));
-    }
-  } catch (error) {
-    el('grassResult').textContent = '错误：' + error.message;
-  } finally {
-    state.grassJobId = null;
-    setBusy(false);
-  }
-});
-
-/* ---------------- section optimization ---------------- */
-function optimizationReport(report) {
-  const initial = report.initial || {};
-  const final = report.final || {};
-  const fmt = (value) => (value === null || value === undefined || !Number.isFinite(Number(value)))
-    ? '-' : Number(value).toFixed(6);
-  const change = (a, b) => {
-    if (!Number.isFinite(Number(a)) || !Number.isFinite(Number(b)) || Number(a) === 0) return '';
-    const ratio = (Number(b) - Number(a)) / Math.abs(Number(a));
-    return ' (' + (ratio >= 0 ? '+' : '') + (100 * ratio).toFixed(1) + '%)';
-  };
-  const labels = OPT_OBJECTIVE_LABEL;
-  const lines = [];
-  lines.push('状态: ' + (report.success ? '收敛'
-    : (report.feasible ? '达到迭代上限（末点满足约束）' : '未收敛')) + ' — ' + (report.message || ''));
-  lines.push('目标: ' + (labels[report.objective] || report.objective) + ' ' +
-             fmt(initial.objective) + ' → ' + fmt(final.objective) +
-             change(initial.objective, final.objective));
-  lines.push('CL ' + fmt(initial.CL) + ' → ' + fmt(final.CL) +
-             '   CD ' + fmt(initial.CD) + ' → ' + fmt(final.CD));
-  lines.push('CDi ' + fmt(initial.CDi) + ' → ' + fmt(final.CDi) +
-             '   参考面积 ' + fmt(initial.area) + ' → ' + fmt(final.area));
-  if (final.near_far_rel !== null && final.near_far_rel !== undefined) {
-    lines.push('末次近场与远场相差 ' + (100 * Number(final.near_far_rel)).toFixed(1) +
-               '%（无粘流里两者应相等，差得多说明弦向网格太粗）');
-  }
-  lines.push('评估 ' + (report.evaluations || 0) + ' 次 · SLSQP 迭代 ' +
-             (report.iterations || 0) + ' · 面板 ' + (report.panel_count || '-'));
-  lines.push('气动精度尚未验收：结果只表示在当前离散网格上的改进量。');
-  return lines.join('\n');
+async function refreshRunHistory() {
+  const response = await api('/api/runs');
+  const select = el('runHistory');
+  select.innerHTML = '<option value="">历史记录</option>';
+  (response.runs || []).forEach((run) => {
+    const option = document.createElement('option');
+    option.value = run.id;
+    option.textContent = run.id;
+    select.appendChild(option);
+  });
 }
 
-async function runOptimize() {
-  if (!state.mesh || state.dirty || state.mesh.size !== Number(el('size').value) ||
-      state.mesh.alpha !== Number(el('alpha').value)) {
-    el('optResult').textContent = '请先为当前参数、网格尺寸和迎角生成网格';
-    return;
+function showDesign(design) {
+  const active = Boolean(design);
+  for (const id of ['partList', 'editor']) el(id).closest('.card').hidden = active;
+  el('editParts').hidden = !active;
+  el('build').hidden = active;
+  if (active) {
+    el('designName').value = design.name;
   }
-  const mode = el('optClMode').value;
-  const clText = el('optClValue').value.trim();
-  const tolerance = Number(el('optTolerance').value || 0);
-  const body = {
-    job: state.jobId,
-    alpha: Number(el('alpha').value),
-    objective: el('optObjective').value,
-    cl_min: mode === 'min' && clText !== '' ? Number(clText) : null,
-    cl_target: mode === 'target' && clText !== '' ? Number(clText) : null,
-    consistency_tolerance: tolerance > 0 ? tolerance / 100 : 0,
-    keep_area: el('optKeepArea').checked,
-    kutta: el('optKutta').value,
-    iterations: Number(el('optIterations').value),
-  };
-  if (mode !== 'none' && (clText === '' || !Number.isFinite(Number(clText)))) {
-    el('optResult').textContent = '升力约束需要填数值，或把约束方式改成「不加约束」';
-    return;
-  }
-  if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance >= 100) {
-    el('optResult').textContent = '近远一致性容差必须在 0 到 99 之间（0 = 关闭）';
-    return;
-  }
-  if (!(body.iterations >= 1)) {
-    el('optResult').textContent = '迭代次数至少为 1';
-    return;
-  }
-  state.optResult = null;
-  state.optStartedAt = Date.now();
-  state.optLogTail = '';
-  state.optEvaluations = 0;
-  setBusy(true);
-  el('optResult').textContent = '启动优化…';
-  if (state.tab === 'opt') renderOptimizeRunning();
-  try {
-    const started = await api('/api/optimize', body);
-    state.optJobId = started.job;
-    let last = -1;
-    while (true) {
-      const job = await api('/api/job?id=' + encodeURIComponent(started.job));
-      renderLog(job.log || []);
-      if ((job.log || []).length !== last) {
-        last = (job.log || []).length;
-        const tail = (job.log || []).slice(-1)[0];
-        if (tail) el('optResult').textContent = tail;
-        state.optLogTail = tail || '';
-        state.optEvaluations = (job.log || []).filter((line) => /eval \d+ /.test(line)).length;
-        if (state.tab === 'opt') renderOptimizeRunning();
-      }
-      if (job.state === 'done') {
-        state.optResult = job.result;
-        el('optResult').textContent = optimizationReport(job.result);
-        el('optApply').disabled = false;
-        renderOptimizePanel();
-        document.querySelector('.tab[data-tab="opt"]').click();
-        break;
-      }
-      if (job.state === 'error' || job.state === 'cancelled') {
-        throw new Error(job.error || '已取消');
-      }
-      await new Promise((resolve) => setTimeout(resolve, 700));
-    }
-  } catch (error) {
-    el('optResult').textContent = '错误：' + error.message;
-  } finally {
-    state.optJobId = null;
-    setBusy(false);
-  }
+  el('designStatus').textContent = active ? el('designName').selectedOptions[0].textContent +
+    (state.mesh ? ' · 已生成 ' + state.mesh.faces.length + ' 面网格' : ' · 几何已加载') : '';
 }
 
-el('optRun').addEventListener('click', runOptimize);
-el('optApply').addEventListener('click', () => {
-  if (!state.optResult || !state.optResult.sections_final) return;
-  state.sections = cloneSections(state.optResult.sections_final);
-  state.sectionIndex = Math.min(state.sectionIndex, state.sections.chord.length - 1);
-  state.optResult = null;
-  el('optApply').disabled = true;
-  renderOptimizePanel();
-  markDirty();
-  renderEditor();
-  drawSectionView();
-  logLine('已载入优化截面：请重新生成几何与网格后再求解');
+el('editParts').addEventListener('click', () => {
+  if (state.busy) return;
+  state.build = null;
+  state.jobId = null;
+  state.mesh = null;
+  state.result = null;
+  state.dirty = true;
+  showDesign(null);
+  renderResult();
+  state.tab = 'geom';
+  document.querySelectorAll('.tab').forEach((button) => {
+    button.classList.toggle('active', button.dataset.tab === state.tab);
+  });
+  el('resultViewMode').classList.remove('visible');
+  clearLog();
+  logLine('已返回几何编辑；原有部件参数已保留。');
+  draw();
+  updateHint();
 });
 
-
-/* ---------------- optimization tab ---------------- */
-const OPT_OBJECTIVE_LABEL = {
-  induced: '远场特雷夫茨诱导阻力',
-  pressure: '近场压力积分阻力',
-  lift: '升力（最大化）',
+el('loadDesign').onclick = async () => {
+  setBusy(true);
+  try {
+    const data = await api('/api/design', { name: el('designName').value });
+    applyRunRecord(data);
+    el('runHistory').value = '';
+    logLine('已加载 ' + el('designStatus').textContent);
+  } catch (error) { logLine('[错误] ' + error.message); }
+  finally { setBusy(false); }
 };
 
-function optHistory() {
-  const report = state.optResult;
-  return report && Array.isArray(report.history) ? report.history : [];
-}
-
-function chartContext(canvas) {
-  const ratio = window.devicePixelRatio || 1;
-  const width = canvas.clientWidth || 320;
-  const height = canvas.clientHeight || 180;
-  if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(height * ratio);
-  }
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = '#0f141a';
-  ctx.fillRect(0, 0, width, height);
-  return { ctx, width, height };
-}
-
-function tickText(value) {
-  if (!Number.isFinite(value)) return '-';
-  const magnitude = Math.abs(value);
-  if (magnitude !== 0 && (magnitude < 1e-3 || magnitude >= 1e4)) return value.toExponential(2);
-  return value.toPrecision(4);
-}
-
-function drawLineChart(canvas, series, references) {
-  const view = chartContext(canvas);
-  const ctx = view.ctx;
-  const pad = { left: 64, right: 12, top: 16, bottom: 20 };
-  const live = series.filter((item) => item.points && item.points.length);
-  const extra = references || [];
-  if (!live.length) {
-    ctx.fillStyle = '#4d5868';
-    ctx.font = '12px sans-serif';
-    ctx.fillText('暂无数据', pad.left, view.height / 2);
-    return;
-  }
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  live.forEach((item) => item.points.forEach((point) => {
-    minX = Math.min(minX, point[0]);
-    maxX = Math.max(maxX, point[0]);
-    minY = Math.min(minY, point[1]);
-    maxY = Math.max(maxY, point[1]);
-  }));
-  extra.forEach((item) => {
-    minY = Math.min(minY, item.value);
-    maxY = Math.max(maxY, item.value);
-  });
-  if (maxX === minX) maxX = minX + 1;
-  const margin = (maxY - minY) * 0.15 || Math.abs(maxY || 1) * 0.05;
-  minY -= margin;
-  maxY += margin;
-  const map = (point) => [
-    pad.left + ((point[0] - minX) / (maxX - minX)) * (view.width - pad.left - pad.right),
-    view.height - pad.bottom - ((point[1] - minY) / (maxY - minY)) * (view.height - pad.top - pad.bottom),
-  ];
-  ctx.strokeStyle = '#1e2630';
-  ctx.fillStyle = '#5f6b7c';
-  ctx.font = '10px Consolas, monospace';
-  for (let i = 0; i <= 3; i += 1) {
-    const value = minY + (maxY - minY) * i / 3;
-    const y = map([minX, value])[1];
-    ctx.beginPath();
-    ctx.moveTo(pad.left, y);
-    ctx.lineTo(view.width - pad.right, y);
-    ctx.stroke();
-    ctx.fillText(tickText(value), 4, y + 3);
-  }
-  ctx.fillText('评估 ' + minX.toFixed(0) + ' 到 ' + maxX.toFixed(0), pad.left, view.height - 6);
-  live.forEach((item) => {
-    ctx.strokeStyle = item.color;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    item.points.forEach((point, index) => {
-      const [x, y] = map(point);
-      if (index === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+function applyRunRecord(record) {
+  const build = record.build;
+  if (!build.design) {
+    const wings = build.parts.wings || [{ params: build.parts.wing, origin: [0, 0, 0] }];
+    state.parts = wings.map((wing, index) => ({
+      kind: 'wing', name: index === 0 ? '主翼' : '升力面 ' + (index + 1),
+      params: deepClone(wing.params), origin: (wing.origin || [0, 0, 0]).slice(),
+    }));
+    (build.parts.bodies || []).forEach((body, index) => {
+      state.parts.push({ kind: 'body', name: '机身 ' + (index + 1), params: body });
     });
-    ctx.stroke();
-    const last = map(item.points[item.points.length - 1]);
-    ctx.fillStyle = item.color;
-    ctx.beginPath();
-    ctx.arc(last[0], last[1], 2.6, 0, 2 * Math.PI);
-    ctx.fill();
-  });
-  extra.forEach((item) => {
-    const y = map([minX, item.value])[1];
-    ctx.strokeStyle = item.color;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.moveTo(pad.left, y);
-    ctx.lineTo(view.width - pad.right, y);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  });
-  let legendX = pad.left + 6;
-  ctx.font = '10px sans-serif';
-  live.concat(extra).forEach((item) => {
-    ctx.fillStyle = item.color;
-    ctx.fillRect(legendX, 4, 8, 8);
-    ctx.fillStyle = '#9fb3c9';
-    ctx.fillText(item.label, legendX + 11, 12);
-    legendX += 16 + ctx.measureText(item.label).width;
-  });
-}
-
-function drawFinalGeometry(sections) {
-  const canvas = el('optGeomChart');
-  const view = chartContext(canvas);
-  const ctx = view.ctx;
-  if (!sections || !sections.chord || !sections.chord.length) return;
-  const frames = sectionFrames(sections);
-  const count = sections.chord.length;
-  const outlines = [];
-  for (let i = 0; i < count; i += 1) outlines.push(sectionOutline(sections, frames, i, 61));
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-  outlines.forEach((outline) => {
-    outline.upper.concat(outline.lower).forEach((point) => {
-      minX = Math.min(minX, point[0]);
-      maxX = Math.max(maxX, point[0]);
-      minZ = Math.min(minZ, point[1]);
-      maxZ = Math.max(maxZ, point[1]);
-    });
-  });
-  const pad = 16;
-  const spanX = Math.max(maxX - minX, 1e-6);
-  const spanZ = Math.max(maxZ - minZ, 1e-6);
-  const scale = Math.min((view.width - 2 * pad) / spanX, (view.height - 2 * pad) / spanZ);
-  const originX = pad + (view.width - 2 * pad - spanX * scale) / 2;
-  const originY = pad + (view.height - 2 * pad - spanZ * scale) / 2;
-  const map = (point) => [originX + (point[0] - minX) * scale, originY + (maxZ - point[1]) * scale];
-  ctx.strokeStyle = 'rgba(79,195,247,.75)';
-  ctx.lineWidth = 1.2;
-  outlines.forEach((outline) => {
-    ctx.beginPath();
-    outline.upper.forEach((point, index) => {
-      const [x, y] = map(point);
-      if (index === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    for (let index = outline.lower.length - 1; index >= 0; index -= 1) {
-      const [x, y] = map(outline.lower[index]);
-      ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    ctx.stroke();
-  });
-}
-
-function setOptimizeTable(rows) {
-  el('optTable').innerHTML = rows
-    .map((row) => '<tr><td>' + row[0] + '</td><td>' + row[1] + '</td></tr>')
-    .join('');
-}
-
-function durationText(seconds) {
-  if (seconds < 60) return seconds + ' 秒';
-  return Math.floor(seconds / 60) + ' 分 ' + String(seconds % 60).padStart(2, '0') + ' 秒';
-}
-
-function renderOptimizeRunning() {
-  const elapsed = Math.max(0, Math.round((Date.now() - (state.optStartedAt || Date.now())) / 1000));
-  const tail = state.optLogTail || '';
-  const done = Number(state.optEvaluations || 0);
-  el('optStatus').textContent = '优化运行中 · 已用 ' + durationText(elapsed) +
-    (done ? ' · 已完成 ' + done + ' 次气动评估' : ' · 正在算第一次评估');
-  el('optSummary').textContent = tail;
-  el('optTable').innerHTML = '<tr><td>提示</td><td>曲线与表格在优化结束后显示；' +
-    '右侧「截面优化」下方会实时刷新评估结果，每评估一次通常要 1–5 分钟（取决于面板数）</td></tr>';
-  el('optGeometryText').textContent = '最优点还未知：SLSQP 结束后显示最终几何';
-  el('optGeometry').textContent = '';
-}
-
-function renderOptimizePanel() {
-  const report = state.optResult;
-  if (!report && state.optJobId) { renderOptimizeRunning(); return; }
-  const history = optHistory();
-  if (!report) {
-    el('optStatus').textContent = '还没有优化结果：在右侧「截面优化」里点运行';
-    el('optSummary').textContent = '';
-    drawLineChart(el('optObjChart'), []);
-    drawLineChart(el('optConChart'), []);
-    setOptimizeTable([['提示', '运行一次优化后这里显示目标与约束的变化']]);
-    drawFinalGeometry(null);
-    el('optGeomChart').getContext('2d').clearRect(0, 0, el('optGeomChart').width, el('optGeomChart').height);
-    el('optGeometryText').textContent = '';
-    el('optGeometry').textContent = '';
-    return;
+    selectPart(0);
   }
-  const initial = report.initial || {};
-  const final = report.final || {};
-  const fmt = (value, digits) => (value === null || value === undefined || !Number.isFinite(Number(value)))
-    ? '-' : Number(value).toFixed(digits === undefined ? 6 : digits);
-  const percent = (value) => (value === null || value === undefined || !Number.isFinite(Number(value)))
-    ? '-' : (100 * Number(value)).toFixed(1) + '%';
-  const label = OPT_OBJECTIVE_LABEL[report.objective] || report.objective;
-  const statusText = report.success ? '收敛'
-    : (report.feasible ? '达到迭代上限（末点满足约束）' : '未收敛');
-  el('optStatus').textContent = statusText + ' · ' + (report.message || '') +
-    ' · 评估 ' + (report.evaluations || 0) + ' 次';
-  el('optSummary').textContent = (report.panel_count || '-') + ' 面板 · 迎角 ' + fmt(report.alpha, 1) + '°';
-  drawLineChart(el('optObjChart'), [{
-    label: '目标', color: '#4fc3f7',
-    points: history.map((item) => [item.evaluation, item.objective]),
-  }]);
-  const constraintSeries = [{
-    label: '升力 CL', color: '#58c98a',
-    points: history.map((item) => [item.evaluation, item.CL]),
-  }];
-  if (history.some((item) => item.CL_gamma !== null && item.CL_gamma !== undefined)) {
-    constraintSeries.push({
-      label: '环量升力', color: '#f0c674',
-      points: history.map((item) => [item.evaluation, item.CL_gamma]),
-    });
+  state.build = build;
+  state.jobId = record.id;
+  state.mesh = record.mesh;
+  if (build.design && state.mesh) {
+    state.mesh.wake_groups = (record.mesh_info || {}).wake_groups;
   }
-  const references = [];
-  if (Number.isFinite(Number(report.cl_target))) {
-    references.push({ label: '升力等式 ' + fmt(report.cl_target, 3), value: Number(report.cl_target), color: '#e07ad0' });
-  } else if (Number.isFinite(Number(report.cl_min))) {
-    references.push({ label: '升力下限 ' + fmt(report.cl_min, 3), value: Number(report.cl_min), color: '#e07ad0' });
-  }
-  drawLineChart(el('optConChart'), constraintSeries, references);
-  setOptimizeTable([
-    ['目标', label],
-    ['目标值', fmt(initial.objective) + ' 到 ' + fmt(final.objective)],
-    ['升力 CL', fmt(initial.CL) + ' 到 ' + fmt(final.CL)],
-    ['环量升力', fmt(initial.CL_gamma) + ' 到 ' + fmt(final.CL_gamma)],
-    ['近场压力阻力 CD', fmt(initial.CD) + ' 到 ' + fmt(final.CD)],
-    ['特雷夫茨诱导阻力 CDi', fmt(initial.CDi) + ' 到 ' + fmt(final.CDi)],
-    ['近远差（末次）', percent(final.near_far_rel)],
-    ['参考面积', fmt(initial.area, 4) + ' 到 ' + fmt(final.area, 4)],
-    ['迭代 / 评估', (report.iterations || 0) + ' / ' + (report.evaluations || 0)],
-    ['远场公式', report.ideal_drag === 'exact' ? '精确（对数核二重积分）' : '中点求积'],
-  ]);
-  const sections = report.sections_final;
-  drawFinalGeometry(sections);
-  if (sections && sections.chord) {
-    const lines = sections.chord.map((chord, index) => {
-      const twist = (sections.twist_radians[index] * 180 / Math.PI).toFixed(2);
-      const le = sections.leading_edge_xyz[index];
-      return '#' + (index + 1) + '  弦长 ' + Number(chord).toFixed(3) + '  扭转 ' + twist + '°' +
-        '  前缘 (' + le.map((value) => Number(value).toFixed(2)).join(', ') + ')';
-    });
-    el('optGeometryText').textContent = lines.join('\n');
-  } else {
-    el('optGeometryText').textContent = '';
-  }
-  el('optGeometry').textContent = (report.success || report.feasible) ? ''
-    : '未收敛：这些数字是最后一代，不是最优解';
+  showDesign(build.design);
+  state.result = record.result;
+  state.meshError = null;
+  state.dirty = false;
+  const options = (record.result && record.result.options) || {};
+  const meshOptions = record.mesh_options || {};
+  if (meshOptions.size !== undefined && meshOptions.size !== null) el('size').value = meshOptions.size;
+  if (meshOptions.alpha !== undefined && meshOptions.alpha !== null) el('alpha').value = meshOptions.alpha;
+  if (build.design && options.alpha != null) el('alpha').value = options.alpha;
+  if (options.sensitivity != null) el('sensitivity').checked = options.sensitivity;
+  if (options.wake) el('wake').value = options.wake;
+  if (options.iterations) el('iterations').value = options.iterations;
+  if (options.device_requested) el('device').value = options.device_requested;
+  if (record.result && record.result.kutta) el('kutta').value = record.result.kutta;
+  logCache = [];
+  clearLog();
+  renderLog(record.log || []);
+  renderParts();
+  renderEditor();
+  renderResult();
+  state.tab = state.result ? 'result' : 'geom';
+  document.querySelectorAll('.tab').forEach((button) => button.classList.toggle('active', button.dataset.tab === state.tab));
+  el('resultViewMode').classList.toggle('visible', state.tab === 'result');
+  draw();
+  updateHint();
 }
+
+el('runHistory').addEventListener('change', async () => {
+  const runId = el('runHistory').value;
+  if (!runId) return;
+  el('server').textContent = '读取记录中…';
+  try {
+    const record = await api('/api/run?id=' + encodeURIComponent(runId));
+    applyRunRecord(record);
+    el('server').textContent = '已读取 · ' + runId;
+    el('server').className = 'status ok';
+  } catch (error) {
+    el('server').textContent = '读取失败：' + error.message;
+    el('server').className = 'status bad';
+  }
+});
 
 /* ---------------- tabs ---------------- */
 document.querySelectorAll('.tab').forEach((button) => {
   button.addEventListener('click', () => {
     state.tab = button.dataset.tab;
     document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === button));
-    el('optPanel').classList.toggle('hidden', state.tab !== 'opt');
+    el('resultViewMode').classList.toggle('visible', state.tab === 'result');
     if (state.tab === 'mesh' && !state.mesh) loadMesh();
-    if (state.tab === 'opt') renderOptimizePanel();
     updateHint();
     draw();
   });
+});
+
+el('resultViewMode').addEventListener('change', () => {
+  state.resultViewMode = el('resultViewMode').value;
+  updateHint();
+  draw();
 });
 
 el('addWing').addEventListener('click', () => addPart('wing'));
@@ -1520,15 +1306,23 @@ el('addBody').addEventListener('click', () => addPart('body'));
 el('delPart').addEventListener('click', () => {
   if (!state.parts.length) return;
   const part = state.parts[state.selected];
-  if (part.kind === 'wing') { logLine('升力面是求解器必需部件，不能删除'); return; }
+  if (part.kind === 'wing' && state.parts.filter((p) => p.kind === 'wing').length === 1) {
+    logLine('至少需要保留一个升力面');
+    return;
+  }
   state.parts.splice(state.selected, 1);
-  state.selected = Math.max(0, Math.min(state.selected, state.parts.length - 1));
-  renderParts(); renderEditor(); drawSectionView(); markDirty();
+  selectPart(Math.max(0, Math.min(state.selected, state.parts.length - 1)));
+  renderParts(); renderEditor(); draw(); markDirty();
 });
-el('build').addEventListener('click', () => doBuild());
 el('mesh').addEventListener('click', () => doMesh());
+el('build').addEventListener('click', () => doBuild());
 el('solve').addEventListener('click', () => doSolve());
 el('cancel').addEventListener('click', () => doCancel());
+el('newWorkbench').addEventListener('click', () => {
+  if (state.busy) return;
+  if (!window.confirm('新建将放弃当前页面状态并恢复默认几何，继续吗？')) return;
+  window.location.reload();
+});
 ['alpha', 'size'].forEach((id) => el(id).addEventListener('input', updateHint));
 
 async function boot() {
@@ -1538,9 +1332,9 @@ async function boot() {
     state.sections = cloneSections(schema.grass_defaults);
     state.bodySchema = schema.body_params || [];
     state.bodyDefaults = schema.body_defaults || {};
-    el('ncpu').value = schema.solve_threads || 8;
+    el('ncpu').value = schema.solve_threads || 4;
     el('ncpu').max = schema.cpu_count || 128;
-    const devices = schema.devices || [{ id: 'cpu', label: 'torch CPU', available: true }];
+    const devices = schema.devices || [{ id: 'cpu', label: 'CPU', available: true }];
     const select = el('device');
     select.innerHTML = '';
     devices.forEach((item) => {
@@ -1551,13 +1345,14 @@ async function boot() {
       select.appendChild(option);
     });
     select.value = (devices.filter((item) => item.available)[0] || { id: 'cpu' }).id;
-    state.parts = [{ kind: 'wing', name: '主翼', params: wingDefaults() }];
-    state.selected = 0;
-    renderParts(); renderEditor(); drawSectionView();
+    await refreshRunHistory();
+    state.parts = [{ kind: 'wing', name: '主翼', params: wingDefaults(), origin: [0, 0, 0] }];
+    selectPart(0);
+    renderParts(); renderEditor(); draw();
     el('server').textContent = '就绪 · runs: ' + (schema.runs || '').split(/[\\/]/).slice(-2).join('/');
     el('server').className = 'status ok';
     resize();
-    doBuild();
+    await doBuild();
   } catch (error) {
     el('server').textContent = '无法连接：' + error.message;
     el('server').className = 'status bad';

@@ -28,6 +28,10 @@ def matched_te_velocity_maps(mesh, xyz=None, *, device="cpu", method="area", max
     maps, receipt = [[], []], []
     for group in mesh.groups:
         banks = [group.face_ids[mesh.face_bank[group.face_ids] == side] for side in (1, -1)]
+        if group.material_station is not None:
+            # The split potential fan already separates the two traces,
+            # even when both banks have the same sign of normal.z.
+            banks = [group.face_ids, group.face_ids]
         incident_by_bank = [{}, {}]
         for side, bank_faces in enumerate(banks):
             for face in bank_faces:

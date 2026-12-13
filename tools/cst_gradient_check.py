@@ -38,8 +38,7 @@ for step in (1e-4, 1e-5):
 report = dict(code=code.detach().tolist(), loads=loads.detach().tolist(),
               gradient=gradient.tolist(), forward=info, differences=rows,
               chord_panels=args.chord_panels, span_panels=args.span_panels,
-              wake_panels=2, wake_length_chords=10, alpha_deg=4,
-              physical_accuracy_accepted=False)
+              wake_panels=2, wake_length_chords=10, alpha_deg=4)
 args.out.parent.mkdir(parents=True, exist_ok=True)
 args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 print("CL/CD", report["loads"], "max errors",

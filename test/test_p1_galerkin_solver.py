@@ -27,7 +27,6 @@ def test_galerkin_assembly_shapes_and_mass_dual_data():
     assert ops["M"].shape==(n,n)
     assert ops["b_xyz"].shape==(n,3)
     assert np.linalg.eigvalsh(ops["M"]).min()>0
-    assert not ops["physical_accuracy_accepted"]
 
 
 def test_signed_speed_galerkin_solve_enforces_existing_J_and_K_exactly():
@@ -44,7 +43,6 @@ def test_signed_speed_galerkin_solve_enforces_existing_J_and_K_exactly():
     assert np.isfinite(state["mu_norm"]) and np.isfinite(state["gamma_norm"])
     assert state["gamma_column_norm_min"]>0.
     assert state["solution_status"]=="solver_success"
-    assert state["physical_accuracy_accepted"] is False
 
 
 def test_pressure_kutta_jacobian_matches_finite_difference():
@@ -134,4 +132,5 @@ def test_fixed_wake_chord_refinement_retains_positive_lift():
     assert all(row["nonlinear"]["success"] and row["jump_rms"] < 1e-9 for row in results)
     assert all(.2 < row["CL"] < .3 for row in results)
     assert abs(results[1]["CL"] - results[0]["CL"]) / abs(results[1]["CL"]) < .03
-    assert solve_multi(mesh, 4., kutta="pressure",wall_formulation="collocation")["CL"] < 0.
+    with pytest.raises(TypeError, match="wall_formulation"):
+        solve_multi(mesh, 4., kutta="pressure", wall_formulation="collocation")

@@ -227,7 +227,6 @@ def audit_saved_half_state(fixture, fields):
         CL_near_minus_circulation=float(
             pressure["CL_pressure"]-far["CL_circulation"]),
         ideal_trefftz_is_not_exact_finite_wake_momentum=True,
-        physical_accuracy_accepted=False,
     )
 
 

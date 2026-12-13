@@ -79,7 +79,7 @@ failure = json.loads((args.out / "contact_full_rotation_rejected/failure.json").
 checks.append(dict(test="contact_requires_new_fluid_cut", passed=process.returncode != 0 and failure["status"] == "input_rejected"
                    and "new CAD fluid cut" in failure["message"]))
 summary = dict(status="checks_passed" if all(row["passed"] for row in checks) else "check_failure",
-               runs=rows, checks=checks, physical_accuracy_accepted=False,
+               runs=rows, checks=checks,
                source_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 (args.out / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 assert all(row["passed"] for row in checks)

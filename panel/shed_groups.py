@@ -7,8 +7,7 @@ own weak Kutta/mass rows, coupled only through the wall doublet intensity.
 
 Nothing here changes the v1 path: `panel.half_native.solve_half_fields` is
 untouched, and a single group must reproduce it to round-off (test F1). No
-sideslip, no vertical/inclined wake, no separation vortex, no GPU, no claim of
-physical accuracy: every report carries `physical_accuracy_accepted=False`.
+sideslip, no vertical/inclined wake, no separation vortex, no GPU.
 """
 from __future__ import annotations
 
@@ -537,7 +536,6 @@ def solve_half_groups(vertices, topology, freestream, density, reference_area,
         linear_residual_half=assembled["matrix"] @ state - assembled["rhs"],
         unknowns=assembled["unknowns"], wall_panels=nf,
         group_slices=assembled["group_slices"], group_rows=groups,
-        physical_accuracy_accepted=False,
     )
     return out
 

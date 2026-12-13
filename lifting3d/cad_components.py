@@ -78,7 +78,7 @@ def classify_wall_surfaces(gmsh, fluid_volumes, source_copies_by_role,
     })
     surface_tags = {}
     diagnostics = []
-    wing_only = len(role_faces.get("body", [])) == 0
+    wing_only = set(role_faces) == {"wing"}
 
     for surface_tag in fluid_faces:
         samples = sample_surface_points(gmsh, surface_tag, sample_count)
@@ -114,6 +114,8 @@ def classify_wall_surfaces(gmsh, fluid_volumes, source_copies_by_role,
             physical_tag = 20
         elif selected_role == "wing":
             physical_tag = 10 if wing_only else 30
+        elif selected_role and selected_role.startswith("wing_"):
+            physical_tag = 30 + int(selected_role.removeprefix("wing_"))
         else:
             physical_tag = None
 
