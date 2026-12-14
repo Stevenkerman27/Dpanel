@@ -35,12 +35,10 @@ def affine_state(B, rhs, J, nm, ng):
     particular = _particular(Jc, Jg)
     basis = null_space(Jc)
     eye = torch.eye(ng, dtype=B.dtype, device=B.device)
-    targets = torch.cat((rhs[:, None],
-                         rhs[:, None] - B[:, nm:] @ eye - B[:, :nm] @ particular), dim=1)
+    targets = torch.cat((rhs.reshape(len(rhs), -1), -B[:, nm:] @ eye - B[:, :nm] @ particular), dim=1)
     free = torch.linalg.lstsq(B[:, :nm] @ basis, targets).solution
-    mu = torch.cat((torch.zeros(nm, 1, dtype=B.dtype, device=B.device), particular), dim=1) \
-        + basis @ free
-    return mu[:, 0], mu[:, 1:] - mu[:, 0][:, None]
+    mu = basis @ free
+    return mu[:, :-ng].reshape(nm, *rhs.shape[1:]), particular + mu[:, -ng:]
 
 
 def _condition(matrix):
@@ -137,7 +135,7 @@ def potential_jump_newton(pressure, mu_base, mapping, gamma, nm, max_nfev=12, to
 
 def solve_potential_jump(B, rhs, J, pressure, gamma0, nm, max_nfev=12, tol=1e-12,
                          relative_tolerance=1e-10, condition_limit=1e6, *,
-                         return_jacobian=False):
+                         return_jacobian=False, affine=None):
     """Solve the closure and return (state, diagnostics); raise if it did not converge.
 
     Two things can go wrong and both are refused rather than returned:
@@ -147,7 +145,7 @@ def solve_potential_jump(B, rhs, J, pressure, gamma0, nm, max_nfev=12, tol=1e-12
       unique. A converged point on a near-null direction can carry spurious circulation.
     """
     ng = int(gamma0.numel())
-    mu_base, mapping = affine_state(B, rhs, J, nm, ng)
+    mu_base, mapping = affine if affine is not None else affine_state(B, rhs, J, nm, ng)
     trace = {}
     gamma, state, p, evaluations, scale, relative, condition = potential_jump_newton(
         pressure, mu_base, mapping, gamma0, nm, max_nfev=max_nfev, tol=tol, diagnostics=trace)

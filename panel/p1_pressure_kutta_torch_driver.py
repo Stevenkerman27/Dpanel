@@ -89,7 +89,7 @@ class TorchPressureSolve:
 
 def solve_pressure_kutta_torch(*, wall_operator, wall_rhs, kutta_operator, pressure_model,
                                x0, weight=5., max_nfev=80, rcond=1e-11, device=None,
-                               dtype=torch.float64):
+                               dtype=torch.float64, cache=None):
     """Reduced pressure-Kutta solve on tensors; returns the full state.
 
     Parameters are the production objects: the weighted wall block and its right
@@ -107,13 +107,23 @@ def solve_pressure_kutta_torch(*, wall_operator, wall_rhs, kutta_operator, press
         raise ValueError("wall_operator, kutta_operator and x0 disagree on the unknown count")
     if wall.shape[0] != rhs.shape[0]:
         raise ValueError("wall_rhs must have one entry per wall row")
-    reduction = null_space(kutta, rcond=rcond, device=device, dtype=dtype)
-    if reduction.shape[1] == 0:
-        raise ValueError("All independent mu/Gamma DOFs consumed by constraints")
-    solver = TorchStructuredPressureKutta(wall_operator=wall, reduction=reduction,
-                                          wall_rhs=rhs, pressure=pressure_model,
-                                          pressure_jacobian=pressure_model.jacobian,
-                                          weight=weight, device=device, dtype=dtype)
+    solver = cache.get("solver") if cache is not None else None
+    if solver is None:
+        from time import perf_counter
+        start_factor = perf_counter()
+        reduction = null_space(kutta, rcond=rcond, device=device, dtype=dtype)
+        if reduction.shape[1] == 0:
+            raise ValueError("All independent mu/Gamma DOFs consumed by constraints")
+        solver = TorchStructuredPressureKutta(wall_operator=wall, reduction=reduction,
+                                              wall_rhs=rhs, pressure=pressure_model,
+                                              pressure_jacobian=pressure_model.jacobian,
+                                              weight=weight, device=device, dtype=dtype)
+        if cache is not None:
+            cache["solver"] = solver
+            cache["factor_seconds"] += perf_counter()-start_factor
+    else:
+        reduction = solver.N
+        solver.update_rhs(rhs)
     reduced0 = reduction.mT @ start
     result = solver.solve(reduced0, max_nfev=max_nfev)
     state = reduction @ result.x

@@ -133,6 +133,13 @@ class TorchStructuredPressureKutta:
                                    if diag.numel() and float(diag.min()) > 0 else None)
 
     # -- residual pieces -------------------------------------------------
+    def update_rhs(self, rhs):
+        """Change only the incidence-dependent RHS, retaining the wall QR."""
+        self.bw = rhs
+
+    def wall_response(self, rhs):
+        return torch.linalg.solve_triangular(self._R, self._Q.mT @ rhs, upper=True)
+
     def _split(self, z):
         v = self.N @ z
         wall = self._M @ z - self.bw

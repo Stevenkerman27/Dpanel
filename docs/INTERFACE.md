@@ -107,3 +107,11 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 ### 自由尾迹选路
 
 无下游裁切的规则材料线调用 solve_filament_free_wake，core_radius=0.035 为参考弦比例，可传 local_chords={组名: 各附着站弦长数组}，diffusion=0 关闭弥散。多流体区间或机身裁切保留原拓扑，用 solve_steady_free_wake(transport="nodal", core_radius=.035)；结构化面片可选 transport="arclength"。anderson_m=0 关闭加速。
+
+### 固定尾迹批量极曲线
+
+`panel.p1_lifting_g2.solve_polar_multi(mesh, alphas_deg, symmetry=True, assembly_device="cuda")` 按输入顺序返回与 solve_multi 相同的状态列表。也可持有 `FixedWakePolarSolver(mesh, ...)`，逐次调用 `.solve(alpha)`。几何、尾迹和参考量必须在实例存续期间保持不变。实例持有上一角的解，不跨并发求解共享。设 warm_start=False 仅关闭热启动。
+
+首次求解缓存白化矩阵、单位 x/z 来流响应、约束零空间与压力壁面 QR；后续用上一接受状态加上线性响应增量预测。setup_seconds 包含装配与首次建立分解的时间。自动尾迹调用 solve_active_wakes 时可在同一次扫角中传入共用的 polar_cache={}，每角仍复核活性与移除后的载荷偏差。
+
+`python -m tools.web.solve_runner --surface surface.json --out runs/scratch/polar --alphas -5 0 4 12 20 --assembly-device cuda` 输出 result.json，含 polar、topologies、setup_seconds 与 mean_solve_seconds。CDi 是各片平面 Trefftz 理想项之和，不含片间交叉项；CD_pressure 为整体压力积分。速度复现：`python -m tools.polar_reuse --case taper10 --out verification/concept_sweep/polar_reuse.json`。

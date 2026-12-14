@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from panel.p1_galerkin_wall import assemble_galerkin_multi
-from panel.p1_lifting_g2 import solve_multi
+from panel.p1_lifting_g2 import FixedWakePolarSolver, solve_multi
 from .wing_body_gradient import exterior
 from .material_equilibrium import DEVICE
 
@@ -16,12 +16,11 @@ FREE_ANGLES = (-5, 0, 2, 4, 8, 12, 16, 20)
 
 
 def fixed_polar(mesh, angles=ANGLES):
-    operators = assemble_galerkin_multi(mesh, symmetry=True, assembly_device=DEVICE)
-    operators["_material_wall_cache"] = {}
+    solver = FixedWakePolarSolver(mesh, symmetry=True, assembly_device=DEVICE)
     rows = []
     for alpha in angles:
         try:
-            state = solve_multi(mesh, alpha, operators=operators)
+            state = solver.solve(alpha)
             ok = all(g["wake_activity"] != "unresolved" for g in state["group_results"])
             values = {k: float(state[k]) for k in ("CL", "CL_gamma", "CD_pressure", "CM_y",
                                                   "pressure_kutta_rms")}

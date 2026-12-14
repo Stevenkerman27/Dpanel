@@ -416,6 +416,38 @@ def pressure_kutta_acceptance(*,result,fun,jac,z,wall_operator,wall_rhs,pressure
 PRODUCTION_KUTTA = 'pressure'
 
 
+class FixedWakePolarSolver:
+    """One immutable wall/wake topology and one ordered sequence of incidences."""
+    def __init__(self, mesh, *, symmetry=None, assembly_device="cpu", galerkin_order=3,
+                 warm_start=True, **settings):
+        from time import perf_counter
+        from .p1_galerkin_wall import assemble_galerkin_multi
+        start = perf_counter()
+        self.mesh, self.settings = mesh, settings
+        self.warm_start = warm_start
+        self.ops = assemble_galerkin_multi(mesh, order=galerkin_order, symmetry=symmetry,
+                                           assembly_device=assembly_device)
+        self.ops["_material_wall_cache"] = {}
+        self.ops["_polar"] = dict(warm_starts=0)
+        self.setup_seconds = perf_counter()-start
+
+    @property
+    def warm_starts(self):
+        return self.ops["_polar"]["warm_starts"]
+
+    def solve(self, alpha):
+        if not self.warm_start:
+            self.ops["_polar"].pop("previous", None)
+        out = solve_multi(self.mesh, alpha, operators=self.ops, **self.settings)
+        self.setup_seconds += self.ops["_polar"].pop("factor_seconds", 0.)
+        return out
+
+
+def solve_polar_multi(mesh, alphas_deg, **options):
+    solver = FixedWakePolarSolver(mesh, **options)
+    return [solver.solve(alpha) for alpha in alphas_deg]
+
+
 def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
                 max_nfev=80,operators=None,pressure_solver=None,
                 backend=None, device='cpu', galerkin_order=3,

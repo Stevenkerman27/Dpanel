@@ -118,7 +118,7 @@
 
 ---
 
-### [ ] P2-Polar：固定尾迹多迎角扫角复用（算子装配与矩阵分解一次完成）
+### [x] P2-Polar：固定尾迹多迎角扫角复用（算子装配与矩阵分解一次完成）
 
 - **背景与根因（层面 A 效率核心升级）**：
   - 当前每次调用 `solve_multi(mesh, alpha_deg)` 即使传入 `operators`，[panel/p1_solve_torch.py](../panel/p1_solve_torch.py) 仍会在每个迎角重复执行 Cholesky(`M`)、三角求解 `B = L^{-1}[A, W]`、零空间 `null_space([J, K])`、后缘速度映射 `matched_te_velocity_maps` 以及 [panel/p1_pressure_kutta_torch.py](../panel/p1_pressure_kutta_torch.py) 中 `TorchStructuredPressureKutta` 的 `N × N` QR 分解。

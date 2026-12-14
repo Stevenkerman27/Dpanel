@@ -316,6 +316,37 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
                         wake_selection=dict(candidates=len(model.groups), removed=[])) if automatic else {}))
 
 
+def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu"):
+    from panel.automatic_wake import solve_active_wakes
+    from panel.p1_lifting_g2 import FixedWakePolarSolver
+    from panel.trefftz_energy_exact import exact_trefftz_piecewise_linear
+    data = json.loads(Path(surface).read_text(encoding="utf-8"))
+    automatic = data.get("schema") == "dpanel.full_wall.v1"
+    model = (_automatic_wall(data, reference, wake_panels=1) if automatic
+             else load_p1_model(surface, data, reference)[0])
+    start = time.perf_counter()
+    cache = {}
+    if not automatic:
+        cache[None] = FixedWakePolarSolver(model, kutta=kutta, assembly_device=assembly_device)
+    rows = []
+    for alpha in alphas:
+        if automatic:
+            _, state, receipt = solve_active_wakes(model, alpha, kutta=kutta,
+                assembly_device=assembly_device, polar_cache=cache)
+        else:
+            state, receipt = cache[None].solve(alpha), None
+        drag = sum(exact_trefftz_piecewise_linear(g["gamma_y"], [0.,*g["gamma"],0.],
+            U=1., density=1., reference_area=model.reference_area)["CDi_ideal"]
+            for g in state["group_results"])
+        rows.append(dict(alpha=alpha, CL=state["CL"], CDi=drag, CD_pressure=state["CD_pressure"],
+                         CM_y=state["CM_y"], wake_selection=receipt,
+                         resolved=all(g["wake_activity"]!="unresolved" for g in state["group_results"])))
+    setup = sum(s.setup_seconds for s in cache.values())
+    return dict(mode="fixed_polar", polar=rows, topologies=len(cache), setup_seconds=setup,
+                CDi_method="sum_of_ideal_planar_sheets",
+                mean_solve_seconds=(time.perf_counter()-start-setup)/len(rows))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="one in-process panel solve")
     parser.add_argument("--surface", required=True)
@@ -324,10 +355,11 @@ def main(argv=None):
     parser.add_argument("--wall-formulation", default="galerkin", choices=["galerkin", "p0"],
                         help="P1 uses the Galerkin weak wall form; P0 is a separate fixed-wake solver")
     parser.add_argument("--alpha", type=float, default=4.0)
+    parser.add_argument("--alphas", type=float, nargs="+")
     parser.add_argument("--iterations", type=int, default=12)
     parser.add_argument("--reference", default="{}")
     parser.add_argument("--kutta", default="production",
-                        choices=["production", "pressure", "potential_jump"])
+                        choices=["production", "pressure", "potential_jump", "signed_speed"])
     parser.add_argument("--ncpu", type=int, default=min(8, os.cpu_count() or 1))
     parser.add_argument("--sensitivity", action="store_true")
     parser.add_argument("--assembly-device", choices=["cpu", "cuda"], default="cpu")
@@ -346,7 +378,12 @@ def main(argv=None):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     started = time.time()
-    if args.wake in ("free", "free_filament"):
+    if args.alphas:
+        if args.wake != "fixed" or args.wall_formulation != "galerkin" or args.sensitivity:
+            parser.error("--alphas requires a fixed P1 wake without sensitivity")
+        result = solve_polar(args.surface, args.alphas, json.loads(args.reference),
+                             kutta=kutta, assembly_device=args.assembly_device)
+    elif args.wake in ("free", "free_filament"):
         if args.wall_formulation == "p0":
             parser.error("p0 is only available for a fixed wake")
         result = solve_free(Path(args.surface), args.alpha, args.iterations,

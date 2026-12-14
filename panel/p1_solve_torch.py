@@ -31,7 +31,7 @@ def _i(value, device):
 
 def _acceptance_torch(*, result, fun, jac, z, wall_operator, wall_rhs,
                       pressure_residual, gradient_tolerance=1e-6,
-                      pressure_tolerance=1e-4, wall_floor_ratio=1.05):
+                      pressure_tolerance=1e-4, wall_floor_ratio=1.05, floor_state=None):
     """pressure_kutta_acceptance with torch linear algebra. Same predicates.
 
     Pressure closure only; the potential-jump closure is a square Newton solve and must not be
@@ -44,8 +44,9 @@ def _acceptance_torch(*, result, fun, jac, z, wall_operator, wall_rhs,
     r_norm = float(torch.linalg.vector_norm(residual))
     gradient_absolute = float(torch.linalg.vector_norm(jf.mT @ residual, ord=float("inf")))
     gradient_relative = gradient_absolute/(jf_norm*r_norm+1e-300)
-    floor = lstsq(wall_operator, wall_rhs)
-    wall_floor = float(torch.linalg.vector_norm(wall_operator @ floor.x - wall_rhs)
+    if floor_state is None:
+        floor_state = lstsq(wall_operator, wall_rhs).x
+    wall_floor = float(torch.linalg.vector_norm(wall_operator @ floor_state - wall_rhs)
                        / math.sqrt(rows))
     wall_rms = float(torch.linalg.vector_norm(residual[:rows])/math.sqrt(rows))
     pressure_rms = float(torch.linalg.vector_norm(pressure_residual)
@@ -107,8 +108,6 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
     symmetry = operators.get("symmetry")
     if symmetry is not None:
         mirror_index, gamma_map = _i(symmetry[0], device), _t(symmetry[1], device)
-        if kutta == "potential_jump":
-            raise ValueError("Mirror reduction supports pressure and signed_speed")
     alpha = math.radians(float(alpha_deg))
     U = torch.tensor([math.cos(alpha), 0., math.sin(alpha)], dtype=DTYPE, device=device)
     centers, areas = _t(ms.centers, device), _t(ms.areas, device)
@@ -117,18 +116,34 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         raise ValueError("solve_multi_torch requires Galerkin wall operators")
     rhs = _t(operators["b_xyz"], device) @ U
     cache = operators.get("_material_wall_cache")
+    polar = operators.get("_polar")
+    direction = U[::2]
     key = (str(device), pressure_recovery)
     cached = None if cache is None else cache.get(key)
     if cached is None:
         L = torch.linalg.cholesky(_t(operators["M"], device))
         B = torch.linalg.solve_triangular(L, torch.hstack((A, W)), upper=False)
+    elif polar is not None:
+        L, B, basis, model, recovery_receipt = cached
     else:
         L, wall, basis, model, recovery_receipt = cached
         B = torch.hstack((wall, torch.linalg.solve_triangular(L, W, upper=False)))
-    bw = torch.linalg.solve_triangular(L, rhs[:, None], upper=False)[:, 0]
-    if ng:
-        if cached is None:
-            basis = null_space(torch.vstack((J, K)), rcond=1e-11, device=device)
+    if polar is not None:
+        if "rhs" not in polar:
+            polar["rhs"] = torch.linalg.solve_triangular(
+                L, _t(operators["b_xyz"], device)[:, ::2], upper=False)
+        bw = polar["rhs"] @ direction
+    else:
+        bw = torch.linalg.solve_triangular(L, rhs[:, None], upper=False)[:, 0]
+    basis = None if not ng else (basis if cached is not None else null_space(
+        torch.vstack((J, K)), rcond=1e-11, device=device))
+    if polar is not None:
+        if "linear" not in polar:
+            solved = lstsq(B @ basis if ng else B, polar["rhs"], device=device)
+            polar["linear"] = solved, basis @ solved.x if ng else solved.x
+        solved, response = polar["linear"]
+        x = response @ direction
+    elif ng:
         if int(basis.shape[1]) == 0:
             raise ValueError("All independent mu/Gamma DOFs consumed by constraints")
         solved = lstsq(B @ basis, bw, device=device)
@@ -141,6 +156,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
     from .p1_te_recovery import matched_te_velocity_maps
     if not ng:
         recovery_receipt = []
+        model = None
     elif cached is None:
         top, bottom, recovery_receipt = matched_te_velocity_maps(
             mesh, device=device, method=pressure_recovery)
@@ -148,9 +164,13 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             top, bottom = (op.new_zeros((*op.shape[:2], nm)).index_add_(2, mirror_index, op)
                            for op in (top, bottom))
         model = TorchPressureModel((top, bottom), nm+ng, device=device)
-        if cache is not None:
+        if cache is not None and polar is None:
             cache[key] = L, B[:, :nm], basis, model, recovery_receipt
+    if polar is not None and cached is None:
+        cache[key] = L, B, basis, model, recovery_receipt
     nonlinear, pressure_seconds = None, None
+    if polar is not None and cached is None:
+        polar["factor_seconds"] = time.perf_counter()-start
     rr = None
     if not ng:
         kutta = "none"
@@ -163,19 +183,37 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
 
         def jac(z):
             state = reduction @ z
-            return torch.vstack((B, kut_weight*model.jacobian(state))) @ reduction
+            return torch.vstack((wall_reduced, kut_weight*model.jacobian(state) @ reduction))
 
         t_pressure = time.perf_counter()
+        if polar is not None and polar.get("previous") is not None:
+            # Translate the previous converged state by the linear predictor.
+            old_x, old_linear = polar["previous"]
+            initial = old_x + (x-old_linear)
+            polar["warm_starts"] += 1
+        else:
+            initial = x
         pressure = solve_pressure_kutta_torch(
-            wall_operator=B, wall_rhs=bw, kutta_operator=J, x0=x, weight=kut_weight,
-            max_nfev=max_nfev, device=device, pressure_model=model)
+            wall_operator=B, wall_rhs=bw, kutta_operator=J, x0=initial, weight=kut_weight,
+            max_nfev=max_nfev, device=device, pressure_model=model, cache=polar)
         rr = pressure.result
         reduction = pressure.reduction
+        floor_state = None
+        if polar is not None:
+            solver = polar["solver"]
+            wall_reduced = solver._M
+            if "floor" not in polar:
+                polar["floor"] = solver.wall_response(polar["rhs"])
+            floor_state = polar["floor"] @ direction
+        else:
+            wall_reduced = B @ reduction
         pressure_seconds = time.perf_counter()-t_pressure
         x = pressure.state
         nonlinear = _acceptance_torch(result=rr, fun=fun, jac=jac, z=rr.x,
-                                      wall_operator=B @ reduction, wall_rhs=bw,
+                                      wall_operator=wall_reduced, wall_rhs=bw, floor_state=floor_state,
                                       pressure_residual=model(x))
+        if polar is not None:
+            polar["previous"] = (x, response @ direction) if nonlinear["success"] else None
     elif kutta == "potential_jump":
         # Morino closure: J holds exactly, and the trailing-edge pressure difference is driven
         # to zero by Newton on the ng circulations.  The wall solution is affine in them, so the
@@ -183,7 +221,20 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         # loudly instead of returning a state that is not a converged closure.
         from .p1_potential_jump_torch import solve_potential_jump
         t_closure = time.perf_counter()
-        x, nonlinear = solve_potential_jump(B, bw, J, model, x[nm:], nm, max_nfev=max_nfev)
+        affine = None
+        if polar is not None:
+            from .p1_potential_jump_torch import affine_state
+            if "affine" not in polar:
+                base, mapping = affine_state(B, polar["rhs"], J, nm, ng)
+                polar["affine"] = base, mapping
+            base, mapping = polar["affine"]
+            affine = base @ direction, mapping
+        closure = model
+        if symmetry is not None:
+            rows = gamma_map.abs().argmax(dim=0)
+            closure = TorchPressureModel(tuple(v[rows] for v in model.velocity_maps), nm+ng, device=device)
+        x, nonlinear = solve_potential_jump(B, bw, J, closure, x[nm:], nm,
+                                            max_nfev=max_nfev, affine=affine)
         pressure_seconds = time.perf_counter()-t_closure
     mu, gamma = x[:nm], x[nm:]
     wall_residual = A @ mu + W @ gamma - rhs
