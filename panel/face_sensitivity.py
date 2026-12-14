@@ -38,8 +38,18 @@ def face_sensitivity(mesh, alpha, *, kutta="pressure", device="cpu"):
     fields = {}
     for i, name in enumerate(("dCL_dn", "dCD_dn")):
         grad = torch.autograd.grad(loads[i], xyz, retain_graph=i==0)[0].numpy()
-        paired = grad + grad[mirror]*[1.,-1.,1.]
-        paired[mirror==np.arange(len(grad))] *= .5
-        fields[name] = np.einsum("ij,ij->i", paired[mesh.faces].sum(axis=1), normal)
+        fields[name] = normal_gradient(mesh, grad, mirror, normal)
     return loads.detach().numpy(), fields
+
+
+def normal_gradient(mesh, grad, mirror=None, normal=None):
+    if mirror is None:
+        mirror = mirror_indices(mesh.xyz, mesh.reference_chord*1e-9)
+    if normal is None:
+        a,b,c = mesh.xyz[mesh.faces].transpose(1,0,2)
+        normal = np.cross(b-a,c-a)
+        normal /= np.linalg.norm(normal, axis=1)[:,None]
+    paired = grad + grad[mirror]*[1.,-1.,1.]
+    paired[mirror==np.arange(len(grad))] *= .5
+    return np.einsum("ij,ij->i", paired[mesh.faces].sum(axis=1), normal)
 

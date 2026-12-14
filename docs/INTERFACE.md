@@ -2,6 +2,14 @@
 
 本文规定目录职责、生产调用链、自动外壁/放样/对称与可微接口、默认值、输出字段及异常语义。数学模型见 [MODEL.md](MODEL.md)，数值实现见 [NUMERICS.md](NUMERICS.md)。
 
+## 目标导向加密
+
+`panel.adjoint_amr.adaptive_solve(mesh, alpha_deg, wake_mode="fixed", rounds=2, wall_growth=.25, wake_insert_rows=2, objective="CD_pressure", device="cpu")` 面向左右对称、由 candidate_mesh 自动挤出的结构化材料尾迹。支持 fixed、free_filament 和 free_sheet，采用 pressure Kutta。目标可为 CL、CD_pressure 或二元权重 (wL,wD)。返回最终 mesh、state、converged、levels 及 total_seconds；自由尾迹未达 L1 时停止加密。wall_growth=0 只插排，wake_insert_rows=0 只改壁面。
+
+每轮冻结当前材料坐标，对壁面及尾迹一次反传；自由尾迹附着边随壁面动，刚性延拓随末排动，固定尾迹随整条材料线平移。壁面用梯度恢复误差乘镜像配对法向导数绝对值，选择共形共享边二分，不分割附着线。每组根据相邻流线方向差乘节点梯度模的区间总分选排，整排插入后用原弯曲几何热启动。默认 strategy="adjoint"，对照 recovery 用恢复误差，uniform 优先最长边，两者均二分最长流向区间。高密参考保留原离散外形和后缘，误差只衡量这组离散差异。涡线最终 L2 诊断使用相同核半径、弥散率的开边界正则化面片场。
+
+复现：`python -m tools.amr_study --case all --out verification/concept_sweep/amr.json`。medium 组从同一中密度外壁重新求解，时间不含公共网格生成。
+
 ## 1 目录职责
 
 | 目录 | 职责 | 状态 |

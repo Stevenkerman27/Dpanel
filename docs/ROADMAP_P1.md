@@ -1,6 +1,6 @@
 # P1 & P2-Polar 任务清单：大迎角自由尾迹工程化与层面 A 底层算法提速
 
-> **定位**：本文是 P0（工程收敛与物理平衡解耦、去除 `physical_accuracy_accepted`、仓库基线固化）完成后的现役任务清单，供统筹调度与 Astra 按序执行。当前聚焦 **层面 A（纯白盒数值与算法创新，暂不引入黏性/黑盒 ML 模型）**：P1-1~P1-4 与 P2-Polar 已验收，现推进 **P1-5（截断起动涡修复与 L1 判据修正）** 与 **P2-AMR（固定/自由尾迹统一伴随自适应加密）**。当前进度快照以根目录 [STATUS.md](../STATUS.md) 为准。
+> **定位**：本文是 P0（工程收敛与物理平衡解耦、去除 `physical_accuracy_accepted`、仓库基线固化）完成后的现役任务清单，供统筹调度与 Astra 按序执行。当前聚焦 **层面 A（纯白盒数值与算法创新，暂不引入黏性/黑盒 ML 模型）**：P1-1~P1-4 与 P2-Polar 已验收，已完成实现与基准（面数收益取决于目标和预算，见 STATUS）：**P1-5（截断起动涡修复与 L1 判据修正）** 与 **P2-AMR（固定/自由尾迹统一伴随自适应加密）**。当前进度快照以根目录 [STATUS.md](../STATUS.md) 为准。
 
 ---
 
@@ -176,7 +176,7 @@
 
 ---
 
-### [ ] P2-AMR：统一伴随驱动自适应加密（固定尾迹 + 冻结尾迹自由尾迹）
+### [x] P2-AMR：统一伴随驱动自适应加密（固定尾迹 + 冻结尾迹自由尾迹）
 
 - **背景与定位（层面 A 差异化核心能力）**：
   - 仓库已具备 [panel/adaptive_mesh.py](../panel/adaptive_mesh.py)（基于偶极梯度跳跃的对称共形壁面加密原型）与 [panel/face_sensitivity.py](../panel/face_sensitivity.py) / [panel/p1_cst_gradient.py](../panel/p1_cst_gradient.py)（对 `xyz` 和 `wake_xyz` 均可微的 PyTorch 隐式伴随）。

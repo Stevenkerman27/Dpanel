@@ -318,7 +318,7 @@ def audit_nonadjacent_intersections(xyz, faces, tol=1e-9):
 def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.25,
                              core_radius=.035, subdivisions=6, galerkin_order=3,
                              diffusion=.04, local_chords=None, continue_steps=0,
-                             bridge_width=None, initial_alpha=None,
+                             bridge_width=None, initial_alpha=None, warm_start=False,
                              geometry_tol=.002, direction_tol=.01, slip_tol=.01,
                              cp_jump_tol=.01, max_nfev=80, save_callback=None,
                              intersection_guard=False, stop_at_engineering=False,
@@ -336,7 +336,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     from .automatic_wake import freestream_wake
     from .p1_steady_free_wake import Anderson
     from .p1_symmetry import mirror_indices
-    mesh = freestream_wake(mesh, alpha_deg if initial_alpha is None else initial_alpha)
+    if not warm_start:
+        mesh = freestream_wake(mesh, alpha_deg if initial_alpha is None else initial_alpha)
     aa = Anderson(anderson_m)
     mirror = mirror_indices(np.vstack([g.wake_xyz for g in mesh.groups]),
                             mesh.reference_chord*1e-9) if mesh.symmetry else None
@@ -502,8 +503,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 break
     from .p1_steady_free_wake import mean_wake_velocity
     _, wakes = mean_wake_velocity(current,state,device=assembly_device,
-        potential_backend="torch" if assembly_device=="cuda" else "numpy",
-        block=1024 if assembly_device=="cuda" else 24)
+        core_radius=core_radius, diffusion=diffusion)
     balance = _aggregate_balance_diagnostics(wakes, state["CL"])
     balance.update(filament_direction_residual=direction_error,
                    filament_normal_slip_rms=slip_rms)

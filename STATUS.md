@@ -34,11 +34,13 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
 ## 验证与边界
 
 - 数据：[工程基准](verification/concept_sweep/engineering.json)、[外部对照](verification/concept_sweep/free_vsp.json)、[极曲线](verification/concept_sweep/polar_reuse.json)。单一环境与约束见 AGENTS.md。
-- 当前待办（按 [docs/ROADMAP_P1.md](docs/ROADMAP_P1.md) 顺次推进）：
+- 本轮验收（按 [docs/ROADMAP_P1.md](docs/ROADMAP_P1.md) 顺次推进）：
   1. **[x] P1-5**：半无限射线、24c 壁面延拓、面积 RMS 和局部严重限幅比例；Web 首选涡线。BWB 6028 面 CUDA 8/12/16° 涡线 5/6/8 步、面片 5/9/7 步，均 3/3，零自交。末段 +8.08/+8.12°，相邻差 0.34/0.33°，五步最大 ΔCL 7.89e−6/9.86e−6、ΔCDp ≤2.15e−6；含续算及并发 349.1/310.7 s。涡线/面片 16° 从 4c 延至 12c ΔCL +6.53e−5/+7.01e−5。
      −5°~20° 四构型 CUDA 30/32，149.7 s，串列翼 16/20° 仍真交；12° 后翼固定/自由/VSPAERO CL .437/.405/.427，CM_y −.968/−.910/−1.016。双翼 20° 翻面差 <1e−8 counts，6→10 格 ΔCL +.0975，展向敏感性仍明显。非宏观首轮 727 通过 8 跳过，4 个失败修复后相关组 11/11，远场微测 5/5。
      复现：`python -m tools.wake_far_study --case all --surface runs/web/20261214-135359-78aee7/mesh/surface.json --out runs/far.json`；`--case controls --out verification/concept_sweep/far_controls.json`。分路线结果见 verification/concept_sweep/far_{filament,sheet}.json。
-  2. **[ ] P2-AMR（统一伴随自适应加密）**：基于冻结尾迹伴随同时支持固定尾迹壁面加密、自由尾迹壁面加密与自由尾迹流向自动插排，产出对比基准 `verification/concept_sweep/amr.json`。
+  2. **[x] P2-AMR**：对称自动挤出网格的固定/冻结自由尾迹伴随、共形二分、流向插排与热启动。壁面/尾迹方向导数相对差 9.85e−9/1.66e−7。全量非宏观 737 通过、8 跳过、23 宏观排除；诊断改用正则化速度后涡线与 AMR 20 项复测全过。
+     `python -m tools.amr_study --case all --out verification/concept_sweep/amr.json`：CUDA 8° 同一中密度起点，35% 预算 taper10 固定/自由 1160 面，串列翼自由 936 面，CL 绝对误差 .00951/.00903/.00094，均低于 1244/1244/1008 面的均匀和纯恢复。CDp 误差 1.96/1.88/15.32 counts，纯恢复同预算 1.02/.75/14.09。串列翼较 1076 面纯恢复两指标均改善，前后翼选中近场第 0、1 段。伴随 1.57/5.11/6.07 s，纯恢复 .48/3.35/4.16 s。面数收益不代表加速或普遍阻力精度优势；粗起点多轮可能退化。
+     下一步：检查 CDp 指示量跨密度一致性，再按路线图推进固定尾迹精度包络。
 - 后续遗留：串列翼两张尾迹接近时的裁切与再连接；固定尾迹工程误差包络；多翼 Trefftz `CDi` 交叉项。
 
 ## 文档入口

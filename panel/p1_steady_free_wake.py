@@ -763,7 +763,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                            stop_at_engineering=False, continue_steps=0,
                            load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
                            load_window=4, min_backtrack_factor=0.125,
-                           symmetry=None, transport="nodal", extrapolate=False, anderson_m=4, core_radius=None, diffusion=.04):
+                           symmetry=None, transport="nodal", extrapolate=False, anderson_m=4, core_radius=None, diffusion=.04, warm_start=False):
     """Return final state, relaxed wake mesh, and complete iteration history.
 
     Iteration 0 is ALWAYS the original fixed-wake solution; downstream wake
@@ -791,7 +791,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         symmetry = mesh.symmetry
     arc = transport == "arclength"
     aa = Anderson(anderson_m if arc else 0)
-    if arc:
+    if arc and not warm_start:
         from .automatic_wake import freestream_wake
         mesh = freestream_wake(mesh, alpha_deg)
     if transport not in ("nodal", "edge", "normal", "joint", "arclength") or (fixed_span and transport != "nodal"):

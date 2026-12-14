@@ -26,10 +26,16 @@ def refine_wall(mesh, alpha=8., *, growth=.30, device="cpu"):
     pilot = solve_multi(mesh, alpha, assembly_device=device)
     if any(g["wake_activity"] == "unresolved" for g in pilot["group_results"]):
         raise ValueError("Unresolved pilot for wall refinement")
+    return bisect_wall(mesh, recovery_indicator(mesh,pilot["mu"]), growth)
+
+
+def bisect_wall(mesh, scores, growth):
+    """Split the highest scoring disjoint edge pairs, retaining material wakes."""
+    from dataclasses import replace
     xyz = mesh.xyz
     right = xyz[mesh.faces, 1].mean(1) > 0
     faces = mesh.faces[right]
-    eta = recovery_indicator(mesh, pilot["mu"])[right]
+    eta = scores[right]
     cuts = set()
     for g in mesh.groups:
         line = g.wake_wall_indices[g.wake_attachment_nodes]
@@ -82,4 +88,6 @@ def refine_wall(mesh, alpha=8., *, growth=.30, device="cpu"):
         return [g.wake_wall_indices[g.wake_attachment_nodes].tolist() for g in m.groups]
     if anchors(result) != anchors(mesh):
         raise ValueError("Local bisection changed wake attachment topology")
-    return result
+    return replace(result, groups=tuple(replace(g, wake_xyz=old.wake_xyz, wake_faces=old.wake_faces,
+        gamma_hat=old.gamma_hat, material_station=old.material_station, wake_wall_indices=old.wake_wall_indices,
+        wake_attachment_nodes=old.wake_attachment_nodes) for g,old in zip(result.groups, groups, strict=True)))
