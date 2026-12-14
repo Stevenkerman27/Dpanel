@@ -2,7 +2,7 @@
 
 openvsp，WBCAero已放在项目中供你参考。
 
-git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.9:7890代理连github，如果代理下线了不需要尝试debug，告诉用户即可
+git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:7890代理连github，如果代理下线了不需要尝试debug，告诉用户即可
 
 ## 项目管理规范
 
