@@ -623,6 +623,17 @@ def convex_overlap(p, q, tol):
                      | (qq.max(axis=0) < pp.min(axis=0)-tol))
 
 
+def synchronous_overlap(p, q, tol, depth=18):
+    """Bisect a common time interval; unresolved grazing is conservative."""
+    if not convex_overlap(p, q, tol):
+        return False
+    if depth == 0 or convex_overlap(p[3:], q[3:], tol):
+        return True
+    a, b = (p[:3]+p[3:])/2, (q[:3]+q[3:])/2
+    return (synchronous_overlap(np.vstack((p[:3], a)), np.vstack((q[:3], b)), tol, depth-1)
+            or synchronous_overlap(np.vstack((a, p[3:])), np.vstack((b, q[3:])), tol, depth-1))
+
+
 def _controlling_nodes(detail, ledgers=None):
     """Name the specific nodes and pairs that refused the last candidate."""
     detail = detail or {}
@@ -875,8 +886,9 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
             if pairs > gates.max_collision_pairs:
                 detail['contacts']['pairs_tested'] = pairs
                 return dict(reason='intersection_budget', detail=detail)
-            if convex_overlap(hull, swept[j], tol):
+            if synchronous_overlap(hull, swept[j], tol):
                 detail["contacts"]["intersection_pair"] = [owners[i], owners[j]]
+                detail["contacts"]["at_endpoint"] = convex_overlap(hull[3:], swept[j][3:], tol)
                 return dict(reason='intersection', detail=detail)
     detail['contacts']['pairs_tested'] = pairs
     return dict(reason=None, detail=detail)

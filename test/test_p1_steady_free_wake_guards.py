@@ -2,6 +2,17 @@
 import numpy as np
 import pytest
 
+
+def test_synchronous_triangle_motion_distinguishes_swept_false_positive():
+    from panel.p1_coupled_material_wake import convex_overlap, synchronous_overlap
+    tri = np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]])
+    motion = np.vstack((tri, tri + [0, 0, 2]))
+    ahead = motion + [0, 0, 1]
+    assert convex_overlap(motion, ahead, 1e-10)
+    assert not synchronous_overlap(motion, ahead, 1e-10)
+    assert synchronous_overlap(motion, ahead[[3, 4, 5, 0, 1, 2]], 1e-10)
+    assert synchronous_overlap(motion, np.vstack((tri+[0, 0, 2], tri+[0, 0, 2])), 1e-10)
+
 from panel.p1_lifting_g2 import make_conventional_fixture
 from panel.p1_steady_free_wake import (
     _one_wake_target, _shortest_edges, _wake_mesh, mean_wake_velocity,

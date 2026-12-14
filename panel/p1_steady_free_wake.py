@@ -899,12 +899,13 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                 target[name] = xyz[start:start+len(coordinates)]
                 start += len(coordinates)
         if orientation_backtracking or intersection_guard:
+            scales = {g.name: np.ones(len(g.wake_xyz)) for g in current.groups}
             for attempt in range(5):
-                factor = .5**attempt
+                factor = min(float(a.min()) for a in scales.values())
                 candidate = {}
                 record["orientation_diagnostics"] = {}
                 for g in current.groups:
-                    trial = g.wake_xyz+factor*(target[g.name]-g.wake_xyz)
+                    trial = g.wake_xyz+scales[g.name][:, None]*(target[g.name]-g.wake_xyz)
                     trial[mat[g.name].attachments] = mat[g.name].reference_xyz[mat[g.name].attachments]
                     candidate[g.name], info = _limit_wake_step(
                         g.wake_xyz, trial, g.wake_faces, mat[g.name].panel_area,
@@ -917,6 +918,21 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                     record['geometry_contacts'] = audit['detail']['contacts']
                 if reason not in ("wall", "intersection"):
                     break
+                if reason == "wall":
+                    for scale in scales.values():
+                        scale *= .5
+                else:
+                    pair = record['geometry_contacts']['intersection_pair']
+                    for g in current.groups:
+                        ids = [j for name, j in pair if name == g.name]
+                        scales[g.name][np.unique(g.wake_faces[ids])] *= .5
+                    if symmetry:
+                        flat = np.concatenate(list(scales.values()))
+                        np.minimum(flat, flat[mirror], out=flat)
+                        start = 0
+                        for scale in scales.values():
+                            scale[:] = flat[start:start+len(scale)]
+                            start += len(scale)
             record['orientation_backtracking']=dict(attempts=attempt+1,factor=factor,
                                                      accepted=reason is None, reason=reason)
             if reason is not None:

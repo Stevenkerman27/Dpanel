@@ -30,6 +30,8 @@ def measure(mesh, alpha, fixed_span=False):
                fixed=loads(h[0]), last=loads(last), window=last["load_window_span"],
                L2=last["balance_diagnostics"], reason=last.get("orientation_backtracking", {}).get("reason"))
     row["intersection"] = last.get("geometry_contacts", {}).get("intersection_pair")
+    if row["intersection"]:
+        row["at_endpoint"] = last["geometry_contacts"]["at_endpoint"]
     row["min_local_factor"] = min((g["min_factor"] for s in h
                                    for g in s.get("orientation_diagnostics", {}).values()), default=1.)
     if row["L1"]:
