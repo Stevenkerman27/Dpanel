@@ -348,7 +348,8 @@ def _spawn(job, command, log_path):
 
 
 def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
-          ncpu=SOLVE_THREADS, kutta="production", assembly_device="cpu", sensitivity=False):
+          ncpu=SOLVE_THREADS, kutta="production", assembly_device="cpu", sensitivity=False,
+          alphas=None, anderson_m=4, core_radius=.035, diffusion=.04):
     """Run the solve in a child process, retrying native crashes.
 
     Isolation keeps the HTTP server alive when a native dependency crashes.
@@ -370,6 +371,11 @@ def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
                    "--wall-formulation", "galerkin", "--ncpu", str(ncpu),
                    "--assembly-device", assembly_device,
                    "--kutta", kutta]
+        if alphas is not None:
+            command.extend(["--fields", "--alphas", *map(str, alphas)])
+        if wake != "fixed":
+            command.extend(["--anderson-m", str(anderson_m), "--core-radius", str(core_radius),
+                            "--diffusion", str(diffusion)])
         if sensitivity:
             command.append("--sensitivity")
         if attempt == 0:
@@ -546,10 +552,25 @@ def run_job(job, options):
         kutta = str(options.get("kutta", "production"))
         if kutta not in ("production", "pressure", "potential_jump"):
             raise ValueError("未知 Kutta 闭合")
+        alphas = options.get("alphas")
+        if alphas is not None:
+            if (not isinstance(alphas, list) or not 2 <= len(alphas) <= 101
+                    or any(type(a) not in (int,float) or not -90 <= a <= 90 for a in alphas)
+                    or len(set(alphas)) != len(alphas) or options.get("sensitivity")):
+                raise ValueError("批算需 2–101 个不重复的迎角（±90°），不支持敏感性")
+            alphas = sorted(alphas)
+        m = options.get("anderson_m", 4)
+        radius = float(options.get("core_radius", .035))
+        diffusion = float(options.get("diffusion", .04))
+        if type(m) is not int or not 0 <= m <= 12 or not 0 < radius <= 1 or not 0 <= diffusion <= 1:
+            raise ValueError("请检查 Anderson 窗口、涡核半径与弥散系数")
         result = solve(job, surface, wake, alpha, iterations, reference, ncpu=ncpu,
+                       alphas=alphas, anderson_m=m, core_radius=radius, diffusion=diffusion,
                        kutta=kutta, assembly_device=device, sensitivity=options.get("sensitivity", False))
         result = _plain(result)
-        if wake in ("free", "free_filament") and (not result.get("converged") or result.get("geometry_stable") is False):
+        if alphas:
+            job.say("扫角完成：有效 %d/%d" % (sum(r["resolved"] for r in result["polar"]), len(alphas)))
+        elif wake in ("free", "free_filament") and (not result.get("converged") or result.get("geometry_stable") is False):
             history = result.get("history") or []
             first = history[0]["CL"] if history else None
             last = result.get("CL")
@@ -561,6 +582,7 @@ def run_job(job, options):
                 result["warning"] = "自由尾迹未收敛：数值仅供诊断。"
             job.say(result["warning"])
         result["options"] = dict(alpha=alpha, wake=wake, wall_formulation="galerkin",
+                                 alphas=alphas, kutta=kutta, anderson_m=m, core_radius=radius, diffusion=diffusion,
                                  size=size, iterations=iterations,
                                  ncpu=ncpu,
                                  sensitivity=bool(options.get("sensitivity")), device_requested=device, device_used=result["assembly_device"])
@@ -570,7 +592,8 @@ def run_job(job, options):
         (job.run_dir / "summary.json").write_text(json.dumps(result), encoding="utf-8")
         job.result = result
         job.state = "done"
-        job.say("完成: CL=%s" % ("-" if result.get("CL") is None else "%+.6f" % result["CL"]))
+        if not alphas:
+            job.say("完成: CL=%s" % ("-" if result.get("CL") is None else "%+.6f" % result["CL"]))
     except Cancelled as exc:
         job.state = "cancelled"
         job.say(str(exc))

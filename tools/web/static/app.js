@@ -428,6 +428,11 @@ function sectionOutline3D(sections, frames, index, count) {
 function markDirty() { state.dirty = true; updateHint(); }
 
 function updateHint() {
+  el('point').hidden = !state.batch || state.tab !== 'result';
+  if (state.tab === 'result' && state.resultViewMode === 'polar') {
+    el('viewHint').textContent = 'α / °';
+    return;
+  }
   const hint = el('viewHint');
   if (state.busy) hint.textContent = '计算中…';
   else if (state.tab === 'geom') hint.textContent = '左键旋转 · 滚轮缩放';
@@ -438,7 +443,7 @@ function updateHint() {
     else if (state.build?.design) hint.textContent = '壁面 ' + state.mesh.faces.length +
       ' 面 · 候选尾迹 ' + state.mesh.wake_groups + ' 组';
     else if (state.dirty || state.mesh.size !== Number(el('size').value) ||
-             state.mesh.alpha !== Number(el('alpha').value)) hint.textContent = '网格参数已变化，请重新生成';
+             state.mesh.alpha !== angles()[0]) hint.textContent = '网格参数已变化，请重新生成';
     else hint.textContent = '壁面 ' + state.mesh.faces.length + ' 面板 · 尾迹 ' + state.mesh.wake_panels + ' 面板';
   } else if (state.tab === 'result') {
     hint.textContent = state.result && state.result.field
@@ -592,6 +597,26 @@ function sceneMesh() {
   return { vertices: state.mesh.coordinates, faces: state.mesh.faces,
            mode: 'mesh', mirror: state.mesh.mirror !== false, fitFacesOnly: true };
 }
+function angles() {
+  const a = el('alpha').value.split(/[,，]/).map(s => s.trim() ? Number(s) : NaN);
+  const bad = a.length > 101 || new Set(a).size !== a.length || a.some(v=>!Number.isFinite(v) || Math.abs(v)>90);
+  el('alpha').setCustomValidity(bad ? '请输入 1–101 个不重复的迎角（±90°）' : '');
+  return a.sort((x,y)=>x-y);
+}
+function solveControls() {
+  const batch = angles().length > 1, wake = el('wake').value;
+  el('sensitivity').disabled = batch;
+  for (const id of ['iterations','anderson_m','core_radius','diffusion']) {
+    el(id).parentElement.hidden = wake === 'fixed' || (id === 'diffusion' && wake !== 'free_filament')
+      || (id === 'anderson_m' && wake === 'free' && !state.build?.design);
+  }
+  el('route').textContent = wake === 'fixed' ? (batch ? '固定尾迹 · 分解复用与热启动' : '')
+    : (wake === 'free_filament' ? '有限核涡带 · 弧长推进' : '正则化面片 · ' + (state.build?.design ? '弧长推进' : '节点推进'))
+      + (batch ? ' · 逐角独立迭代' : '');
+}
+el('wake').onchange = el('alpha').oninput = solveControls;
+solveControls();
+
 function sceneField() {
   const field = state.result && state.result.field;
   if (!field || !field.cp || !field.cp.length) return null;
@@ -701,12 +726,56 @@ function drawSpanwisePressure(kind, width, height, result, targetContext) {
   return true;
 }
 
+function drawPolar(rows, width, height) {
+  const keys = ['CL','CDi','CD_pressure','CM_y'].filter(k=>rows.some(r=>Number.isFinite(r[k])));
+  const h = height / keys.length;
+  const x = r => 85 + (width-112)*(r.alpha-rows[0].alpha)/(rows.at(-1).alpha-rows[0].alpha);
+  ctx.save();
+  ctx.font = '11px Consolas, monospace';
+  keys.forEach((key,j) => {
+    const values = rows.map(r=>r[key]).filter(Number.isFinite);
+    const lo = Math.min(...values), hi = Math.max(...values);
+    const y = r => h*j+18+(h-38)*(hi===lo ? .5 : (hi-r[key])/(hi-lo));
+    ctx.fillStyle = '#bacadd';
+    ctx.fillText(key, 8, h*j+14);
+    ctx.fillText(hi.toFixed(5), 8, h*j+30);
+    ctx.fillText(lo.toFixed(5), 8, h*(j+1)-18);
+    ctx.strokeStyle = '#314355';
+    ctx.strokeRect(85,h*j+18,width-112,h-38);
+    let prev, tick = -Infinity;
+    rows.forEach((r,i) => {
+      if (!Number.isFinite(r[key])) { prev=null; return; }
+      if (prev?.resolved && r.resolved) {
+        ctx.strokeStyle = '#59b9dd';
+        ctx.beginPath(); ctx.moveTo(x(prev),y(prev)); ctx.lineTo(x(r),y(r)); ctx.stroke();
+      }
+      ctx.fillStyle = r.resolved ? '#70d4ef' : '#f0ac59';
+      ctx.beginPath(); ctx.arc(x(r),y(r),3,0,2*Math.PI); ctx.fill();
+      if (i===+el('point').value) {
+        ctx.strokeStyle='#fff'; ctx.beginPath(); ctx.arc(x(r),y(r),6,0,2*Math.PI); ctx.stroke();
+      }
+      if (x(r)-tick>44) {
+        ctx.fillText(r.alpha+'°',x(r)-8,h*(j+1)-5);
+        tick=x(r);
+      }
+      prev=r;
+    });
+  });
+  ctx.restore();
+}
+
 function draw() {
   const ratio = window.devicePixelRatio || 1;
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   const width = view.width / ratio, height = view.height / ratio;
   ctx.fillStyle = '#0d1116';
   ctx.fillRect(0, 0, width, height);
+  if (state.tab === 'result' && state.batch && state.resultViewMode === 'polar') {
+    el('viewEmpty').style.display = 'none';
+    el('legend').classList.add('hidden');
+    drawPolar(state.batch.polar,width,height);
+    return;
+  }
   if (state.tab === 'result' && ['lift','drag'].includes(state.resultViewMode)) {
     const drawn = drawSpanwisePressure(state.resultViewMode, width, height, state.result, ctx);
     el('viewEmpty').style.display = drawn ? 'none' : 'flex';
@@ -893,7 +962,64 @@ function setResultRow(label, value, warn) {
   table.appendChild(tr);
 }
 
+function openResult(result) {
+  state.batch = result?.polar ? result : null;
+  state.result = result;
+  const select = el('point');
+  select.replaceChildren();
+  if (!state.batch) return;
+  result.polar.forEach((r,i) => select.add(new Option('α ' + r.alpha + '°' + (r.resolved ? '' : ' ⚠'), i)));
+  state.resultViewMode = el('resultViewMode').value = 'polar';
+  selectPoint(0);
+}
+
+function selectPoint(i) {
+  const batch = state.batch, row = batch.polar[i];
+  el('point').value = i;
+  const field = {...row.field, faces:batch.wall.faces,
+    vertices:batch.wall.vertices.concat(row.field.wake_vertices)};
+  state.result = {...batch, ...row, field, CD:row.CD_pressure, CM:row.CM_y,
+    mode:batch.mode === 'fixed_polar' ? 'fixed' : 'free'};
+}
+el('point').onchange = () => {
+  selectPoint(+el('point').value);
+  renderResult();
+  updateHint();
+  draw();
+};
+
+const columns = ['alpha','CL','CDi','CD_pressure','CM_y','resolved'];
+el('csv').onclick = () => {
+  const lines = state.batch.polar.map(r => columns.map(k => r[k]).join(','));
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([[columns.join(','), ...lines].join('\r\n')], {type:'text/csv'}));
+  link.download = 'polar.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+
 function renderResult() {
+  solveControls();
+  if (!state.result) state.batch = null;
+  const grid = el('polarTable'), polar = el('resultViewMode').querySelector('[value="polar"]');
+  grid.hidden = el('csv').hidden = polar.disabled = polar.hidden = !state.batch;
+  grid.replaceChildren();
+  if (state.batch) {
+    const header = grid.createTHead().insertRow();
+    for (const label of ['α °','CL','CDi','CDp','CM_y','状态']) header.insertCell().textContent = label;
+    const body = grid.createTBody();
+    state.batch.polar.forEach((r,i) => {
+      const tr = body.insertRow();
+      tr.classList.toggle('active', i === +el('point').value);
+      tr.onclick = () => {
+        el('point').value = i;
+        state.resultViewMode = el('resultViewMode').value = 'cp';
+        el('point').onchange();
+      };
+      for (const k of columns) tr.insertCell().textContent = k === 'resolved'
+        ? (r.resolved ? '通过' : '待核查') : k === 'alpha' ? r.alpha : r[k]?.toFixed(5) ?? '·';
+    });
+  }
   const modes = el('resultViewMode');
   for (const key of ['dCL_dn','dCD_dn']) modes.querySelector('[value="'+key+'"]').disabled = !state.result?.field?.[key];
   if (modes.selectedOptions[0]?.disabled) state.resultViewMode = modes.value = 'cp';
@@ -908,6 +1034,14 @@ function renderResult() {
   el('resultTime').textContent = solveSeconds ? Number(solveSeconds).toFixed(1) + ' s' : '';
   const fmt = (v, digits) => (v === null || v === undefined ? '-' : Number(v).toFixed(digits === undefined ? 5 : digits));
   setResultRow('CL', fmt(result.CL));
+  if (state.batch) {
+    el('resultMode').textContent += ' · ' + result.polar.filter(r=>r.resolved).length + '/' + result.polar.length;
+    if (result.topologies != null) {
+      setResultRow('复用拓扑 / 预分解', result.topologies + ' / ' + fmt(result.setup_seconds*1000,1) + ' ms');
+      setResultRow('每角均耗时（不含预分解）', fmt(result.mean_solve_seconds*1000,2) + ' ms');
+      setResultRow('Trefftz CDi（各片求和）', fmt(result.CDi));
+    }
+  }
   if ((result.group_rows || []).length > 1) {
     result.group_rows.forEach((group, index) => {
       const label = index === 0 ? '主翼' : '升力面 ' + (index + 1);
@@ -919,6 +1053,14 @@ function renderResult() {
     const status = engOk ? '工程收敛'
       : String(result.status).startsWith('blocked') ? '几何检查中止' : '未收敛';
     setResultRow('稳态尾迹', result.iterations + ' 次更新 · ' + status, !engOk);
+    const last = result.history?.at(-1);
+    if (last) {
+      setResultRow('推进 / Anderson 加速步', (result.transport === 'arclength' ? '弧长' : '节点') +
+        ' / ' + result.history.filter(r=>r.accelerated).length);
+      setResultRow('映射残差 / 回溯因子', fmt(last.raw_map_residual) + ' / ' + fmt(last.backtracking_factor,3));
+      if (last.geometry_reason || !engOk) setResultRow('终止原因', last.geometry_reason || result.status, true);
+      if (last.contacts?.intersection_pair) setResultRow('相交面元', JSON.stringify(last.contacts.intersection_pair), true);
+    }
     if (result.balance_diagnostics) {
       const b = result.balance_diagnostics;
       const balText = result.physical_equilibrium ? '已平衡'
@@ -927,7 +1069,7 @@ function renderResult() {
     }
   }
   if (result.wall_formulation) setResultRow('壁面离散', 'P1 弱形式（Galerkin）');
-  setResultRow('CD', fmt(result.CD));
+  setResultRow('CD_pressure', fmt(result.CD));
   if (Array.isArray(result.CM)) setResultRow('CM_y', fmt(result.CM[1]));
   else setResultRow('CM_y', fmt(result.CM));
   setResultRow('壁面面板', result.panels === undefined ? '-' : String(result.panels));
@@ -991,6 +1133,8 @@ async function doBuild() {
 }
 
 async function doMesh() {
+  solveControls();
+  if (!el('alpha').reportValidity()) return;
   if (!state.build?.design && !state.parts.some((p) => p.kind === 'wing')) { logLine('[错误] 需要至少一个升力面'); return; }
   setBusy(true);
   try {
@@ -1001,7 +1145,7 @@ async function doMesh() {
     }
     const body = {
       job: state.jobId,
-      alpha: Number(el('alpha').value),
+      alpha: angles()[0],
       size: Number(el('size').value),
     };
     state.result = null;
@@ -1021,10 +1165,12 @@ async function doMesh() {
 }
 
 async function doSolve() {
+  solveControls();
+  if (!el('alpha').reportValidity()) return;
   if (!state.build?.design && !state.parts.some((p) => p.kind === 'wing')) { logLine('[错误] 需要至少一个升力面'); return; }
   if (!state.mesh || state.dirty || (state.build?.design && state.mesh.size !== Number(el('size').value)) ||
       (!state.build?.design && (state.mesh.size !== Number(el('size').value) ||
-      state.mesh.alpha !== Number(el('alpha').value)))) {
+      state.mesh.alpha !== angles()[0]))) {
     logLine('[错误] 请先按当前网格设置生成网格');
     return;
   }
@@ -1032,17 +1178,25 @@ async function doSolve() {
   try {
     const body = {
       job: state.jobId,
-      alpha: Number(el('alpha').value),
+      alpha: angles()[0],
       size: Number(el('size').value),
-      wake: el('wake').value, sensitivity: el('sensitivity').checked,
+      wake: el('wake').value, sensitivity: !el('sensitivity').disabled && el('sensitivity').checked,
       iterations: Number(el('iterations').value),
       device: el('device').value,
       kutta: el('kutta').value,
       ncpu: Number(el('ncpu').value),
     };
+    if (body.wake !== 'fixed') {
+      for (const id of ['iterations','anderson_m','core_radius','diffusion']) {
+        if (el(id).parentElement.hidden) continue;
+        if (!el(id).value || !el(id).reportValidity()) throw Error('请检查自由尾迹参数');
+        body[id] = Number(el(id).value);
+      }
+    }
+    if (angles().length > 1) body.alphas = angles();
     clearLog();
     const wakeLabel = {fixed: '固定', free: '自由（面元）', free_filament: '自由（涡线）'};
-    logLine('求解中：α=' + body.alpha + '°，尾迹=' + (wakeLabel[body.wake] || body.wake));
+    logLine('求解中：α=' + (body.alphas || body.alpha) + '°，尾迹=' + wakeLabel[body.wake]);
     await api('/api/solve', body);
     await pollJob();
   } catch (error) {
@@ -1099,7 +1253,7 @@ function pollJob() {
       renderLog(data.log || []);
       if (data.state === 'done') {
         if (!state.mesh) await loadMesh();
-        state.result = data.result;
+        openResult(data.result);
         state.tab = 'result';
         document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'result'));
         el('resultViewMode').classList.add('visible');
@@ -1233,7 +1387,7 @@ function applyRunRecord(record) {
     state.mesh.wake_groups = (record.mesh_info || {}).wake_groups;
   }
   showDesign(build.design);
-  state.result = record.result;
+  openResult(record.result);
   state.meshError = null;
   state.dirty = false;
   const options = (record.result && record.result.options) || {};
@@ -1243,6 +1397,10 @@ function applyRunRecord(record) {
   if (build.design && options.alpha != null) el('alpha').value = options.alpha;
   if (options.sensitivity != null) el('sensitivity').checked = options.sensitivity;
   if (options.wake) el('wake').value = options.wake;
+  if (options.alphas) el('alpha').value = options.alphas.join(', ');
+  for (const id of ['anderson_m','core_radius','diffusion','kutta','ncpu'])
+    if (options[id] != null) el(id).value = options[id];
+  solveControls();
   if (options.iterations) el('iterations').value = options.iterations;
   if (options.device_requested) el('device').value = options.device_requested;
   if (record.result && record.result.kutta) el('kutta').value = record.result.kutta;

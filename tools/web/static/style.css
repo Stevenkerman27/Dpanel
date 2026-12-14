@@ -69,6 +69,27 @@ main { flex: 1; display: flex; min-height: 0; }
   font-size: 12px; color: #9aa7b8; border-bottom: 1px solid #1e2630;
 }
 .resultbar-body { flex: 1; display: flex; min-height: 0; }
+[hidden] { display:none !important; }
+.results { flex:1; min-width:0; overflow:auto; }
+#polarTable { width:100%; border-collapse:collapse; font:12px Consolas,monospace; }
+#polarTable td { padding:5px; text-align:right; white-space:nowrap; }
+#polarTable thead { position:sticky; top:0; background:#232d3a; color:#aec4db; }
+#polarTable tbody tr { cursor:pointer; }
+#polarTable tbody tr:hover, #polarTable .active { background:#204660; color:white; }
+#point { background:#192533; color:#cee6fa; border:1px solid #384755; }
+.tabs { flex-wrap:wrap; }
+@media(max-width:1000px){
+  .resultbar-body { flex-direction:column; }
+  .resultbar-body #log { height:52px; width:100%; }
+}
+@media(max-width:800px){
+  html body { overflow:auto; height:auto; }
+  main { flex-direction:column; }
+  main .left { flex:none; height:780px; }
+  main .right { width:100%; overflow:visible; }
+  header,.header-actions,.resultbar-head { flex-wrap:wrap; height:auto; }
+  .tabs .hint { display:none; }
+}
 #resultTable { border-collapse: collapse; margin: 6px 10px; font-variant-numeric: tabular-nums; }
 #resultTable td { padding: 1px 12px 1px 0; white-space: nowrap; }
 #resultTable td:first-child { color: #7f8b9c; }
