@@ -35,7 +35,7 @@
     </div>
     <div class="viewport">
       <canvas id="view"></canvas>
-      <div id="legend" class="legend hidden">
+      <div id="legend" class="legend hidden" title="点击切换稳健分位 / 全范围">
         <div class="legend-bar"></div>
         <div class="legend-labels"><span id="cpMax">Cp</span><span id="cpMin">Cp</span></div>
         <div class="legend-note">左=吸力峰（低 Cp）</div>
@@ -88,11 +88,16 @@
     <section class="card">
       <div class="card-head">求解器配置</div>
       <div class="grid2">
-          <label class="wide">影响矩阵装配
+        <div class="wide device-box">
+          <div class="device-head">
+            <label for="device">计算设备</label>
+            <button id="refreshDevices" type="button" class="mini" title="实时检测本机与远程 GPU 显存和负载">刷新设备</button>
+          </div>
           <select id="device"><option value="cpu">CPU</option><option value="cuda" disabled>CUDA GPU</option></select>
-        </label>
+          <div class="muted device-hint" id="deviceHint"></div>
+        </div>
         <label>Kutta 闭包<select id="kutta"><option value="pressure">pressure</option><option value="potential_jump">potential_jump</option></select></label>
-        <label id="cpuSetting">CPU 线程<input id="ncpu" type="number" value="4" step="1" min="1"></label>
+        <label id="cpuSetting"><span id="cpuLabel">CPU 线程</span><input id="ncpu" type="number" value="4" step="1" min="1"></label>
       </div>
     </section>
     <section class="card">

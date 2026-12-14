@@ -10,8 +10,7 @@ from .p1_galerkin_wall import assemble_galerkin_multi
 from .p1_lifting_g1 import _interpolation_basis
 from .p1_lifting_g2 import _mesh, solve_multi
 from .p1_steady_free_wake import prepare_wake_material, reassemble_wake_only, with_wake_xyz
-from .p1_geometry_contact import coplanar_overlap_area
-from .shed_groups import _segment_triangle_t
+from .p1_geometry_contact import coplanar_overlap_area, _segment_triangle_t
 
 
 def structured_wake(group):
@@ -238,7 +237,7 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
         theta=np.deg2rad(state["alpha_deg"])
         velocity=np.broadcast_to([np.cos(theta),0.,np.sin(theta)],eval_points.shape).copy()
         step=step_fraction*mesh.reference_chord
-        if device == "cuda":
+        if str(device).startswith("cuda"):
             from dataclasses import replace
             from .p1_steady_free_wake import _potentials_at
             probes = eval_points[:, None, None, :] + step*np.array([-1., 1.])[None,None,:,None]*np.eye(3)[:,None,:]
@@ -246,7 +245,7 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
                                     block=2048, backend="torch", device=device,
                                     cached_wall=wall, cached_source=cached_wall_source)
             velocity = np.diff(values.reshape(-1,3,2), axis=2)[:,:,0]/(2*step)
-        for axis in range(3) if device != "cuda" else ():
+        for axis in range(3) if not str(device).startswith("cuda") else ():
             offset=np.eye(3)[axis]*step
             for first in range(0,len(eval_points),32):
                 p=eval_points[first:first+32]
@@ -332,7 +331,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                              intersection_guard=False, stop_at_engineering=False,
                              load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
                              load_window=4, min_backtrack_factor=0.125,
-                             assembly_device="cpu", kutta="pressure", anderson_m=4,
+                             assembly_device="cpu", solve_device="cpu", kutta="pressure", anderson_m=4,
                              static_operators=None):
     """Run steady filament free-wake iterations with separated engineering/balance checks."""
     if (iterations<0 or not 0<relaxation<=1 or geometry_tol<=0 or direction_tol<=0
@@ -375,7 +374,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         static["_material_wall_cache"] = {}
     cached_wall = static["mesh"]
     cached_wall_source = None
-    if assembly_device == "cuda":
+    if str(assembly_device).startswith("cuda"):
         from .p1_batched_influence import source_invariants
         cached_wall_source = source_invariants(cached_wall.triangles, device=assembly_device)
     current=mesh;history=[];status="completed"
@@ -383,7 +382,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     for iteration in range(iterations+1):
         ops=static if iteration==0 else reassemble_wake_only(wall(current),static)
         state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,
-                          operators=ops)
+                          operators=ops,device=solve_device)
         midpoints=[(g.wake_xyz[grids[g.name]][:-1]
                     +g.wake_xyz[grids[g.name]][1:]).reshape(-1,3)/2
                    for g in current.groups]

@@ -808,7 +808,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                            load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
                            load_window=4, min_backtrack_factor=0.125,
                            symmetry=None, transport="nodal", extrapolate=False, anderson_m=4, core_radius=None, diffusion=.04, warm_start=False,
-                           initial_alpha=None, bridge_width=None, static_operators=None):
+                           initial_alpha=None, bridge_width=None, static_operators=None, solve_device='cpu'):
     """Return final state, relaxed wake mesh, and complete iteration history.
 
     Iteration 0 is ALWAYS the original fixed-wake solution; downstream wake
@@ -880,7 +880,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
     engineering_stop = None
     for i in range(iterations+1):
         ops=reassemble_wake_only(wall(current),fixed) if i else fixed
-        state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,operators=ops)
+        state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,operators=ops,device=solve_device)
         panel_velocity,slip=mean_wake_velocity(current,state,
                     probe_fraction=probe_fraction,step_fraction=step_fraction,
                     probe_floor_fraction=probe_floor_fraction,

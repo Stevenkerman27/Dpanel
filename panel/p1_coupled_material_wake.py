@@ -591,6 +591,52 @@ def _bounds_candidates(first_min, first_max, second_min, second_max, tol):
     return ~separated
 
 
+_COMB2_CACHE = {}
+_COMB3_CACHE = {}
+
+
+def _fast_cross(a, b):
+    return np.stack((
+        a[..., 1] * b[..., 2] - a[..., 2] * b[..., 1],
+        a[..., 2] * b[..., 0] - a[..., 0] * b[..., 2],
+        a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0],
+    ), axis=-1)
+
+
+def _hull_edges_normals(x):
+    n = len(x)
+    c2 = _COMB2_CACHE.get(n)
+    if c2 is None:
+        pairs = list(combinations(range(n), 2))
+        c2 = (np.array([i for i, _ in pairs], dtype=np.intp),
+              np.array([j for _, j in pairs], dtype=np.intp))
+        _COMB2_CACHE[n] = c2
+    c3 = _COMB3_CACHE.get(n)
+    if c3 is None:
+        triples = list(combinations(range(n), 3))
+        c3 = (np.array([i for i, _, _ in triples], dtype=np.intp),
+              np.array([j for _, j, _ in triples], dtype=np.intp),
+              np.array([k for _, _, k in triples], dtype=np.intp))
+        _COMB3_CACHE[n] = c3
+    edges = x[c2[1]] - x[c2[0]]
+    normals = (_fast_cross(x[c3[1]] - x[c3[0]], x[c3[2]] - x[c3[0]])
+               if len(c3[0]) else np.empty((0, 3), dtype=float))
+    return edges.reshape(-1, 3), normals.reshape(-1, 3)
+
+
+def _separated_on_axes(p, q, axes, tol):
+    if not len(axes):
+        return False
+    norm = np.sqrt(np.einsum("ij,ij->i", axes, axes))
+    valid = norm > 1e-30
+    if not np.any(valid):
+        return False
+    u = axes[valid] / norm[valid, None]
+    pp, qq = p @ u.T, q @ u.T
+    return bool(np.any((pp.max(axis=0) < qq.min(axis=0) - tol)
+                       | (qq.max(axis=0) < pp.min(axis=0) - tol)))
+
+
 def convex_overlap(p, q, tol):
     """Conservative SAT overlap of small convex point hulls, including coplanar.
 
@@ -602,39 +648,31 @@ def convex_overlap(p, q, tol):
     p, q = np.asarray(p, float), np.asarray(q, float)
     if not _bounds_overlap(p, q, tol):
         return False
-    # Quick triangle-normal separating-axis test before building all O(1000) hull SAT axes.
+    # Quick triangle-normal separating-axis test before building hull SAT axes.
     quick = []
     for tri in (p[:3], p[3:], q[:3], q[3:]):
         if len(tri) == 3:
-            n = np.cross(tri[1] - tri[0], tri[2] - tri[0])
-            nn = float(np.linalg.norm(n))
-            if nn > 1e-30:
-                quick.append(n / nn)
-    if quick:
-        qa = np.asarray(quick)
-        pp, qq = p @ qa.T, q @ qa.T
-        if np.any((pp.max(axis=0) < qq.min(axis=0) - tol)
-                  | (qq.max(axis=0) < pp.min(axis=0) - tol)):
-            return False
-    def vectors(x):
-        edges = np.asarray([x[j]-x[i] for i, j in combinations(range(len(x)), 2)])
-        normals = np.asarray([np.cross(x[j]-x[i], x[k]-x[i])
-                              for i, j, k in combinations(range(len(x)), 3)]).reshape(-1, 3)
-        return edges.reshape(-1, 3), normals
-    ep, np_ = vectors(p)
-    eq, nq = vectors(q)
+            e0, e1 = tri[1] - tri[0], tri[2] - tri[0]
+            quick.append((
+                e0[1] * e1[2] - e0[2] * e1[1],
+                e0[2] * e1[0] - e0[0] * e1[2],
+                e0[0] * e1[1] - e0[1] * e1[0],
+            ))
+    if quick and _separated_on_axes(p, q, np.asarray(quick, dtype=float), tol):
+        return False
+    ep, np_ = _hull_edges_normals(p)
+    eq, nq = _hull_edges_normals(q)
     normals = np.concatenate((np_, nq))
-    axes = [normals, np.cross(ep[:, None], eq[None, :]).reshape(-1, 3)]
+    if _separated_on_axes(p, q, normals, tol):
+        return False
+    edge_axes = _fast_cross(ep[:, None, :], eq[None, :, :]).reshape(-1, 3)
+    if _separated_on_axes(p, q, edge_axes, tol):
+        return False
     if len(normals):
-        axes.append(np.cross(normals[:, None], np.concatenate((ep, eq))[None]).reshape(-1, 3))
-    axes = np.concatenate(axes)
-    norm = np.linalg.norm(axes, axis=1)
-    axes = axes[norm > 1e-30]/norm[norm > 1e-30, None]
-    if not len(axes):
-        return True
-    pp, qq = p@axes.T, q@axes.T
-    return not np.any((pp.max(axis=0) < qq.min(axis=0)-tol)
-                     | (qq.max(axis=0) < pp.min(axis=0)-tol))
+        inplane = _fast_cross(normals[:, None, :], np.concatenate((ep, eq))[None, :, :]).reshape(-1, 3)
+        if _separated_on_axes(p, q, inplane, tol):
+            return False
+    return True
 
 
 def synchronous_overlap(p, q, tol, depth=18):

@@ -3,9 +3,10 @@
 const el = (id) => document.getElementById(id);
 const state = {
   schema: [], bodySchema: [], bodyDefaults: {},
+  devices: [], deviceMap: {},
   parts: [], selected: 0,
   build: null, result: null, mesh: null, meshLoading: false, jobId: null,
-  tab: 'geom', resultViewMode: 'cp', busy: false, dirty: true, poll: null,
+  tab: 'geom', resultViewMode: 'cp', cpFullRange: false, busy: false, dirty: true, poll: null,
   sections: null, sectionIndex: 0,
 };
 const SECTION_FIELDS = ['leading_edge_xyz', 'chord', 'twist_radians', 'cst'];
@@ -586,6 +587,48 @@ function cpColor(value, lo, hi, alpha) {
   const c = [0, 1, 2].map((k) => Math.round(a[k + 1] + (b[k + 1] - a[k + 1]) * f));
   return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + (alpha === undefined ? 1 : alpha) + ')';
 }
+let cpBoundsCache = null;
+function sortedQuantile(sorted, q) {
+  const pos = (sorted.length - 1) * q;
+  const base = Math.floor(pos);
+  const rest = pos - base;
+  return base + 1 < sorted.length ? sorted[base] + rest * (sorted[base + 1] - sorted[base]) : sorted[base];
+}
+function computeCpBounds(cp, count, sensitivity, fullRange) {
+  if (cpBoundsCache && cpBoundsCache.cp === cp && cpBoundsCache.count === count &&
+      cpBoundsCache.sensitivity === sensitivity && cpBoundsCache.fullRange === fullRange) {
+    return cpBoundsCache.bounds;
+  }
+  let rawLo = Infinity, rawHi = -Infinity;
+  const values = [];
+  for (let i = 0; i < count; i += 1) {
+    const value = cp[i];
+    if (!Number.isFinite(value)) continue;
+    rawLo = Math.min(rawLo, value);
+    rawHi = Math.max(rawHi, value);
+    if (!sensitivity && !fullRange) values.push(value);
+  }
+  let bounds;
+  if (rawLo > rawHi) {
+    bounds = { lo: 0, hi: 1, rawLo: 0, rawHi: 1, clipped: false };
+  } else if (sensitivity) {
+    const hi = Math.max(-rawLo, rawHi, 1e-14);
+    bounds = { lo: -hi, hi, rawLo, rawHi, clipped: false };
+  } else {
+    let lo = rawLo, hi = rawHi;
+    if (!fullRange && values.length >= 20) {
+      values.sort((a, b) => a - b);
+      const qLo = sortedQuantile(values, 0.02);
+      const qHi = sortedQuantile(values, 0.995);
+      if (qHi > qLo) { lo = qLo; hi = qHi; }
+    }
+    if (hi <= lo) { lo -= 1e-6; hi += 1e-6; }
+    const clipped = lo > rawLo + 1e-9 || hi < rawHi - 1e-9;
+    bounds = { lo, hi, rawLo, rawHi, clipped };
+  }
+  cpBoundsCache = { cp, count, sensitivity, fullRange, bounds };
+  return bounds;
+}
 
 function sceneGeometry() {
   if (!state.build?.mesh && state.build?.design && state.mesh) return { ...sceneMesh(), mode: 'plain' };
@@ -844,25 +887,18 @@ function renderScene(scene, width, height, targetOptions) {
 
   let cpLo = 0, cpHi = 1;
   if (scene.cp) {
-    cpLo = Infinity;
-    cpHi = -Infinity;
-    for (let i = 0; i < scene.faces.length; i++) {
-      const value = scene.cp[i];
-      if (!Number.isFinite(value)) continue;
-      cpLo = Math.min(cpLo, value);
-      cpHi = Math.max(cpHi, value);
-    }
-    if (cpLo > cpHi) { cpLo = 0; cpHi = 1; }
-    if (scene.sensitivity) {
-      cpHi = Math.max(-cpLo, cpHi, 1e-14);
-      cpLo = -cpHi;
-    }
-    el('legend').classList.toggle('signed', scene.sensitivity);
+    const bounds = computeCpBounds(scene.cp, scene.faces.length, !!scene.sensitivity, !!state.cpFullRange);
+    cpLo = bounds.lo;
+    cpHi = bounds.hi;
+    el('legend').classList.toggle('signed', !!scene.sensitivity);
     el('cpMax').textContent = cpLo.toPrecision(5);
     el('cpMin').textContent = cpHi.toPrecision(5);
     el('legend').querySelector('.legend-note').textContent = scene.sensitivity
       ? (state.resultViewMode === 'dCL_dn' ? '∂CL/∂n' : '∂CD/∂n') + ' · m⁻¹'
       : '壁面 Cp · α ' + state.result.alpha + '°' +
+        (bounds.clipped
+          ? ' · 2%–99.5%（极值 ' + bounds.rawLo.toFixed(2) + '..' + bounds.rawHi.toFixed(2) + '）'
+          : (state.cpFullRange ? ' · 全范围' : '')) +
         (scene.refined?.some?.(Boolean) || scene.refinedWake?.some?.(Boolean) ? ' · 洋红线：加密区' : '');
   }
 
@@ -1137,9 +1173,10 @@ function renderResult() {
   const options = result.options || {};
   const used = options.device_used;
   const requested = options.device_requested;
-  const deviceText = !used ? '-' : (requested && requested !== used
-    ? used + '（请求 ' + requested + '，不可用已回退）' : used);
-  setResultRow('装配设备', deviceText, Boolean(used && requested && requested !== used));
+  const deviceText = !used ? '-' : (requested && !String(used).startsWith(String(requested))
+    ? used + '（请求 ' + requested + '）' : used);
+  setResultRow('计算设备', deviceText, false);
+  if (options.solve_device) setResultRow('线性求解设备', options.solve_device.toUpperCase());
   if (result.kutta) setResultRow('Kutta 闭包', result.kutta);
   if (result.ncpu !== undefined) setResultRow('CPU 线程', String(result.ncpu));
   if (result.warning) setResultRow('', result.warning, true);
@@ -1476,7 +1513,10 @@ function applyRunRecord(record) {
     if (options[id] != null) el(id).value = options[id];
   solveControls();
   if (options.iterations) el('iterations').value = options.iterations;
-  if (options.device_requested) el('device').value = options.device_requested;
+  if (options.device_requested && state.deviceMap[options.device_requested]?.available) {
+    el('device').value = options.device_requested;
+    onDeviceChange(false);
+  }
   if (record.result && record.result.kutta) el('kutta').value = record.result.kutta;
   logCache = [];
   clearLog();
@@ -1547,6 +1587,72 @@ el('newWorkbench').addEventListener('click', () => {
   window.location.reload();
 });
 ['alpha', 'size'].forEach((id) => el(id).addEventListener('input', updateHint));
+el('legend').addEventListener('click', () => {
+  if (state.resultViewMode !== 'cp') return;
+  state.cpFullRange = !state.cpFullRange;
+  draw();
+});
+
+function renderDevices(devices, preferredId) {
+  state.devices = devices || [{ id: 'cpu', label: 'CPU', available: true }];
+  state.deviceMap = Object.fromEntries(state.devices.map((item) => [item.id, item]));
+  const select = el('device');
+  let saved = '';
+  try { saved = window.localStorage.getItem('dpanel.device') || ''; } catch (_) {}
+  const current = preferredId || saved;
+  select.innerHTML = '';
+  state.devices.forEach((item) => {
+    const option = document.createElement('option');
+    option.value = item.id;
+    option.textContent = item.label + (item.available || item.label.includes('离线') ? '' : '（不可用）');
+    option.disabled = !item.available;
+    select.appendChild(option);
+  });
+  const pick = (id) => id && state.deviceMap[id]?.available ? id : null;
+  select.value = pick(current)
+    || pick('cuda')
+    || (state.devices.find((item) => item.available)?.id || 'cpu');
+  onDeviceChange(true);
+}
+
+function onDeviceChange(applyDefaultThreads) {
+  const item = state.deviceMap[el('device').value];
+  if (!item) return;
+  try { window.localStorage.setItem('dpanel.device', item.id); } catch (_) {}
+  if (item.max_ncpu) el('ncpu').max = item.max_ncpu;
+  if (applyDefaultThreads && item.default_ncpu) el('ncpu').value = item.default_ncpu;
+  const labelEl = el('cpuLabel');
+  if (labelEl) {
+    labelEl.textContent = item.kind === 'remote' ? '远程 CPU 线程（建议 ≤2）' : 'CPU 线程';
+  }
+  const hint = el('deviceHint');
+  if (hint) {
+    if (item.kind === 'remote') {
+      hint.textContent = '远程全GPU模式：装配、尾迹速度与稠密线性求解均在远程 GPU 执行，最小化服务器 CPU 占用';
+    } else if (item.id === 'cuda') {
+      hint.textContent = '本机混合模式：矩阵装配与尾迹速度在 CUDA GPU，线性求解在本机 CPU';
+    } else {
+      hint.textContent = '本机纯 CPU 模式';
+    }
+  }
+}
+
+el('device').addEventListener('change', () => onDeviceChange(true));
+el('refreshDevices').addEventListener('click', async () => {
+  const btn = el('refreshDevices');
+  btn.disabled = true;
+  btn.textContent = '检测中…';
+  try {
+    const data = await api('/api/devices?refresh=1');
+    renderDevices(data.devices, el('device').value);
+    logLine('已刷新计算设备列表（共 ' + (data.devices || []).filter((d) => d.available).length + ' 个可用）');
+  } catch (error) {
+    logLine('[错误] 刷新设备失败：' + error.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '刷新设备';
+  }
+});
 
 async function boot() {
   try {
@@ -1557,17 +1663,7 @@ async function boot() {
     state.bodyDefaults = schema.body_defaults || {};
     el('ncpu').value = schema.solve_threads || 4;
     el('ncpu').max = schema.cpu_count || 128;
-    const devices = schema.devices || [{ id: 'cpu', label: 'CPU', available: true }];
-    const select = el('device');
-    select.innerHTML = '';
-    devices.forEach((item) => {
-      const option = document.createElement('option');
-      option.value = item.id;
-      option.textContent = item.label + (item.available ? '' : '（不可用）');
-      option.disabled = !item.available;
-      select.appendChild(option);
-    });
-    select.value = devices.some(item => item.id === 'cuda' && item.available) ? 'cuda' : 'cpu';
+    renderDevices(schema.devices);
     await refreshRunHistory();
     state.parts = [{ kind: 'wing', name: '主翼', params: wingDefaults(), origin: [0, 0, 0] }];
     selectPart(0);

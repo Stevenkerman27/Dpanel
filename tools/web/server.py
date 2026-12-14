@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from . import compute_devices
 from . import params as params_module
 from . import pipeline
 
@@ -28,17 +29,10 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
 
 
-def _devices():
-    """Assembly device choices for the solver."""
-    available = False
-    try:
-        import torch
-
-        available = bool(torch.cuda.is_available())
-    except Exception:  # noqa: BLE001 - torch may be missing or CPU-only
-        available = False
-    return [dict(id="cpu", label="CPU", available=True),
-            dict(id="cuda", label="CUDA GPU", available=available)]
+def _devices(refresh=False):
+    """Compute device choices (local CPU/CUDA + configured remote GPU nodes)."""
+    return compute_devices.discover_devices(
+        refresh=refresh, default_local_threads=pipeline.SOLVE_THREADS)
 
 
 def _job(job_id):
@@ -98,6 +92,10 @@ class Handler(BaseHTTPRequestHandler):
                                  runs=str(pipeline.RUNS), devices=_devices(),
                                  solve_threads=pipeline.SOLVE_THREADS,
                                  cpu_count=os.cpu_count() or 1))
+            return
+        if path == "/api/devices":
+            refresh = parse_qs(parsed.query).get("refresh", ["0"])[0] in ("1", "true", "yes")
+            self._send(200, dict(devices=_devices(refresh=refresh)))
             return
         if path == "/api/runs":
             self._send(200, dict(runs=pipeline.list_runs()))
@@ -199,9 +197,16 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 requested_size = float(body.get("size", 0.3))
                 requested_alpha = float(body.get("alpha", 4.0))
-                ncpu = int(body.get("ncpu", pipeline.SOLVE_THREADS))
-                if not 1 <= ncpu <= (os.cpu_count() or 1):
-                    raise ValueError("CPU 线程数必须在 1 到 %d 之间" % (os.cpu_count() or 1))
+                target = compute_devices.parse_device_id(body.get("device", "cpu"))
+                if target["kind"] == "remote":
+                    max_threads = int(target["host"].get("max_ncpu", 16))
+                    default_threads = int(target["host"].get("default_ncpu", 2))
+                else:
+                    max_threads = os.cpu_count() or 1
+                    default_threads = pipeline.SOLVE_THREADS
+                ncpu = int(body.get("ncpu", default_threads))
+                if not 1 <= ncpu <= max_threads:
+                    raise ValueError("CPU 线程数必须在 1 到 %d 之间" % max_threads)
                 body["ncpu"] = ncpu
                 if not job.mesh_info or not job.mesh_options:
                     self._send(409, {"error": "请先生成计算网格"})

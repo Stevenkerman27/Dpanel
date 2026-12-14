@@ -107,26 +107,7 @@ def _triangle_aabb_intersect(tri_a, tri_b, tol):
     return np.all(lo_a <= hi_b + tol) and np.all(lo_b <= hi_a + tol)
 
 
-def _segment_triangle_t(p, q, tri, tol):
-    """Moller-Trumbore segment/triangle test; returns the segment parameter."""
-    e1 = tri[1] - tri[0]
-    e2 = tri[2] - tri[0]
-    d = q - p
-    h = np.cross(d, e2)
-    a = float(np.dot(e1, h))
-    if abs(a) < 1e-14:
-        return None
-    f = 1.0 / a
-    s = p - tri[0]
-    u = f * float(np.dot(s, h))
-    if u < -tol or u > 1.0 + tol:
-        return None
-    qv = np.cross(s, e1)
-    v = f * float(np.dot(d, qv))
-    if v < -tol or u + v > 1.0 + tol:
-        return None
-    t = f * float(np.dot(e2, qv))
-    return t if -tol <= t <= 1.0 + tol else None
+from .p1_geometry_contact import _segment_triangle_t
 
 
 def validate_shed_groups(vertices, wall_faces, component_ids, groups, *,

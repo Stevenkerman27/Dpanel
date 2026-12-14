@@ -287,33 +287,80 @@ def triangle_triangle_intersection(p, q, tol=0.):
     return "segment", np.array([lo, hi])
 
 
+def _cross3(a, b):
+    """Fast 3D cross product avoiding np.cross moveaxis/validation overhead."""
+    return np.stack((
+        a[..., 1] * b[..., 2] - a[..., 2] * b[..., 1],
+        a[..., 2] * b[..., 0] - a[..., 0] * b[..., 2],
+        a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0],
+    ), axis=-1)
+
+
 def _point_inside_triangle_plane(pt, tri, tol):
     """True when the in-plane projection of pt lies inside tri."""
     tri = np.asarray(tri, float)
-    n = np.cross(tri[1]-tri[0], tri[2]-tri[0])
-    nn = np.linalg.norm(n)
+    e0 = tri[1] - tri[0]
+    e1 = tri[2] - tri[0]
+    n = np.array([
+        e0[1] * e1[2] - e0[2] * e1[1],
+        e0[2] * e1[0] - e0[0] * e1[2],
+        e0[0] * e1[1] - e0[1] * e1[0],
+    ])
+    nn = float(np.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]))
     if nn <= 1e-30:
         return False
-    n = n/nn
-    d = float(np.dot(pt-tri[0], n))
-    proj = pt-d*n
+    n = n / nn
+    d = float(np.dot(pt - tri[0], n))
+    proj = pt - d * n
     for a, b in ((0, 1), (1, 2), (2, 0)):
-        e = tri[b]-tri[a]
-        v = proj-tri[a]
-        if float(np.dot(np.cross(e, v), n)) < -tol*max(1., float(np.linalg.norm(e))):
+        e = tri[b] - tri[a]
+        v = proj - tri[a]
+        cx = e[1] * v[2] - e[2] * v[1]
+        cy = e[2] * v[0] - e[0] * v[2]
+        cz = e[0] * v[1] - e[1] * v[0]
+        elen = float(np.sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]))
+        if (cx * n[0] + cy * n[1] + cz * n[2]) < -tol * max(1., elen):
             return False
     return True
+
+
+def _points_inside_triangle_plane(pts, tri, normal, tol):
+    """Vectorized in-plane triangle membership for (P, 3) points with precomputed unit normal."""
+    if not len(pts):
+        return np.zeros(0, dtype=bool)
+    d = (pts - tri[0]) @ normal
+    proj = pts - d[:, None] * normal[None, :]
+    inside = np.ones(len(pts), dtype=bool)
+    for a, b in ((0, 1), (1, 2), (2, 0)):
+        e = tri[b] - tri[a]
+        elen = float(np.sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]))
+        # (e x v) . n == v . (n x e)
+        inward = np.array([
+            normal[1] * e[2] - normal[2] * e[1],
+            normal[2] * e[0] - normal[0] * e[2],
+            normal[0] * e[1] - normal[1] * e[0],
+        ])
+        inside &= ((proj - tri[a]) @ inward) >= -tol * max(1., elen)
+        if not np.any(inside):
+            break
+    return inside
 
 
 def _plane_distance(points, wall_tri):
     """Signed distance of points to the wall triangle plane, and its unit normal."""
     wall_tri = np.asarray(wall_tri, float)
-    n = np.cross(wall_tri[1]-wall_tri[0], wall_tri[2]-wall_tri[0])
-    norm = np.linalg.norm(n)
+    e0 = wall_tri[1] - wall_tri[0]
+    e1 = wall_tri[2] - wall_tri[0]
+    n = np.array([
+        e0[1] * e1[2] - e0[2] * e1[1],
+        e0[2] * e1[0] - e0[0] * e1[2],
+        e0[0] * e1[1] - e0[1] * e1[0],
+    ])
+    norm = float(np.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]))
     if norm <= 1e-30:
         return np.zeros(len(points)), np.array([0., 0., 1.])
-    n = n/norm
-    return (np.asarray(points, float)-wall_tri[0])@n, n
+    n = n / norm
+    return (np.asarray(points, float) - wall_tri[0]) @ n, n
 
 
 def _crossing_points(points, distances, tol):
@@ -382,13 +429,24 @@ def _classify_set(points, wall_tri, *, tol, declared, area_tol,
     if not np.any(behind):
         return ContactClass("contact", 0., 0., declared, declared is None)
     depth = float(-distance.min())
-    offending = [points[i] for i in np.nonzero(behind)[0]
-                 if _point_inside_triangle_plane(points[i], wall_tri, tol)]
-    offending.extend(pt for pt in _crossing_points(points, distance, tol)
-                     if _point_inside_triangle_plane(pt, wall_tri, tol))
+    e0 = wall_tri[1] - wall_tri[0]
+    e1 = wall_tri[2] - wall_tri[0]
+    n_len2 = float(
+        (e0[1] * e1[2] - e0[2] * e1[1]) ** 2
+        + (e0[2] * e1[0] - e0[0] * e1[2]) ** 2
+        + (e0[0] * e1[1] - e0[1] * e1[0]) ** 2
+    )
+    if n_len2 <= 1e-60:
+        offending = np.empty((0, 3), dtype=float)
+    else:
+        crossings = _crossing_points(points, distance, tol)
+        cand_parts = [points[behind]]
+        if crossings:
+            cand_parts.append(np.asarray(crossings, float).reshape(-1, 3))
+        cand_pts = np.concatenate(cand_parts, axis=0)
+        offending = cand_pts[_points_inside_triangle_plane(cand_pts, wall_tri, normal, tol)]
     grazing = 0
-    if offending and declared is not None and graze_tol > 0.:
-        offending = np.asarray(offending, float).reshape(-1, 3)
+    if len(offending) and declared is not None and graze_tol > 0.:
         # Depth is judged per point: one deep vertex elsewhere on the hull must
         # not convict a point that only grazes the declared simplex.
         own_depth = -(offending-wall_tri[0])@normal
@@ -427,3 +485,25 @@ def classify_new_triangle(new_tri, wall_tri, *, tol, declared=None, area_tol=Non
 def _bounds_overlap(p, q, tol):
     return not (np.any(p.max(axis=0) < q.min(axis=0)-tol)
                 or np.any(q.max(axis=0) < p.min(axis=0)-tol))
+
+
+def _segment_triangle_t(p, q, tri, tol):
+    """Moller-Trumbore segment/triangle test; returns the segment parameter."""
+    e1 = tri[1] - tri[0]
+    e2 = tri[2] - tri[0]
+    d = q - p
+    h = np.cross(d, e2)
+    a = float(np.dot(e1, h))
+    if abs(a) < 1e-14:
+        return None
+    f = 1.0 / a
+    s = p - tri[0]
+    u = f * float(np.dot(s, h))
+    if u < -tol or u > 1.0 + tol:
+        return None
+    qv = np.cross(s, e1)
+    v = f * float(np.dot(d, qv))
+    if v < -tol or u + v > 1.0 + tol:
+        return None
+    t = f * float(np.dot(e2, qv))
+    return t if -tol <= t <= 1.0 + tol else None

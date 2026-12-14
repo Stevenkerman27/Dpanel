@@ -142,12 +142,12 @@ def validate_amr(amr, wake, kutta, sensitivity):
         raise ValueError("请检查加密策略、目标和预算，至少加密壁面或尾迹之一")
 
 
-def _adaptive(model, alpha, mode, device, amr, **settings):
+def _adaptive(model, alpha, mode, device, amr, solve_device="cpu", **settings):
     from panel.adjoint_amr import adaptive_solve
     if not model.groups or not model.symmetry or any(g.wake_wall_indices is None for g in model.groups):
         raise ValueError("自适应加密需要对称自动挤出尾迹，请选择设计库中的对称机翼")
     print(f"α={alpha}° 自适应加密：{mode} · {amr['strategy']}", flush=True)
-    value = adaptive_solve(model, alpha, wake_mode=mode, device=device, **amr, **settings)
+    value = adaptive_solve(model, alpha, wake_mode=mode, device=device, solve_device=solve_device, **amr, **settings)
     # Wall bisection appends midpoints. Wake insertion renumbers entire strips,
     # so propagate interval flags through every split in material order.
     refined_wake = []
@@ -166,7 +166,8 @@ def _adaptive(model, alpha, mode, device, amr, **settings):
     return value
 
 
-def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", sensitivity=False, amr=None):
+def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", sensitivity=False, amr=None,
+                solve_device="cpu"):
     """Fixed wake with the same full-span P1 model as the free-wake solver."""
     from panel.p1_lifting_g2 import solve_multi
 
@@ -176,12 +177,14 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
         model = _automatic_wall(data, reference, wake_panels=1)
         extra = {}
         if amr:
-            value = _adaptive(model, alpha, "fixed", assembly_device, amr)
+            value = _adaptive(model, alpha, "fixed", assembly_device, amr, solve_device=solve_device)
             model, state, receipt = value["mesh"], value["state"], None
             extra.update(levels=value["levels"], converged=value["converged"],
                          CDi=_drag(state, model.reference_area))
         else:
-            model, state, receipt = solve_active_wakes(model, alpha, kutta=kutta, assembly_device=assembly_device)
+            model, state, receipt = solve_active_wakes(model, alpha, kutta=kutta,
+                                                       assembly_device=assembly_device,
+                                                       solve_device=solve_device)
         cp = state["cp"]
         field = _full_field(model, cp, value["refinement"] if amr else None)
         if sensitivity:
@@ -205,7 +208,7 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
     print("P1 Galerkin 固定尾迹（半翼镜像为全翼）", flush=True)
     # kutta=None follows the production closure (panel/p1_lifting_g2.PRODUCTION_KUTTA) so the
     # forward job cannot silently report a different closure than the differentiable path.
-    state = solve_multi(model, alpha, kutta=kutta, assembly_device=assembly_device)
+    state = solve_multi(model, alpha, kutta=kutta, assembly_device=assembly_device, device=solve_device)
     faces = data.get("faces") or []
     cp = state["cp"][:len(faces)]
     vertices = data["coordinates"]
@@ -258,7 +261,7 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
 
 def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta=None,
                assembly_device="cpu", sensitivity=False, anderson_m=4, core_radius=.035, diffusion=.04,
-               amr=None, static_cache=None):
+               amr=None, static_cache=None, solve_device="cpu"):
     """Steady free wake: the wake shape and mu/Gamma are solved together."""
     from panel.p1_steady_free_wake import solve_steady_free_wake
 
@@ -271,7 +274,7 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
         if not model.groups:
             if amr:
                 raise ValueError("未找到可加密的尾迹")
-            result = solve_fixed(surface, alpha, reference, kutta, assembly_device)
+            result = solve_fixed(surface, alpha, reference, kutta, assembly_device, solve_device=solve_device)
             result.update(mode="free", wake_method=wake_method, wake_method_requested=wake_method,
                           status="no_sharp_ridge", iterations=0, history=[], converged=None,
                           geometry_stable=None, group_results=[])
@@ -316,7 +319,7 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
     elif wake_method == "sheet":
         solver = solve_steady_free_wake
         if amr or (automatic and data.get("design")):
-            if assembly_device == "cuda":
+            if str(assembly_device).startswith("cuda"):
                 settings.update(wake_potential_backend="torch", wake_velocity_block=1024)
             if not amr:
                 settings["transport"] = "arclength"
@@ -325,12 +328,13 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
     else:
         raise ValueError("未知自由尾迹方法")
     if amr:
-        value = _adaptive(model, alpha, "free_" + wake_method, assembly_device, amr, **settings)
+        value = _adaptive(model, alpha, "free_" + wake_method, assembly_device, amr,
+                          solve_device=solve_device, **settings)
     else:
         if static_cache is not None and "ops" in static_cache:
             settings["static_operators"] = static_cache["ops"]
         value = solver(model, alpha, relaxation=.5, intersection_guard=True, stop_at_engineering=True,
-                       assembly_device=assembly_device, **settings)
+                       assembly_device=assembly_device, solve_device=solve_device, **settings)
         if static_cache is not None and "ops" not in static_cache and "static_operators" in value:
             static_cache["ops"] = value["static_operators"]
     history = []
@@ -421,7 +425,8 @@ def _drag(state, area):
                U=1., density=1., reference_area=area)["CDi_ideal"] for g in state["group_results"])
 
 
-def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *, fields=False):
+def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *, fields=False,
+                solve_device="cpu"):
     from panel.automatic_wake import solve_active_wakes
     from panel.p1_lifting_g2 import FixedWakePolarSolver
     data = json.loads(Path(surface).read_text(encoding="utf-8"))
@@ -432,13 +437,14 @@ def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *
     cache = {}
     batch = {}
     if not automatic:
-        cache[None] = FixedWakePolarSolver(model, kutta=kutta, assembly_device=assembly_device)
+        cache[None] = FixedWakePolarSolver(model, kutta=kutta, assembly_device=assembly_device,
+                                           device=solve_device)
     def fixed_at(alpha):
         print(f"固定尾迹 · α={alpha}°", flush=True)
         active = model
         if automatic:
             active, state, receipt = solve_active_wakes(model, alpha, kutta=kutta,
-                assembly_device=assembly_device, polar_cache=cache)
+                assembly_device=assembly_device, solve_device=solve_device, polar_cache=cache)
         else:
             state, receipt = cache[None].solve(alpha), None
         drag = _drag(state, model.reference_area)
@@ -481,6 +487,7 @@ def main(argv=None):
     parser.add_argument("--ncpu", type=int, default=min(16, max(4, (os.cpu_count() or 1) // 2)))
     parser.add_argument("--sensitivity", action="store_true")
     parser.add_argument("--assembly-device", choices=["cpu", "cuda"], default="cpu")
+    parser.add_argument("--solve-device", choices=["cpu", "cuda"], default="cpu")
     args = parser.parse_args(argv)
     if not 1 <= args.ncpu <= (os.cpu_count() or 1):
         parser.error("--ncpu must be between 1 and the logical CPU count")
@@ -488,11 +495,11 @@ def main(argv=None):
         os.environ[key] = str(args.ncpu)
     import torch
     torch.set_num_threads(args.ncpu)
-    if args.assembly_device == "cuda":
+    if args.assembly_device == "cuda" or args.solve_device == "cuda":
         if args.wall_formulation != "galerkin":
-            parser.error("CUDA assembly requires the P1 Galerkin wall form")
+            parser.error("CUDA execution requires the P1 Galerkin wall form")
         if not torch.cuda.is_available():
-            parser.error("--assembly-device cuda requires an available CUDA device")
+            parser.error("CUDA requested but no CUDA device is available")
     kutta = None if args.kutta == "production" else args.kutta
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -506,7 +513,8 @@ def main(argv=None):
         kutta = "pressure"
     if args.alphas and args.wake == "fixed" and not args.amr:
         result = solve_polar(args.surface, args.alphas, json.loads(args.reference),
-                             kutta=kutta, assembly_device=args.assembly_device, fields=args.fields)
+                             kutta=kutta, assembly_device=args.assembly_device,
+                             solve_device=args.solve_device, fields=args.fields)
     elif args.amr or args.wake in ("free", "free_filament"):
         if args.wall_formulation == "p0":
             parser.error("p0 is only available for a fixed wake")
@@ -514,12 +522,14 @@ def main(argv=None):
         def solve_at(alpha):
             if args.wake == "fixed":
                 return solve_fixed(args.surface, alpha, json.loads(args.reference),
-                                   kutta, args.assembly_device, amr=args.amr)
+                                   kutta, args.assembly_device, amr=args.amr,
+                                   solve_device=args.solve_device)
             return solve_free(Path(args.surface), alpha, args.iterations,
                             json.loads(args.reference), amr=args.amr,
                             core_radius=args.core_radius, diffusion=args.diffusion, anderson_m=args.anderson_m,
                             wake_method="filament" if args.wake=="free_filament" else "sheet",
-                            kutta=kutta, assembly_device=args.assembly_device, sensitivity=args.sensitivity,
+                            kutta=kutta, assembly_device=args.assembly_device,
+                            solve_device=args.solve_device, sensitivity=args.sensitivity,
                             static_cache=free_static_cache)
         if not args.alphas:
             result = solve_at(args.alpha)
@@ -542,11 +552,14 @@ def main(argv=None):
     elif args.wall_formulation == "p0":
         result = solve_fixed_p0(Path(args.surface))
     else:
+        extra = dict(solve_device=args.solve_device) if args.solve_device != "cpu" else {}
         result = solve_fixed(Path(args.surface), args.alpha, json.loads(args.reference),
-                             kutta=kutta, assembly_device=args.assembly_device, sensitivity=args.sensitivity)
+                             kutta=kutta, assembly_device=args.assembly_device,
+                             sensitivity=args.sensitivity, **extra)
     result["runner_seconds"] = time.time() - started
     result["ncpu"] = args.ncpu
     result["assembly_device"] = args.assembly_device
+    result["solve_device"] = args.solve_device
     (out / "result.json").write_text(json.dumps(_plain(result)), encoding="utf-8")
     if args.alphas:
         print(f"求解完成: {len(args.alphas)} 个迎角", flush=True)

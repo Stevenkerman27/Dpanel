@@ -41,7 +41,7 @@ def frozen_gradient(mesh, alpha, mode, objective, device="cpu"):
     loads,_ = fixed_wake_geometry(model,x,torch.cat(coords),mesh.reference_area,alpha,160,
                                   kutta="pressure",assembly_device=device)
     dx,dw = torch.autograd.grad(loads[0]*weights[0]+loads[1]*weights[1],(x,w))
-    if device == "cuda" and torch.cuda.is_available():
+    if str(device).startswith("cuda") and torch.cuda.is_available():
         torch.cuda.empty_cache()
     return dict(wall=dx.numpy(),wake=dw.numpy(),normal=normal_gradient(mesh,dx.numpy()),
                 loads=loads.detach().numpy())
@@ -85,7 +85,7 @@ def insert_rows(g, intervals):
 
 def adaptive_solve(mesh, alpha_deg, *, wake_mode="fixed", rounds=2, wall_growth=.25,
                    wake_insert_rows=2, objective="CD_pressure", device="cpu",
-                   strategy="adjoint", **options):
+                   solve_device="cpu", strategy="adjoint", **options):
     if not mesh.symmetry or any(g.wake_wall_indices is None for g in mesh.groups):
         raise ValueError("AMR needs a symmetric automatic extrusion")
     if wake_mode not in ("fixed","free_filament","free_sheet") or strategy not in (
@@ -97,11 +97,11 @@ def adaptive_solve(mesh, alpha_deg, *, wake_mode="fixed", rounds=2, wall_growth=
     levels = []
     for level in range(rounds+1):
         if wake_mode=="fixed":
-            state = solve_multi(mesh,alpha_deg,kutta="pressure",assembly_device=device)
+            state = solve_multi(mesh,alpha_deg,kutta="pressure",assembly_device=device,device=solve_device)
             result = dict(mesh=mesh,state=state,converged=all(
                 r["wake_activity"]!="unresolved" for r in state["group_results"]))
         else:
-            settings = dict(iterations=24,relaxation=.5,assembly_device=device)
+            settings = dict(iterations=24,relaxation=.5,assembly_device=device,solve_device=solve_device)
             settings.update(options)
             settings.update(warm_start=level>0,intersection_guard=True,stop_at_engineering=True)
             if wake_mode=="free_sheet":

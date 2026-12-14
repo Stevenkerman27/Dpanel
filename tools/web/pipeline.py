@@ -13,6 +13,7 @@ import traceback
 import uuid
 from pathlib import Path
 
+from . import compute_devices
 from . import geometry
 from . import params as params_module
 
@@ -350,12 +351,23 @@ def _spawn(job, command, log_path):
 def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
           ncpu=SOLVE_THREADS, kutta="production", assembly_device="cpu", sensitivity=False,
           alphas=None, anderson_m=4, core_radius=.035, diffusion=.04, amr=None):
-    """Run the solve in a child process, retrying native crashes.
+    """Run the solve in a local child process or on a remote SSH GPU server.
 
     Isolation keeps the HTTP server alive when a native dependency crashes.
     Each retry starts from the same surface file; deterministic runtime defects
     still require repairing the dependency (see README).
     """
+    target = compute_devices.parse_device_id(assembly_device)
+    if target["kind"] == "remote":
+        directory = job.run_dir / "solve"
+        log_path = job.run_dir / "solve.log"
+        return compute_devices.run_remote_solve(
+            job, target, surface, directory, log_path,
+            wake=wake, alpha=alpha, iterations=iterations, reference=reference,
+            ncpu=ncpu, kutta=kutta, sensitivity=sensitivity, alphas=alphas,
+            anderson_m=anderson_m, core_radius=core_radius, diffusion=diffusion,
+            amr=amr, forward_fn=_forward, cancelled_exc=Cancelled,
+        )
     last = None
     for attempt in range(attempts):
         if attempt:
@@ -369,7 +381,8 @@ def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
                    "--iterations", str(int(iterations)),
                    "--reference", json.dumps(reference or {}),
                    "--wall-formulation", "galerkin", "--ncpu", str(ncpu),
-                   "--assembly-device", assembly_device,
+                   "--assembly-device", target["assembly_device"],
+                   "--solve-device", target["solve_device"],
                    "--kutta", kutta]
         if alphas is not None:
             command.extend(["--fields", "--alphas", *map(str, alphas)])
@@ -539,8 +552,7 @@ def run_job(job, options):
     try:
         if wake not in ("fixed", "free", "free_filament"):
             raise ValueError("未知尾迹方法")
-        if device not in ("cpu", "cuda"):
-            raise ValueError("未知装配设备")
+        compute_devices.parse_device_id(device)
         surface = job.run_dir / "mesh" / "surface.json"
         if not surface.is_file() or not job.mesh_info or not job.mesh_options:
             raise ValueError("请先生成计算网格")
@@ -591,7 +603,12 @@ def run_job(job, options):
                                  alphas=alphas, kutta=kutta, anderson_m=m, core_radius=radius, diffusion=diffusion,
                                  size=size, iterations=iterations, amr=amr,
                                  ncpu=ncpu,
-                                 sensitivity=bool(options.get("sensitivity")), device_requested=device, device_used=result["assembly_device"])
+                                 sensitivity=bool(options.get("sensitivity")), device_requested=device,
+                                 device_used=result.get("assembly_device", device),
+                                 solve_device=result.get("solve_device", "cpu"),
+                                 compute_host=result.get("compute_host"),
+                                 compute_gpu_name=result.get("compute_gpu_name"),
+                                 compute_gpu_index=result.get("compute_gpu_index"))
         result["mesh_info"] = mesh_info
         result["alpha"] = alpha
         result["seconds_total"] = time.time() - job.started

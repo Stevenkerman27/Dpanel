@@ -80,15 +80,15 @@ def _assemble_batched(tris, dof_face, areas, centers, xyz, ndof, U,
 
 
 def _assemble_cuda(tris, dofs, areas, ndof, bary, qweights, wake_tris,
-                   wake_dofs, wake_basis, wake_only, targets=None):
+                   wake_dofs, wake_basis, wake_only, targets=None, device="cuda"):
     from .p1_assembly_torch import weak_doublet_matrix
 
     with torch.inference_mode():
         tris, areas, bary, qweights, wake_tris, wake_basis = (
-            torch.as_tensor(value, dtype=torch.float64, device="cuda")
+            torch.as_tensor(value, dtype=torch.float64, device=device)
             for value in (tris, areas, bary, qweights, wake_tris, wake_basis))
-        dofs = torch.as_tensor(dofs, dtype=torch.long, device="cuda")
-        wake_dofs = torch.as_tensor(wake_dofs, dtype=torch.long, device="cuda")
+        dofs = torch.as_tensor(dofs, dtype=torch.long, device=device)
+        wake_dofs = torch.as_tensor(wake_dofs, dtype=torch.long, device=device)
         A = None if wake_only else tris.new_zeros((ndof, ndof))
         W = tris.new_zeros((ndof, wake_basis.shape[1]))
         b = None if wake_only else tris.new_zeros((ndof, 3))
@@ -155,9 +155,10 @@ def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64,
         areas = 2.*ms.areas[order_ids]
     wake_tris=np.concatenate(wake_tris) if wake_tris else np.empty((0,3,3))
     wake_dofs=np.concatenate(wake_dofs) if wake_dofs else np.empty((0,3),int)
-    if assembly_device == "cuda":
+    if str(assembly_device).startswith("cuda"):
         A,W,bxyz=_assemble_cuda(tris,dofs,areas,nm,bary,qweights,
-                                 wake_tris,wake_dofs,H,static is not None,targets)
+                                 wake_tris,wake_dofs,H,static is not None,targets,
+                                 device=assembly_device)
     elif assembly_device == "cpu":
         A,W,bxyz=_assemble_batched(
             tris,dofs,areas,ms.centers,tris,nm,np.zeros(3),bary,qweights,

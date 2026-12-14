@@ -1,0 +1,14 @@
+{
+  "remote_hosts": [
+    {
+      "id": "ps58",
+      "label": "远程服务器 192.168.3.58",
+      "ssh": "ps@192.168.3.58",
+      "python": "/home/ps/miniconda3/bin/python",
+      "remote_dir": "~/dpanel_worker",
+      "solve_device": "cuda",
+      "default_ncpu": 2,
+      "max_ncpu": 16
+    }
+  ]
+}
