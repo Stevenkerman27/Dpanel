@@ -11,31 +11,41 @@
       "rows": [
         {
           "alpha": -5,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0416666666666667,
-                1.554039349351938,
-                -0.002658145719819358
+                1.554031173446642,
+                -0.0026629331777206305
               ],
               "face": 10,
-              "value": 0.02134715549596762
+              "value": 0.021329450469997176
             },
             {
               "xyz": [
                 1.3416666666666668,
-                1.5557128691389253,
-                0.7967286992978536
+                1.555710227536908,
+                0.7967191259022783
               ],
               "face": 10,
-              "value": 0.02334836947872298
+              "value": 0.023267870032961265
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 8,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 8,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -45,14 +55,25 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0017694804042532259,
-          "slip": 0.011240578029090297,
-          "jump": 0.006162794466421272,
-          "area_slip": 0.010995211861899256,
-          "area_jump": 0.00805805484973916,
-          "fixed_CL": -0.5066720492813233,
-          "last_CL": -0.5073445791014668,
-          "CD_pressure": 0.0032561168105116264
+          "balance": {
+            "area_normal_slip_rms": 0.01063914117991327,
+            "area_cp_jump_rms": 0.007997325848686336,
+            "area_mean_abs_slip": 0.006984549537595392,
+            "area_mean_abs_jump": 0.003732138164122834,
+            "max_group_normal_slip_rms": 0.011243108073869667,
+            "max_group_cp_jump_rms": 0.006149192443468789,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.01063914117991327,
+            "normalized_cp_jump_rms": 0.007997325848686336
+          },
+          "raw": 1.4927888888204966e-05,
+          "slip": 0.011243108073869667,
+          "jump": 0.006149192443468789,
+          "area_slip": 0.011001611146683223,
+          "area_jump": 0.00803903212136438,
+          "fixed_CL": -0.5066720492812857,
+          "last_CL": -0.5073452355251932,
+          "CD_pressure": 0.0032569993618291257
         },
         {
           "alpha": 0,
@@ -60,27 +81,37 @@
           "peak_slip": [
             {
               "xyz": [
-                1.7083333333333333,
-                1.1060991861554472,
-                0.006342413951426156
+                1.8541666666666667,
+                1.54613250003184,
+                0.0068952872069011975
               ],
-              "face": 45,
-              "value": 0.0016043951388808586
+              "face": 46,
+              "value": 0.0013895215356509115
             },
             {
               "xyz": [
                 4.9875,
-                -0.8824197257195356,
-                0.8163709756985673
+                -0.8822399760836165,
+                0.8169060038865134
               ],
               "face": 87,
-              "value": 0.0028350316615145346
+              "value": 0.00249674893814528
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 5,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": true,
           "status": "completed",
-          "steps": 5,
+          "steps": 3,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -90,14 +121,25 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0010346878080226536,
-          "slip": 0.0009752890762112804,
-          "jump": 0.0009778728065816815,
-          "area_slip": 0.0010666510663369854,
-          "area_jump": 0.0013022769783887051,
-          "fixed_CL": -0.02693796582027619,
-          "last_CL": -0.026905965719384965,
-          "CD_pressure": -0.03174987251383836
+          "balance": {
+            "area_normal_slip_rms": 0.0008611056338148361,
+            "area_cp_jump_rms": 0.000990909155933682,
+            "area_mean_abs_slip": 0.0005809520285473375,
+            "area_mean_abs_jump": 0.0005142498383993018,
+            "max_group_normal_slip_rms": 0.0009639047576444928,
+            "max_group_cp_jump_rms": 0.0009792467883433945,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.0008611056338148361,
+            "normalized_cp_jump_rms": 0.000990909155933682
+          },
+          "raw": 2.1104311733220256e-07,
+          "slip": 0.0009639047576444928,
+          "jump": 0.0009792467883433945,
+          "area_slip": 0.0010513299158927862,
+          "area_jump": 0.0013024940195956768,
+          "fixed_CL": -0.026937965820257138,
+          "last_CL": -0.026904958835884583,
+          "CD_pressure": -0.03174989159136949
         },
         {
           "alpha": 2,
@@ -106,26 +148,36 @@
             {
               "xyz": [
                 1.0416666666666667,
-                -1.5550439819361948,
-                0.0014791345325266972
+                -1.5550391023987604,
+                0.0014872921053904692
               ],
               "face": 1,
-              "value": 0.008672981236368813
+              "value": 0.008583698185125308
             },
             {
               "xyz": [
                 1.3416666666666668,
-                1.5544251919327972,
-                0.8009589882737034
+                -1.5544156077002593,
+                0.8009639404190008
               ],
-              "face": 10,
-              "value": 0.00685431419178581
+              "face": 1,
+              "value": 0.006812085349734844
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 7,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": true,
           "status": "completed",
-          "steps": 7,
+          "steps": 3,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -135,14 +187,25 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0013011978951393576,
-          "slip": 0.004089872647258329,
-          "jump": 0.0029431948344964386,
-          "area_slip": 0.004019487351380765,
-          "area_jump": 0.0038611084604961783,
-          "fixed_CL": 0.16662508479600247,
-          "last_CL": 0.16625093470025734,
-          "CD_pressure": -0.02858845642021969
+          "balance": {
+            "area_normal_slip_rms": 0.0035361023480873508,
+            "area_cp_jump_rms": 0.002844796960443659,
+            "area_mean_abs_slip": 0.0023282241659154266,
+            "area_mean_abs_jump": 0.0012131088137023107,
+            "max_group_normal_slip_rms": 0.004087224832231772,
+            "max_group_cp_jump_rms": 0.0029425285944876967,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.0035361023480873508,
+            "normalized_cp_jump_rms": 0.002844796960443659
+          },
+          "raw": 5.913884567128638e-06,
+          "slip": 0.004087224832231772,
+          "jump": 0.0029425285944876967,
+          "area_slip": 0.00401807860987107,
+          "area_jump": 0.0038593456946745754,
+          "fixed_CL": 0.1666250847960024,
+          "last_CL": 0.16624798821906092,
+          "CD_pressure": -0.028588292999230974
         },
         {
           "alpha": 4,
@@ -151,26 +214,36 @@
             {
               "xyz": [
                 1.0416666666666667,
-                1.5552705032849616,
-                0.0027026264348010164
+                -1.5552675201069999,
+                0.00270977831757231
               ],
-              "face": 10,
-              "value": 0.017330909406454185
+              "face": 1,
+              "value": 0.017263336192619032
             },
             {
               "xyz": [
                 1.3416666666666668,
-                1.5539815781614388,
-                0.8021366232033865
+                1.5539736194365836,
+                0.8021409713376978
               ],
               "face": 10,
-              "value": 0.01522627521473626
+              "value": 0.015196080324375912
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 8,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": true,
           "status": "completed",
-          "steps": 8,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -180,42 +253,63 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0013517433761944888,
-          "slip": 0.008347353682786746,
-          "jump": 0.005735921418449398,
-          "area_slip": 0.008111815855752812,
-          "area_jump": 0.0076153609906337,
-          "fixed_CL": 0.3592637258084169,
-          "last_CL": 0.3583938319836273,
-          "CD_pressure": -0.015619748316920812
+          "balance": {
+            "area_normal_slip_rms": 0.007514191783648299,
+            "area_cp_jump_rms": 0.0059029713206196965,
+            "area_mean_abs_slip": 0.004971734166135481,
+            "area_mean_abs_jump": 0.0025624196349093116,
+            "max_group_normal_slip_rms": 0.008350407474887002,
+            "max_group_cp_jump_rms": 0.005730042831469345,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.007514191783648299,
+            "normalized_cp_jump_rms": 0.0059029713206196965
+          },
+          "raw": 3.5103973971356816e-06,
+          "slip": 0.008350407474887002,
+          "jump": 0.005730042831469345,
+          "area_slip": 0.008118309191841004,
+          "area_jump": 0.007607018836461316,
+          "fixed_CL": 0.3592637258084188,
+          "last_CL": 0.3583898049845285,
+          "CD_pressure": -0.015619443028511329
         },
         {
           "alpha": 8,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0416666666666667,
-                1.555647814876999,
-                0.005217789502136273
+                -1.555643854609465,
+                0.005224625467696479
               ],
-              "face": 10,
-              "value": 0.0348216702709911
+              "face": 1,
+              "value": 0.03475642505112852
             },
             {
               "xyz": [
                 1.3416666666666668,
-                1.5529967971171283,
-                0.8044605136542683
+                -1.5529875458447797,
+                0.804462820043406
               ],
-              "face": 10,
-              "value": 0.03163835937143735
+              "face": 1,
+              "value": 0.031632365090082715
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 9,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 9,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -225,42 +319,63 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0017281980591470048,
-          "slip": 0.016744551043644536,
-          "jump": 0.0122056742225334,
-          "area_slip": 0.01607718703277883,
-          "area_jump": 0.016576284084475187,
-          "fixed_CL": 0.7368085674584648,
-          "last_CL": 0.7355142373783046,
-          "CD_pressure": 0.03915059007248657
+          "balance": {
+            "area_normal_slip_rms": 0.015387021262657626,
+            "area_cp_jump_rms": 0.01315386332859238,
+            "area_mean_abs_slip": 0.010136400249897273,
+            "area_mean_abs_jump": 0.005972834807003333,
+            "max_group_normal_slip_rms": 0.01676368899720251,
+            "max_group_cp_jump_rms": 0.0121738611990095,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.015387021262657626,
+            "normalized_cp_jump_rms": 0.01315386332859238
+          },
+          "raw": 9.468552915628986e-05,
+          "slip": 0.01676368899720251,
+          "jump": 0.0121738611990095,
+          "area_slip": 0.016110473825607385,
+          "area_jump": 0.01653361027379269,
+          "fixed_CL": 0.7368085674584784,
+          "last_CL": 0.7355073415195625,
+          "CD_pressure": 0.039151034463060286
         },
         {
           "alpha": 12,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0416666666666667,
-                1.5559125180284434,
-                0.007854539497746962
+                -1.5559095042687971,
+                0.007856748553913566
               ],
-              "face": 10,
-              "value": 0.052416185335108036
+              "face": 1,
+              "value": 0.052388227041062864
             },
             {
               "xyz": [
                 1.3416666666666668,
-                -1.5518612359284776,
-                0.8067557327481966
+                1.551856100400305,
+                0.8067547351920417
               ],
-              "face": 1,
-              "value": 0.047571843614572014
+              "face": 10,
+              "value": 0.04759014937518999
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 11,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 11,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -270,42 +385,63 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0014499426614124403,
-          "slip": 0.025074927769192356,
-          "jump": 0.020283896489351357,
-          "area_slip": 0.02394160211192779,
-          "area_jump": 0.028182361016613203,
-          "fixed_CL": 1.0960671612837032,
-          "last_CL": 1.0964236484741707,
-          "CD_pressure": 0.13051004816758066
+          "balance": {
+            "area_normal_slip_rms": 0.02309468276059437,
+            "area_cp_jump_rms": 0.02263146284565747,
+            "area_mean_abs_slip": 0.014974014482445052,
+            "area_mean_abs_jump": 0.010789595780571926,
+            "max_group_normal_slip_rms": 0.025083718820870796,
+            "max_group_cp_jump_rms": 0.02028768879458281,
+            "load_scale": 1.0964162745383077,
+            "normalized_slip_rms": 0.021063790548274522,
+            "normalized_cp_jump_rms": 0.020641305105752284
+          },
+          "raw": 0.001045354206933727,
+          "slip": 0.025083718820870796,
+          "jump": 0.02028768879458281,
+          "area_slip": 0.023952730066056714,
+          "area_jump": 0.02818974289707381,
+          "fixed_CL": 1.0960671612836936,
+          "last_CL": 1.0964162745383077,
+          "CD_pressure": 0.13050972696110086
         },
         {
           "alpha": 16,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0416666666666667,
-                1.5560623346861522,
-                0.010639182016696891
+                1.5560593292277056,
+                0.010639821760655215
               ],
               "face": 10,
-              "value": 0.07012134107007643
+              "value": 0.0701042050058059
             },
             {
               "xyz": [
                 4.675,
-                -1.0494859043573899,
-                1.0512068062499604
+                1.0499864148989084,
+                1.0503967922331814
               ],
-              "face": 86,
-              "value": 0.06385212399419941
+              "face": 93,
+              "value": 0.06369328125651132
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 12,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 12,
+          "steps": 5,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -315,42 +451,63 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.001991192992926364,
-          "slip": 0.03352360716650845,
-          "jump": 0.030279981014897123,
-          "area_slip": 0.03209013326724967,
-          "area_jump": 0.0429204160688042,
-          "fixed_CL": 1.4281400351020124,
-          "last_CL": 1.4336707666380892,
-          "CD_pressure": 0.25508170271080677
+          "balance": {
+            "area_normal_slip_rms": 0.03084819937697927,
+            "area_cp_jump_rms": 0.03478418449052983,
+            "area_mean_abs_slip": 0.01974623307065853,
+            "area_mean_abs_jump": 0.017283901241180056,
+            "max_group_normal_slip_rms": 0.03354562852917594,
+            "max_group_cp_jump_rms": 0.030261454359126083,
+            "load_scale": 1.4336598984171527,
+            "normalized_slip_rms": 0.02151709719371906,
+            "normalized_cp_jump_rms": 0.024262507815789276
+          },
+          "raw": 0.0010353673993911247,
+          "slip": 0.03354562852917594,
+          "jump": 0.030261454359126083,
+          "area_slip": 0.032125460007025916,
+          "area_jump": 0.04290032943008807,
+          "fixed_CL": 1.428140035102021,
+          "last_CL": 1.4336598984171527,
+          "CD_pressure": 0.25508022657027984
         },
         {
           "alpha": 20,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0416666666666667,
-                1.5560860366246503,
-                0.013617434178866253
+                1.5560847489617025,
+                0.013617144582353483
               ],
               "face": 10,
-              "value": 0.08782070155527208
+              "value": 0.08781632121620697
             },
             {
               "xyz": [
                 4.675,
-                -1.089465672506371,
-                1.1112863513527762
+                -1.0903469541887458,
+                1.110407463231032
               ],
               "face": 86,
-              "value": 0.09309082140660152
+              "value": 0.09294947193510633
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 14,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 14,
+          "steps": 7,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -360,14 +517,25 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0017853014449154667,
-          "slip": 0.042426401365818524,
-          "jump": 0.04201677161188657,
-          "area_slip": 0.041223934265472814,
-          "area_jump": 0.060582571895017576,
-          "fixed_CL": 1.7252134203125065,
-          "last_CL": 1.7406157705431666,
-          "CD_pressure": 0.4083083088780267
+          "balance": {
+            "area_normal_slip_rms": 0.03911318393308015,
+            "area_cp_jump_rms": 0.04956939187572255,
+            "area_mean_abs_slip": 0.024796899309155598,
+            "area_mean_abs_jump": 0.02545416291814623,
+            "max_group_normal_slip_rms": 0.042470852932780696,
+            "max_group_cp_jump_rms": 0.04194787677966185,
+            "load_scale": 1.7406085395375113,
+            "normalized_slip_rms": 0.02247098244357271,
+            "normalized_cp_jump_rms": 0.028478196417957017
+          },
+          "raw": 0.00018598606517478158,
+          "slip": 0.042470852932780696,
+          "jump": 0.04194787677966185,
+          "area_slip": 0.04130358915744219,
+          "area_jump": 0.0604862303488386,
+          "fixed_CL": 1.7252134203125054,
+          "last_CL": 1.7406085395375113,
+          "CD_pressure": 0.4083063437086707
         }
       ]
     },
@@ -382,31 +550,41 @@
       "rows": [
         {
           "alpha": -5,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0416666666666667,
-                1.5540330352356015,
-                -0.0026740282375229143
+                1.5540248213604337,
+                -0.002678739944187015
               ],
               "face": 10,
-              "value": 0.021292805242761427
+              "value": 0.0212763354097107
             },
             {
               "xyz": [
                 1.3416666666666668,
-                -1.5557123092769487,
-                0.7967087205257811
+                1.5557096394646555,
+                0.7966991296079816
               ],
-              "face": 1,
-              "value": 0.023285714412760835
+              "face": 10,
+              "value": 0.023206145731070008
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 8,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 8,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -416,14 +594,25 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0017748374315852853,
-          "slip": 0.011261648097790355,
-          "jump": 0.0008967606571466349,
-          "area_slip": 0.011035525362397816,
-          "area_jump": 0.0011000403618519976,
-          "fixed_CL": -0.5066720492810317,
-          "last_CL": -0.5073438245779657,
-          "CD_pressure": 0.003256186080500857
+          "balance": {
+            "area_normal_slip_rms": 0.010678543540074512,
+            "area_cp_jump_rms": 0.0008533935841296608,
+            "area_mean_abs_slip": 0.0070133619889592895,
+            "area_mean_abs_jump": 0.00037253557565350675,
+            "max_group_normal_slip_rms": 0.011264271497141336,
+            "max_group_cp_jump_rms": 0.0008568663821883598,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.010678543540074512,
+            "normalized_cp_jump_rms": 0.0008533935841296608
+          },
+          "raw": 1.547878869952062e-05,
+          "slip": 0.011264271497141336,
+          "jump": 0.0008568663821883598,
+          "area_slip": 0.011042112458342768,
+          "area_jump": 0.0010471132682608217,
+          "fixed_CL": -0.5066720492813135,
+          "last_CL": -0.5073444585494237,
+          "CD_pressure": 0.00325706707215586
         },
         {
           "alpha": 0,
@@ -431,27 +620,37 @@
           "peak_slip": [
             {
               "xyz": [
-                1.7083333333333333,
-                -1.1060972694012372,
-                0.006335092898072704
+                1.8541666666666667,
+                -1.54612622529469,
+                0.006890900579387615
               ],
-              "face": 38,
-              "value": 0.0016015663961164205
+              "face": 37,
+              "value": 0.0013868563402913076
             },
             {
               "xyz": [
                 4.9875,
-                -0.8824206850457162,
-                0.8164756940546587
+                0.8822414879236479,
+                0.8170141794671523
               ],
-              "face": 87,
-              "value": 0.002901920022593266
+              "face": 92,
+              "value": 0.002560513374568053
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 5,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": true,
           "status": "completed",
-          "steps": 5,
+          "steps": 3,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -461,14 +660,25 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.001035208043055762,
-          "slip": 0.0009831616332283024,
-          "jump": 4.182770707521648e-05,
-          "area_slip": 0.0010793010869582593,
-          "area_jump": 2.3889341340677472e-05,
-          "fixed_CL": -0.02693796582027047,
-          "last_CL": -0.026905905139431783,
-          "CD_pressure": -0.03174987334457363
+          "balance": {
+            "area_normal_slip_rms": 0.0008695980327800682,
+            "area_cp_jump_rms": 1.6358793810956368e-05,
+            "area_mean_abs_slip": 0.0005840878232772909,
+            "area_mean_abs_jump": 6.246883186445858e-06,
+            "max_group_normal_slip_rms": 0.0009716921926102959,
+            "max_group_cp_jump_rms": 3.853131683856565e-05,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.0008695980327800682,
+            "normalized_cp_jump_rms": 1.6358793810956368e-05
+          },
+          "raw": 2.181325928226588e-07,
+          "slip": 0.0009716921926102959,
+          "jump": 3.853131683856565e-05,
+          "area_slip": 0.0010638980956469764,
+          "area_jump": 2.1896288679327986e-05,
+          "fixed_CL": -0.026937965820260954,
+          "last_CL": -0.026904896440664548,
+          "CD_pressure": -0.03174989246542441
         },
         {
           "alpha": 2,
@@ -477,26 +687,36 @@
             {
               "xyz": [
                 1.0416666666666667,
-                -1.5550414915391588,
-                0.0014873961946968326
+                1.5550365861383388,
+                0.0014955594141132479
               ],
-              "face": 1,
-              "value": 0.008639668236886354
+              "face": 10,
+              "value": 0.008551094138181187
             },
             {
               "xyz": [
                 1.3416666666666668,
-                -1.5544205513483813,
-                0.8009645129714572
+                -1.5544109277089815,
+                0.8009694578602167
               ],
               "face": 1,
-              "value": 0.006831473467001188
+              "value": 0.006789755637948059
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 7,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": true,
           "status": "completed",
-          "steps": 7,
+          "steps": 3,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -506,14 +726,25 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.001305157306522,
-          "slip": 0.00410438021036129,
-          "jump": 0.00012986315356051337,
-          "area_slip": 0.004048451301585357,
-          "area_jump": 0.00011899066695718175,
-          "fixed_CL": 0.16662508479599408,
-          "last_CL": 0.16625063685928462,
-          "CD_pressure": -0.02858845092313214
+          "balance": {
+            "area_normal_slip_rms": 0.003552587052146112,
+            "area_cp_jump_rms": 9.063163655240377e-05,
+            "area_mean_abs_slip": 0.0023376530210534718,
+            "area_mean_abs_jump": 4.012987027450639e-05,
+            "max_group_normal_slip_rms": 0.0041017299681017794,
+            "max_group_cp_jump_rms": 0.00012607849295783884,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.003552587052146112,
+            "normalized_cp_jump_rms": 9.063163655240377e-05
+          },
+          "raw": 6.227961278927093e-06,
+          "slip": 0.0041017299681017794,
+          "jump": 0.00012607849295783884,
+          "area_slip": 0.004047066891476819,
+          "area_jump": 0.00011297994958001944,
+          "fixed_CL": 0.16662508479599764,
+          "last_CL": 0.16624768752936556,
+          "CD_pressure": -0.028588287586611742
         },
         {
           "alpha": 4,
@@ -522,26 +753,36 @@
             {
               "xyz": [
                 1.0416666666666667,
-                -1.5552686121295374,
-                0.0027183638250667316
+                -1.5552656066730037,
+                0.002725513889791612
               ],
               "face": 1,
-              "value": 0.017274607464576156
+              "value": 0.01720785466999105
             },
             {
               "xyz": [
                 1.3416666666666668,
-                1.5539752530064685,
-                0.8021486906996151
+                1.5539672602509629,
+                0.8021529962130581
               ],
               "face": 10,
-              "value": 0.01517830829159159
+              "value": 0.015148936948284508
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 8,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": true,
           "status": "completed",
-          "steps": 8,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -551,42 +792,63 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0013561606163755508,
-          "slip": 0.008372501401417775,
-          "jump": 0.000513527011224515,
-          "area_slip": 0.008162808242551658,
-          "area_jump": 0.0006314309525541714,
-          "fixed_CL": 0.3592637258084336,
-          "last_CL": 0.35839293832368674,
-          "CD_pressure": -0.01561973049084417
+          "balance": {
+            "area_normal_slip_rms": 0.007546250712266756,
+            "area_cp_jump_rms": 0.00046685065665879596,
+            "area_mean_abs_slip": 0.0049925331864871,
+            "area_mean_abs_jump": 0.00019594520785530916,
+            "max_group_normal_slip_rms": 0.008375589377780256,
+            "max_group_cp_jump_rms": 0.0004937677795445454,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.007546250712266756,
+            "normalized_cp_jump_rms": 0.00046685065665879596
+          },
+          "raw": 3.676503043313671e-06,
+          "slip": 0.008375589377780256,
+          "jump": 0.0004937677795445454,
+          "area_slip": 0.008169374350727515,
+          "area_jump": 0.0006044522639814235,
+          "fixed_CL": 0.35926372580843347,
+          "last_CL": 0.3583889020492988,
+          "CD_pressure": -0.015619425762837143
         },
         {
           "alpha": 8,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0416666666666667,
-                -1.555646332683266,
-                0.005248674803932721
+                1.5556423349111201,
+                0.005255492193368295
               ],
-              "face": 1,
-              "value": 0.034727344434540154
+              "face": 10,
+              "value": 0.03466264603601978
             },
             {
               "xyz": [
                 1.3416666666666668,
-                -1.5529866745596184,
-                0.8044841100030844
+                1.5529773822084436,
+                0.8044862955914587
               ],
-              "face": 1,
-              "value": 0.03154362429505026
+              "face": 10,
+              "value": 0.031538603515069256
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 9,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 9,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -596,42 +858,63 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0017488300294768162,
-          "slip": 0.016794241300773484,
-          "jump": 0.0029863439116466204,
-          "area_slip": 0.016180385297145806,
-          "area_jump": 0.0037647653798705363,
-          "fixed_CL": 0.7368085674584699,
-          "last_CL": 0.7355108675117734,
-          "CD_pressure": 0.03915049412805198
+          "balance": {
+            "area_normal_slip_rms": 0.015456393435360637,
+            "area_cp_jump_rms": 0.002874624711678896,
+            "area_mean_abs_slip": 0.010181329934407977,
+            "area_mean_abs_jump": 0.0011515154218314084,
+            "max_group_normal_slip_rms": 0.0168135478982043,
+            "max_group_cp_jump_rms": 0.002909813326953996,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.015456393435360637,
+            "normalized_cp_jump_rms": 0.002874624711678896
+          },
+          "raw": 9.707033844679991e-05,
+          "slip": 0.0168135478982043,
+          "jump": 0.002909813326953996,
+          "area_slip": 0.016213927815699185,
+          "area_jump": 0.0036600622497540876,
+          "fixed_CL": 0.7368085674584677,
+          "last_CL": 0.73550391930399,
+          "CD_pressure": 0.039150933015508246
         },
         {
           "alpha": 12,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0416666666666667,
-                -1.5559102527739739,
-                0.007900114385753469
+                -1.555907204895649,
+                0.007902297995749217
               ],
               "face": 1,
-              "value": 0.05230018077852002
+              "value": 0.05227201750301062
             },
             {
               "xyz": [
                 1.3416666666666668,
-                -1.5518469915262039,
-                0.8067881900252738
+                1.551841825364102,
+                0.806787083750911
               ],
-              "face": 1,
-              "value": 0.047438791126957695
+              "face": 10,
+              "value": 0.04745763154811411
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 11,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 11,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -641,42 +924,63 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0014700145445065698,
-          "slip": 0.025156913243907682,
-          "jump": 0.008119652955178027,
-          "area_slip": 0.02411470675050513,
-          "area_jump": 0.010254067433857468,
-          "fixed_CL": 1.09606716128368,
-          "last_CL": 1.0964144219839094,
-          "CD_pressure": 0.13050905874093266
+          "balance": {
+            "area_normal_slip_rms": 0.023213388235730152,
+            "area_cp_jump_rms": 0.008268766495824437,
+            "area_mean_abs_slip": 0.015045098758295157,
+            "area_mean_abs_jump": 0.003356849494283093,
+            "max_group_normal_slip_rms": 0.025165431518977197,
+            "max_group_cp_jump_rms": 0.008105169816099411,
+            "load_scale": 1.0964069349753984,
+            "normalized_slip_rms": 0.02117223769316182,
+            "normalized_cp_jump_rms": 0.007541694814261618
+          },
+          "raw": 0.001082224581308997,
+          "slip": 0.025165431518977197,
+          "jump": 0.008105169816099411,
+          "area_slip": 0.0241250843269875,
+          "area_jump": 0.01024454828368039,
+          "fixed_CL": 1.0960671612836779,
+          "last_CL": 1.0964069349753984,
+          "CD_pressure": 0.1305087198892322
         },
         {
           "alpha": 16,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0416666666666667,
-                1.5560568633378187,
-                0.01069860195602336
+                1.5560550869195537,
+                0.010698630663716588
               ],
               "face": 10,
-              "value": 0.06999572138752935
+              "value": 0.06998800617185817
             },
             {
               "xyz": [
                 4.675,
-                -1.0514075341415776,
-                1.049843174116744
+                -1.051563301166554,
+                1.0494007254440854
               ],
               "face": 86,
-              "value": 0.06362627274625536
+              "value": 0.06351496297880867
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 13,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 13,
+          "steps": 5,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -686,42 +990,63 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0012403858564677941,
-          "slip": 0.03366392689137119,
-          "jump": 0.01605508874450498,
-          "area_slip": 0.0323843860144251,
-          "area_jump": 0.020291373362733952,
-          "fixed_CL": 1.4281400351020272,
-          "last_CL": 1.4336450492525945,
-          "CD_pressure": 0.2550770048437688
+          "balance": {
+            "area_normal_slip_rms": 0.031038871123196882,
+            "area_cp_jump_rms": 0.016723756840160264,
+            "area_mean_abs_slip": 0.01991966736640055,
+            "area_mean_abs_jump": 0.006963197604177122,
+            "max_group_normal_slip_rms": 0.033670486319082524,
+            "max_group_cp_jump_rms": 0.016053959977078883,
+            "load_scale": 1.4336376325733282,
+            "normalized_slip_rms": 0.021650429939874847,
+            "normalized_cp_jump_rms": 0.011665260774538765
+          },
+          "raw": 0.0010667739857766383,
+          "slip": 0.033670486319082524,
+          "jump": 0.016053959977078883,
+          "area_slip": 0.0323929293450234,
+          "area_jump": 0.020299934491397335,
+          "fixed_CL": 1.428140035102028,
+          "last_CL": 1.4336376325733282,
+          "CD_pressure": 0.2550759133299241
         },
         {
           "alpha": 20,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0416666666666667,
-                -1.556078784820966,
-                0.013687166028052214
+                -1.5560774907581472,
+                0.013686831395243746
               ],
               "face": 1,
-              "value": 0.08773033680811142
+              "value": 0.08772578602343724
             },
             {
               "xyz": [
                 4.675,
-                1.0917855006143966,
-                1.1106492383083875
+                1.092676425032966,
+                1.109781179306115
               ],
               "face": 93,
-              "value": 0.09310264923619742
+              "value": 0.09298209736408791
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 14,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 14,
+          "steps": 7,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -731,14 +1056,25 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0018013803832666677,
-          "slip": 0.04260440110724341,
-          "jump": 0.026700769942014344,
-          "area_slip": 0.04161168670431776,
-          "area_jump": 0.03377582725397091,
-          "fixed_CL": 1.725213420312513,
-          "last_CL": 1.7405667203214892,
-          "CD_pressure": 0.4082946264270383
+          "balance": {
+            "area_normal_slip_rms": 0.039404078101971884,
+            "area_cp_jump_rms": 0.028104234046504393,
+            "area_mean_abs_slip": 0.025051574273680377,
+            "area_mean_abs_jump": 0.012045905359890174,
+            "max_group_normal_slip_rms": 0.04264858807674531,
+            "max_group_cp_jump_rms": 0.02661540496014713,
+            "load_scale": 1.7405592729296346,
+            "normalized_slip_rms": 0.02263874532445461,
+            "normalized_cp_jump_rms": 0.01614666876537939
+          },
+          "raw": 0.0001903769540709832,
+          "slip": 0.04264858807674531,
+          "jump": 0.02661540496014713,
+          "area_slip": 0.04169025636767991,
+          "area_jump": 0.03363503768669541,
+          "fixed_CL": 1.7252134203125022,
+          "last_CL": 1.7405592729296346,
+          "CD_pressure": 0.40829260274518486
         }
       ]
     },
@@ -753,31 +1089,41 @@
       "rows": [
         {
           "alpha": -5,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0208333333333333,
-                1.110453290389603,
-                -0.00041273443327647844
+                1.1104504500016168,
+                -0.00041283084548697193
               ],
               "face": 9,
-              "value": 0.021461196205922316
+              "value": 0.021467100509502797
             },
             {
               "xyz": [
                 1.3208333333333335,
-                -1.1113032577835964,
-                0.7993673045722524
+                1.1113027627958931,
+                0.7993653427148208
               ],
-              "face": 2,
-              "value": 0.023497221483586662
+              "face": 9,
+              "value": 0.02358208683310431
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 8,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 8,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -787,14 +1133,25 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0017862432356104316,
-          "slip": 0.011128070004404264,
-          "jump": 0.0012022128116341655,
-          "area_slip": 0.01079910862243327,
-          "area_jump": 0.0015370529558203408,
-          "fixed_CL": -0.5066720492810202,
-          "last_CL": -0.5073098624703141,
-          "CD_pressure": 0.003254782761297398
+          "balance": {
+            "area_normal_slip_rms": 0.010452226127677109,
+            "area_cp_jump_rms": 0.0012749235195219243,
+            "area_mean_abs_slip": 0.006882348489584574,
+            "area_mean_abs_jump": 0.0005310787950649566,
+            "max_group_normal_slip_rms": 0.011124928892843715,
+            "max_group_cp_jump_rms": 0.0011749494865743316,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.010452226127677109,
+            "normalized_cp_jump_rms": 0.0012749235195219243
+          },
+          "raw": 4.90943594625502e-05,
+          "slip": 0.011124928892843715,
+          "jump": 0.0011749494865743316,
+          "area_slip": 0.010795417915848446,
+          "area_jump": 0.0015014989463406163,
+          "fixed_CL": -0.5066720492813284,
+          "last_CL": -0.5073103369958435,
+          "CD_pressure": 0.0032556651069433618
         },
         {
           "alpha": 0,
@@ -803,26 +1160,36 @@
             {
               "xyz": [
                 1.7083333333333333,
-                -1.1060956605435293,
-                0.006332774816011021
+                1.105935284265333,
+                0.006527556705620444
               ],
-              "face": 38,
-              "value": 0.0016058182959235805
+              "face": 45,
+              "value": 0.0013847709416628356
             },
             {
               "xyz": [
-                4.9875,
-                -0.8823966934869417,
-                0.8164722988678372
+                4.675,
+                -0.44142652384534414,
+                0.8151628416626561
               ],
-              "face": 87,
-              "value": 0.0028981952821632707
+              "face": 88,
+              "value": 0.0025562632790143646
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 5,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": true,
           "status": "completed",
-          "steps": 5,
+          "steps": 3,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -832,14 +1199,25 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0010348220548675588,
-          "slip": 0.000982951255891255,
-          "jump": 3.664291724694522e-05,
-          "area_slip": 0.0010788598466177834,
-          "area_jump": 2.344979481073937e-05,
-          "fixed_CL": -0.026937965820268018,
-          "last_CL": -0.02690542015520493,
-          "CD_pressure": -0.031749876865129874
+          "balance": {
+            "area_normal_slip_rms": 0.0008692686465016964,
+            "area_cp_jump_rms": 1.609819676571597e-05,
+            "area_mean_abs_slip": 0.0005839904194942809,
+            "area_mean_abs_jump": 6.266921665609633e-06,
+            "max_group_normal_slip_rms": 0.000971423532689536,
+            "max_group_cp_jump_rms": 3.345915952562336e-05,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.0008692686465016964,
+            "normalized_cp_jump_rms": 1.609819676571597e-05
+          },
+          "raw": 2.1494255699390692e-07,
+          "slip": 0.000971423532689536,
+          "jump": 3.345915952562336e-05,
+          "area_slip": 0.0010633740043296137,
+          "area_jump": 2.151191161947246e-05,
+          "fixed_CL": -0.02693796582028123,
+          "last_CL": -0.026904410569929954,
+          "CD_pressure": -0.031749895928733486
         },
         {
           "alpha": 2,
@@ -848,26 +1226,36 @@
             {
               "xyz": [
                 1.0208333333333333,
-                -1.1109547564390614,
-                0.00036644995731754975
+                -1.110953363667507,
+                0.0003683027765011703
               ],
               "face": 2,
-              "value": 0.008582621793465868
+              "value": 0.008665688087219268
             },
             {
               "xyz": [
                 1.3208333333333335,
-                -1.1106571096346354,
-                0.800202550231794
+                1.1106537946533388,
+                0.8002033186804441
               ],
-              "face": 2,
-              "value": 0.0068423320347104
+              "face": 9,
+              "value": 0.006877285873842917
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 7,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": true,
           "status": "completed",
-          "steps": 7,
+          "steps": 3,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -877,14 +1265,25 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0013081986028191462,
-          "slip": 0.004094300490638459,
-          "jump": 0.00013470004527629632,
-          "area_slip": 0.00402956485050787,
-          "area_jump": 0.00015871749316557094,
-          "fixed_CL": 0.16662508479598037,
-          "last_CL": 0.16624740983259875,
-          "CD_pressure": -0.028588462046730333
+          "balance": {
+            "area_normal_slip_rms": 0.003537346619496026,
+            "area_cp_jump_rms": 0.00012161678892139595,
+            "area_mean_abs_slip": 0.002329559003898999,
+            "area_mean_abs_jump": 4.947671813312489e-05,
+            "max_group_normal_slip_rms": 0.004091153069022072,
+            "max_group_cp_jump_rms": 0.00013311915215990646,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.003537346619496026,
+            "normalized_cp_jump_rms": 0.00012161678892139595
+          },
+          "raw": 6.8998080053024565e-06,
+          "slip": 0.004091153069022072,
+          "jump": 0.00013311915215990646,
+          "area_slip": 0.004026754075899171,
+          "area_jump": 0.00015601284846410057,
+          "fixed_CL": 0.16662508479599317,
+          "last_CL": 0.16624452772651382,
+          "CD_pressure": -0.028588293038188876
         },
         {
           "alpha": 4,
@@ -893,26 +1292,36 @@
             {
               "xyz": [
                 1.0208333333333333,
-                1.1110686859813785,
-                0.0005986633473305821
+                -1.111067902557849,
+                0.0006001616588705328
               ],
-              "face": 9,
-              "value": 0.01739532431293142
+              "face": 2,
+              "value": 0.01746155204931053
             },
             {
               "xyz": [
                 1.3208333333333335,
-                -1.1104174249678687,
-                0.8004334417696111
+                -1.1104145105570131,
+                0.8004338562440997
               ],
               "face": 2,
-              "value": 0.015300039214590163
+              "value": 0.0153200450304876
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 8,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": true,
           "status": "completed",
-          "steps": 8,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -922,42 +1331,63 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0013522530860281053,
-          "slip": 0.008311074710085634,
-          "jump": 0.0006631810178732574,
-          "area_slip": 0.008046027351257439,
-          "area_jump": 0.0008489224893438317,
-          "fixed_CL": 0.3592637258084361,
-          "last_CL": 0.3583770850677,
-          "CD_pressure": -0.015620224046543781
+          "balance": {
+            "area_normal_slip_rms": 0.007441898370165417,
+            "area_cp_jump_rms": 0.0006671313582857383,
+            "area_mean_abs_slip": 0.004936177991117248,
+            "area_mean_abs_jump": 0.00026027378683338083,
+            "max_group_normal_slip_rms": 0.008311401180695425,
+            "max_group_cp_jump_rms": 0.0006511786717044069,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.007441898370165417,
+            "normalized_cp_jump_rms": 0.0006671313582857383
+          },
+          "raw": 1.2276761296868845e-05,
+          "slip": 0.008311401180695425,
+          "jump": 0.0006511786717044069,
+          "area_slip": 0.008046702553124391,
+          "area_jump": 0.0008324335482914546,
+          "fixed_CL": 0.3592637258084249,
+          "last_CL": 0.3583731661676022,
+          "CD_pressure": -0.015619903710073563
         },
         {
           "alpha": 8,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0208333333333333,
-                -1.1112597741661616,
-                0.001079859881573625
+                1.111258201935201,
+                0.0010815016054963684
               ],
-              "face": 2,
-              "value": 0.035245547760371414
+              "face": 9,
+              "value": 0.03531654326890519
             },
             {
               "xyz": [
                 1.3208333333333335,
-                -1.1099070088585874,
-                0.8008862069978347
+                1.1099032414854189,
+                0.800885861411189
               ],
-              "face": 2,
-              "value": 0.03184927098588121
+              "face": 9,
+              "value": 0.031837688359831626
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 9,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 9,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -967,42 +1397,63 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0016982073908656992,
-          "slip": 0.01653067191238168,
-          "jump": 0.003316717929691353,
-          "area_slip": 0.01566483746282607,
-          "area_jump": 0.004178773443705476,
-          "fixed_CL": 0.7368085674584853,
-          "last_CL": 0.7353875409971417,
-          "CD_pressure": 0.039140306320629564
+          "balance": {
+            "area_normal_slip_rms": 0.014975489780858978,
+            "area_cp_jump_rms": 0.003394797977549984,
+            "area_mean_abs_slip": 0.009985152892300298,
+            "area_mean_abs_jump": 0.0014044036453942361,
+            "max_group_normal_slip_rms": 0.01654112624681863,
+            "max_group_cp_jump_rms": 0.0032558526167268914,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.014975489780858978,
+            "normalized_cp_jump_rms": 0.003394797977549984
+          },
+          "raw": 0.0003459292353154586,
+          "slip": 0.01654112624681863,
+          "jump": 0.0032558526167268914,
+          "area_slip": 0.015679799482327214,
+          "area_jump": 0.00409411572303355,
+          "fixed_CL": 0.7368085674584868,
+          "last_CL": 0.7353786810425185,
+          "CD_pressure": 0.039140611101196515
         },
         {
           "alpha": 12,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0208333333333333,
-                1.111396875728965,
-                0.0015922632475848487
+                1.1113954955826426,
+                0.0015929528188415962
               ],
               "face": 9,
-              "value": 0.05346403527761753
+              "value": 0.05349359224333325
             },
             {
               "xyz": [
                 1.3208333333333335,
-                1.109325262949811,
-                0.801327470572538
+                1.1093232289410007,
+                0.8013267892797259
               ],
               "face": 9,
-              "value": 0.047828182080019765
+              "value": 0.0478009923114861
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 11,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 11,
+          "steps": 5,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -1012,42 +1463,63 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.001690539177272229,
-          "slip": 0.024674574567120175,
-          "jump": 0.007942318584228088,
-          "area_slip": 0.02305379411617557,
-          "area_jump": 0.009958073125196273,
-          "fixed_CL": 1.0960671612836863,
-          "last_CL": 1.096112862089158,
-          "CD_pressure": 0.13047151044897426
+          "balance": {
+            "area_normal_slip_rms": 0.022237405055480833,
+            "area_cp_jump_rms": 0.008373727127652213,
+            "area_mean_abs_slip": 0.014841798579642055,
+            "area_mean_abs_jump": 0.0037081412998827192,
+            "max_group_normal_slip_rms": 0.024692000895171314,
+            "max_group_cp_jump_rms": 0.007864229333211138,
+            "load_scale": 1.0961029445452521,
+            "normalized_slip_rms": 0.020287697579999313,
+            "normalized_cp_jump_rms": 0.007639544414440268
+          },
+          "raw": 0.0004072703942641121,
+          "slip": 0.024692000895171314,
+          "jump": 0.007864229333211138,
+          "area_slip": 0.023080313872733925,
+          "area_jump": 0.009844607080260043,
+          "fixed_CL": 1.0960671612836632,
+          "last_CL": 1.0961029445452521,
+          "CD_pressure": 0.13047081671822242
         },
         {
           "alpha": 16,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 1.0208333333333333,
-                -1.111483640014657,
-                0.0021429961332665687
+                -1.1114828133170673,
+                0.002143212262263543
               ],
               "face": 2,
-              "value": 0.07190888836852348
+              "value": 0.07191812986318208
             },
             {
               "xyz": [
                 1.3208333333333335,
-                1.1086813429808944,
-                0.8017583427392617
+                -1.1086803651612038,
+                0.8017576628618421
               ],
-              "face": 9,
-              "value": 0.06315917231480311
+              "face": 2,
+              "value": 0.06313130459855641
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 13,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 13,
+          "steps": 6,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -1057,42 +1529,63 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0016988130502061534,
-          "slip": 0.0331656775984367,
-          "jump": 0.014489944207380326,
-          "area_slip": 0.030938410679415086,
-          "area_jump": 0.01838399830374143,
-          "fixed_CL": 1.428140035102033,
-          "last_CL": 1.4332715232709987,
-          "CD_pressure": 0.25501929042558696
+          "balance": {
+            "area_normal_slip_rms": 0.029585670498445557,
+            "area_cp_jump_rms": 0.01580849699721423,
+            "area_mean_abs_slip": 0.019475692421656535,
+            "area_mean_abs_jump": 0.007325545903316588,
+            "max_group_normal_slip_rms": 0.033197278213004694,
+            "max_group_cp_jump_rms": 0.014401417815600474,
+            "load_scale": 1.4332627298630194,
+            "normalized_slip_rms": 0.020642182261498655,
+            "normalized_cp_jump_rms": 0.011029727256443128
+          },
+          "raw": 0.0005435236594174322,
+          "slip": 0.033197278213004694,
+          "jump": 0.014401417815600474,
+          "area_slip": 0.03099484633952087,
+          "area_jump": 0.018250905440189494,
+          "fixed_CL": 1.4281400351020324,
+          "last_CL": 1.4332627298630194,
+          "CD_pressure": 0.25501791193196577
         },
         {
           "alpha": 20,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
                 3.5208333333333335,
-                1.3549361047440274,
-                0.37866678961915573
+                1.3551930956496412,
+                0.3788196530034151
               ],
               "face": 81,
-              "value": 0.09103190650008672
+              "value": 0.0912352037191754
             },
             {
               "xyz": [
                 4.675,
-                1.0812884158584357,
-                1.0998415024149995
+                1.081513458243748,
+                1.0993492346470035
               ],
               "face": 93,
-              "value": 0.07883334123217593
+              "value": 0.07879823396747625
             }
           ],
-          "min_factor": 0.5,
-          "backtracked": 15,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 15,
+          "steps": 7,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "mobile": true,
+            "contacts": true,
+            "not_collapsed": true
+          },
           "checks": {
             "inner": true,
             "map": true,
@@ -1102,14 +1595,25 @@
             "contacts": true,
             "step": true
           },
-          "raw": 0.0018009912203447048,
-          "slip": 0.04257894423035763,
-          "jump": 0.023221477273096734,
-          "area_slip": 0.04042138654683444,
-          "area_jump": 0.03028504887289542,
-          "fixed_CL": 1.7252134203125165,
-          "last_CL": 1.7403762927427981,
-          "CD_pressure": 0.40828334331641397
+          "balance": {
+            "area_normal_slip_rms": 0.03766962355925648,
+            "area_cp_jump_rms": 0.02641395940788151,
+            "area_mean_abs_slip": 0.023774445140267473,
+            "area_mean_abs_jump": 0.012346675654161423,
+            "max_group_normal_slip_rms": 0.04260569193220629,
+            "max_group_cp_jump_rms": 0.023181085062029743,
+            "load_scale": 1.7403690144642268,
+            "normalized_slip_rms": 0.0216446186102969,
+            "normalized_cp_jump_rms": 0.015177217698289726
+          },
+          "raw": 0.0012081939496714268,
+          "slip": 0.04260569193220629,
+          "jump": 0.023181085062029743,
+          "area_slip": 0.040468870148621335,
+          "area_jump": 0.030231204138479788,
+          "fixed_CL": 1.7252134203125178,
+          "last_CL": 1.7403690144642268,
+          "CD_pressure": 0.40828141233169624
         }
       ]
     },
@@ -1124,31 +1628,41 @@
       "rows": [
         {
           "alpha": -5,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.0347374822461657,
-                0.2219990458718255,
-                -0.0230027687752062
+                1.1652284424635895,
+                -1.7712487011500635,
+                -0.02085052397593092
               ],
-              "face": 6,
-              "value": 0.5458906560244617
+              "face": 0,
+              "value": 0.04013012535797017
             },
             {
               "xyz": [
-                1.3332605522082712,
-                -0.2224336328021329,
-                0.7749072235635523
+                1.6316462768588886,
+                1.557972537445001,
+                0.7747316398870607
               ],
-              "face": 5,
-              "value": 0.5650843899292308
+              "face": 10,
+              "value": 0.03952676150795283
             }
           ],
           "min_factor": 1.0,
           "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 24,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
             "line": false,
             "map": true,
@@ -1157,130 +1671,199 @@
             "slip": false,
             "pressure": true
           },
-          "raw": 3.5314084107488575e-08,
-          "slip": 0.16953502618126048,
-          "jump": 0.00712550560730204,
-          "area_slip": 0.06091708634012549,
-          "area_jump": 0.008266431634690947,
-          "fixed_CL": -0.5066720492812963,
-          "last_CL": -0.5080194605635721,
-          "CD_pressure": 0.0034012853430089793
+          "balance": {
+            "area_normal_slip_rms": 0.015406007983028703,
+            "area_cp_jump_rms": 0.0006318370457633711,
+            "area_mean_abs_slip": 0.010004419442055266,
+            "area_mean_abs_jump": 0.00037317379051395136,
+            "max_group_normal_slip_rms": 0.015545582916754029,
+            "max_group_cp_jump_rms": 0.0006918369614592565,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.015406007983028703,
+            "normalized_cp_jump_rms": 0.0006318370457633711,
+            "filament_direction_residual": 0.0002204583644512931,
+            "filament_normal_slip_rms": 0.015421394268738378
+          },
+          "raw": 0.00031919154381299477,
+          "slip": 0.015545582916754029,
+          "jump": 0.0006918369614592565,
+          "area_slip": 0.015443667929454992,
+          "area_jump": 0.0006844671130105972,
+          "fixed_CL": -0.5190340041696637,
+          "last_CL": -0.5178878689996835,
+          "CD_pressure": 0.0038263646366101522
         },
         {
           "alpha": 0,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.0416469177406817,
-                0.22216308847881383,
-                0.001279791991507722
+                1.666616236492045,
+                -1.106271965013421,
+                0.006315381478695037
               ],
-              "face": 6,
-              "value": 0.02187294058245951
+              "face": 14,
+              "value": 0.0017772901652612406
             },
             {
               "xyz": [
-                1.341512572256273,
-                -0.22217258446591034,
-                0.7964211372202015
+                1.4666356980169069,
+                -1.774990647453458,
+                0.7984019421946288
               ],
-              "face": 5,
-              "value": 0.08256532878795202
+              "face": 0,
+              "value": 0.0032425175513280105
             }
           ],
           "min_factor": 1.0,
           "backtracked": 0,
+          "balance_ok": true,
           "status": "completed",
-          "steps": 24,
+          "steps": 3,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
-            "line": false,
+            "line": true,
             "map": true,
             "step": true,
             "inner": true,
-            "slip": false,
+            "slip": true,
             "pressure": true
           },
-          "raw": 2.122894423782976e-10,
-          "slip": 0.023630819339637708,
-          "jump": 0.0010218696360795507,
-          "area_slip": 0.008512119244647402,
-          "area_jump": 0.0013067001630467647,
-          "fixed_CL": -0.026937965820277167,
-          "last_CL": -0.0268959489777301,
-          "CD_pressure": -0.031749316590368684
+          "balance": {
+            "area_normal_slip_rms": 0.001018134860128485,
+            "area_cp_jump_rms": 1.293169031052658e-05,
+            "area_mean_abs_slip": 0.0007062502673403103,
+            "area_mean_abs_jump": 5.444042539138352e-06,
+            "max_group_normal_slip_rms": 0.0012892719015441204,
+            "max_group_cp_jump_rms": 1.701188874392091e-05,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.001018134860128485,
+            "normalized_cp_jump_rms": 1.293169031052658e-05,
+            "filament_direction_residual": 1.0868826144311958e-06,
+            "filament_normal_slip_rms": 0.0010286382143906176
+          },
+          "raw": 1.188484446163937e-06,
+          "slip": 0.0012892719015441204,
+          "jump": 1.701188874392091e-05,
+          "area_slip": 0.0012888472201899267,
+          "area_jump": 1.7011986509751737e-05,
+          "fixed_CL": -0.027426475332964533,
+          "last_CL": -0.027391608280770925,
+          "CD_pressure": -0.03174443554549896
         },
         {
           "alpha": 2,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.0401276442919185,
-                0.22221379959362875,
-                0.011218137792575857
+                1.3329983333225126,
+                1.5528889234298617,
+                0.012274472708114234
               ],
-              "face": 6,
-              "value": 0.25142233026411354
+              "face": 10,
+              "value": 0.014846000648182173
             },
             {
               "xyz": [
-                1.3413915640122263,
-                0.2220847471074202,
-                0.8047761348741407
+                1.6331057916316805,
+                1.5486874236725165,
+                0.8081302410290557
               ],
-              "face": 6,
-              "value": 0.10653776471484519
+              "face": 10,
+              "value": 0.011706801621263772
             }
           ],
           "min_factor": 1.0,
           "backtracked": 0,
+          "balance_ok": true,
           "status": "completed",
-          "steps": 24,
+          "steps": 3,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
-            "line": false,
+            "line": true,
             "map": true,
             "step": true,
             "inner": true,
-            "slip": false,
+            "slip": true,
             "pressure": true
           },
-          "raw": 2.2116184401862463e-09,
-          "slip": 0.07374457527551864,
-          "jump": 0.0032419850058499236,
-          "area_slip": 0.026662125361702982,
-          "area_jump": 0.003913511597353568,
-          "fixed_CL": 0.16662508479600152,
-          "last_CL": 0.1661321066537842,
-          "CD_pressure": -0.028580390155631737
+          "balance": {
+            "area_normal_slip_rms": 0.005086576305215766,
+            "area_cp_jump_rms": 6.375676260085747e-05,
+            "area_mean_abs_slip": 0.0032707105242717545,
+            "area_mean_abs_jump": 3.701173015366967e-05,
+            "max_group_normal_slip_rms": 0.0056765406478485984,
+            "max_group_cp_jump_rms": 6.433685007665204e-05,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.005086576305215766,
+            "normalized_cp_jump_rms": 6.375676260085747e-05,
+            "filament_direction_residual": 1.8504965353412697e-05,
+            "filament_normal_slip_rms": 0.0050784750980279025
+          },
+          "raw": 5.9611173831624126e-05,
+          "slip": 0.0056765406478485984,
+          "jump": 6.433685007665204e-05,
+          "area_slip": 0.005660469090685646,
+          "area_jump": 6.459779857185364e-05,
+          "fixed_CL": 0.1699042552932414,
+          "last_CL": 0.16968810543489626,
+          "CD_pressure": -0.028526257125626456
         },
         {
           "alpha": 4,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.0358025485232674,
-                0.22227225028552713,
-                0.021310065244577955
+                1.1655695623266549,
+                -1.7763105207877607,
+                0.01903573795219344
               ],
-              "face": 6,
-              "value": 0.4825157543896125
+              "face": 0,
+              "value": 0.030474155405848746
             },
             {
               "xyz": [
-                1.339588326808908,
-                -0.22198682564888372,
-                0.8129905346847682
+                1.6324357719980906,
+                1.5456236833266475,
+                0.817477192316777
               ],
-              "face": 5,
-              "value": 0.29336194370504076
+              "face": 10,
+              "value": 0.026261150112673864
             }
           ],
           "min_factor": 1.0,
           "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 24,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
             "line": false,
             "map": true,
@@ -1289,190 +1872,295 @@
             "slip": false,
             "pressure": true
           },
-          "raw": 1.50912273489875e-08,
-          "slip": 0.14169028155408708,
-          "jump": 0.006352728099958159,
-          "area_slip": 0.051088678188359944,
-          "area_jump": 0.0077479931382689856,
-          "fixed_CL": 0.3592637258084435,
-          "last_CL": 0.35811961712445034,
-          "CD_pressure": -0.015582521234778372
+          "balance": {
+            "area_normal_slip_rms": 0.010945274453642207,
+            "area_cp_jump_rms": 0.00030308747656041657,
+            "area_mean_abs_slip": 0.007021289358718643,
+            "area_mean_abs_jump": 0.00018421370906651126,
+            "max_group_normal_slip_rms": 0.011768971687739833,
+            "max_group_cp_jump_rms": 0.0003243113435679677,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.010945274453642207,
+            "normalized_cp_jump_rms": 0.00030308747656041657,
+            "filament_direction_residual": 8.313792211095561e-05,
+            "filament_normal_slip_rms": 0.01092562616771304
+          },
+          "raw": 0.00011408034111738281,
+          "slip": 0.011768971687739833,
+          "jump": 0.0003243113435679677,
+          "area_slip": 0.011692587829118889,
+          "area_jump": 0.0003225326367480647,
+          "fixed_CL": 0.3663088938600282,
+          "last_CL": 0.3658192841265527,
+          "CD_pressure": -0.015338943395165488
         },
         {
           "alpha": 8,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.0026798410080742,
-                -0.2224640841856916,
-                0.035559516713863336
+                1.1625436199335262,
+                1.777168053838649,
+                0.03683733083848135
               ],
-              "face": 5,
-              "value": 0.9082811534312494
+              "face": 11,
+              "value": 0.0617810248330552
             },
             {
               "xyz": [
-                1.3295786062621235,
-                -0.22177627393534705,
-                0.8283058870619174
+                1.6296989105582993,
+                1.5389681024342374,
+                0.8357310105530299
               ],
-              "face": 5,
-              "value": 0.6549443774505526
+              "face": 10,
+              "value": 0.055003678443710895
             }
           ],
-          "min_factor": 1.9073486328125e-06,
-          "backtracked": 14,
-          "status": "blocked_attachment",
-          "steps": 16,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
+          "status": "completed",
+          "steps": 5,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
             "line": false,
-            "map": false,
-            "step": false,
+            "map": true,
+            "step": true,
             "inner": true,
             "slip": false,
-            "pressure": false
+            "pressure": true
           },
-          "raw": 0.08566008995927508,
-          "slip": 0.2740363932868155,
-          "jump": 0.015038317810995417,
-          "area_slip": 0.09267539561366096,
-          "area_jump": 0.017906848457667875,
-          "fixed_CL": 0.7368085674607244,
-          "last_CL": 0.7353690902099367,
-          "CD_pressure": 0.039351923856455556
+          "balance": {
+            "area_normal_slip_rms": 0.02269654447857635,
+            "area_cp_jump_rms": 0.001647873791551185,
+            "area_mean_abs_slip": 0.014845267975280164,
+            "area_mean_abs_jump": 0.0009650041879238223,
+            "max_group_normal_slip_rms": 0.024139007257242075,
+            "max_group_cp_jump_rms": 0.0019172705699561504,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.02269654447857635,
+            "normalized_cp_jump_rms": 0.001647873791551185,
+            "filament_direction_residual": 4.0189338556072965e-05,
+            "filament_normal_slip_rms": 0.022729162610410695
+          },
+          "raw": 6.589287633967175e-05,
+          "slip": 0.024139007257242075,
+          "jump": 0.0019172705699561504,
+          "area_slip": 0.023809541157236408,
+          "area_jump": 0.001894896518777435,
+          "fixed_CL": 0.7528752335894072,
+          "last_CL": 0.7514191808361106,
+          "CD_pressure": 0.04042303238067782
         },
         {
           "alpha": 12,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.0038366817240922,
-                -0.8893757427514727,
-                0.03115347210638936
+                1.1575953449292118,
+                -1.7771395737471867,
+                0.05423269139385942
               ],
-              "face": 3,
-              "value": 0.8916323671883537
+              "face": 0,
+              "value": 0.09251059255916838
             },
             {
               "xyz": [
-                1.3152655197491072,
-                -0.22176087452189872,
-                0.8329175444182625
+                1.625178350201102,
+                1.5316042923284836,
+                0.8531992198980843
               ],
-              "face": 5,
-              "value": 0.8503676879982048
+              "face": 10,
+              "value": 0.08324375575073586
             }
           ],
-          "min_factor": 1.9073486328125e-06,
-          "backtracked": 11,
-          "status": "blocked_attachment",
-          "steps": 12,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
+          "status": "completed",
+          "steps": 5,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
             "line": false,
-            "map": false,
-            "step": false,
+            "map": true,
+            "step": true,
             "inner": true,
             "slip": false,
-            "pressure": false
+            "pressure": true
           },
-          "raw": 0.16364997193625247,
-          "slip": 0.28168427236911325,
-          "jump": 0.027834114138265385,
-          "area_slip": 0.0902915052662844,
-          "area_jump": 0.03431011947887532,
-          "fixed_CL": 1.096067161283695,
-          "last_CL": 1.0974406393133571,
-          "CD_pressure": 0.1309856572188959
+          "balance": {
+            "area_normal_slip_rms": 0.03465054462105156,
+            "area_cp_jump_rms": 0.004457055558350317,
+            "area_mean_abs_slip": 0.023164378401840643,
+            "area_mean_abs_jump": 0.0026271844209397347,
+            "max_group_normal_slip_rms": 0.037047055641365505,
+            "max_group_cp_jump_rms": 0.005282441036393212,
+            "load_scale": 1.1219866352915573,
+            "normalized_slip_rms": 0.030883206208643776,
+            "normalized_cp_jump_rms": 0.0039724676018017945,
+            "filament_direction_residual": 0.00018815492440514821,
+            "filament_normal_slip_rms": 0.034898487239268465
+          },
+          "raw": 0.000518469168351801,
+          "slip": 0.037047055641365505,
+          "jump": 0.005282441036393212,
+          "area_slip": 0.03633579433183702,
+          "area_jump": 0.005174671851524166,
+          "fixed_CL": 1.125533333816392,
+          "last_CL": 1.1219866352915573,
+          "CD_pressure": 0.1337300470819441
         },
         {
           "alpha": 16,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.002063329630983,
-                -0.8893262335453344,
-                0.029007854919495188
+                1.1508256952918228,
+                -1.7762575363637987,
+                0.07090278505049674
               ],
-              "face": 3,
-              "value": 0.8716911451753542
+              "face": 0,
+              "value": 0.12218465206434242
             },
             {
               "xyz": [
-                1.3079000578526256,
-                0.2218221058612311,
-                0.8309291735929558
+                1.6189794088448888,
+                1.5235690834698206,
+                0.8696987013205902
               ],
-              "face": 6,
-              "value": 0.8942644154508174
+              "face": 10,
+              "value": 0.11080637167011062
             }
           ],
-          "min_factor": 1.9073486328125e-06,
-          "backtracked": 10,
-          "status": "blocked_attachment",
-          "steps": 11,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
+          "status": "completed",
+          "steps": 6,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
             "line": false,
-            "map": false,
-            "step": false,
+            "map": true,
+            "step": true,
             "inner": true,
             "slip": false,
             "pressure": false
           },
-          "raw": 0.26184493985261287,
-          "slip": 0.28066742507228853,
-          "jump": 0.04393380118520521,
-          "area_slip": 0.09245859689852881,
-          "area_jump": 0.05732912749141111,
-          "fixed_CL": 1.4281400351020248,
-          "last_CL": 1.4359242732419462,
-          "CD_pressure": 0.25593956863998124
+          "balance": {
+            "area_normal_slip_rms": 0.04712042599572527,
+            "area_cp_jump_rms": 0.00884396476847187,
+            "area_mean_abs_slip": 0.03205733438256568,
+            "area_mean_abs_jump": 0.0051824824775309085,
+            "max_group_normal_slip_rms": 0.05085000828035165,
+            "max_group_cp_jump_rms": 0.010694146879996841,
+            "load_scale": 1.470617973118256,
+            "normalized_slip_rms": 0.032041241748060834,
+            "normalized_cp_jump_rms": 0.0060137744336956405,
+            "filament_direction_residual": 0.0005109011646559926,
+            "filament_normal_slip_rms": 0.04776760128778783
+          },
+          "raw": 0.0005856294098307006,
+          "slip": 0.05085000828035165,
+          "jump": 0.010694146879996841,
+          "area_slip": 0.04975551215325172,
+          "area_jump": 0.010355522784067496,
+          "fixed_CL": 1.4779839988047843,
+          "last_CL": 1.470617973118256,
+          "CD_pressure": 0.2616052711306289
         },
         {
           "alpha": 20,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.0013128909787576,
-                0.8892722838677686,
-                0.026588714999743007
+                1.1423813978241693,
+                -1.7745364441070197,
+                0.08657374749383172
               ],
-              "face": 8,
-              "value": 0.8472631938733372
+              "face": 0,
+              "value": 0.15040744810183487
             },
             {
               "xyz": [
-                1.3051702858107415,
-                0.22188666008510624,
-                0.8282976299494371
+                1.4453236678277979,
+                1.7511004046882348,
+                0.8771190798777585
               ],
-              "face": 6,
-              "value": 0.8940260610709289
+              "face": 11,
+              "value": 0.13781132924431105
             }
           ],
-          "min_factor": 1.9073486328125e-06,
-          "backtracked": 11,
-          "status": "blocked_attachment",
-          "steps": 11,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
+          "status": "completed",
+          "steps": 7,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
             "line": false,
-            "map": false,
-            "step": false,
+            "map": true,
+            "step": true,
             "inner": true,
             "slip": false,
             "pressure": false
           },
-          "raw": 0.4072244553033246,
-          "slip": 0.2833967893048876,
-          "jump": 0.0663337829523524,
-          "area_slip": 0.09107920291882417,
-          "area_jump": 0.08892630331610087,
-          "fixed_CL": 1.7252134203125156,
-          "last_CL": 1.7427500082831209,
-          "CD_pressure": 0.4089573818353105
+          "balance": {
+            "area_normal_slip_rms": 0.06064457872104648,
+            "area_cp_jump_rms": 0.01457509610156698,
+            "area_mean_abs_slip": 0.04177723001683387,
+            "area_mean_abs_jump": 0.008269010216441755,
+            "max_group_normal_slip_rms": 0.06606773462243438,
+            "max_group_cp_jump_rms": 0.018164838718714476,
+            "load_scale": 1.7911588828315852,
+            "normalized_slip_rms": 0.03385773272395323,
+            "normalized_cp_jump_rms": 0.008137243569663503,
+            "filament_direction_residual": 0.0006375361715409486,
+            "filament_normal_slip_rms": 0.06187950900106094
+          },
+          "raw": 0.0006720611962569216,
+          "slip": 0.06606773462243438,
+          "jump": 0.018164838718714476,
+          "area_slip": 0.0647201776392297,
+          "area_jump": 0.01734560314300062,
+          "fixed_CL": 1.8045479913510005,
+          "last_CL": 1.7911588828315852,
+          "CD_pressure": 0.4200440003097396
         }
       ]
     },
@@ -1489,31 +2177,41 @@
       "rows": [
         {
           "alpha": -5,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.0415697909473618,
-                0.22203570827181207,
-                -0.002825973975955984
+                1.33179093585171,
+                1.5451138349778863,
+                -0.020601186443854176
               ],
-              "face": 6,
-              "value": 0.06790740735010381
+              "face": 10,
+              "value": 0.042372728857968237
             },
             {
               "xyz": [
-                1.3415169558538675,
-                -0.22239034245658285,
-                0.7964808573941123
+                1.6315812178448226,
+                1.5579844170081891,
+                0.7749369059482385
               ],
-              "face": 5,
-              "value": 0.070982230337513
+              "face": 10,
+              "value": 0.04345637387366302
             }
           ],
           "min_factor": 1.0,
           "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 24,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
             "line": false,
             "map": true,
@@ -1522,14 +2220,27 @@
             "slip": false,
             "pressure": true
           },
-          "raw": 7.499313436315643e-07,
-          "slip": 0.04097331067131651,
-          "jump": 0.007074464075609814,
-          "area_slip": 0.03726577970907342,
-          "area_jump": 0.008878481096907953,
-          "fixed_CL": -0.5066720492810313,
-          "last_CL": -0.5075452940656396,
-          "CD_pressure": 0.0033274542018672734
+          "balance": {
+            "area_normal_slip_rms": 0.015906373362332814,
+            "area_cp_jump_rms": 0.0006402993471987226,
+            "area_mean_abs_slip": 0.010356844667955363,
+            "area_mean_abs_jump": 0.00037656541435025266,
+            "max_group_normal_slip_rms": 0.01607315033693675,
+            "max_group_cp_jump_rms": 0.0007056256698715378,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.015906373362332814,
+            "normalized_cp_jump_rms": 0.0006402993471987226,
+            "filament_direction_residual": 0.00022939509233024823,
+            "filament_normal_slip_rms": 0.015955152173606862
+          },
+          "raw": 0.00033335170044652523,
+          "slip": 0.01607315033693675,
+          "jump": 0.0007056256698715378,
+          "area_slip": 0.01592582112558931,
+          "area_jump": 0.0006980751286828683,
+          "fixed_CL": -0.5190340041696698,
+          "last_CL": -0.5178829877489417,
+          "CD_pressure": 0.0038259840742403683
         },
         {
           "alpha": 0,
@@ -1537,27 +2248,37 @@
           "peak_slip": [
             {
               "xyz": [
-                1.708285433007798,
-                1.1060283443936196,
-                0.006088484783029993
+                1.6666168016020089,
+                -1.1062699819436779,
+                0.006256324060243225
               ],
-              "face": 45,
-              "value": 0.0025883760448508317
+              "face": 14,
+              "value": 0.001810061682763018
             },
             {
               "xyz": [
-                1.3416641660219295,
-                0.22217277661271673,
-                0.7995505815562857
+                1.4666350806213992,
+                -1.7749896651685788,
+                0.7983404627256373
               ],
-              "face": 6,
-              "value": 0.010385124539909595
+              "face": 0,
+              "value": 0.0035597834403945138
             }
           ],
           "min_factor": 1.0,
           "backtracked": 0,
+          "balance_ok": true,
           "status": "completed",
-          "steps": 24,
+          "steps": 3,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
             "line": true,
             "map": true,
@@ -1566,86 +2287,132 @@
             "slip": true,
             "pressure": true
           },
-          "raw": 7.036586855275021e-10,
-          "slip": 0.004777504180074171,
-          "jump": 0.0010127337480901602,
-          "area_slip": 0.00441038632522135,
-          "area_jump": 0.0013065977031231424,
-          "fixed_CL": -0.02693796582026651,
-          "last_CL": -0.02689795098860285,
-          "CD_pressure": -0.03174967897153749
+          "balance": {
+            "area_normal_slip_rms": 0.0010606392161066562,
+            "area_cp_jump_rms": 1.3094794137067756e-05,
+            "area_mean_abs_slip": 0.000720702314905663,
+            "area_mean_abs_jump": 5.521665014637648e-06,
+            "max_group_normal_slip_rms": 0.0013561633341939417,
+            "max_group_cp_jump_rms": 1.7240320755377717e-05,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.0010606392161066562,
+            "normalized_cp_jump_rms": 1.3094794137067756e-05,
+            "filament_direction_residual": 1.0832067800073532e-06,
+            "filament_normal_slip_rms": 0.0010549781607436795
+          },
+          "raw": 1.3500733716884928e-06,
+          "slip": 0.0013561633341939417,
+          "jump": 1.7240320755377717e-05,
+          "area_slip": 0.0013558759827086311,
+          "area_jump": 1.724107426326065e-05,
+          "fixed_CL": -0.027426475332966403,
+          "last_CL": -0.027391646327674896,
+          "CD_pressure": -0.03174443521527509
         },
         {
           "alpha": 2,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.0416276878775659,
-                0.22221364404289512,
-                0.0018008462358864105
+                1.3329891427192666,
+                1.5528903603980917,
+                0.012198343978027036
               ],
-              "face": 6,
-              "value": 0.030992055601423756
+              "face": 10,
+              "value": 0.01646658714718588
             },
             {
               "xyz": [
-                1.4873102357962005,
-                -1.5505064274190314,
-                0.8045044765507675
+                1.6331020711906554,
+                1.5486815280206325,
+                0.8080722285780583
               ],
-              "face": 13,
-              "value": 0.017459291611008988
+              "face": 10,
+              "value": 0.012628268978868857
             }
           ],
           "min_factor": 1.0,
           "backtracked": 0,
+          "balance_ok": true,
           "status": "completed",
-          "steps": 24,
+          "steps": 3,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
-            "line": false,
+            "line": true,
             "map": true,
             "step": true,
             "inner": true,
-            "slip": false,
+            "slip": true,
             "pressure": true
           },
-          "raw": 2.0609867046952748e-08,
-          "slip": 0.016994525723682076,
-          "jump": 0.003133286150249872,
-          "area_slip": 0.01590425682157873,
-          "area_jump": 0.003939048238799876,
-          "fixed_CL": 0.16662508479598429,
-          "last_CL": 0.16619637402121265,
-          "CD_pressure": -0.028582863749615668
+          "balance": {
+            "area_normal_slip_rms": 0.005262519714730005,
+            "area_cp_jump_rms": 6.34373533031085e-05,
+            "area_mean_abs_slip": 0.003360522058176822,
+            "area_mean_abs_jump": 3.690128992205731e-05,
+            "max_group_normal_slip_rms": 0.005901961256539302,
+            "max_group_cp_jump_rms": 6.463903939902171e-05,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.005262519714730005,
+            "normalized_cp_jump_rms": 6.34373533031085e-05,
+            "filament_direction_residual": 1.918740626687474e-05,
+            "filament_normal_slip_rms": 0.005268860039375185
+          },
+          "raw": 6.299372907290297e-05,
+          "slip": 0.005901961256539302,
+          "jump": 6.463903939902171e-05,
+          "area_slip": 0.0058853187458529285,
+          "area_jump": 6.490389336768197e-05,
+          "fixed_CL": 0.16990425529324232,
+          "last_CL": 0.16968953857169794,
+          "CD_pressure": -0.028526212982211127
         },
         {
           "alpha": 4,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.0415453508236026,
-                0.22226412355532496,
-                0.0031750162012090847
+                1.3321730139915267,
+                1.5548110186748971,
+                0.021697043157965345
               ],
-              "face": 6,
-              "value": 0.05959658578193971
+              "face": 10,
+              "value": 0.03316193819733236
             },
             {
               "xyz": [
-                1.486815815925999,
-                1.5487399583306214,
-                0.8100886447186918
+                1.6324136775545883,
+                1.545611354635901,
+                0.8173422631025894
               ],
-              "face": 22,
-              "value": 0.040551659182650975
+              "face": 10,
+              "value": 0.028537329391415994
             }
           ],
           "min_factor": 1.0,
           "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 24,
+          "steps": 4,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
             "line": false,
             "map": true,
@@ -1654,86 +2421,199 @@
             "slip": false,
             "pressure": true
           },
-          "raw": 2.98042280780777e-07,
-          "slip": 0.03287384975793284,
-          "jump": 0.006254622923227167,
-          "area_slip": 0.030139859680621845,
-          "area_jump": 0.008077558023671655,
-          "fixed_CL": 0.3592637258084246,
-          "last_CL": 0.35828572592248187,
-          "CD_pressure": -0.015593251607099463
+          "balance": {
+            "area_normal_slip_rms": 0.011310102405906984,
+            "area_cp_jump_rms": 0.0003051599481197518,
+            "area_mean_abs_slip": 0.007235008354905081,
+            "area_mean_abs_jump": 0.00018495505359834952,
+            "max_group_normal_slip_rms": 0.012197695813047568,
+            "max_group_cp_jump_rms": 0.0003279209983865679,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.011310102405906984,
+            "normalized_cp_jump_rms": 0.0003051599481197518,
+            "filament_direction_residual": 8.729838630892616e-05,
+            "filament_normal_slip_rms": 0.011320362438530004
+          },
+          "raw": 0.00012043161559486626,
+          "slip": 0.012197695813047568,
+          "jump": 0.0003279209983865679,
+          "area_slip": 0.01211689905508924,
+          "area_jump": 0.0003261267753898134,
+          "fixed_CL": 0.3663088938600261,
+          "last_CL": 0.365823945522085,
+          "CD_pressure": -0.01533869129035095
         },
         {
           "alpha": 8,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.0412302637130935,
-                -0.2223652203666978,
-                0.006008120664146574
+                1.3289723845961905,
+                1.558241759614095,
+                0.04065104940139359
               ],
-              "face": 5,
-              "value": 0.1172040871913794
+              "face": 10,
+              "value": 0.06607984224525092
             },
             {
               "xyz": [
-                3.3007325105870997,
-                -1.4831422307556952,
-                0.952822117689145
+                1.6295977257023264,
+                1.538940956449597,
+                0.8354301895268023
               ],
-              "face": 61,
-              "value": 0.08642574046828574
+              "face": 10,
+              "value": 0.059907012922896345
             }
           ],
           "min_factor": 1.0,
           "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 24,
+          "steps": 5,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
             "line": false,
             "map": true,
             "step": true,
             "inner": true,
             "slip": false,
-            "pressure": false
+            "pressure": true
           },
-          "raw": 9.317375057787491e-06,
-          "slip": 0.06444700034713029,
-          "jump": 0.013801112118256706,
-          "area_slip": 0.05787890658610545,
-          "area_jump": 0.018840313113417953,
-          "fixed_CL": 0.7368085674584783,
-          "last_CL": 0.7354896948747318,
-          "CD_pressure": 0.03930077096467459
+          "balance": {
+            "area_normal_slip_rms": 0.02342930894015816,
+            "area_cp_jump_rms": 0.001689432277452775,
+            "area_mean_abs_slip": 0.015325612993681877,
+            "area_mean_abs_jump": 0.000985698458915874,
+            "max_group_normal_slip_rms": 0.024973491875683308,
+            "max_group_cp_jump_rms": 0.001976279542714938,
+            "load_scale": 1.0,
+            "normalized_slip_rms": 0.02342930894015816,
+            "normalized_cp_jump_rms": 0.001689432277452775,
+            "filament_direction_residual": 4.1037498551622505e-05,
+            "filament_normal_slip_rms": 0.02354166364381362
+          },
+          "raw": 7.131017333032834e-05,
+          "slip": 0.024973491875683308,
+          "jump": 0.001976279542714938,
+          "area_slip": 0.024619065038955817,
+          "area_jump": 0.0019523114045980057,
+          "fixed_CL": 0.7528752335894224,
+          "last_CL": 0.7514346702552616,
+          "CD_pressure": 0.04042440138363093
         },
         {
           "alpha": 12,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.0406878627196097,
-                -0.2224669804139524,
-                0.008966797543514956
+                1.323707431511757,
+                1.561110447822528,
+                0.059326262039901524
               ],
-              "face": 5,
-              "value": 0.17522892616568253
+              "face": 10,
+              "value": 0.09823583108306777
             },
             {
               "xyz": [
-                4.037071951998144,
-                1.4587511142834144,
-                1.0764730117096875
+                1.624949450210097,
+                1.5315579431222581,
+                0.8527065685294396
               ],
-              "face": 82,
-              "value": 0.14568534885432077
+              "face": 10,
+              "value": 0.09065131128506022
             }
           ],
           "min_factor": 1.0,
           "backtracked": 0,
+          "balance_ok": false,
           "status": "completed",
-          "steps": 24,
+          "steps": 5,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "checks": {
+            "line": false,
+            "map": true,
+            "step": true,
+            "inner": true,
+            "slip": false,
+            "pressure": true
+          },
+          "balance": {
+            "area_normal_slip_rms": 0.03574727545690921,
+            "area_cp_jump_rms": 0.004613530878112709,
+            "area_mean_abs_slip": 0.02392356100639382,
+            "area_mean_abs_jump": 0.0027230361758055588,
+            "max_group_normal_slip_rms": 0.03830261358738573,
+            "max_group_cp_jump_rms": 0.005499085480727846,
+            "load_scale": 1.122016335650276,
+            "normalized_slip_rms": 0.03185985294607276,
+            "normalized_cp_jump_rms": 0.004111821487375128,
+            "filament_direction_residual": 0.00019015190445400556,
+            "filament_normal_slip_rms": 0.036163727129010614
+          },
+          "raw": 0.0005694037591519755,
+          "slip": 0.03830261358738573,
+          "jump": 0.005499085480727846,
+          "area_slip": 0.037530286687259676,
+          "area_jump": 0.005379210516668225,
+          "fixed_CL": 1.1255333338163989,
+          "last_CL": 1.122016335650276,
+          "CD_pressure": 0.13373314971746925
+        },
+        {
+          "alpha": 16,
+          "ok": true,
+          "peak_slip": [
+            {
+              "xyz": [
+                1.1501696246061275,
+                -1.7757669456600542,
+                0.07227011562390954
+              ],
+              "face": 0,
+              "value": 0.1294262225205125
+            },
+            {
+              "xyz": [
+                1.6185846294362598,
+                1.5235007437731405,
+                0.868982041703899
+              ],
+              "face": 10,
+              "value": 0.12056826884728711
+            }
+          ],
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
+          "status": "completed",
+          "steps": 6,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
             "line": false,
             "map": true,
@@ -1742,107 +2622,98 @@
             "slip": false,
             "pressure": false
           },
-          "raw": 8.748955692150096e-05,
-          "slip": 0.09817136187128765,
-          "jump": 0.023267220334319636,
-          "area_slip": 0.09149135910849306,
-          "area_jump": 0.03273521491590964,
-          "fixed_CL": 1.0960671612836943,
-          "last_CL": 1.0969625653423059,
-          "CD_pressure": 0.1309991012793852
-        },
-        {
-          "alpha": 16,
-          "ok": false,
-          "peak_slip": [
-            {
-              "xyz": [
-                1.0398764486297383,
-                -0.2225709627865501,
-                0.012064231830732625
-              ],
-              "face": 5,
-              "value": 0.23352330504331195
-            },
-            {
-              "xyz": [
-                3.998980806746401,
-                1.4796886618324845,
-                1.142899812940516
-              ],
-              "face": 82,
-              "value": 0.22446493615566887
-            }
-          ],
-          "min_factor": 1.9073486328125e-06,
-          "backtracked": 10,
-          "status": "blocked_intersection",
-          "steps": 19,
-          "checks": {
-            "line": false,
-            "map": false,
-            "step": false,
-            "inner": true,
-            "slip": false,
-            "pressure": false
+          "balance": {
+            "area_normal_slip_rms": 0.04859349710243549,
+            "area_cp_jump_rms": 0.00922298525534053,
+            "area_mean_abs_slip": 0.03311626552199519,
+            "area_mean_abs_jump": 0.00538142799856287,
+            "max_group_normal_slip_rms": 0.05254887189880044,
+            "max_group_cp_jump_rms": 0.011228973715207357,
+            "load_scale": 1.470662146125096,
+            "normalized_slip_rms": 0.03304191736386889,
+            "normalized_cp_jump_rms": 0.006271314781332526,
+            "filament_direction_residual": 0.0005363250289417784,
+            "filament_normal_slip_rms": 0.04954052461577527
           },
-          "raw": 0.2582437018263376,
-          "slip": 0.13115148726923664,
-          "jump": 0.0385674422912724,
-          "area_slip": 0.12345183606249992,
-          "area_jump": 0.054270948351657626,
-          "fixed_CL": 1.4281400351020244,
-          "last_CL": 1.4355304955728387,
-          "CD_pressure": 0.25632943984432927
+          "raw": 0.0006160197122856575,
+          "slip": 0.05254887189880044,
+          "jump": 0.011228973715207357,
+          "area_slip": 0.0513524456295467,
+          "area_jump": 0.010844377580265865,
+          "fixed_CL": 1.4779839988047947,
+          "last_CL": 1.470662146125096,
+          "CD_pressure": 0.2616095283075498
         },
         {
           "alpha": 20,
-          "ok": false,
+          "ok": true,
           "peak_slip": [
             {
               "xyz": [
-                1.0387185835161101,
-                -0.22268072213582,
-                0.015321524082313577
+                1.3073779107132866,
+                1.5650948406117209,
+                0.09485009623717029
               ],
-              "face": 5,
-              "value": 0.29224511011352416
+              "face": 10,
+              "value": 0.1594736193674429
             },
             {
               "xyz": [
-                3.2157679305776625,
-                -1.4471948768459832,
-                1.1258232873949467
+                1.610627901629431,
+                1.5148158741755982,
+                0.8840648745457284
               ],
-              "face": 61,
-              "value": 0.2272954447700688
+              "face": 10,
+              "value": 0.14971548433509121
             }
           ],
-          "min_factor": 1.9073486328125e-06,
-          "backtracked": 15,
-          "status": "blocked_intersection",
-          "steps": 19,
+          "min_factor": 1.0,
+          "backtracked": 0,
+          "balance_ok": false,
+          "status": "completed",
+          "steps": 7,
+          "engineering_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
           "checks": {
             "line": false,
-            "map": false,
-            "step": false,
+            "map": true,
+            "step": true,
             "inner": true,
             "slip": false,
             "pressure": false
           },
-          "raw": 0.28737088535163174,
-          "slip": 0.1511491021469055,
-          "jump": 0.05475015033519204,
-          "area_slip": 0.1316407181154131,
-          "area_jump": 0.0770864323444143,
-          "fixed_CL": 1.725213420312513,
-          "last_CL": 1.7451881019164746,
-          "CD_pressure": 0.4110069004173236
+          "balance": {
+            "area_normal_slip_rms": 0.06254596826758119,
+            "area_cp_jump_rms": 0.015297808532733635,
+            "area_mean_abs_slip": 0.04317700415397419,
+            "area_mean_abs_jump": 0.008641774599774157,
+            "max_group_normal_slip_rms": 0.06825690773144243,
+            "max_group_cp_jump_rms": 0.019217991290856634,
+            "load_scale": 1.7912158757560501,
+            "normalized_slip_rms": 0.034918163195254905,
+            "normalized_cp_jump_rms": 0.008540460555195011,
+            "filament_direction_residual": 0.000697617899215431,
+            "filament_normal_slip_rms": 0.06424701025819389
+          },
+          "raw": 0.0007376359621693554,
+          "slip": 0.06825690773144243,
+          "jump": 0.019217991290856634,
+          "area_slip": 0.06677381687081323,
+          "area_jump": 0.01827605629589906,
+          "fixed_CL": 1.804547991350986,
+          "last_CL": 1.7912158757560501,
+          "CD_pressure": 0.42004753946288176
         }
       ]
     }
   ],
   "assembly_device": "cuda",
-  "symmetry": true,
-  "physical_accuracy_accepted": false
+  "symmetry": true
 }

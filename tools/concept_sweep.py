@@ -240,11 +240,15 @@ def designs(angles=ANGLES):
     return results
 
 
+def tapered_sections(cfg):
+    s = cfg.spanwise([0., 1.], [1.8, .18])[:, None]
+    return [0., 0., 0., 1.8, .12, 0., 0.] + s*[1., 2., 0., -1.62, 0., 0., 0.]
+
+
 def tapered_wing(cfg):
     from panel.loft_mesh import loft, mirror_parts
     from panel.automatic_wake import candidate_mesh
-    s = cfg.spanwise([0., 1.], [1.8, .18])[:, None]
-    sections = [0., 0., 0., 1.8, .12, 0., 0.] + s*[1., 2., 0., -1.62, 0., 0., 0.]
+    sections = tapered_sections(cfg)
     return candidate_mesh(*mirror_parts([loft(cfg, sections)]), reference_area=3.96,
                           reference_chord=1., wake_chords=4., wake_panels=8)
 
@@ -259,6 +263,7 @@ def sizing():
         for variable in (False, True):
             cfg = replace(PRESETS["design"], variable_chord=variable, taper_bias=.5 if variable else .7)
             if name == "taper10":
+                sections = tapered_sections(cfg)
                 mesh = tapered_wing(cfg)
             else:
                 mesh = design_mesh(name, config=cfg)

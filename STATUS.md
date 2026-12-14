@@ -33,7 +33,12 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
 
 ## 验证与边界
 
-- 数据：[工程基准](verification/concept_sweep/engineering.json)、[外部对照](verification/concept_sweep/free_vsp.json)、[极曲线](verification/concept_sweep/polar_reuse.json)。单一环境与约束见 AGENTS.md。
+- 数据：[工程基准](verification/concept_sweep/engineering.json)、[外部对照](verification/concept_sweep/free_vsp.json)、[极曲线](verification/concept_sweep/polar_reuse.json)、[Euler 展向效率](verification/euler_span_efficiency/results.json)、[Euler 梯形翼](verification/euler_tapered_wing/results.json)。单一环境与约束见 AGENTS.md。
+- 全量宏观复核（2026-12-14 本机全量拉通，清理 11 月/P1-5 前旧宏观产物并重跑）：
+  - **23/23 项 `-m macro` 全通过**（修复 `tools/concept_sweep.py::sizing()` 抽离 `tapered_wing` 后遗漏 `sections` 导致的 `NameError`）。
+  - **自由尾迹宏观覆盖率大幅跃升**：`high_angle` 5 路线 `10/40 → 40/40 (100%)`、`adaptive` `27/82 → 82/82 (100%)`、`biplanes` `6/16 → 16/16 (100%)`、`nodal` `4/16 → 16/16 (100%)`；固定尾迹多构型极曲线（`roots`/`configurations`/`designs`/`junctions`/`sizing`）`1486/1486 (100%)`。
+  - **六构型 −5°~20° 工程基准（`engineering`）**：L1 保持 **46/48 (95.83%)**（唯一未收敛仍为 `tandem` 16°/20° 两尾迹真交），本机总自由尾迹耗时 **`327.62 s → 85.25 s`（3.84× 提速）**；P1-5 消除 4c 起动涡后与 OpenVSP 3.57.1 误差全线收窄：`tandem 12°` `CL` 误差 `-9.23% → -5.94%`（`1.1800 vs 1.2545`，后翼 `0.4051 vs 0.4273`，`CM_y -0.9105 vs -1.0156`），`swept30 4°..20°` `CL` 误差 `-3.07%~-6.26% → -1.72%~-4.67%`（`20° CM_y -0.8577 vs -0.8685`）。
+  - **文献 Euler 与解析标模零回归**：Schirra & Watmuff `8×32` 四构型固定尾迹 `e` 偏差 `-0.09%~-0.35%`（与旧基线差 `≤3.3e-13`），`ellipse-double` 4 步自由尾迹 `filament` `raw_map_residual` 从 `0.9289 → 0.00844`（降 110×）、`sheet` 耗时 `8.90 s → 5.00 s`；Chao & van Dam `12×40` 梯形翼 `CL -3.30%`、`CDp -0.43%`、`CDi vs wake_CDi -0.23%`；`tools.calibration`（`C02/C04/C05`）全过。
 - 本轮验收（按 [docs/ROADMAP_P1.md](docs/ROADMAP_P1.md) 顺次推进）：
   1. **[x] P1-5**：半无限射线、24c 壁面延拓、面积 RMS 和局部严重限幅比例；Web 首选涡线。BWB 6028 面 CUDA 8/12/16° 涡线 5/6/8 步、面片 5/9/7 步，均 3/3，零自交。末段 +8.08/+8.12°，相邻差 0.34/0.33°，五步最大 ΔCL 7.89e−6/9.86e−6、ΔCDp ≤2.15e−6；含续算及并发 349.1/310.7 s。涡线/面片 16° 从 4c 延至 12c ΔCL +6.53e−5/+7.01e−5。
      −5°~20° 四构型 CUDA 30/32，149.7 s，串列翼 16/20° 仍真交；12° 后翼固定/自由/VSPAERO CL .437/.405/.427，CM_y −.968/−.910/−1.016。双翼 20° 翻面差 <1e−8 counts，6→10 格 ΔCL +.0975，展向敏感性仍明显。非宏观首轮 727 通过 8 跳过，4 个失败修复后相关组 11/11，远场微测 5/5。
