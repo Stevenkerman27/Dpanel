@@ -2,7 +2,7 @@
 
 更新：2026-12-14（分支：`master`，唯一状态入口；历史演变见 `git log`）。
 
-Web 工作台支持逗号分隔迎角、升序批算、逐角 Cp 与尾迹回放、曲线和 CSV，并支持本机（CPU / CUDA）与远程 SSH GPU 节点（如 `ps@192.168.3.58` 双 RTX PRO 6000，实时探测空闲显存与负载、自动选最闲卡、自动按哈希同步代码、全 GPU 求解且仅占 2 线程）的在线设备切换与刷新（配置见 `tools/web/compute_targets.json`）。普通固定尾迹批算复用分解，自由尾迹批算复用壁面静态算子；两条自由尾迹默认开放延拓，并在 CRM/串列翼上统一支持 `initial_alpha=0` 与机身桥接释放。固定与自由尾迹均可逐角加密，Cp 图用洋红网格线标出实际细分的壁面和尾迹，视角只按壁面计算。AMR 限对称自动挤出尾迹与 pressure 闭合，敏感性云图仅支持未启用 AMR 的单角求解。默认本机求解线程提升至物理核档（最高 16 线程），`weak_doublet_matrix` 前/反向目标分块将联翼 6428 面 CUDA AMR 峰值显存从 OOM（>5.8 GB）压至 1.30 GB；求解链路新增 `solve_device="cuda"` 全 GPU 线性求解与矢量化接触预筛，单卡 RTX PRO 6000 上 CRM 6208 面 `4°/12°` 双角自由尾迹纯计算仅 12.43 s（涡线）/ 9.69 s（涡面），端到端 17.94 / 14.87 s，联翼 2 轮伴随 AMR 端到端 32.89 s。
+Web 工作台支持逗号分隔迎角、升序批算、逐角 Cp 与尾迹回放、曲线和 CSV、固定尾迹亚声速马赫数（$M \in [0, 0.7]$）与 Trefftz `CDi` 阻力口径提示，并支持本机（CPU / CUDA）与远程 SSH GPU 节点（如 `ps@192.168.3.58` 双 RTX PRO 6000，实时探测空闲显存与负载、自动选最闲卡、自动按哈希同步代码、全 GPU 求解且仅占 2 线程）的在线设备切换与刷新（配置见 `tools/web/compute_targets.json`）。普通固定尾迹批算复用分解，自由尾迹批算复用壁面静态算子；两条自由尾迹默认开放延拓，并在 CRM/串列翼上统一支持 `initial_alpha=0` 与机身桥接释放。固定与自由尾迹均可逐角加密，Cp 图用洋红网格线标出实际细分的壁面和尾迹，视角只按壁面计算。AMR 限对称自动挤出尾迹与 pressure 闭合，敏感性云图仅支持未启用 AMR 的单角求解。默认本机求解线程提升至物理核档（最高 16 线程），`weak_doublet_matrix` 前/反向目标分块将联翼 6428 面 CUDA AMR 峰值显存从 OOM（>5.8 GB）压至 1.30 GB；求解链路新增 4 个融合 FP64 Triton CUDA 核（[p1_triton_kernels.py](panel/p1_triton_kernels.py)）、GPU 静态缓存/稀疏面梯度、快速 QR 初值与 GPU 批量壁面接触查询（commit `70d5b6c`）：在 CPU 负载 ~315 的远程 RTX PRO 6000（2 线程）上，CRM `check` 6664 面固定尾迹 7 角极曲线 `3.808 → 0.825 s`（**4.62×**）、单角装配+求解 `3.117 → 0.623 s`（**5.00×**）、涡线 12 步 `12.730 → 3.967 s`（**3.21×**）、涡面 12 步 `11.327 → 2.983 s`（**3.80×**），精度与 CPU FP64 一致（`A/W/M/b < 1e-12`，势/速度核 `1e-14..1e-17`）。
 
 ## 当前主线能力
 
@@ -33,7 +33,7 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
 
 ## 验证与边界
 
-- 数据：[工程基准](verification/concept_sweep/engineering.json)、[外部对照](verification/concept_sweep/free_vsp.json)、[极曲线](verification/concept_sweep/polar_reuse.json)、[Euler 展向效率](verification/euler_span_efficiency/results.json)、[Euler 梯形翼](verification/euler_tapered_wing/results.json)。单一环境与约束见 AGENTS.md。
+- 数据：[工程基准](verification/concept_sweep/engineering.json)、[外部对照](verification/concept_sweep/free_vsp.json)、[极曲线](verification/concept_sweep/polar_reuse.json)、[固定尾迹精度包络](verification/concept_sweep/fixed_wake_envelope.json)、[Euler 展向效率](verification/euler_span_efficiency/results.json)、[Euler 梯形翼](verification/euler_tapered_wing/results.json)。单一环境与约束见 AGENTS.md。
 - 全量宏观复核（2026-12-14 本机全量拉通，清理 11 月/P1-5 前旧宏观产物并重跑）：
   - **23/23 项 `-m macro` 全通过**（修复 `tools/concept_sweep.py::sizing()` 抽离 `tapered_wing` 后遗漏 `sections` 导致的 `NameError`）。
   - **自由尾迹宏观覆盖率大幅跃升**：`high_angle` 5 路线 `10/40 → 40/40 (100%)`、`adaptive` `27/82 → 82/82 (100%)`、`biplanes` `6/16 → 16/16 (100%)`、`nodal` `4/16 → 16/16 (100%)`；固定尾迹多构型极曲线（`roots`/`configurations`/`designs`/`junctions`/`sizing`）`1486/1486 (100%)`。
@@ -46,7 +46,14 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
   2. **[x] P2-AMR**：对称自动挤出网格的固定/冻结自由尾迹伴随、共形二分、流向插排与热启动。壁面/尾迹方向导数相对差 9.85e−9/1.66e−7。全量非宏观 737 通过、8 跳过、23 宏观排除；诊断改用正则化速度后涡线与 AMR 20 项复测全过。
      `python -m tools.amr_study --case all --out verification/concept_sweep/amr.json`：CUDA 8° 同一中密度起点，35% 预算 taper10 固定/自由 1160 面，串列翼自由 936 面，CL 绝对误差 .00951/.00903/.00094，均低于 1244/1244/1008 面的均匀和纯恢复。CDp 误差 1.96/1.88/15.32 counts，纯恢复同预算 1.02/.75/14.09。串列翼较 1076 面纯恢复两指标均改善，前后翼选中近场第 0、1 段。伴随 1.57/5.11/6.07 s，纯恢复 .48/3.35/4.16 s。面数收益不代表加速或普遍阻力精度优势；粗起点多轮可能退化。
      下一步：检查 CDp 指示量跨密度一致性，再按路线图推进固定尾迹精度包络。
-- 后续遗留：固定尾迹工程误差包络（P2-1）；多翼 Trefftz `CDi` 交叉项；`CD_pressure` AMR 指示量跨密度一致性；极端粗网 `tandem 20°` 超大核（`rc=0.05`）下局部翼尖擦壁与远期 VPM 混合探索。
+  3. **[x] P2-1（固定尾迹工程精度包络与亚声速压缩性）**：新增 3D Gothert / Prandtl–Glauert 亚声速压缩性变换（[panel/compressibility.py](panel/compressibility.py)，$M \in [0, 0.7]$，透传 `solve_multi` / `FixedWakePolarSolver` / `solve_active_wakes` / CLI `--mach` / Web / 远程 GPU）及固定尾迹阻力口径引导（Web/CLI 显式提示“诱导阻力看 Trefftz `CDi`，压力阻力需达到 `design`/`check` 档”）。
+     复现：`python -m tools.fixed_wake_envelope --vsp-root D:/3D/Projects/OpenVSP-3.57.1-win64 --device cuda --out verification/concept_sweep/fixed_wake_envelope.json`（CUDA 122.9 s）：
+     - Euler Chao & van Dam（$M=0.25, 4^\circ, 12\times 40$）：接入 3D Gothert 后 $C_L$ 误差从 `−3.30% → −1.26%`，Trefftz $C_{D,i}$ 从 `−5.57% → −1.71%`，$C_{D,p}$ `+2.95%`；
+     - Euler Schirra & Watmuff（$M=0.20, 4^\circ, 8\times 32$ 四构型）：$e$ 偏差 `−0.11%~−0.36%`，马赫不变性 $|\Delta e| \le 2.5\times 10^{-4}$；
+     - OpenVSP 3.57.1 / VSPAERO 厚面元（$M\in\{0,0.3,0.5\}$）：矩/椭圆/30°后掠翼升力斜率差 `−3.1%..+5.8%`，马赫增益差 $\le 2.1\%$，矩/椭圆翼 $|\Delta C_{M,y}| \le 0.0028$，椭圆翼 DPanel $e=0.989$（准确贴合理论 1.0）；
+     - 网格档位收敛（`taper10` / `crm` $4^\circ$）：`screen` 档 $C_{D,p}$ 误差达 `−13.2% / −52.8%`，而 Trefftz $C_{D,i}$ 仅 `−5.2% / −6.8%`；`design` 档 $C_{D,i}$ 收敛至 `−1.7% / −2.6%`。
+     - 压缩性/设备/极曲线/Web 回归测试 `25/25` 全通过；详细误差表见 [docs/VALIDATION.md](docs/VALIDATION.md)。
+- 后续遗留：P2-2 规模扩展（10k+ 面级低秩/混合精度加速）；P2-3 可微设计优化闭环；多翼 Trefftz `CDi` 交叉项；`CD_pressure` AMR 指示量跨密度一致性；本地代理（`192.168.3.9:7890`）恢复后推送至 GitHub。
 
 ## 文档入口
 

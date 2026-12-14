@@ -76,6 +76,23 @@ python -m tools.vspaero_compare --vsp-root D:/3D/Projects/OpenVSP-3.56.0-win64 -
 2. 跨软件比较须记录软件版本、参考面积、尾迹设置和压缩性/弯度对齐条件，不把外部工具当作绝对真值；
 3. 多翼 Euler 展向效率对照参考 `test/test_euler_span_efficiency.py`（Schirra & Watmuff 椭圆/新月单双翼与 Chao & van Dam 梯形翼）。
 
+### 固定尾迹工程精度包络（P2-1）
+
+统一复现命令（结果写入 [fixed_wake_envelope.json](../verification/concept_sweep/fixed_wake_envelope.json)）：
+
+```powershell
+python -m tools.fixed_wake_envelope --vsp-root D:/3D/Projects/OpenVSP-3.57.1-win64 --device cuda --out verification/concept_sweep/fixed_wake_envelope.json
+```
+
+**适用区间**：低速至亚声速无粘附着流（$M \in [0, 0.7]$，三维 Gothert / Prandtl–Glauert 压缩性变换；线性附着迎角 $|\alpha| \le 8^\circ$）；不包含跨声速激波（$M > 0.7$）、粘性型阻与失速分离。
+
+| 基准对照 | 条件 | 定量偏差（3D Gothert 对齐后） | 关键说明 |
+|---|---|---|---|
+| **Euler Chao & van Dam (2006)** 梯形翼 | $M=0.25, \alpha=4^\circ$，`12×40` | $C_L$: **−1.26%**（不可压 −3.30%）；Trefftz $C_{D,i}$: **−1.71%**（不可压 −5.57%）；$C_{D,p}$: **+2.95%** | 平端盖 vs Euler 圆端盖 |
+| **Euler Schirra & Watmuff (2013)** 单/双翼 | $M=0.20, \alpha=4^\circ$，`8×32` 四构型 | 展向效率 $e$: **−0.11% ~ −0.36%**；$M=0\to 0.2$ 不变性 $|\Delta e| \le 2.5\times 10^{-4}$ | 覆盖椭圆/新月单翼及交错双翼 |
+| **VSPAERO 3.57.1** 厚面元亚声速扫掠 | $M \in \{0, 0.3, 0.5\}, \alpha \in [0^\circ, 6^\circ]$ | 升力斜率差：矩翼 −3.1%~−1.1%、椭圆翼 −0.04%~+1.6%、30°后掠翼 +4.8%~+5.8%；马赫增益差 $\le 2.1\%$；矩/椭圆翼 $|\Delta C_{M,y}| \le 0.0028$ | 椭圆翼 DPanel $e=0.989$（理论 1.0），VSPAERO `CDiw` 出现 $e=1.66\text{–}1.83$ 离散失真 |
+| **网格档位阻力收敛**（`taper10` / `crm`） | $\alpha=4^\circ$，`screen` / `design` / `check` | `screen`：$C_{D,i}$ −5.2% / −6.8%，$C_{D,p}$ **−13.2% / −52.8%**；`design`：$C_{D,i}$ **−1.7% / −2.6%**，$C_{D,p}$ −1.3% / −12.4% | **诱导阻力看 Trefftz `CDi`；压力阻力需达 `design`/`check` 档** |
+
 ### 自由尾迹工程基准
 
 - `python -m tools.concept_sweep --case engineering --out verification/concept_sweep/engineering.json`：六种模型各八点；水平固定尾迹逐点参照，压力积分采用同一参考面积、原点力矩。串列翼从水平初值自由推进。CRM 共壁后翼按放样尾翼面序单独积分。

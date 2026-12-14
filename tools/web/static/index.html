@@ -108,6 +108,7 @@
         <label>尾迹
           <select id="wake"><option value="fixed">固定</option><option value="free_filament">自由（涡线，推荐）</option><option value="free">自由（面元）</option></select>
         </label>
+        <label id="machSetting" class="wide">马赫数 M（固定尾迹 0–0.7 · Prandtl-Glauert/Gothert）<input id="mach" type="number" min="0" max="0.7" step="0.05" value="0"></label>
         <div class="wide muted" id="route"></div>
         <label>最大迭代<input id="iterations" type="number" value="20" step="1" min="1"></label>
         <label>Anderson 窗口（0 关闭）<input id="anderson_m" type="number" min="0" max="12" value="4"></label>

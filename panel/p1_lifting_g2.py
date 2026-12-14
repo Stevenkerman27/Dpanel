@@ -419,14 +419,18 @@ PRODUCTION_KUTTA = 'pressure'
 class FixedWakePolarSolver:
     """One immutable wall/wake topology and one ordered sequence of incidences."""
     def __init__(self, mesh, *, symmetry=None, assembly_device="cpu", galerkin_order=3,
-                 warm_start=True, **settings):
+                 warm_start=True, mach=0.0, **settings):
         from time import perf_counter
+        from .compressibility import gothert_transform_mesh, validate_mach
         from .p1_galerkin_wall import assemble_galerkin_multi
         start = perf_counter()
+        self.mach, self.beta = validate_mach(mach)
         self.mesh, self.settings = mesh, settings
+        self._solve_mesh = gothert_transform_mesh(mesh, self.mach)
         self.warm_start = warm_start
-        self.ops = assemble_galerkin_multi(mesh, order=galerkin_order, symmetry=symmetry,
+        self.ops = assemble_galerkin_multi(self._solve_mesh, order=galerkin_order, symmetry=symmetry,
                                            assembly_device=assembly_device)
+        self.ops["_mach"] = self.mach
         self.ops["_material_wall_cache"] = {}
         self.ops["_polar"] = dict(warm_starts=0)
         self.setup_seconds = perf_counter()-start
@@ -436,11 +440,14 @@ class FixedWakePolarSolver:
         return self.ops["_polar"]["warm_starts"]
 
     def solve(self, alpha):
+        from .compressibility import apply_gothert_loads, gothert_alpha_deg
         if not self.warm_start:
             self.ops["_polar"].pop("previous", None)
-        out = solve_multi(self.mesh, alpha, operators=self.ops, **self.settings)
+        solve_alpha = gothert_alpha_deg(alpha, self.mach)
+        out = solve_multi(self._solve_mesh, solve_alpha, operators=self.ops,
+                          mach=0.0, **self.settings)
         self.setup_seconds += self.ops["_polar"].pop("factor_seconds", 0.)
-        return out
+        return apply_gothert_loads(self.mesh, out, self.mach, alpha)
 
 
 def solve_polar_multi(mesh, alphas_deg, **options):
@@ -451,7 +458,8 @@ def solve_polar_multi(mesh, alphas_deg, **options):
 def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
                 max_nfev=80,operators=None,pressure_solver=None,
                 backend=None, device='cpu', galerkin_order=3,
-                pressure_recovery="area", assembly_device="cpu", symmetry=None):
+                pressure_recovery="area", assembly_device="cpu", symmetry=None,
+                mach=0.0):
     """Solve wall P1 mu and ALL independent wake Gamma simultaneously, on torch.
 
     The NumPy/SciPy implementation of this equation set was retired in S9; it is
@@ -466,6 +474,23 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
     kutta_requested/kutta_effective/kutta_fallback.  The fallback is never silent, and the
     answer always names the closure that produced it: read kutta_effective.
     """
+    from .compressibility import (
+        apply_gothert_loads,
+        gothert_alpha_deg,
+        gothert_transform_mesh,
+        validate_mach,
+    )
+    mach_val, _ = validate_mach(mach)
+    physical_mesh = mesh
+    physical_alpha = float(alpha_deg)
+    if mach_val > 0.0:
+        if operators is not None and abs(float(operators.get("_mach", 0.0)) - mach_val) > 1e-12:
+            raise ValueError(
+                f"Preassembled operators were built for mach={operators.get('_mach', 0.0)}, "
+                f"cannot reuse for mach={mach_val}"
+            )
+        mesh = gothert_transform_mesh(physical_mesh, mach_val)
+        alpha_deg = gothert_alpha_deg(physical_alpha, mach_val)
     pinned = kutta is not None
     if kutta is None:
         kutta = PRODUCTION_KUTTA
@@ -476,6 +501,8 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
         from .p1_galerkin_wall import assemble_galerkin_multi
         operators=assemble_galerkin_multi(mesh,order=galerkin_order,
                                           assembly_device=assembly_device, symmetry=symmetry)
+        if mach_val > 0.0:
+            operators["_mach"] = mach_val
     elif symmetry and "symmetry" not in operators:
         raise ValueError("Assemble symmetric operators before reuse")
     if operators.get('wall_formulation') != 'galerkin':
@@ -507,7 +534,7 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
         value=out.get(key)
         if hasattr(value,'detach'):out[key]=value.detach().cpu().numpy()
     out['backend']=backend;out['backend_source']=backend_source
-    return out
+    return apply_gothert_loads(physical_mesh, out, mach_val, physical_alpha)
 
 
 def alpha_sensitivity_multi(mesh,alpha_deg=5.,*,operators=None):

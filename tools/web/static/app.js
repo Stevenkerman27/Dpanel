@@ -660,7 +660,11 @@ function solveControls() {
     el(id).parentElement.hidden = wake === 'fixed'
       || (id === 'anderson_m' && wake === 'free' && !state.build?.design);
   }
-  el('route').textContent = wake === 'fixed' ? (batch ? (amr ? '固定尾迹 · 逐角独立加密' : '固定尾迹 · 分解复用与热启动') : '')
+  const machBox = el('machSetting');
+  if (machBox) machBox.hidden = wake !== 'fixed' || !!amr;
+  el('route').textContent = wake === 'fixed'
+    ? (batch ? (amr ? '固定尾迹 · 逐角独立加密' : '固定尾迹 · 分解复用与热启动 · 诱导阻力看 Trefftz CDi')
+      : '固定尾迹 · 诱导阻力看 Trefftz CDi，压力阻力需达到 design/check 档')
     : (wake === 'free_filament' ? '有限核涡带 · 弧长推进' : '正则化面片 · ' + (state.build?.design ? '弧长推进' : '节点推进'))
       + ' · 远尾迹开放延拓 24c' + (batch ? ' · 逐角独立迭代' : '');
 }
@@ -1128,8 +1132,16 @@ function renderResult() {
     if (result.topologies != null) {
       setResultRow('复用拓扑 / 预分解', result.topologies + ' / ' + fmt(result.setup_seconds*1000,1) + ' ms');
       setResultRow('每角均耗时（不含预分解）', fmt(result.mean_solve_seconds*1000,2) + ' ms');
-      setResultRow('Trefftz CDi（各片求和）', fmt(result.CDi));
+      setResultRow('Trefftz CDi（诱导阻力主口径）', fmt(result.CDi));
     }
+  } else if (result.mode === 'fixed' && result.CDi != null && !result.levels) {
+    setResultRow('Trefftz CDi（诱导阻力主口径）', fmt(result.CDi));
+  }
+  if (result.mach && Number(result.mach) > 0) {
+    setResultRow('亚声速压缩性', 'Gothert/PG · M=' + Number(result.mach).toFixed(2) + ' (β=' + Number(result.beta).toFixed(4) + ')');
+  }
+  if (result.drag_guidance?.detail) {
+    setResultRow('阻力口径提示', result.drag_guidance.detail, Boolean(result.drag_guidance.mesh_coarse_warning));
   }
   if ((result.group_rows || []).length > 1) {
     result.group_rows.forEach((group, index) => {
@@ -1289,6 +1301,11 @@ async function doSolve() {
         rounds: Number(el('rounds').value), wall_growth: Number(el('wall_growth').value)/100,
         wake_insert_rows: body.wake === 'fixed' ? 0 : Number(el('wake_insert_rows').value)};
       if (!body.amr.wall_growth && !body.amr.wake_insert_rows) throw Error('壁面增长和尾迹插排不能同时为零');
+    }
+    if (body.wake === 'fixed' && !body.amr && el('mach')) {
+      const mVal = Number(el('mach').value || 0);
+      if (!Number.isFinite(mVal) || mVal < 0 || mVal > 0.7) throw Error('马赫数 M 需在 0–0.7 之间');
+      if (mVal > 0) body.mach = mVal;
     }
     if (body.wake !== 'fixed') {
       for (const id of ['iterations','anderson_m','core_radius','diffusion']) {

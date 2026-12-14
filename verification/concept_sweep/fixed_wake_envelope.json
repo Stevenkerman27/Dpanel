@@ -1,0 +1,1517 @@
+{
+  "schema": "dpanel.p2_1.fixed_wake_envelope.v1",
+  "device": "cuda",
+  "torch": "2.13.0+cu132",
+  "total_seconds": 122.91172499999811,
+  "envelope_summary": {
+    "valid_regime": {
+      "flow_model": "Inviscid subsonic attached potential flow (P1 Galerkin + pressure Kutta + 3D Gothert compressibility)",
+      "mach_range": [
+        0.0,
+        0.7
+      ],
+      "alpha_linear_attached_deg": [
+        -8.0,
+        8.0
+      ],
+      "exclusions": "Transonic shocks (M > 0.7), viscous boundary-layer/profile drag, flow separation & stall."
+    },
+    "euler_tapered_M025": {
+      "incompressible_CL_err": -0.03297297137303068,
+      "compressible_CL_err": -0.01261447314765296,
+      "incompressible_CDi_err": -0.05572928104520758,
+      "compressible_CDi_err": -0.017087089611571793,
+      "compressible_CD_pressure_err": 0.029530626008285932
+    },
+    "euler_span_efficiency_M020": {
+      "max_abs_e_rel_error": 0.003590561932011238,
+      "max_e_mach_invariance": 0.00024746138150311126
+    },
+    "mesh_tier_drag_convergence": {
+      "taper10": {
+        "screen": {
+          "panels": 444,
+          "CL_rel_vs_check": 0.0009113398089981573,
+          "CDi_rel_vs_check": -0.052044399824658694,
+          "CD_pressure_rel_vs_check": -0.13248884574796427
+        },
+        "design": {
+          "panels": 1020,
+          "CL_rel_vs_check": 0.0018863406867690724,
+          "CDi_rel_vs_check": -0.01657563811508911,
+          "CD_pressure_rel_vs_check": -0.012971340459514646
+        },
+        "check": {
+          "panels": 1908,
+          "CL_rel_vs_check": 0.0,
+          "CDi_rel_vs_check": 0.0,
+          "CD_pressure_rel_vs_check": 0.0
+        }
+      },
+      "crm": {
+        "screen": {
+          "panels": 1392,
+          "CL_rel_vs_check": -0.014729490480285712,
+          "CDi_rel_vs_check": -0.06836695940594972,
+          "CD_pressure_rel_vs_check": -0.5283932860298379
+        },
+        "design": {
+          "panels": 3236,
+          "CL_rel_vs_check": -0.0026956412733029067,
+          "CDi_rel_vs_check": -0.02638806328208343,
+          "CD_pressure_rel_vs_check": -0.12356299884770239
+        },
+        "check": {
+          "panels": 6664,
+          "CL_rel_vs_check": 0.0,
+          "CDi_rel_vs_check": 0.0,
+          "CD_pressure_rel_vs_check": 0.0
+        }
+      }
+    },
+    "drag_guidance": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+    "vspaero_subsonic_M00_to_M05": {
+      "max_abs_slope_rel_diff": 0.05824723602860837,
+      "max_abs_CL4_rel_diff": 0.068322154280124,
+      "max_abs_CDi4_rel_diff_rect_swept": 0.10314370351873725,
+      "elliptic_e_dpanel": [
+        0.9891810781241628,
+        0.9890263044623937,
+        0.9887244281209565
+      ],
+      "elliptic_e_vspaero": [
+        1.6588235917618437,
+        1.7206212877382885,
+        1.8288611129174086
+      ],
+      "max_abs_mach_gain_rel_diff": 0.020812895191220315,
+      "max_abs_CM4_diff": 0.025038370042081468
+    }
+  },
+  "euler_tapered_wing": {
+    "reference": {
+      "source": "Chao & van Dam, Wing Drag Prediction and Decomposition, Journal of Aircraft 43(1), 2006, baseline wing and table 2",
+      "doi": "10.2514/1.12311",
+      "mach": 0.25,
+      "alpha_deg": 4.0,
+      "surface_CL": 0.349,
+      "surface_CD": 0.0056,
+      "wake_CDi": 0.0053,
+      "circulation_CDi": 0.0056
+    },
+    "rows": [
+      {
+        "nc": 4,
+        "ns": 12,
+        "faces": 208,
+        "mach": 0.0,
+        "beta": 1.0,
+        "compressibility": "incompressible",
+        "seconds": 1.2220172000088496,
+        "CL_gamma": 0.3130596417084784,
+        "surface_CL": 0.33597369835929786,
+        "surface_CD": 0.0006827496691480686,
+        "circulation_CDi": 0.0046894051119872205,
+        "relative_error": {
+          "surface_CL": -0.037324646534963146,
+          "surface_CD": -0.8780804162235591,
+          "circulation_CDi": -0.16260623000228203
+        },
+        "relative_to_wake_CDi": -0.1152065826439207,
+        "success": true
+      },
+      {
+        "nc": 4,
+        "ns": 12,
+        "faces": 208,
+        "mach": 0.25,
+        "beta": 0.9682458365518543,
+        "compressibility": "gothert_prandtl_glauert",
+        "seconds": 0.02736140000342857,
+        "CL_gamma": 0.3196466933181766,
+        "surface_CL": 0.34293013324223065,
+        "surface_CD": 0.000507481704403762,
+        "circulation_CDi": 0.004887879209951107,
+        "relative_error": {
+          "surface_CL": -0.017392168360370608,
+          "surface_CD": -0.9093782670707568,
+          "circulation_CDi": -0.12716442679444517
+        },
+        "relative_to_wake_CDi": -0.07775863963186658,
+        "success": true
+      },
+      {
+        "nc": 8,
+        "ns": 24,
+        "faces": 800,
+        "mach": 0.0,
+        "beta": 1.0,
+        "compressibility": "incompressible",
+        "seconds": 0.16715259999909904,
+        "CL_gamma": 0.33337546199939344,
+        "surface_CL": 0.3384731346205227,
+        "surface_CD": 0.004801063965033505,
+        "circulation_CDi": 0.0051915987164470115,
+        "relative_error": {
+          "surface_CL": -0.030162938050078192,
+          "surface_CD": -0.14266714910115985,
+          "circulation_CDi": -0.07292880063446228
+        },
+        "relative_to_wake_CDi": -0.020453072368488368,
+        "success": true
+      },
+      {
+        "nc": 8,
+        "ns": 24,
+        "faces": 800,
+        "mach": 0.25,
+        "beta": 0.9682458365518543,
+        "compressibility": "gothert_prandtl_glauert",
+        "seconds": 0.1591008000104921,
+        "CL_gamma": 0.34020405208406657,
+        "surface_CL": 0.3457868763723946,
+        "surface_CD": 0.0048653295117650494,
+        "circulation_CDi": 0.005405178128709798,
+        "relative_error": {
+          "surface_CL": -0.00920665795875475,
+          "surface_CD": -0.13119115861338404,
+          "circulation_CDi": -0.034789619873250355
+        },
+        "relative_to_wake_CDi": 0.019844929945245005,
+        "success": true
+      },
+      {
+        "nc": 12,
+        "ns": 40,
+        "faces": 1968,
+        "mach": 0.0,
+        "beta": 1.0,
+        "compressibility": "incompressible",
+        "seconds": 0.9019133999972837,
+        "CL_gamma": 0.3378871509814866,
+        "surface_CL": 0.3374924329908123,
+        "surface_CD": 0.005575865797287629,
+        "circulation_CDi": 0.0052879160261468374,
+        "relative_error": {
+          "surface_CL": -0.03297297137303068,
+          "surface_CD": -0.004309679055780502,
+          "circulation_CDi": -0.05572928104520758
+        },
+        "relative_to_wake_CDi": -0.002279995066634455,
+        "success": true
+      },
+      {
+        "nc": 12,
+        "ns": 40,
+        "faces": 1968,
+        "mach": 0.25,
+        "beta": 0.9682458365518543,
+        "compressibility": "gothert_prandtl_glauert",
+        "seconds": 0.8835415999928955,
+        "CL_gamma": 0.34477708700298454,
+        "surface_CL": 0.3445975488714691,
+        "surface_CD": 0.005765371505646401,
+        "circulation_CDi": 0.005504312298175198,
+        "relative_error": {
+          "surface_CL": -0.01261447314765296,
+          "surface_CD": 0.029530626008285932,
+          "circulation_CDi": -0.017087089611571793
+        },
+        "relative_to_wake_CDi": 0.03854949022173537,
+        "success": true
+      }
+    ],
+    "finest_incompressible": {
+      "nc": 12,
+      "ns": 40,
+      "faces": 1968,
+      "mach": 0.0,
+      "beta": 1.0,
+      "compressibility": "incompressible",
+      "seconds": 0.9019133999972837,
+      "CL_gamma": 0.3378871509814866,
+      "surface_CL": 0.3374924329908123,
+      "surface_CD": 0.005575865797287629,
+      "circulation_CDi": 0.0052879160261468374,
+      "relative_error": {
+        "surface_CL": -0.03297297137303068,
+        "surface_CD": -0.004309679055780502,
+        "circulation_CDi": -0.05572928104520758
+      },
+      "relative_to_wake_CDi": -0.002279995066634455,
+      "success": true
+    },
+    "finest_compressible": {
+      "nc": 12,
+      "ns": 40,
+      "faces": 1968,
+      "mach": 0.25,
+      "beta": 0.9682458365518543,
+      "compressibility": "gothert_prandtl_glauert",
+      "seconds": 0.8835415999928955,
+      "CL_gamma": 0.34477708700298454,
+      "surface_CL": 0.3445975488714691,
+      "surface_CD": 0.005765371505646401,
+      "circulation_CDi": 0.005504312298175198,
+      "relative_error": {
+        "surface_CL": -0.01261447314765296,
+        "surface_CD": 0.029530626008285932,
+        "circulation_CDi": -0.017087089611571793
+      },
+      "relative_to_wake_CDi": 0.03854949022173537,
+      "success": true
+    }
+  },
+  "euler_span_efficiency": {
+    "reference": {
+      "source": "Schirra & Watmuff, DLRK 2013, document 301284, equations 9-11 and tables 1-4",
+      "mach": 0.2,
+      "alpha_deg": 4.0,
+      "e_farfield": {
+        "ellipse": 0.995,
+        "crescent": 1.001,
+        "ellipse-double": 1.342,
+        "crescent-double": 1.352
+      }
+    },
+    "grid": [
+      8,
+      32
+    ],
+    "rows": [
+      {
+        "case": "ellipse",
+        "nc": 8,
+        "ns": 32,
+        "faces": 1056,
+        "reference_e": 0.995,
+        "e_mach_invariance": 8.966053534376073e-05,
+        "incompressible": {
+          "CL": 0.3401591117837949,
+          "CL_gamma": 0.33546258549927715,
+          "CDi": 0.005173898091858027,
+          "CD_pressure": 0.004605288017214658,
+          "e": 0.9915170514129926,
+          "e_relative_error": -0.0035004508412134205,
+          "seconds": 0.3017120999866165,
+          "success": true
+        },
+        "compressible": {
+          "CL": 0.34468948285446316,
+          "CL_gamma": 0.3396986479482568,
+          "CDi": 0.005305869953097406,
+          "CD_pressure": 0.004628577737631458,
+          "e": 0.9914273908776489,
+          "e_relative_error": -0.003590561932011238,
+          "seconds": 0.2861399999965215,
+          "success": true
+        }
+      },
+      {
+        "case": "crescent",
+        "nc": 8,
+        "ns": 32,
+        "faces": 1056,
+        "reference_e": 1.001,
+        "e_mach_invariance": 7.949466104273384e-07,
+        "incompressible": {
+          "CL": 0.34389800736007775,
+          "CL_gamma": 0.3388416849978689,
+          "CDi": 0.005246563914787245,
+          "CD_pressure": 0.0049086284527540954,
+          "e": 0.9975819337892022,
+          "e_relative_error": -0.0034146515592383686,
+          "seconds": 0.2885415000055218,
+          "success": true
+        },
+        "compressible": {
+          "CL": 0.348490190139605,
+          "CL_gamma": 0.34314136553593266,
+          "CDi": 0.0053805639674886175,
+          "CD_pressure": 0.004954058865010065,
+          "e": 0.9975811388425918,
+          "e_relative_error": -0.0034154457116963854,
+          "seconds": 0.28961510000226554,
+          "success": true
+        }
+      },
+      {
+        "case": "ellipse-double",
+        "nc": 8,
+        "ns": 32,
+        "faces": 2112,
+        "reference_e": 1.342,
+        "e_mach_invariance": 0.00024746138150311126,
+        "incompressible": {
+          "CL": 0.2819011718262055,
+          "CL_gamma": 0.2780754769569123,
+          "CDi": 0.005257973415966159,
+          "CD_pressure": 0.003942978159294956,
+          "e": 1.3408088539761018,
+          "e_relative_error": -0.0008875901817423371,
+          "seconds": 1.0999621999944793,
+          "success": true
+        },
+        "compressible": {
+          "CL": 0.2848038110093664,
+          "CL_gamma": 0.2807273767305746,
+          "CDi": 0.005359727385905955,
+          "CD_pressure": 0.003886838690420416,
+          "e": 1.3405613925945987,
+          "e_relative_error": -0.001071987634427285,
+          "seconds": 1.1319622000009986,
+          "success": true
+        }
+      },
+      {
+        "case": "crescent-double",
+        "nc": 8,
+        "ns": 32,
+        "faces": 2112,
+        "reference_e": 1.352,
+        "e_mach_invariance": 0.00021599981442488314,
+        "incompressible": {
+          "CL": 0.28480854827197977,
+          "CL_gamma": 0.2806934149348878,
+          "CDi": 0.005322874013322364,
+          "CD_pressure": 0.0042833753498350904,
+          "e": 1.3495163013887879,
+          "e_relative_error": -0.001837055185807901,
+          "seconds": 1.14438829998835,
+          "success": true
+        },
+        "compressible": {
+          "CL": 0.2877494566059293,
+          "CL_gamma": 0.28338685145111003,
+          "CDi": 0.005426385557799219,
+          "CD_pressure": 0.004253552791515789,
+          "e": 1.349300301574363,
+          "e_relative_error": -0.001996818362157593,
+          "seconds": 1.1104324999905657,
+          "success": true
+        }
+      }
+    ]
+  },
+  "vspaero_subsonic": {
+    "openvsp_version": "OpenVSP 3.57.1",
+    "alphas_deg": [
+      0.0,
+      2.0,
+      4.0,
+      6.0
+    ],
+    "machs": [
+      0.0,
+      0.3,
+      0.5
+    ],
+    "vspaero_mode": "panel",
+    "wake_iters": 1,
+    "cases": {
+      "rect": {
+        "sref": 4.0,
+        "cref": 1.0,
+        "dpanel_faces": 1200,
+        "vspaero_panels": 1360,
+        "mach_rows": [
+          {
+            "mach": 0.0,
+            "beta": 1.0,
+            "dpanel_seconds": 0.4159345999942161,
+            "vspaero_seconds": 2.1645471999945585,
+            "dpanel_slope_per_deg": 0.0660078759817385,
+            "vspaero_slope_per_deg": 0.06811194914070001,
+            "slope_rel_diff": -0.030891395496773777,
+            "alpha4_dpanel": {
+              "alpha_deg": 4.0,
+              "CL": 0.2648493775608413,
+              "CL_gamma": 0.2665090148104382,
+              "CDi": 0.005820200706803312,
+              "CD_pressure": 0.00592710538634485,
+              "CM_y": 0.004220362128528172
+            },
+            "alpha4_vspaero": {
+              "alpha_deg": 4.0,
+              "CLwtot": 0.271803720417,
+              "CLi": 0.271458950181,
+              "CDiw": 0.005419654334,
+              "CDi_surf": 0.00617208027,
+              "CMiy": 0.005275238578
+            },
+            "alpha4_e_dpanel": 0.9711268959637382,
+            "alpha4_e_vspaero": 1.084749208493817,
+            "alpha4_CL_rel_diff": -0.025585900169024067,
+            "alpha4_CDi_rel_diff": 0.07390625824427577,
+            "alpha4_CM_y_diff": -0.0010548764494718284,
+            "dpanel_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": 5.187625720396967e-05,
+                "CL_gamma": 8.934313139568119e-05,
+                "CDi": 1.8415475824055344e-09,
+                "CD_pressure": -0.00012983743189089089,
+                "CM_y": -1.0482474185311268e-05
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.1326909606001958,
+                "CL_gamma": 0.13338042616055426,
+                "CDi": 0.0014578800957238474,
+                "CD_pressure": 0.0013865755135973761,
+                "CM_y": 0.0021107218276417176
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.2648493775608413,
+                "CL_gamma": 0.2665090148104382,
+                "CDi": 0.005820200706803312,
+                "CD_pressure": 0.00592710538634485,
+                "CM_y": 0.004220362128528172
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.39605157714857875,
+                "CL_gamma": 0.39931291184250767,
+                "CDi": 0.013065711265182316,
+                "CD_pressure": 0.013436299240157351,
+                "CM_y": 0.006308160298564083
+              }
+            ],
+            "vspaero_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CLwtot": -0.001927915421,
+                "CLi": -0.001908247779,
+                "CDiw": 2.611635e-06,
+                "CDi_surf": -0.000894857284,
+                "CMiy": 0.000607945574
+              },
+              {
+                "alpha_deg": 2.0,
+                "CLwtot": 0.132820125738,
+                "CLi": 0.132728364358,
+                "CDiw": 0.00129768578,
+                "CDi_surf": 0.000702923246,
+                "CMiy": 0.003728649192
+              },
+              {
+                "alpha_deg": 4.0,
+                "CLwtot": 0.271803720417,
+                "CLi": 0.271458950181,
+                "CDiw": 0.005419654334,
+                "CDi_surf": 0.00617208027,
+                "CMiy": 0.005275238578
+              },
+              {
+                "alpha_deg": 6.0,
+                "CLwtot": 0.405823880624,
+                "CLi": 0.404901680109,
+                "CDiw": 0.012108855815,
+                "CDi_surf": 0.015128485071,
+                "CMiy": 0.007733771572
+              }
+            ],
+            "dpanel_mach_gain": 1.0,
+            "vspaero_mach_gain": 1.0,
+            "mach_gain_rel_diff": 0.0
+          },
+          {
+            "mach": 0.3,
+            "beta": 0.9539392014169457,
+            "dpanel_seconds": 0.36168880001059733,
+            "vspaero_seconds": 2.2727351000066847,
+            "dpanel_slope_per_deg": 0.06767207228553354,
+            "vspaero_slope_per_deg": 0.06880639363895001,
+            "slope_rel_diff": -0.0164856969450925,
+            "alpha4_dpanel": {
+              "alpha_deg": 4.0,
+              "CL": 0.27140724573612673,
+              "CL_gamma": 0.2727927562642029,
+              "CDi": 0.006093085072601998,
+              "CD_pressure": 0.006102129884273546,
+              "CM_y": 0.004754445101664984
+            },
+            "alpha4_vspaero": {
+              "alpha_deg": 4.0,
+              "CLwtot": 0.273904665586,
+              "CLi": 0.273226536305,
+              "CDiw": 0.005526422404,
+              "CDi_surf": 0.006122897662,
+              "CMiy": 0.00681847664
+            },
+            "alpha4_e_dpanel": 0.9718932411081641,
+            "alpha4_e_vspaero": 1.0803013512444932,
+            "alpha4_CL_rel_diff": -0.009117843409239601,
+            "alpha4_CDi_rel_diff": 0.10253698092130104,
+            "alpha4_CM_y_diff": -0.0020640315383350155,
+            "dpanel_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": 5.541181655971358e-05,
+                "CL_gamma": 9.588771804832432e-05,
+                "CDi": 2.0561176361591216e-09,
+                "CD_pressure": -0.00035127385065978554,
+                "CM_y": -1.1152524786381544e-05
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.13593934367125413,
+                "CL_gamma": 0.13650508066045489,
+                "CDi": 0.0015257831605550156,
+                "CD_pressure": 0.0012635722931124997,
+                "CM_y": 0.002377317322820371
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.27140724573612673,
+                "CL_gamma": 0.2727927562642029,
+                "CDi": 0.006093085072601998,
+                "CD_pressure": 0.006102129884273546,
+                "CM_y": 0.004754445101664984
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.4060465930318258,
+                "CL_gamma": 0.40883722531867955,
+                "CDi": 0.013685623306273959,
+                "CD_pressure": 0.014111641133635998,
+                "CM_y": 0.007110185600740053
+              }
+            ],
+            "vspaero_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CLwtot": -0.001561654784,
+                "CLi": -0.001540642055,
+                "CDiw": 2.152287e-06,
+                "CDi_surf": -0.00113142247,
+                "CMiy": 0.00044441046
+              },
+              {
+                "alpha_deg": 2.0,
+                "CLwtot": 0.136008350559,
+                "CLi": 0.135767626374,
+                "CDiw": 0.001360319218,
+                "CDi_surf": 0.000529987729,
+                "CMiy": 0.003868663672
+              },
+              {
+                "alpha_deg": 4.0,
+                "CLwtot": 0.273904665586,
+                "CLi": 0.273226536305,
+                "CDiw": 0.005526422404,
+                "CDi_surf": 0.006122897662,
+                "CMiy": 0.00681847664
+              },
+              {
+                "alpha_deg": 6.0,
+                "CLwtot": 0.4111821978,
+                "CLi": 0.409713101808,
+                "CDiw": 0.012464489817,
+                "CDi_surf": 0.01536324183,
+                "CMiy": 0.009693383468
+              }
+            ],
+            "dpanel_mach_gain": 1.0252120868766545,
+            "vspaero_mach_gain": 1.0101956339087503,
+            "mach_gain_rel_diff": 0.014864895930901012
+          },
+          {
+            "mach": 0.5,
+            "beta": 0.8660254037844386,
+            "dpanel_seconds": 0.3394294000027003,
+            "vspaero_seconds": 2.0926518000051146,
+            "dpanel_slope_per_deg": 0.07110362940393632,
+            "vspaero_slope_per_deg": 0.07187422456735001,
+            "slope_rel_diff": -0.010721439682338518,
+            "alpha4_dpanel": {
+              "alpha_deg": 4.0,
+              "CL": 0.28495563567806065,
+              "CL_gamma": 0.2856920092745491,
+              "CDi": 0.006673354465461334,
+              "CD_pressure": 0.006364155693409278,
+              "CM_y": 0.005973472537823733
+            },
+            "alpha4_vspaero": {
+              "alpha_deg": 4.0,
+              "CLwtot": 0.286749916489,
+              "CLi": 0.285378512583,
+              "CDiw": 0.006049397231,
+              "CDi_surf": 0.006291910555,
+              "CMiy": 0.007409344537
+            },
+            "alpha4_e_dpanel": 0.9732897040470203,
+            "alpha4_e_vspaero": 1.0816447158428566,
+            "alpha4_CL_rel_diff": -0.006257301947664828,
+            "alpha4_CDi_rel_diff": 0.10314370351873725,
+            "alpha4_CM_y_diff": -0.001435871999176267,
+            "dpanel_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": 6.249315166085479e-05,
+                "CL_gamma": 0.00010950396888324716,
+                "CDi": 2.5558942614031063e-09,
+                "CD_pressure": -0.0009818861985637997,
+                "CM_y": -1.2133077582615896e-05
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.14265886138475928,
+                "CL_gamma": 0.1429226540222181,
+                "CDi": 0.0016702211001532552,
+                "CD_pressure": 0.0008545441357429456,
+                "CM_y": 0.002985914064187133
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.28495563567806065,
+                "CL_gamma": 0.2856920092745491,
+                "CDi": 0.006673354465461334,
+                "CD_pressure": 0.006364155693409278,
+                "CM_y": 0.005973472537823733
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.42665443108013573,
+                "CL_gamma": 0.42837308555499276,
+                "CDi": 0.015003218629081234,
+                "CD_pressure": 0.015499742639572557,
+                "CM_y": 0.00894136943161673
+              }
+            ],
+            "vspaero_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CLwtot": -0.001104799222,
+                "CLi": -0.001087655659,
+                "CDiw": 1.405957e-06,
+                "CDi_surf": -0.001625777297,
+                "CMiy": 0.000321131509
+              },
+              {
+                "alpha_deg": 2.0,
+                "CLwtot": 0.142612106462,
+                "CLi": 0.142041760362,
+                "CDiw": 0.001494990724,
+                "CDi_surf": 0.000220134472,
+                "CMiy": 0.004156228168
+              },
+              {
+                "alpha_deg": 4.0,
+                "CLwtot": 0.286749916489,
+                "CLi": 0.285378512583,
+                "CDiw": 0.006049397231,
+                "CDi_surf": 0.006291910555,
+                "CMiy": 0.007409344537
+              },
+              {
+                "alpha_deg": 6.0,
+                "CLwtot": 0.430010761218,
+                "CLi": 0.427421475316,
+                "CDiw": 0.013623454297,
+                "CDi_surf": 0.016314585137,
+                "CMiy": 0.010572356919
+              }
+            ],
+            "dpanel_mach_gain": 1.0771991727715582,
+            "vspaero_mach_gain": 1.0552366431164406,
+            "mach_gain_rel_diff": 0.020812895191220315
+          }
+        ]
+      },
+      "elliptic": {
+        "sref": 3.1722548357643863,
+        "cref": 1.0,
+        "dpanel_faces": 3220,
+        "vspaero_panels": 6080,
+        "mach_rows": [
+          {
+            "mach": 0.0,
+            "beta": 1.0,
+            "dpanel_seconds": 3.4328260000038426,
+            "vspaero_seconds": 26.06713110000419,
+            "dpanel_slope_per_deg": 0.07422260531065623,
+            "vspaero_slope_per_deg": 0.07411059395055002,
+            "slope_rel_diff": 0.001511408209478926,
+            "alpha4_dpanel": {
+              "alpha_deg": 4.0,
+              "CL": 0.2971753243450165,
+              "CL_gamma": 0.2901566781442649,
+              "CDi": 0.005371400727947022,
+              "CD_pressure": 0.007184744799340792,
+              "CM_y": 0.003375896433723226
+            },
+            "alpha4_vspaero": {
+              "alpha_deg": 4.0,
+              "CLwtot": 0.290417198428,
+              "CLi": 0.285784576563,
+              "CDiw": 0.003208800175,
+              "CDi_surf": 0.005026670033,
+              "CMiy": 0.006193443699
+            },
+            "alpha4_e_dpanel": 0.9891810781241628,
+            "alpha4_e_vspaero": 1.6588235917618437,
+            "alpha4_CL_rel_diff": 0.023270405312073583,
+            "alpha4_CDi_rel_diff": 0.6739592480067793,
+            "alpha4_CM_y_diff": -0.002817547265276774,
+            "dpanel_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": -0.0010162791651194241,
+                "CL_gamma": -0.0010744813450108085,
+                "CDi": 4.691788782951841e-07,
+                "CD_pressure": -0.003779521376930127,
+                "CM_y": 0.00019948470202963843
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.14855189093696916,
+                "CL_gamma": 0.14469283968081192,
+                "CDi": 0.001336387782561286,
+                "CD_pressure": -0.0009807355143227755,
+                "CM_y": 0.0017792364980136846
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.2971753243450165,
+                "CL_gamma": 0.2901566781442649,
+                "CDi": 0.005371400727947022,
+                "CD_pressure": 0.007184744799340792,
+                "CM_y": 0.003375896433723226
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.44425994510323963,
+                "CL_gamma": 0.4352769191202482,
+                "CDi": 0.012085543886355646,
+                "CD_pressure": 0.02061133341022313,
+                "CM_y": 0.004947238822639859
+              }
+            ],
+            "vspaero_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CLwtot": -0.004326668125,
+                "CLi": -0.004232157624,
+                "CDiw": 1.1946641e-05,
+                "CDi_surf": -0.004885919561,
+                "CMiy": 0.000683125603
+              },
+              {
+                "alpha_deg": 2.0,
+                "CLwtot": 0.143002088479,
+                "CLi": 0.141010386997,
+                "CDiw": 0.000791517941,
+                "CDi_surf": -0.000284355249,
+                "CMiy": 0.003229370902
+              },
+              {
+                "alpha_deg": 4.0,
+                "CLwtot": 0.290417198428,
+                "CLi": 0.285784576563,
+                "CDiw": 0.003208800175,
+                "CDi_surf": 0.005026670033,
+                "CMiy": 0.006193443699
+              },
+              {
+                "alpha_deg": 6.0,
+                "CLwtot": 0.440605588229,
+                "CLi": 0.432089113093,
+                "CDiw": 0.007285089186,
+                "CDi_surf": 0.014537934812,
+                "CMiy": 0.008876547504
+              }
+            ],
+            "dpanel_mach_gain": 1.0,
+            "vspaero_mach_gain": 1.0,
+            "mach_gain_rel_diff": 0.0
+          },
+          {
+            "mach": 0.3,
+            "beta": 0.9539392014169457,
+            "dpanel_seconds": 3.1808264999999665,
+            "vspaero_seconds": 28.46321010000247,
+            "dpanel_slope_per_deg": 0.07617590675257381,
+            "vspaero_slope_per_deg": 0.07621007353980003,
+            "slope_rel_diff": -0.00044832376665238094,
+            "alpha4_dpanel": {
+              "alpha_deg": 4.0,
+              "CL": 0.3048513597222743,
+              "CL_gamma": 0.2974237392686195,
+              "CDi": 0.005644709926510579,
+              "CD_pressure": 0.0073630779072041104,
+              "CM_y": 0.003844552192665152
+            },
+            "alpha4_vspaero": {
+              "alpha_deg": 4.0,
+              "CLwtot": 0.298349686888,
+              "CLi": 0.293288071812,
+              "CDiw": 0.003264856472,
+              "CDi_surf": 0.004955005784,
+              "CMiy": 0.005932837532
+            },
+            "alpha4_e_dpanel": 0.9890263044623937,
+            "alpha4_e_vspaero": 1.7206212877382885,
+            "alpha4_CL_rel_diff": 0.021792122197584085,
+            "alpha4_CDi_rel_diff": 0.7289304981461306,
+            "alpha4_CM_y_diff": -0.0020882853393348485,
+            "dpanel_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": -0.0010684811045784282,
+                "CL_gamma": -0.0011314116248917199,
+                "CDi": 5.162109740318431e-07,
+                "CD_pressure": -0.004298858828874903,
+                "CM_y": 0.00021468969203969175
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.15234235935401688,
+                "CL_gamma": 0.14828376653066536,
+                "CDi": 0.0014037435178743478,
+                "CD_pressure": -0.0013220911896713056,
+                "CM_y": 0.0020194749095523
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.3048513597222743,
+                "CL_gamma": 0.2974237392686195,
+                "CDi": 0.005644709926510579,
+                "CD_pressure": 0.0073630779072041104,
+                "CM_y": 0.003844552192665152
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.45593456378982766,
+                "CL_gamma": 0.4463042420430766,
+                "CDi": 0.012707863147479114,
+                "CD_pressure": 0.021655781094911217,
+                "CM_y": 0.0056450396334874284
+              }
+            ],
+            "vspaero_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CLwtot": -0.004596841878,
+                "CLi": -0.004483332696,
+                "CDiw": 1.3739993e-05,
+                "CDi_surf": -0.006269747292,
+                "CMiy": 0.000699951594
+              },
+              {
+                "alpha_deg": 2.0,
+                "CLwtot": 0.146314762528,
+                "CLi": 0.144162363293,
+                "CDiw": 0.000797675898,
+                "CDi_surf": -0.000701163771,
+                "CMiy": 0.003209053898
+              },
+              {
+                "alpha_deg": 4.0,
+                "CLwtot": 0.298349686888,
+                "CLi": 0.293288071812,
+                "CDiw": 0.003264856472,
+                "CDi_surf": 0.004955005784,
+                "CMiy": 0.005932837532
+              },
+              {
+                "alpha_deg": 6.0,
+                "CLwtot": 0.452792006934,
+                "CLi": 0.443555513874,
+                "CDiw": 0.007469884879,
+                "CDi_surf": 0.014380286626,
+                "CMiy": 0.008535433761
+              }
+            ],
+            "dpanel_mach_gain": 1.0263167997639278,
+            "vspaero_mach_gain": 1.0283290077347225,
+            "mach_gain_rel_diff": -0.0019567744911012097
+          },
+          {
+            "mach": 0.5,
+            "beta": 0.8660254037844386,
+            "dpanel_seconds": 3.0577204000001075,
+            "vspaero_seconds": 27.50525080000807,
+            "dpanel_slope_per_deg": 0.08018568828521719,
+            "vspaero_slope_per_deg": 0.07890974545725,
+            "slope_rel_diff": 0.0161696482554039,
+            "alpha4_dpanel": {
+              "alpha_deg": 4.0,
+              "CL": 0.32062799219462423,
+              "CL_gamma": 0.31242579115496594,
+              "CDi": 0.006230411120262376,
+              "CD_pressure": 0.007637371809516654,
+              "CM_y": 0.004890056631567115
+            },
+            "alpha4_vspaero": {
+              "alpha_deg": 4.0,
+              "CLwtot": 0.308496189541,
+              "CLi": 0.30260123042,
+              "CDiw": 0.003284105464,
+              "CDi_surf": 0.005009653373,
+              "CMiy": 0.006612955799
+            },
+            "alpha4_e_dpanel": 0.9887244281209565,
+            "alpha4_e_vspaero": 1.8288611129174086,
+            "alpha4_CL_rel_diff": 0.03932561589066852,
+            "alpha4_CDi_rel_diff": 0.8971409988380252,
+            "alpha4_CM_y_diff": -0.0017228991674328852,
+            "dpanel_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": -0.0011818471272839822,
+                "CL_gamma": -0.0012542381606997248,
+                "CDi": 6.244272210207212e-07,
+                "CD_pressure": -0.005509402437109691,
+                "CM_y": 0.0002486752437425506
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.16013873579351381,
+                "CL_gamma": 0.15569905704469172,
+                "CDi": 0.0015480783182475347,
+                "CD_pressure": -0.0021540000658549943,
+                "CM_y": 0.002555177582159125
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.32062799219462423,
+                "CL_gamma": 0.31242579115496594,
+                "CDi": 0.006230411120262376,
+                "CD_pressure": 0.007637371809516654,
+                "CM_y": 0.004890056631567115
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.47989298930712704,
+                "CL_gamma": 0.46905219253507746,
+                "CDi": 0.01404109153461459,
+                "CD_pressure": 0.023774004596595816,
+                "CM_y": 0.007203004418197568
+              }
+            ],
+            "vspaero_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CLwtot": -0.00310840626,
+                "CLi": -0.003018559941,
+                "CDiw": 9.504657e-06,
+                "CDi_surf": -0.005840031838,
+                "CMiy": 0.000425331686
+              },
+              {
+                "alpha_deg": 2.0,
+                "CLwtot": 0.150491742982,
+                "CLi": 0.147972329959,
+                "CDiw": 0.000794902165,
+                "CDi_surf": -0.000578123521,
+                "CMiy": 0.003751678802
+              },
+              {
+                "alpha_deg": 4.0,
+                "CLwtot": 0.308496189541,
+                "CLi": 0.30260123042,
+                "CDiw": 0.003284105464,
+                "CDi_surf": 0.005009653373,
+                "CMiy": 0.006612955799
+              },
+              {
+                "alpha_deg": 6.0,
+                "CLwtot": 0.470288414602,
+                "CLi": 0.45952829323,
+                "CDiw": 0.007562631079,
+                "CDi_surf": 0.015308051376,
+                "CMiy": 0.009265689686
+              }
+            ],
+            "dpanel_mach_gain": 1.0803405236127548,
+            "vspaero_mach_gain": 1.064756619140068,
+            "mach_gain_rel_diff": 0.01463611889567118
+          }
+        ]
+      },
+      "swept30_sym": {
+        "sref": 4.0,
+        "cref": 1.0,
+        "dpanel_faces": 1200,
+        "vspaero_panels": 680,
+        "mach_rows": [
+          {
+            "mach": 0.0,
+            "beta": 1.0,
+            "dpanel_seconds": 0.3954055999929551,
+            "vspaero_seconds": 1.3232169999973848,
+            "dpanel_slope_per_deg": 0.06368373757729531,
+            "vspaero_slope_per_deg": 0.06079548880575,
+            "slope_rel_diff": 0.04750761657289515,
+            "alpha4_dpanel": {
+              "alpha_deg": 4.0,
+              "CL": 0.25542592383706697,
+              "CL_gamma": 0.25683421476078794,
+              "CDi": 0.005668820033920824,
+              "CD_pressure": 0.005810368420110885,
+              "CM_y": -0.13240665399120768
+            },
+            "alpha4_vspaero": {
+              "alpha_deg": 4.0,
+              "CLwtot": 0.24217015112,
+              "CLi": 0.238616029598,
+              "CDiw": 0.005362886565,
+              "CDi_surf": -0.003893199325,
+              "CMiy": -0.113703484769
+            },
+            "alpha4_e_dpanel": 0.9259834480605272,
+            "alpha4_e_vspaero": 0.8702273944735153,
+            "alpha4_CL_rel_diff": 0.05473743422036548,
+            "alpha4_CDi_rel_diff": 0.057046418046103886,
+            "alpha4_CM_y_diff": -0.01870316922220769,
+            "dpanel_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": -2.5042738378907355e-05,
+                "CL_gamma": 6.0774696338296765e-06,
+                "CDi": 2.8385998411202555e-09,
+                "CD_pressure": 0.0002387922398261129,
+                "CM_y": 3.767430488939641e-07
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.12792505034913274,
+                "CL_gamma": 0.1284985849985121,
+                "CDi": 0.001419355829409799,
+                "CD_pressure": 0.0016340686939773958,
+                "CM_y": -0.06636385192433782
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.25542592383706697,
+                "CL_gamma": 0.25683421476078794,
+                "CDi": 0.005668820033920824,
+                "CD_pressure": 0.005810368420110885,
+                "CM_y": -0.13240665399120768
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.3820329166142783,
+                "CL_gamma": 0.3848565711375327,
+                "CDi": 0.012727640296406443,
+                "CD_pressure": 0.012716684621947857,
+                "CM_y": -0.1978062415104911
+              }
+            ],
+            "vspaero_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CLwtot": 0.000723111989,
+                "CLi": 0.000714999982,
+                "CDiw": 9.160707e-06,
+                "CDi_surf": -0.008893265389,
+                "CMiy": -0.00146196516
+              },
+              {
+                "alpha_deg": 2.0,
+                "CLwtot": 0.121901605292,
+                "CLi": 0.120086808666,
+                "CDiw": 0.001337616243,
+                "CDi_surf": -0.006812694643,
+                "CMiy": -0.058680385223
+              },
+              {
+                "alpha_deg": 4.0,
+                "CLwtot": 0.24217015112,
+                "CLi": 0.238616029598,
+                "CDiw": 0.005362886565,
+                "CDi_surf": -0.003893199325,
+                "CMiy": -0.113703484769
+              },
+              {
+                "alpha_deg": 6.0,
+                "CLwtot": 0.365936855418,
+                "CLi": 0.360536020012,
+                "CDiw": 0.012310424196,
+                "CDi_surf": 0.003104718368,
+                "CMiy": -0.171925156523
+              }
+            ],
+            "dpanel_mach_gain": 1.0,
+            "vspaero_mach_gain": 1.0,
+            "mach_gain_rel_diff": 0.0
+          },
+          {
+            "mach": 0.3,
+            "beta": 0.9539392014169457,
+            "dpanel_seconds": 0.37044820000301115,
+            "vspaero_seconds": 1.4767758999951184,
+            "dpanel_slope_per_deg": 0.06510175390991839,
+            "vspaero_slope_per_deg": 0.061857336412400016,
+            "slope_rel_diff": 0.05245000327670102,
+            "alpha4_dpanel": {
+              "alpha_deg": 4.0,
+              "CL": 0.2609872672947768,
+              "CL_gamma": 0.26221465631139174,
+              "CDi": 0.005902603692455714,
+              "CD_pressure": 0.006026199438829592,
+              "CM_y": -0.13507057495781172
+            },
+            "alpha4_vspaero": {
+              "alpha_deg": 4.0,
+              "CLwtot": 0.246147531567,
+              "CLi": 0.242188386614,
+              "CDiw": 0.005567709127,
+              "CDi_surf": -0.004783779162,
+              "CMiy": -0.114275532497
+            },
+            "alpha4_e_dpanel": 0.9269588092324588,
+            "alpha4_e_vspaero": 0.8659734305742938,
+            "alpha4_CL_rel_diff": 0.06028797296200983,
+            "alpha4_CDi_rel_diff": 0.06014943629717995,
+            "alpha4_CM_y_diff": -0.020795042460811722,
+            "dpanel_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": -2.8404195464196757e-05,
+                "CL_gamma": 4.777995940960116e-06,
+                "CDi": 3.2119095707997028e-09,
+                "CD_pressure": 0.00016993390938535425,
+                "CM_y": 1.8416037018655822e-06
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.13067020475917407,
+                "CL_gamma": 0.13116825193724468,
+                "CDi": 0.0014774013197348171,
+                "CD_pressure": 0.0016358321036925075,
+                "CM_y": -0.06767598877678992
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.2609872672947768,
+                "CL_gamma": 0.26221465631139174,
+                "CDi": 0.005902603692455714,
+                "CD_pressure": 0.006026199438829592,
+                "CM_y": -0.13507057495781172
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.39054426769212414,
+                "CL_gamma": 0.393026946625062,
+                "CDi": 0.01325978163151421,
+                "CD_pressure": 0.013293159537468692,
+                "CM_y": -0.2018971335868903
+              }
+            ],
+            "vspaero_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CLwtot": 0.001093539337,
+                "CLi": 0.001047196545,
+                "CDiw": 1.8815973e-05,
+                "CDi_surf": -0.010194587204,
+                "CMiy": -0.002425129254
+              },
+              {
+                "alpha_deg": 2.0,
+                "CLwtot": 0.122116479458,
+                "CLi": 0.120175379428,
+                "CDiw": 0.001363839402,
+                "CDi_surf": -0.009128846151,
+                "CMiy": -0.056507770955
+              },
+              {
+                "alpha_deg": 4.0,
+                "CLwtot": 0.246147531567,
+                "CLi": 0.242188386614,
+                "CDiw": 0.005567709127,
+                "CDi_surf": -0.004783779162,
+                "CMiy": -0.114275532497
+              },
+              {
+                "alpha_deg": 6.0,
+                "CLwtot": 0.37213209805,
+                "CLi": 0.366134411709,
+                "CDiw": 0.012800706296,
+                "CDi_surf": 0.002392426138,
+                "CMiy": -0.173035590678
+              }
+            ],
+            "dpanel_mach_gain": 1.0222665375269782,
+            "vspaero_mach_gain": 1.017465894715359,
+            "mach_gain_rel_diff": 0.004718234622461015
+          },
+          {
+            "mach": 0.5,
+            "beta": 0.8660254037844386,
+            "dpanel_seconds": 0.37793810000584926,
+            "vspaero_seconds": 1.6279838000045856,
+            "dpanel_slope_per_deg": 0.06798643536061934,
+            "vspaero_slope_per_deg": 0.06424437791660002,
+            "slope_rel_diff": 0.05824723602860837,
+            "alpha4_dpanel": {
+              "alpha_deg": 4.0,
+              "CL": 0.2723221358395817,
+              "CL_gamma": 0.2731484065590283,
+              "CDi": 0.006391526577513583,
+              "CD_pressure": 0.00645103435589923,
+              "CM_y": -0.14048119838408146
+            },
+            "alpha4_vspaero": {
+              "alpha_deg": 4.0,
+              "CLwtot": 0.254906382638,
+              "CLi": 0.250005088896,
+              "CDiw": 0.006060167657,
+              "CDi_surf": -0.006475937418,
+              "CMiy": -0.115442828342
+            },
+            "alpha4_e_dpanel": 0.9289297663904661,
+            "alpha4_e_vspaero": 0.8532315708999149,
+            "alpha4_CL_rel_diff": 0.068322154280124,
+            "alpha4_CDi_rel_diff": 0.05467817711789458,
+            "alpha4_CM_y_diff": -0.025038370042081468,
+            "dpanel_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": -3.468083396842229e-05,
+                "CL_gamma": 2.8330586172082385e-06,
+                "CDi": 4.0242590957217475e-09,
+                "CD_pressure": -1.8901488489296167e-05,
+                "CM_y": 4.726064935626844e-06
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.13627236901016582,
+                "CL_gamma": 0.136596669668754,
+                "CDi": 0.0015988393379666984,
+                "CD_pressure": 0.0015992331777778088,
+                "CM_y": -0.07034422085837805
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.2723221358395817,
+                "CL_gamma": 0.2731484065590283,
+                "CDi": 0.006391526577513583,
+                "CD_pressure": 0.00645103435589923,
+                "CM_y": -0.14048119838408146
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.4078582992936885,
+                "CL_gamma": 0.4096154667694116,
+                "CDi": 0.014372094794672923,
+                "CD_pressure": 0.014494918656243666,
+                "CM_y": -0.21019093105135853
+              }
+            ],
+            "vspaero_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CLwtot": -0.000122130453,
+                "CLi": -4.64816e-07,
+                "CDiw": -2.791841e-06,
+                "CDi_surf": -0.012006771106,
+                "CMiy": 0.000647936371
+              },
+              {
+                "alpha_deg": 2.0,
+                "CLwtot": 0.126475969459,
+                "CLi": 0.124071126019,
+                "CDiw": 0.001486135621,
+                "CDi_surf": -0.011068248162,
+                "CMiy": -0.056970757431
+              },
+              {
+                "alpha_deg": 4.0,
+                "CLwtot": 0.254906382638,
+                "CLi": 0.250005088896,
+                "CDiw": 0.006060167657,
+                "CDi_surf": -0.006475937418,
+                "CMiy": -0.115442828342
+              },
+              {
+                "alpha_deg": 6.0,
+                "CLwtot": 0.385363584598,
+                "CLi": 0.377983339124,
+                "CDiw": 0.013930153209,
+                "CDi_surf": 0.001051134768,
+                "CMiy": -0.175155392365
+              }
+            ],
+            "dpanel_mach_gain": 1.0675635248025712,
+            "vspaero_mach_gain": 1.056729359013293,
+            "mach_gain_rel_diff": 0.01025254545723464
+          }
+        ]
+      }
+    }
+  },
+  "mesh_tier_drag": {
+    "alpha_deg": 4.0,
+    "tiers": [
+      "screen",
+      "design",
+      "check"
+    ],
+    "configs": {
+      "taper10": [
+        {
+          "tier": "screen",
+          "panels": 444,
+          "sheets": 1,
+          "seconds": 0.050570699997479096,
+          "CL": 0.2617481506186037,
+          "CL_gamma": 0.2509029745225045,
+          "CDi": 0.0051042759542035895,
+          "CD_pressure": 0.005478146960390355,
+          "CM_y": -0.17939728154907356,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": true,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u5f53\u524d\u7f51\u683c\u504f\u7c97\uff08screen / <800 \u9762\uff09\uff0c\u8868\u9762\u538b\u529b\u79ef\u5206\u963b\u529b CD_pressure \u542b\u660e\u663e\u79bb\u6563\u8bef\u5dee\uff0c\u8bf7\u4ee5 Trefftz CDi \u8bc4\u4f30\u8bf1\u5bfc\u963b\u529b\u3002"
+          },
+          "success": true,
+          "CL_rel_vs_check": 0.0009113398089981573,
+          "CDi_rel_vs_check": -0.052044399824658694,
+          "CD_pressure_rel_vs_check": -0.13248884574796427,
+          "CD_pressure_minus_CDi_counts": 3.7387100618676508
+        },
+        {
+          "tier": "design",
+          "panels": 1020,
+          "sheets": 1,
+          "seconds": 0.1628418999898713,
+          "CL": 0.26200312292879524,
+          "CL_gamma": 0.25644134857540085,
+          "CDi": 0.005295257839310915,
+          "CD_pressure": 0.006232874383894053,
+          "CM_y": -0.18050512211382266,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "CL_rel_vs_check": 0.0018863406867690724,
+          "CDi_rel_vs_check": -0.01657563811508911,
+          "CD_pressure_rel_vs_check": -0.012971340459514646,
+          "CD_pressure_minus_CDi_counts": 9.376165445831377
+        },
+        {
+          "tier": "check",
+          "panels": 1908,
+          "sheets": 1,
+          "seconds": 0.45496709999861196,
+          "CL": 0.26150982630344916,
+          "CL_gamma": 0.2590448625024389,
+          "CDi": 0.005384509520550818,
+          "CD_pressure": 0.00631478561807495,
+          "CM_y": -0.18064700773686737,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "CL_rel_vs_check": 0.0,
+          "CDi_rel_vs_check": 0.0,
+          "CD_pressure_rel_vs_check": 0.0,
+          "CD_pressure_minus_CDi_counts": 9.302760975241318
+        }
+      ],
+      "crm": [
+        {
+          "tier": "screen",
+          "panels": 1392,
+          "sheets": 2,
+          "seconds": 0.22060410000267439,
+          "CL": 0.24402937593710095,
+          "CL_gamma": 0.23690719434547886,
+          "CDi": 0.0029074567659028616,
+          "CD_pressure": 0.0014249800487093414,
+          "CM_y": -0.7280786955382864,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": true,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u5f53\u524d\u7f51\u683c\u504f\u7c97\uff08screen / <800 \u9762\uff09\uff0c\u8868\u9762\u538b\u529b\u79ef\u5206\u963b\u529b CD_pressure \u542b\u660e\u663e\u79bb\u6563\u8bef\u5dee\uff0c\u8bf7\u4ee5 Trefftz CDi \u8bc4\u4f30\u8bf1\u5bfc\u963b\u529b\u3002"
+          },
+          "success": true,
+          "CL_rel_vs_check": -0.014729490480285712,
+          "CDi_rel_vs_check": -0.06836695940594972,
+          "CD_pressure_rel_vs_check": -0.5283932860298379,
+          "CD_pressure_minus_CDi_counts": -14.824767171935202
+        },
+        {
+          "tier": "design",
+          "panels": 3236,
+          "sheets": 2,
+          "seconds": 1.0735691000008956,
+          "CL": 0.2470098901042536,
+          "CL_gamma": 0.24386412773255361,
+          "CDi": 0.003038465242676767,
+          "CD_pressure": 0.0026481922406891064,
+          "CM_y": -0.7366024868334904,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "CL_rel_vs_check": -0.0026956412733029067,
+          "CDi_rel_vs_check": -0.02638806328208343,
+          "CD_pressure_rel_vs_check": -0.12356299884770239,
+          "CD_pressure_minus_CDi_counts": -3.902730019876605
+        },
+        {
+          "tier": "check",
+          "panels": 6664,
+          "sheets": 2,
+          "seconds": 4.440120300001581,
+          "CL": 0.247677539903287,
+          "CL_gamma": 0.24724343456569123,
+          "CDi": 0.0031208175743197546,
+          "CD_pressure": 0.003021543176757017,
+          "CM_y": -0.7393727009549393,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "CL_rel_vs_check": 0.0,
+          "CDi_rel_vs_check": 0.0,
+          "CD_pressure_rel_vs_check": 0.0,
+          "CD_pressure_minus_CDi_counts": -0.9927439756273783
+        }
+      ]
+    }
+  }
+}

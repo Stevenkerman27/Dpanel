@@ -350,7 +350,7 @@ def _spawn(job, command, log_path):
 
 def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
           ncpu=SOLVE_THREADS, kutta="production", assembly_device="cpu", sensitivity=False,
-          alphas=None, anderson_m=4, core_radius=.035, diffusion=.04, amr=None):
+          alphas=None, anderson_m=4, core_radius=.035, diffusion=.04, amr=None, mach=0.0):
     """Run the solve in a local child process or on a remote SSH GPU server.
 
     Isolation keeps the HTTP server alive when a native dependency crashes.
@@ -366,7 +366,7 @@ def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
             wake=wake, alpha=alpha, iterations=iterations, reference=reference,
             ncpu=ncpu, kutta=kutta, sensitivity=sensitivity, alphas=alphas,
             anderson_m=anderson_m, core_radius=core_radius, diffusion=diffusion,
-            amr=amr, forward_fn=_forward, cancelled_exc=Cancelled,
+            amr=amr, mach=mach, forward_fn=_forward, cancelled_exc=Cancelled,
         )
     last = None
     for attempt in range(attempts):
@@ -386,6 +386,8 @@ def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
                    "--kutta", kutta]
         if alphas is not None:
             command.extend(["--fields", "--alphas", *map(str, alphas)])
+        if float(mach) != 0.0:
+            command.extend(["--mach", "%g" % float(mach)])
         if wake != "fixed":
             command.extend(["--anderson-m", str(anderson_m), "--core-radius", str(core_radius),
                             "--diffusion", str(diffusion)])
@@ -582,9 +584,16 @@ def run_job(job, options):
         if amr is not None:
             from .solve_runner import validate_amr
             validate_amr(amr, wake, kutta, options.get("sensitivity"))
+        mach = float(options.get("mach", 0.0))
+        if mach != 0.0:
+            from panel.compressibility import validate_mach
+            validate_mach(mach)
+            if wake != "fixed" or amr is not None or options.get("sensitivity"):
+                raise ValueError("马赫数压缩性缩放仅支持固定尾迹主线（不含 AMR/敏感性）")
         result = solve(job, surface, wake, alpha, iterations, reference, ncpu=ncpu, amr=amr,
                        alphas=alphas, anderson_m=m, core_radius=radius, diffusion=diffusion,
-                       kutta=kutta, assembly_device=device, sensitivity=options.get("sensitivity", False))
+                       kutta=kutta, assembly_device=device, sensitivity=options.get("sensitivity", False),
+                       mach=mach)
         result = _plain(result)
         if alphas:
             job.say("扫角完成：有效 %d/%d" % (sum(r["resolved"] for r in result["polar"]), len(alphas)))
@@ -600,7 +609,7 @@ def run_job(job, options):
                 result["warning"] = "自由尾迹未收敛：数值仅供诊断。"
             job.say(result["warning"])
         result["options"] = dict(alpha=alpha, wake=wake, wall_formulation="galerkin",
-                                 alphas=alphas, kutta=kutta, anderson_m=m, core_radius=radius, diffusion=diffusion,
+                                 alphas=alphas, mach=mach, kutta=kutta, anderson_m=m, core_radius=radius, diffusion=diffusion,
                                  size=size, iterations=iterations, amr=amr,
                                  ncpu=ncpu,
                                  sensitivity=bool(options.get("sensitivity")), device_requested=device,

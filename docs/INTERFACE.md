@@ -48,7 +48,7 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 
 | 函数 | 关键参数 | 位置 |
 |---|---|---|
-| `solve_multi` | `(mesh, alpha_deg=5., *, kutta=None, kut_weight=5., max_nfev=80, operators=None, device='cpu', galerkin_order=3, pressure_recovery='area', symmetry=None)` | `panel/p1_lifting_g2.py` |
+| `solve_multi` | `(mesh, alpha_deg=5., *, kutta=None, kut_weight=5., max_nfev=80, operators=None, device='cpu', galerkin_order=3, pressure_recovery='area', symmetry=None, mach=0.0)` | `panel/p1_lifting_g2.py` |
 | `solve_multi_torch` | `(mesh, alpha_deg=5., *, kutta='pressure', kut_weight=5., max_nfev=80, operators=None, device='cpu', pressure_recovery='area')` | `panel/p1_solve_torch.py` |
 | `fixed_wake_geometry` | `(wing, xyz, wake, reference_area, alpha_deg, max_nfev, ..., kutta=None, pressure_recovery='area')` | `panel/p1_cst_gradient.py` |
 | `solve_steady_free_wake` | `(mesh, alpha_deg=5., *, kutta='pressure', iterations=6, relaxation=0.25, transport='nodal', stop_at_engineering=False, intersection_guard=False, ...)` | `panel/p1_steady_free_wake.py` |
@@ -88,9 +88,9 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 
 | 分组 | 字段 |
 |---|---|
-| 配置回显 | `alpha_deg`、`kutta`、`wall_formulation="galerkin"`、`pressure_recovery`、`backend`、`device` |
+| 配置回显 | `alpha_deg`、`mach`、`beta`、`compressibility`、`kutta`、`wall_formulation="galerkin"`、`pressure_recovery`、`backend`、`device` |
 | 状态解 | `mu`、`gamma`、`cp`、`group_results`（每组 `CL_pressure` / `CL_gamma` / `gamma` / `gamma_y` / `Gamma_integral` / `wall_faces` / `wake_triangles`） |
-| 载荷积分 | `CL`、`CL_gamma`、`lift_area`（$L_\gamma / q$）、`CD_pressure`、`CM_y`、`force` |
+| 载荷积分 | `CL`、`CL_gamma`、`lift_area`（$L_\gamma / q$）、`CD_pressure`、`CM_y`、`force`；CLI/Web 固定尾迹附加 `CDi`（Trefftz）、`CDi_method`、`drag_guidance` |
 | 方程残差 | `jump_rms`、`signed_kutta_rms`、`pressure_kutta_rms`、`wall_rms`、`wall_dual_rms`、`linear_constrained_rank`、`linear_singular_min` |
 | 非线性状态 | `pressure_status`、`pressure_success`、`pressure_message`、`pressure_nfev`、`pressure_seconds`、`nonlinear`、`solve_seconds` |
 | 自由尾迹收敛 | `converged`（= `engineering_converged`）、`engineering_converged`、`physical_equilibrium`、`balance_diagnostics`、`engineering_tolerances`；逐轮 `history[i]` 含 `engineering_checks`、`load_window_span`、`balance_checks` |
@@ -116,10 +116,10 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 
 无下游裁切的规则材料线调用 solve_filament_free_wake，core_radius=0.035 为参考弦比例，可传 local_chords={组名: 各附着站弦长数组}，diffusion=0 关闭弥散。多流体区间或机身裁切保留原拓扑，用 solve_steady_free_wake(transport="nodal", core_radius=.035)；结构化面片可选 transport="arclength"。anderson_m=0 关闭加速。
 
-### 固定尾迹批量极曲线
+### 固定尾迹批量极曲线、亚声速压缩性与阻力口径
 
-`panel.p1_lifting_g2.solve_polar_multi(mesh, alphas_deg, symmetry=True, assembly_device="cuda")` 按输入顺序返回与 solve_multi 相同的状态列表。也可持有 `FixedWakePolarSolver(mesh, ...)`，逐次调用 `.solve(alpha)`。几何、尾迹和参考量必须在实例存续期间保持不变。实例持有上一角的解，不跨并发求解共享。设 warm_start=False 仅关闭热启动。
+`panel.p1_lifting_g2.solve_polar_multi(mesh, alphas_deg, symmetry=True, assembly_device="cuda", mach=0.0)` 按输入顺序返回与 `solve_multi(..., mach=mach)` 相同的状态列表。也可持有 `FixedWakePolarSolver(mesh, ..., mach=0.0)`，逐次调用 `.solve(alpha)`。`mach` 范围为 $[0, 0.7]$（超界抛 `ValueError`），变换网格与预分解在实例初始化时一次完成；传入预装配 `operators` 且 `mach` 不一致时抛 `ValueError`。几何、尾迹和参考量必须在实例存续期间保持不变。实例持有上一角的解，不跨并发求解共享。设 `warm_start=False` 仅关闭热启动。
 
-首次求解缓存白化矩阵、单位 x/z 来流响应、约束零空间与压力壁面 QR；后续用上一接受状态加上线性响应增量预测。setup_seconds 包含装配与首次建立分解的时间。自动尾迹调用 solve_active_wakes 时可在同一次扫角中传入共用的 polar_cache={}，每角仍复核活性与移除后的载荷偏差。
+首次求解缓存白化矩阵、单位 x/z 来流响应、约束零空间与压力壁面 QR；后续用上一接受状态加上线性响应增量预测。`setup_seconds` 包含装配与首次建立分解的时间。自动尾迹调用 `solve_active_wakes(..., mach=0.0)` 时可在同一次扫角中传入共用的 `polar_cache={}`（缓存键含 `mach`），每角仍复核活性与移除后的载荷偏差。
 
-`python -m tools.web.solve_runner --surface surface.json --out runs/scratch/polar --alphas -5 0 4 12 20 --assembly-device cuda` 输出 result.json，含 polar、topologies、setup_seconds 与 mean_solve_seconds。CDi 是各片平面 Trefftz 理想项之和，不含片间交叉项；CD_pressure 为整体压力积分。速度复现：`python -m tools.polar_reuse --case taper10 --out verification/concept_sweep/polar_reuse.json`。
+`python -m tools.web.solve_runner --surface surface.json --out runs/scratch/polar --alphas -5 0 4 12 20 --mach 0.3 --assembly-device cuda` 输出 `result.json`，含 `polar`、`topologies`、`setup_seconds`、`mean_solve_seconds`、`mach`、`beta`、`compressibility` 与 `drag_guidance`。固定尾迹诱导阻力以 Trefftz `CDi`（各片平面 Trefftz 理想项之和，不含片间交叉项）为主口径，压力阻力 `CD_pressure` 仅建议在 `design`/`check` 档位参考；粗网格（`screen` 或 `<800` 面）自动置 `drag_guidance.mesh_coarse_warning=true` 并在 CLI/Web 提示。速度复现：`python -m tools.polar_reuse --case taper10 --out verification/concept_sweep/polar_reuse.json`。

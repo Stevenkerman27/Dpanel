@@ -167,11 +167,14 @@ def _adaptive(model, alpha, mode, device, amr, solve_device="cpu", **settings):
 
 
 def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", sensitivity=False, amr=None,
-                solve_device="cpu"):
+                solve_device="cpu", mach=0.0):
     """Fixed wake with the same full-span P1 model as the free-wake solver."""
+    from panel.compressibility import fixed_wake_drag_guidance, validate_mach
     from panel.p1_lifting_g2 import solve_multi
 
+    mach_val, beta_val = validate_mach(mach)
     data = json.loads(Path(surface).read_text(encoding="utf-8"))
+    tier = (data.get("design") or {}).get("config")
     if data.get("schema") == "dpanel.full_wall.v1":
         from panel.automatic_wake import solve_active_wakes
         model = _automatic_wall(data, reference, wake_panels=1)
@@ -179,19 +182,26 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
         if amr:
             value = _adaptive(model, alpha, "fixed", assembly_device, amr, solve_device=solve_device)
             model, state, receipt = value["mesh"], value["state"], None
-            extra.update(levels=value["levels"], converged=value["converged"],
-                         CDi=_drag(state, model.reference_area))
+            extra.update(levels=value["levels"], converged=value["converged"])
         else:
             model, state, receipt = solve_active_wakes(model, alpha, kutta=kutta,
                                                        assembly_device=assembly_device,
-                                                       solve_device=solve_device)
+                                                       solve_device=solve_device,
+                                                       mach=mach_val)
+        cdi = _drag(state, model.reference_area)
+        guidance = fixed_wake_drag_guidance(panels=len(model.faces), tier=tier)
+        print(f"阻力口径提示: {guidance['summary']}", flush=True)
         cp = state["cp"]
         field = _full_field(model, cp, value["refinement"] if amr else None)
         if sensitivity:
             _sensitivity(field, model, state, assembly_device)
         return dict(mode="fixed", wall_formulation="galerkin", kutta=state["kutta"], wake_selection=receipt,
                     CL=state["CL"], CL_gamma=state["CL_gamma"], lift_area=state["lift_area"],
-                    CD=state["CD_pressure"], CM=state["CM_y"], cp=[float(cp.min()), float(cp.max())],
+                    CD=state["CD_pressure"], CDi=cdi, CDi_method="sum_of_ideal_planar_sheets",
+                    CM=state["CM_y"], cp=[float(cp.min()), float(cp.max())],
+                    mach=mach_val, beta=beta_val,
+                    compressibility=state.get("compressibility", "incompressible"),
+                    drag_guidance=guidance,
                     reference_area=model.reference_area, residual=state["wall_dual_rms"],
                     seconds=state["solve_seconds"], nonlinear=state["nonlinear"],
                     unknowns=len(state["mu"])+len(state["gamma"]), panels=len(model.faces),
@@ -208,7 +218,11 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
     print("P1 Galerkin 固定尾迹（半翼镜像为全翼）", flush=True)
     # kutta=None follows the production closure (panel/p1_lifting_g2.PRODUCTION_KUTTA) so the
     # forward job cannot silently report a different closure than the differentiable path.
-    state = solve_multi(model, alpha, kutta=kutta, assembly_device=assembly_device, device=solve_device)
+    state = solve_multi(model, alpha, kutta=kutta, assembly_device=assembly_device,
+                        device=solve_device, mach=mach_val)
+    cdi = _drag(state, model.reference_area)
+    guidance = fixed_wake_drag_guidance(panels=len(model.faces), tier=tier)
+    print(f"阻力口径提示: {guidance['summary']}", flush=True)
     faces = data.get("faces") or []
     cp = state["cp"][:len(faces)]
     vertices = data["coordinates"]
@@ -251,7 +265,11 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
                 CL=state["CL"], CL_gamma=state["CL_gamma"],
                 lift_area=state["lift_area"],
                 reference_area=float(model.reference_area),
-                CD=state["CD_pressure"], CM=state["CM_y"],
+                CD=state["CD_pressure"], CDi=cdi, CDi_method="sum_of_ideal_planar_sheets",
+                CM=state["CM_y"],
+                mach=mach_val, beta=beta_val,
+                compressibility=state.get("compressibility", "incompressible"),
+                drag_guidance=guidance,
                 cp=[float(cp.min()), float(cp.max())],
                 residual=state["wall_dual_rms"],
                 nonlinear=nonlinear, warning=warning, seconds=state["solve_seconds"],
@@ -426,25 +444,31 @@ def _drag(state, area):
 
 
 def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *, fields=False,
-                solve_device="cpu"):
+                solve_device="cpu", mach=0.0):
     from panel.automatic_wake import solve_active_wakes
+    from panel.compressibility import fixed_wake_drag_guidance, validate_mach
     from panel.p1_lifting_g2 import FixedWakePolarSolver
+    mach_val, beta_val = validate_mach(mach)
     data = json.loads(Path(surface).read_text(encoding="utf-8"))
+    tier = (data.get("design") or {}).get("config")
     automatic = data.get("schema") == "dpanel.full_wall.v1"
     model = (_automatic_wall(data, reference, wake_panels=1) if automatic
              else load_p1_model(surface, data, reference)[0])
+    guidance = fixed_wake_drag_guidance(panels=len(model.faces), tier=tier)
+    print(f"阻力口径提示: {guidance['summary']}", flush=True)
     start = time.perf_counter()
     cache = {}
     batch = {}
     if not automatic:
         cache[None] = FixedWakePolarSolver(model, kutta=kutta, assembly_device=assembly_device,
-                                           device=solve_device)
+                                           device=solve_device, mach=mach_val)
     def fixed_at(alpha):
-        print(f"固定尾迹 · α={alpha}°", flush=True)
+        print(f"固定尾迹 · α={alpha}°" + (f" · M={mach_val:g}" if mach_val > 0 else ""), flush=True)
         active = model
         if automatic:
             active, state, receipt = solve_active_wakes(model, alpha, kutta=kutta,
-                assembly_device=assembly_device, solve_device=solve_device, polar_cache=cache)
+                assembly_device=assembly_device, solve_device=solve_device,
+                polar_cache=cache, mach=mach_val)
         else:
             state, receipt = cache[None].solve(alpha), None
         drag = _drag(state, model.reference_area)
@@ -462,6 +486,9 @@ def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *
     setup = sum(s.setup_seconds for s in cache.values())
     return dict(batch, mode="fixed_polar", polar=rows, topologies=len(cache), setup_seconds=setup,
                 reference_area=model.reference_area,
+                mach=mach_val, beta=beta_val,
+                compressibility=("incompressible" if mach_val == 0.0 else "gothert_prandtl_glauert"),
+                drag_guidance=guidance,
                 CDi_method="sum_of_ideal_planar_sheets",
                 mean_solve_seconds=(time.perf_counter()-start-setup)/len(rows))
 
@@ -475,6 +502,8 @@ def main(argv=None):
                         help="P1 uses the Galerkin weak wall form; P0 is a separate fixed-wake solver")
     parser.add_argument("--alpha", type=float, default=4.0)
     parser.add_argument("--alphas", type=float, nargs="+")
+    parser.add_argument("--mach", type=float, default=0.0,
+                        help="Subsonic Mach number in [0, 0.7] for Gothert/Prandtl-Glauert scaling (fixed wake)")
     parser.add_argument("--fields", action="store_true")
     parser.add_argument("--amr", type=json.loads)
     parser.add_argument("--anderson-m", type=int, default=4)
@@ -500,6 +529,14 @@ def main(argv=None):
             parser.error("CUDA execution requires the P1 Galerkin wall form")
         if not torch.cuda.is_available():
             parser.error("CUDA requested but no CUDA device is available")
+    if args.mach != 0.0:
+        from panel.compressibility import validate_mach
+        try:
+            validate_mach(args.mach)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if args.wake != "fixed" or args.wall_formulation != "galerkin" or args.amr is not None or args.sensitivity:
+            parser.error("马赫数 Prandtl-Glauert/Gothert 压缩性缩放当前仅支持固定尾迹 P1 求解（不含 AMR/敏感性）")
     kutta = None if args.kutta == "production" else args.kutta
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -514,7 +551,7 @@ def main(argv=None):
     if args.alphas and args.wake == "fixed" and not args.amr:
         result = solve_polar(args.surface, args.alphas, json.loads(args.reference),
                              kutta=kutta, assembly_device=args.assembly_device,
-                             solve_device=args.solve_device, fields=args.fields)
+                             solve_device=args.solve_device, fields=args.fields, mach=args.mach)
     elif args.amr or args.wake in ("free", "free_filament"):
         if args.wall_formulation == "p0":
             parser.error("p0 is only available for a fixed wake")
@@ -553,6 +590,8 @@ def main(argv=None):
         result = solve_fixed_p0(Path(args.surface))
     else:
         extra = dict(solve_device=args.solve_device) if args.solve_device != "cpu" else {}
+        if args.mach != 0.0:
+            extra["mach"] = args.mach
         result = solve_fixed(Path(args.surface), args.alpha, json.loads(args.reference),
                              kutta=kutta, assembly_device=args.assembly_device,
                              sensitivity=args.sensitivity, **extra)

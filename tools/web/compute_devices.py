@@ -370,6 +370,7 @@ def run_remote_solve(
     core_radius: float = 0.035,
     diffusion: float = 0.04,
     amr=None,
+    mach: float = 0.0,
     forward_fn=None,
     cancelled_exc=RuntimeError,
 ) -> dict:
@@ -441,6 +442,8 @@ def run_remote_solve(
     ]
     if alphas is not None:
         runner_args.extend(["--fields", "--alphas", *map(str, alphas)])
+    if float(mach) != 0.0:
+        runner_args.extend(["--mach", "%g" % float(mach)])
     if wake != "fixed":
         runner_args.extend([
             "--anderson-m", str(anderson_m),

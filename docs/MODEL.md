@@ -6,11 +6,11 @@
 
 | 项 | 定义 |
 |---|---|
-| 介质与流动 | 不可压、无粘、定常、无旋势流（$\rho = 1, |U| = 1$） |
+| 介质与流动 | 无粘、定常、无旋势流（$\rho = 1, |U| = 1$）；固定尾迹支持 3D Gothert / Prandtl–Glauert 亚声速压缩性（$0 \le M \le 0.7$） |
 | 几何 | 三角面元闭合外壁（升力面 + 非升力机身）+ 尾迹面；P1 线性单元 |
-| 尾迹主线 | 固定尾迹（默认，含隐式梯度）与自由尾迹（材料面片 / 有限核涡线，按 [ROADMAP_P1.md](ROADMAP_P1.md) 推进） |
+| 尾迹主线 | 固定尾迹（默认，含隐式梯度与亚声速压缩性）与自由尾迹（材料面片 / 有限核涡线，按 [ROADMAP_P1.md](ROADMAP_P1.md) 推进） |
 | 后缘 | 尖锐后缘，Kutta 条件 $\Delta p_{\mathrm{TE}} = 0$ |
-| 当前不覆盖 | 粘性、附面层/失速、可压缩/跨声速、非定常、地面效应 |
+| 当前不覆盖 | 跨声速/超声速激波（$M > 0.7$）、粘性、附面层/失速、非定常、地面效应 |
 | 冻结研究模块 | 全势/P2（`potential/`）、旧升力面（`lifting3d/`）、旧 JAX 原型（`core/`）、2D 钝后缘变分试验（`panel/base_pressure.py`） |
 
 ## 2 符号表
@@ -69,6 +69,14 @@ $$A \mu + W \Gamma = b, \qquad C \mu - H \Gamma = 0$$
 | $C_{L,\gamma}$ | $2 \int \Gamma \, dy / A_{\mathrm{ref}}$（按有向水平投影分 group 累加） | Kutta–Joukowski 环量升力 |
 | $C_{D,i}$（Trefftz） | 分段线性 $\Gamma$ 的精确解析 Trefftz 能量积分 | `panel/trefftz_energy_exact.py`；诱导阻力评估主口径 |
 | 展向效率 $e$ | $C_{L,\gamma}^2 / (\pi \cdot \mathrm{AR} \cdot C_{D,i})$ | 固定尾迹气动质量评估 |
+
+### 6.1 亚声速压缩性变换（3D Gothert / Prandtl–Glauert）
+
+固定尾迹支持 $M \in [0, 0.7]$（$\beta = \sqrt{1 - M^2}$）的精确三维 Gothert 仿射变换（[panel/compressibility.py](../panel/compressibility.py)）：
+
+$$(x', y', z') = (x, \beta y, \beta z), \qquad \tan\alpha' = \beta\tan\alpha, \qquad A'_{\mathrm{ref}} = \beta A_{\mathrm{ref}}$$
+
+在变换空间求解不可压 P1 Galerkin 方程得到 $(C_p', \Gamma')$ 后，按 $C_p = C_p' / \beta^2$、$\Gamma(y) = \Gamma'(\beta y) / \beta^2$ 映射回物理网格积分。该映射在 $M=0$ 时严格退化为恒等映射，对大展弦比退化为二维 Prandtl–Glauert（$1/\beta$），对有限展弦比自然保持三维 Gothert 升力缩放、Trefftz 诱导阻力 $C_{D,i} = C_{D,i}' / \beta^3$ 与展向效率不变量 $e = e'$。
 
 ## 7 尾迹模型三轴架构（固定 / 自由尾迹）
 
