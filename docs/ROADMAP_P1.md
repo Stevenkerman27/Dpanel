@@ -1,6 +1,6 @@
 # P1 & P2-Polar 任务清单：大迎角自由尾迹工程化与层面 A 底层算法提速
 
-> **定位**：本文是 P0（工程收敛与物理平衡解耦、去除 `physical_accuracy_accepted`、仓库基线固化）完成后的现役任务清单，供统筹调度与 Astra 按序执行。当前聚焦 **层面 A（纯白盒数值与算法创新，暂不引入黏性/黑盒 ML 模型）**：按序完成 **P1 全部四项** 及 **P2 固定尾迹扫角复用**。当前进度快照以根目录 [STATUS.md](../STATUS.md) 为准。
+> **定位**：本文是 P0（工程收敛与物理平衡解耦、去除 `physical_accuracy_accepted`、仓库基线固化）完成后的现役任务清单，供统筹调度与 Astra 按序执行。当前聚焦 **层面 A（纯白盒数值与算法创新，暂不引入黏性/黑盒 ML 模型）**：P1-1~P1-4 与 P2-Polar 已验收，现推进 **P1-5（截断起动涡修复与 L1 判据修正）** 与 **P2-AMR（固定/自由尾迹统一伴随自适应加密）**。当前进度快照以根目录 [STATUS.md](../STATUS.md) 为准。
 
 ---
 
@@ -150,12 +150,66 @@
 
 ---
 
-## 三、后续预备清单（上述五项全部完成后开启）
+### [ ] P1-5：消除远尾迹截断起动涡假象与修正 L1 过度严格单点判据
+
+- **背景与实测根因（2026-12-14 BWB 8°/12°/16° Web 实测定位）**：
+  1. **末排人工起动涡下扎**：16° BWB 主尾迹（第 0→6 排）平滑上扬（机身中心线 `+1.7°..+3.3°`），但最末排（第 7→8 排）中心线骤然下扎 **`-32.3°`**、内翼 `-25.3°`、中/外翼 `-6.8°`。根因在于有限长偶极片（`p1_regularized_sheet_velocity._edge_traces`）和有限涡环（`p1_filament_free_wake.wake_ring_segments` 的 `lines[-1, :-1]` 带 `-values`）都在 `wake_chords=4.0` 截断边闭合了一条人工横向起动涡 $-\Gamma(y)$，在末排诱导出强人工下洗并搅乱远场速度。
+  2. **L1 单点硬判据过严**：8° 第 7 步起 `loads=True`、末 5 步 $\Delta C_L = 1.7\times 10^{-5}$，却因最差单点 `raw_map_residual = 0.0024 > 0.002` 判不收敛；16° 第 12–13 步 `loads=True`（4 步极差 $\Delta C_L = 5.4\times 10^{-4}$），却因单个翼尖点局部缩步 `< 0.125` 导致全局 `not_collapsed=False`、且 `sheet` 路径缺少流向弥散造成末排甩尾自交。
+- **改动范围**：
+  - `panel/p1_filament_free_wake.py`、`panel/p1_regularized_sheet_velocity.py`、`panel/p1_regularized_sheet_velocity_torch.py`、`panel/p1_steady_free_wake.py`、`panel/automatic_wake.py`、`tools/web/solve_runner.py`、`tools/web/static/index.html`、`tools/web/static/app.js`、`docs/NUMERICS.md`、`test/test_p1_steady_free_wake.py`、`test/test_p1_filament_free_wake.py`
+- **具体要求**：
+  1. **消除截断起动涡（半无限远场延拓）**：
+     - **速度核（`filament` 与 `sheet` 双路线）**：移除下游末排截断边的人工横向闭合涡 $-\Gamma(y)$，改为从末排节点沿来流方向 $\hat{\mathbf{u}}_\infty$ 发射**半无限长正则化拖曳涡射线**（Rosenhead-Moore 射线积分上界直接取 `+1`），使末排流向速度连续无跳变；
+     - **壁面影响矩阵 `W`**：在自由卷起段（如 `0..4c`）末排之后自动拼接一段**刚性平直远场延拓片**（沿来流方向延至 `≥ 20c–30c`，仅参与壁面影响 `W`、不参与自由尾迹节点更新与碰撞检查），消除短尾迹截断边对升力和末排形态的污染。
+  2. **修正 L1 过度严格的单点判据**：
+     - 保留 L1 载荷滑窗门禁（$\Delta C_L < 10^{-3}$、$\Delta C_{D,p} < 10^{-4}$、$\Delta C_{M,y} < 5\times 10^{-4}$）及 `inner`、`mobile`、`contacts`；
+     - 将 `map` / `step` 几何收敛判据从“全尾迹 100% 节点 $L_\infty$ 最大值 `< geometry_tol`”升级为**工程稳健统计量**（如主尾迹区面积加权 RMS 或 P95 分位 `< geometry_tol`，不再让远端 1 个甩尾翼尖点绑架已稳定的整机收敛；全点 `max` 保留为诊断字段）；
+     - 修正 `not_collapsed`：仅在**全局回溯因子 `< min_backtrack_factor`** 或**大比例活动节点（如 > 25%）同时被严重限幅**时判为坍缩，单个或少数翼尖点局部限幅不再否决整机。
+  3. **对齐 `sheet` 流向弥散与 Web 默认选项**：
+     - 为 `sheet` 路径（`TorchRegularizedP1SheetField` / `solve_steady_free_wake`）补齐可选流向弥散核 $r_c(s)$，与 `filament` 对齐；
+     - Web 下拉框将「自由（涡线）」置于「自由（面元）」之前作为常规自由尾迹首选推荐，并展示远场延拓与核心 L1 诊断。
+- **验收标准**：
+  - **起动涡消除验证**：BWB 16° 最末排中心线仰角从 `-32.3°` 恢复平滑正仰角（与前排转角差 `< 10°`），`wake_chords=4` 与 `wake_chords=12` 载荷一致性显著提高；
+  - **BWB 8°/12°/16° 实测**：`free_filament` 与 `sheet` 双路线均实现 **3/3 L1 工程收敛**、零自交受阻，收敛后继续 5 步载荷漂移 $\Delta C_L < 10^{-4}$；
+  - 既有自由尾迹单测与非宏观 pytest 零回归（同步复核 P1-4 关键构型并记录与 VSPAERO 对比变化）。
+- **交付动作**：更新 `STATUS.md`、`docs/NUMERICS.md`、勾选本项并独立 commit。
+
+---
+
+### [ ] P2-AMR：统一伴随驱动自适应加密（固定尾迹 + 冻结尾迹自由尾迹）
+
+- **背景与定位（层面 A 差异化核心能力）**：
+  - 仓库已具备 [panel/adaptive_mesh.py](../panel/adaptive_mesh.py)（基于偶极梯度跳跃的对称共形壁面加密原型）与 [panel/face_sensitivity.py](../panel/face_sensitivity.py) / [panel/p1_cst_gradient.py](../panel/p1_cst_gradient.py)（对 `xyz` 和 `wake_xyz` 均可微的 PyTorch 隐式伴随）。
+  - 采用**冻结尾迹伴随（Frozen-Wake Adjoint）**（不触碰被冻结的 `1e-9` 全耦合伴随），用同一套可微架构同时实现**固定尾迹壁面加密**、**自由尾迹壁面加密**与**自由尾迹流向自动插排**，用更少面元达到更高工程精度。
+- **改动范围**：
+  - `panel/adaptive_mesh.py`、`panel/face_sensitivity.py`（可新增 `panel/adjoint_amr.py`）、`panel/p1_filament_free_wake.py`、`panel/p1_steady_free_wake.py`、`tools/amr_study.py`、`test/test_adjoint_amr.py`、`docs/INTERFACE.md`
+- **具体要求**：
+  1. **固定 + 自由尾迹通用的「伴随驱动壁面自动加密」**：
+     - **固定尾迹**：计算目标泛函 $J$（支持 `CL`、`CD_pressure` 或组合加权 $w_L C_L + w_D C_D$）对壁面面元的伴随灵敏度 $|\partial J/\partial n_f|$，与局部流场梯度误差 `recovery_indicator` 组合为目标导向误差指示 $\eta_f^{\text{adj}} = \eta_f \cdot (|\partial J/\partial n_f| + \epsilon)$，驱动对称共形边二分加密（保持闭合外壁、对称镜像与后缘附着线拓扑）；
+     - **自由尾迹**：先跑至 L1 收敛 → **冻结当前弯曲 3D 尾迹** → 复用完全相同的壁面伴随计算 $\eta_f^{\text{adj}}$ 并加密壁面（受前翼卷起涡冲刷的后翼/平尾敏感区自动加密）→ 用上一轮弯曲尾迹热启动，精修数步至 L1 收敛。
+  2. **自由尾迹「伴随驱动流向自动插排」**：
+     - 在冻结当前自由尾迹下，一次反传同时计算目标泛函对尾迹节点的伴随灵敏度 $|\partial J/\partial \mathbf{x}_{\text{wake}}|$；
+     - 结合每排尾迹的**几何卷起曲率**（相邻排法向转角/流线弯曲度）计算流向排得分 $S_k = \sum_{f\in\text{row }k} |\partial J/\partial \mathbf{x}_f|\cdot \kappa_f$；
+     - 在得分最高的流向区间自动插入新尾迹排（不改动壁面拓扑，兼容 `filament` 与 `sheet`，严格保持对称性与环量基沿材料线守恒），随后热启动收敛。
+  3. **统一入口与定量基准**：
+     - 提供 `adaptive_solve(mesh, alpha_deg, *, wake_mode="fixed"|"free_filament"|"free_sheet", rounds=2, wall_growth=0.25, wake_insert_rows=2, objective="CD_pressure", ...)` 接口与可复现脚本 `tools/amr_study.py`，同条件对比「均匀加密」vs「纯梯度加密」vs「伴随目标导向加密」。
+- **验收标准**：
+  - **微观单测（`test/test_adjoint_amr.py`）**：
+    - 冻结尾迹伴随梯度 $\partial J/\partial \mathbf{x}_{\text{wake}}$ 与 $\partial J/\partial \mathbf{x}_{\text{wall}}$ 通过有限差分校验（相对误差 `< 1e-4`）；
+    - 验证对称性、非负面积、附着线不变及尾迹流向插排后均匀斜流仍为精确不动点（漂移 `< 1e-12`）；
+  - **工程基准（写入 `verification/concept_sweep/amr.json`）**：
+    - 在至少 2 组构型（**BWB 或 10:1 梯形翼（固定 + 自由）** + **近距双翼/串列翼（自由尾迹，验证后翼受扰区与近场尾迹排自动加密）**）上，证明伴随自适应加密以**更少面元数/耗时**逼近高密参考网格的 $C_L / C_{D,p}$；
+  - 全量非宏观 pytest 零回归。
+- **交付动作**：更新 `STATUS.md`、`docs/INTERFACE.md`、勾选本项并独立 commit。
+
+---
+
+## 三、后续预备清单（上述任务全部完成后开启）
 
 - [ ] **P2-1 固定尾迹工程精度包络签发**：对齐压缩性（Prandtl-Glauert）与几何细节，完成 2–3 个公开 Euler / VSPAERO 标模对齐，给出低速附着流适用区间与定量误差带；在 Web 与 CLI 中明确引导“诱导阻力看 Trefftz `CDi`，压力阻力需达到 `design`/`check` 档”。
 - [ ] **P2-2 规模扩展（10k+ 面级）**：评估远场低秩压缩 / FMM 或混合精度加速以突破 $O(N^2)$ 瓶颈。
 - [ ] **P2-3 恢复可微设计优化闭环**：基于固定尾迹伴随 + 冻结末次自由尾迹外循环更新，将参数化优化重新接入 Web / CLI 稳定基线。
-- [ ] **P3 物理+AI 混合增强（暂缓立项）**：可微黏性/失速修正层、神经网络自由尾迹热启动器、伴随驱动自适应网格/局部涡核策略。
+- [ ] **P3 物理+AI 混合增强（暂缓立项）**：可微黏性/失速修正层、神经网络自由尾迹热启动器、后缘联动展向自适应网格与局部涡核策略。
 
 ---
 

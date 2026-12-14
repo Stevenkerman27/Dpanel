@@ -34,7 +34,10 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
 ## 验证与边界
 
 - 数据：[工程基准](verification/concept_sweep/engineering.json)、[外部对照](verification/concept_sweep/free_vsp.json)、[极曲线](verification/concept_sweep/polar_reuse.json)。单一环境与约束见 AGENTS.md。
-- 下一步：处理串列翼两张尾迹接近时的裁切与再连接，区分 CRM 约束延拓与无约束卷起；固定尾迹按路线图开展工程误差包络。多翼 CDi 暂为各翼理想项之和，缺交叉项。
+- 当前待办（按 [docs/ROADMAP_P1.md](docs/ROADMAP_P1.md) 顺次推进）：
+  1. **[ ] P1-5（BWB 实测暴露快修）**：消除有限长尾迹末排人工起动涡 $-\Gamma(y)$（速度核改半无限拖曳射线 + 壁面矩阵 `W` 拼 `20c–30c` 刚性远场延拓，修复 16° BWB 末排 `-32.3°` 下扎）；修正 L1 过度严格的单点 `map`/`not_collapsed` 硬卡口；补齐 `sheet` 流向弥散并将 Web 首选自由尾迹设为 `free_filament`。
+  2. **[ ] P2-AMR（统一伴随自适应加密）**：基于冻结尾迹伴随同时支持固定尾迹壁面加密、自由尾迹壁面加密与自由尾迹流向自动插排，产出对比基准 `verification/concept_sweep/amr.json`。
+- 后续遗留：串列翼两张尾迹接近时的裁切与再连接；固定尾迹工程误差包络；多翼 Trefftz `CDi` 交叉项。
 
 ## 文档入口
 
