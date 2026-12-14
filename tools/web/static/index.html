@@ -30,7 +30,7 @@
         <option value="lift">升力展向分布</option>
         <option value="drag">阻力展向分布</option>
       </select>
-      <select id="point" hidden aria-label="结果迎角"></select>
+      <label id="anglePicker" hidden>迎角 <select id="point" aria-label="结果迎角"></select></label>
       <span id="viewHint" class="hint">左键旋转 · 滚轮缩放</span>
     </div>
     <div class="viewport">
@@ -49,6 +49,7 @@
         <span id="resultTime" class="muted"></span>
         <button id="csv" hidden>导出 CSV</button>
       </div>
+      <div id="angleStrip" hidden role="group" aria-label="切换迎角"></div>
       <div class="resultbar-body">
         <div class="results"><table id="polarTable" hidden></table><table id="resultTable"></table></div>
         <pre id="log"></pre>

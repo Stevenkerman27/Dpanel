@@ -428,7 +428,7 @@ function sectionOutline3D(sections, frames, index, count) {
 function markDirty() { state.dirty = true; updateHint(); }
 
 function updateHint() {
-  el('point').hidden = !state.batch || state.tab !== 'result';
+  el('anglePicker').hidden = !state.batch || state.tab !== 'result';
   if (state.tab === 'result' && state.resultViewMode === 'polar') {
     el('viewHint').textContent = 'α / °';
     return;
@@ -968,7 +968,7 @@ function openResult(result) {
   const select = el('point');
   select.replaceChildren();
   if (!state.batch) return;
-  result.polar.forEach((r,i) => select.add(new Option('α ' + r.alpha + '°' + (r.resolved ? '' : ' ⚠'), i)));
+  result.polar.forEach((r,i) => select.add(new Option(r.alpha + '°' + (r.resolved ? '' : ' ⚠'), i)));
   state.resultViewMode = el('resultViewMode').value = 'polar';
   selectPoint(0);
 }
@@ -998,24 +998,35 @@ el('csv').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 };
 
+function showAngle(i) {
+  el('point').value = i;
+  if (state.resultViewMode === 'polar') state.resultViewMode = el('resultViewMode').value = 'cp';
+  if (state.tab !== 'result') document.querySelector('[data-tab="result"]').click();
+  el('point').onchange();
+}
+
 function renderResult() {
   solveControls();
   if (!state.result) state.batch = null;
   const grid = el('polarTable'), polar = el('resultViewMode').querySelector('[value="polar"]');
   grid.hidden = el('csv').hidden = polar.disabled = polar.hidden = !state.batch;
   grid.replaceChildren();
+  const strip = el('angleStrip');
+  strip.hidden = !state.batch;
+  strip.replaceChildren();
   if (state.batch) {
+    strip.append('切换迎角');
     const header = grid.createTHead().insertRow();
     for (const label of ['α °','CL','CDi','CDp','CM_y','状态']) header.insertCell().textContent = label;
     const body = grid.createTBody();
     state.batch.polar.forEach((r,i) => {
       const tr = body.insertRow();
       tr.classList.toggle('active', i === +el('point').value);
-      tr.onclick = () => {
-        el('point').value = i;
-        state.resultViewMode = el('resultViewMode').value = 'cp';
-        el('point').onchange();
-      };
+      const button = document.createElement('button');
+      button.textContent = r.alpha + '°';
+      button.setAttribute('aria-pressed', i === +el('point').value);
+      button.onclick = tr.onclick = () => showAngle(i);
+      strip.append(button);
       for (const k of columns) tr.insertCell().textContent = k === 'resolved'
         ? (r.resolved ? '通过' : '待核查') : k === 'alpha' ? r.alpha : r[k]?.toFixed(5) ?? '·';
     });
