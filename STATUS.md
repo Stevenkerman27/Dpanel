@@ -6,6 +6,8 @@ Web 工作台支持逗号分隔迎角、升序批算、逐角 Cp 与尾迹回放
 
 ## 当前主线能力
 
+Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算。
+
 - **固定尾迹主线（基本成熟）**：PyTorch P1 Galerkin 弱壁面 + `pressure` Kutta（默认）+ `area` 同节点后缘恢复，支持无标签闭合外壁自动尖脊识别、镜像对称装配、连续翼根势跃传递、六构型参数化放样库（`screen`/`design`/`check`）、精确 Trefftz 诱导阻力 `CDi`、固定拓扑外壁隐式伴随（逐源块 checkpoint 降显存）及本地浏览器工作台（`tools/web`）。
 - **自由尾迹主线（有限核涡带与正则化材料面片）**：
   - 全仓活跃代码、测试、Web 与文档已彻底移除一刀切的 `physical_accuracy_accepted=False` 字段。

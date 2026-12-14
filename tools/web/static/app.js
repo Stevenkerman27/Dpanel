@@ -836,18 +836,25 @@ function renderScene(scene, width, height, targetOptions) {
 
   let cpLo = 0, cpHi = 1;
   if (scene.cp) {
-    cpLo = Math.min(...scene.cp);
-    cpHi = Math.max(...scene.cp);
+    cpLo = Infinity;
+    cpHi = -Infinity;
+    for (let i = 0; i < scene.faces.length; i++) {
+      const value = scene.cp[i];
+      if (!Number.isFinite(value)) continue;
+      cpLo = Math.min(cpLo, value);
+      cpHi = Math.max(cpHi, value);
+    }
+    if (cpLo > cpHi) { cpLo = 0; cpHi = 1; }
     if (scene.sensitivity) {
       cpHi = Math.max(-cpLo, cpHi, 1e-14);
       cpLo = -cpHi;
     }
     el('legend').classList.toggle('signed', scene.sensitivity);
-    el('cpMax').textContent = cpLo.toPrecision(3);
-    el('cpMin').textContent = cpHi.toPrecision(3);
+    el('cpMax').textContent = cpLo.toPrecision(5);
+    el('cpMin').textContent = cpHi.toPrecision(5);
     el('legend').querySelector('.legend-note').textContent = scene.sensitivity
       ? (state.resultViewMode === 'dCL_dn' ? '∂CL/∂n' : '∂CD/∂n') + ' · m⁻¹'
-      : '壁面 Cp';
+      : '壁面 Cp · α ' + state.result.alpha + '°';
   }
 
   const toScreen = (p) => [width / 2 + p.sx * scale, height / 2 + p.sy * scale];
@@ -1504,7 +1511,7 @@ async function boot() {
       option.disabled = !item.available;
       select.appendChild(option);
     });
-    select.value = (devices.filter((item) => item.available)[0] || { id: 'cpu' }).id;
+    select.value = devices.some(item => item.id === 'cuda' && item.available) ? 'cuda' : 'cpu';
     await refreshRunHistory();
     state.parts = [{ kind: 'wing', name: '主翼', params: wingDefaults(), origin: [0, 0, 0] }];
     selectPart(0);
