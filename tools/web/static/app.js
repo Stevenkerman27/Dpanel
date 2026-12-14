@@ -839,27 +839,18 @@ function renderScene(scene, width, height, targetOptions) {
     target.restore();
   }
 
-  if (scene.mirror && scene.wake && scene.wake.length) {
-    const wake = scene.wake;
-    const wakeFaces = [];
-    const collectWake = (vertices2, offset, mirror) => {
-      for (let f = 0; f < wake.length; f += 1) {
-        wakeFaces.push({ face: wake[f], offset: offset, depth: 0, mirror: mirror });
-      }
-    };
-    collectWake(vertices, 0, false);
-    if (mirrored) collectWake(mirrored, count, true);
+  if (scene.wake && scene.wake.length) {
     target.save();
-    for (const item of wakeFaces) {
-      const pts = item.face.map((index) => toScreen(projected[item.offset + index]));
+    target.fillStyle = 'rgba(90,170,255,0.10)';
+    target.strokeStyle = 'rgba(90,170,255,0.28)';
+    target.lineWidth = 0.5;
+    for (const face of scene.wake) {
+      const pts = face.map((index) => toScreen(projected[index]));
       target.beginPath();
       target.moveTo(pts[0][0], pts[0][1]);
       for (let k = 1; k < pts.length; k += 1) target.lineTo(pts[k][0], pts[k][1]);
       target.closePath();
-      target.fillStyle = 'rgba(90,170,255,0.10)';
       target.fill();
-      target.strokeStyle = 'rgba(90,170,255,0.28)';
-      target.lineWidth = 0.5;
       target.stroke();
     }
     target.restore();
