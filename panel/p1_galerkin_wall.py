@@ -80,35 +80,74 @@ def _assemble_batched(tris, dof_face, areas, centers, xyz, ndof, U,
 
 
 def _assemble_cuda(tris, dofs, areas, ndof, bary, qweights, wake_tris,
-                   wake_dofs, wake_basis, wake_only, targets=None, device="cuda"):
-    from .p1_assembly_torch import weak_doublet_matrix
+                   wake_dofs, wake_basis, wake_only, targets=None, device="cuda",
+                   quad_cache=None):
+    from .p1_assembly_torch import cuda_assembly_chunks, weak_doublet_matrix
+    from .p1_triton_kernels import triton_available
 
     with torch.inference_mode():
-        tris, areas, bary, qweights, wake_tris, wake_basis = (
-            torch.as_tensor(value, dtype=torch.float64, device=device)
-            for value in (tris, areas, bary, qweights, wake_tris, wake_basis))
-        dofs = torch.as_tensor(dofs, dtype=torch.long, device=device)
-        wake_dofs = torch.as_tensor(wake_dofs, dtype=torch.long, device=device)
-        A = None if wake_only else tris.new_zeros((ndof, ndof))
-        W = tris.new_zeros((ndof, wake_basis.shape[1]))
-        b = None if wake_only else tris.new_zeros((ndof, 3))
-        # Bound temporary kernel storage as the number of wall faces grows.
-        count = len(tris) if targets is None else targets
-        for start in range(0, count, 1024):
-            batch = slice(start, min(count, start + 1024))
-            points = torch.einsum("qk,fkj->fqj", bary, tris[batch])
-            weights = (2 * areas[batch, None] * qweights)[:, :, None] * bary
+        use_triton = triton_available(device)
+        fc, tc = cuda_assembly_chunks(device, for_grad=False)
+        wake_tris_t = torch.as_tensor(wake_tris, dtype=torch.float64, device=device)
+        wake_basis_t = torch.as_tensor(wake_basis, dtype=torch.float64, device=device)
+        wake_dofs_t = torch.as_tensor(wake_dofs, dtype=torch.long, device=device)
+        dev_key = str(torch.device(device))
+        cached_quad = None
+        if quad_cache is not None and quad_cache.get("device") == dev_key:
+            cached_quad = quad_cache
+        M_t = None
+        if cached_quad is None:
+            tris_t = torch.as_tensor(tris, dtype=torch.float64, device=device)
+            areas_t = torch.as_tensor(areas, dtype=torch.float64, device=device)
+            bary_t = torch.as_tensor(bary, dtype=torch.float64, device=device)
+            qweights_t = torch.as_tensor(qweights, dtype=torch.float64, device=device)
+            dofs_t = torch.as_tensor(dofs, dtype=torch.long, device=device)
+            count = len(tris) if targets is None else targets
+            chunk_step = max(count, 1) if use_triton else tc
+            chunks = []
+            for start in range(0, count, chunk_step):
+                batch = slice(start, min(count, start + chunk_step))
+                points = torch.einsum("qk,fkj->fqj", bary_t, tris_t[batch])
+                weights = (2 * areas_t[batch, None] * qweights_t)[:, :, None] * bary_t
+                chunks.append((start, points, weights, dofs_t[batch]))
+            cached_quad = dict(device=dev_key, chunks=chunks)
             if not wake_only:
-                A += weak_doublet_matrix(tris, points, weights, dofs, dofs[batch],
+                sub = dofs_t[:count]
+                w_m = areas_t[:count] / 12.0
+                M_flat = torch.zeros(ndof * ndof, dtype=torch.float64, device=device)
+                for a in range(3):
+                    row_off = sub[:, a] * ndof
+                    for col in range(3):
+                        M_flat.index_add_(0, row_off + sub[:, col], w_m * (2.0 if a == col else 1.0))
+                M_t = M_flat.reshape(ndof, ndof)
+        else:
+            tris_t = None
+            dofs_t = None
+            chunks = cached_quad["chunks"]
+
+        A = None if wake_only else torch.zeros((ndof, ndof), dtype=torch.float64, device=device)
+        W = torch.zeros((ndof, wake_basis_t.shape[1]), dtype=torch.float64, device=device)
+        b = None if wake_only else torch.zeros((ndof, 3), dtype=torch.float64, device=device)
+        for start, points, weights, batch_dofs in chunks:
+            if not wake_only:
+                A += weak_doublet_matrix(tris_t, points, weights, dofs_t, batch_dofs,
                                          ndof, ndof, self_faces=True, target_face_offset=start,
-                                         target_chunk=1024, checkpoint_blocks=False)
-                b.index_add_(0, dofs[batch].flatten(), -(weights.transpose(1, 2) @ points).flatten(0, 1))
-            if wake_basis.shape[1]:
-                W += weak_doublet_matrix(wake_tris, points, weights, wake_dofs, dofs[batch],
-                                         len(wake_basis), ndof, target_chunk=1024,
-                                         checkpoint_blocks=False) @ wake_basis
+                                         face_chunk=fc, target_chunk=tc, checkpoint_blocks=False)
+                b.index_add_(0, batch_dofs.flatten(), -(weights.transpose(1, 2) @ points).flatten(0, 1))
+            if wake_basis_t.shape[1]:
+                W += weak_doublet_matrix(wake_tris_t, points, weights, wake_dofs_t, batch_dofs,
+                                         len(wake_basis_t), ndof, face_chunk=fc, target_chunk=tc,
+                                         checkpoint_blocks=False, source_basis=wake_basis_t)
+        cuda_ops = dict(device=dev_key, W=W)
+        if not wake_only:
+            cuda_ops["A"] = A
+            cuda_ops["b_xyz"] = b
+            if M_t is not None:
+                cuda_ops["M"] = M_t
         return (None if wake_only else A.cpu().numpy(), W.cpu().numpy(),
-                None if wake_only else b.cpu().numpy())
+                None if wake_only else b.cpu().numpy(),
+                None if M_t is None else M_t.cpu().numpy(),
+                cached_quad, cuda_ops)
 
 
 def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64,
@@ -155,10 +194,15 @@ def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64,
         areas = 2.*ms.areas[order_ids]
     wake_tris=np.concatenate(wake_tris) if wake_tris else np.empty((0,3,3))
     wake_dofs=np.concatenate(wake_dofs) if wake_dofs else np.empty((0,3),int)
+    cuda_quad = None
+    cuda_ops = None
+    M_cuda = None
     if str(assembly_device).startswith("cuda"):
-        A,W,bxyz=_assemble_cuda(tris,dofs,areas,nm,bary,qweights,
-                                 wake_tris,wake_dofs,H,static is not None,targets,
-                                 device=assembly_device)
+        prev_quad = None if static is None else static.get("_cuda_wall_quad")
+        A,W,bxyz,M_cuda,cuda_quad,cuda_ops=_assemble_cuda(
+            tris,dofs,areas,nm,bary,qweights,
+            wake_tris,wake_dofs,H,static is not None,targets,
+            device=assembly_device, quad_cache=prev_quad)
     elif assembly_device == "cpu":
         A,W,bxyz=_assemble_batched(
             tris,dofs,areas,ms.centers,tris,nm,np.zeros(3),bary,qweights,
@@ -169,13 +213,23 @@ def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64,
         raise ValueError("assembly_device must be cpu or cuda")
     result=dict(base)
     result["W"]=W
+    if cuda_quad is not None:
+        result["_cuda_wall_quad"] = cuda_quad
+        prev_ops = {} if static is None else dict(static.get("_cuda_ops") or {})
+        if prev_ops.get("device") != cuda_ops["device"]:
+            prev_ops = {}
+        prev_ops.update(cuda_ops)
+        result["_cuda_ops"] = prev_ops
     if static is None:
-        M=np.zeros((nm,nm))
-        sub = dofs[:targets]
-        w = areas[:targets] / 12.
-        for a in range(3):
-            for b in range(3):
-                np.add.at(M, (sub[:, a], sub[:, b]), w * (2. if a == b else 1.))
+        if M_cuda is not None:
+            M = M_cuda
+        else:
+            M=np.zeros((nm,nm))
+            sub = dofs[:targets]
+            w = areas[:targets] / 12.
+            for a in range(3):
+                for b in range(3):
+                    np.add.at(M, (sub[:, a], sub[:, b]), w * (2. if a == b else 1.))
         result.update(A=A,M=M,b_xyz=bxyz,order=order,block=block,
                       target_face_batch=target_face_batch,wall_formulation="galerkin",
                       assembly_device=assembly_device)

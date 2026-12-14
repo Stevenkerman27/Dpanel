@@ -75,6 +75,20 @@ def _acceptance_torch(*, result, fun, jac, z, wall_operator, wall_rhs,
                                 wall_floor_ratio=wall_floor_ratio))
 
 
+def _fast_qr_or_lstsq(BM, rhs, device):
+    """Solve full-rank least squares via QR on GPU/CPU, falling back to SVD lstsq."""
+    Q0, R0 = torch.linalg.qr(BM, mode="reduced")
+    diag0 = R0.diagonal().abs()
+    if diag0.numel() and float(diag0.min()) > 1e-12 * max(float(diag0.max()), 1e-300):
+        rhs_mat = rhs[:, None] if rhs.ndim == 1 else rhs
+        z0 = torch.linalg.solve_triangular(R0, Q0.mT @ rhs_mat, upper=True)
+        if rhs.ndim == 1:
+            z0 = z0[:, 0]
+        return z0, int(BM.shape[1]), diag0.sort(descending=True).values
+    solved = lstsq(BM, rhs, device=device)
+    return solved.x, int(solved.rank), solved.singular
+
+
 def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
                       max_nfev=80, operators=None, device="cpu", pressure_recovery="area"):
     """Solve wall P1 mu and all independent wake Gamma, on torch."""
@@ -88,11 +102,58 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
     if operators is None:
         from .p1_galerkin_wall import assemble_galerkin_multi
         operators = assemble_galerkin_multi(mesh)
-    A = _t(operators["A"], device)
-    W = _t(operators["W"], device)
-    J = _t(operators["J"], device)
-    K = _t(operators["K"], device)
-    grad = _t(operators["grad"], device)
+    dev_key = str(torch.device(device))
+    cuda_ops = operators.get("_cuda_ops")
+    cuda_match = cuda_ops is not None and cuda_ops.get("device") == dev_key
+    dev_cache_map = operators.get("_device_static")
+    if dev_cache_map is None:
+        dev_cache_map = {}
+        operators["_device_static"] = dev_cache_map
+    ms = operators["mesh"]
+    symmetry = operators.get("symmetry")
+    dstatic = dev_cache_map.get(dev_key)
+    if dstatic is None:
+        A_t = cuda_ops["A"] if (cuda_match and "A" in cuda_ops) else _t(operators["A"], device)
+        J_t = _t(operators["J"], device)
+        K_t = _t(operators["K"], device)
+        b_xyz_t = (cuda_ops["b_xyz"] if (cuda_match and "b_xyz" in cuda_ops)
+                   else _t(operators["b_xyz"], device))
+        centers_t = _t(ms.centers, device)
+        areas_t = _t(ms.areas, device)
+        normals_t = _t(ms.normals, device)
+        ref_point_t = _t(mesh.reference_point, device)
+        use_local_grad = (
+            hasattr(ms, "basis_gradients")
+            and hasattr(mesh, "dof_face")
+            and len(ms.basis_gradients) == len(mesh.dof_face)
+            and len(ms.basis_gradients) == len(ms.areas)
+        )
+        if use_local_grad:
+            bg_t = _t(ms.basis_gradients, device)
+            dof_face_t = _i(mesh.dof_face, device)
+            grad_t = None
+        else:
+            bg_t = None
+            dof_face_t = None
+            grad_t = _t(operators["grad"], device)
+        if symmetry is not None:
+            mirror_t, gamma_map_t = _i(symmetry[0], device), _t(symmetry[1], device)
+        else:
+            mirror_t, gamma_map_t = None, None
+        group_face_ids = {g.name: _i(g.face_ids, device) for g in mesh.groups}
+        group_gamma_y = {g.name: _t(g.gamma_y, device) for g in mesh.groups}
+        dstatic = dict(
+            A=A_t, J=J_t, K=K_t, b_xyz=b_xyz_t,
+            centers=centers_t, areas=areas_t, normals=normals_t, ref_point=ref_point_t,
+            bg=bg_t, dof_face=dof_face_t, grad=grad_t,
+            mirror=mirror_t, gamma_map=gamma_map_t,
+            group_face_ids=group_face_ids, group_gamma_y=group_gamma_y,
+        )
+        dev_cache_map[dev_key] = dstatic
+    A = dstatic["A"]
+    W = cuda_ops["W"] if (cuda_match and "W" in cuda_ops) else _t(operators["W"], device)
+    J = dstatic["J"]
+    K = dstatic["K"]
     slices = operators.get("slices")
     if slices is None:
         # A hand-built operator set may omit the per-group slices; the mapping is a
@@ -103,25 +164,24 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             width = group.gamma_hat.shape[1]
             slices[group.name] = slice(offset, offset + width)
             offset += width
-    ms = operators["mesh"]
     nm, ng = int(A.shape[1]), int(W.shape[1])
-    symmetry = operators.get("symmetry")
     if symmetry is not None:
-        mirror_index, gamma_map = _i(symmetry[0], device), _t(symmetry[1], device)
+        mirror_index, gamma_map = dstatic["mirror"], dstatic["gamma_map"]
     alpha = math.radians(float(alpha_deg))
     U = torch.tensor([math.cos(alpha), 0., math.sin(alpha)], dtype=DTYPE, device=device)
-    centers, areas = _t(ms.centers, device), _t(ms.areas, device)
-    normals = _t(ms.normals, device)
+    centers, areas = dstatic["centers"], dstatic["areas"]
+    normals = dstatic["normals"]
     if operators.get("wall_formulation") != "galerkin":
         raise ValueError("solve_multi_torch requires Galerkin wall operators")
-    rhs = _t(operators["b_xyz"], device) @ U
+    rhs = dstatic["b_xyz"] @ U
     cache = operators.get("_material_wall_cache")
     polar = operators.get("_polar")
     direction = U[::2]
-    key = (str(device), pressure_recovery)
+    key = (dev_key, pressure_recovery)
     cached = None if cache is None else cache.get(key)
     if cached is None:
-        L = torch.linalg.cholesky(_t(operators["M"], device))
+        M_t = cuda_ops["M"] if (cuda_match and "M" in cuda_ops) else _t(operators["M"], device)
+        L = torch.linalg.cholesky(M_t)
         B = torch.linalg.solve_triangular(L, torch.hstack((A, W)), upper=False)
         cached_reduction = None
         last_x = None
@@ -135,7 +195,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
     if polar is not None:
         if "rhs" not in polar:
             polar["rhs"] = torch.linalg.solve_triangular(
-                L, _t(operators["b_xyz"], device)[:, ::2], upper=False)
+                L, dstatic["b_xyz"][:, ::2], upper=False)
         bw = polar["rhs"] @ direction
     else:
         bw = torch.linalg.solve_triangular(L, rhs[:, None], upper=False)[:, 0]
@@ -143,36 +203,28 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         torch.vstack((J, K)), rcond=1e-11, device=device))
     if polar is not None:
         if "linear" not in polar:
-            solved = lstsq(B @ basis if ng else B, polar["rhs"], device=device)
-            polar["linear"] = solved, basis @ solved.x if ng else solved.x
-        solved, response = polar["linear"]
+            BM = B @ basis if ng else B
+            if kutta == "pressure":
+                sol_x, sol_rank, sol_sing = _fast_qr_or_lstsq(BM, polar["rhs"], device)
+            else:
+                solved = lstsq(BM, polar["rhs"], device=device)
+                sol_x, sol_rank, sol_sing = solved.x, int(solved.rank), solved.singular
+            polar["linear"] = sol_rank, sol_sing, (basis @ sol_x if ng else sol_x)
+        rank, singular, response = polar["linear"]
         x = response @ direction
-        rank = int(solved.rank)
-        singular = solved.singular
-    elif ng and kutta == "pressure" and cache is not None:
-        # In free-wake pressure-Kutta iterations, x is only the initial guess for
-        # Gauss-Newton. Warm-start from the previous wake state, or solve the
-        # linear predictor via fast QR (falling back to SVD if near rank-deficient).
+    elif ng and kutta == "pressure":
+        # For pressure-Kutta, x is only the initial guess for Gauss-Newton.
+        # Warm-start from the previous wake state when cached, or solve the
+        # linear predictor via fast QR (falling back to SVD if rank-deficient).
         if int(basis.shape[1]) == 0:
             raise ValueError("All independent mu/Gamma DOFs consumed by constraints")
-        if last_x is not None and int(last_x.shape[0]) == nm + ng:
+        if cache is not None and last_x is not None and int(last_x.shape[0]) == nm + ng:
             x = last_x
             rank = int(basis.shape[1])
             singular = torch.empty(0, dtype=DTYPE, device=device)
         else:
-            BM = B @ basis
-            Q0, R0 = torch.linalg.qr(BM, mode="reduced")
-            diag0 = R0.diagonal().abs()
-            if diag0.numel() and float(diag0.min()) > 1e-12 * max(float(diag0.max()), 1e-300):
-                z0 = torch.linalg.solve_triangular(R0, (Q0.mT @ bw)[:, None], upper=True)[:, 0]
-                x = basis @ z0
-                rank = int(BM.shape[1])
-                singular = diag0.sort(descending=True).values
-            else:
-                solved = lstsq(BM, bw, device=device)
-                x = basis @ solved.x
-                rank = int(solved.rank)
-                singular = solved.singular
+            z0, rank, singular = _fast_qr_or_lstsq(B @ basis, bw, device)
+            x = basis @ z0
     elif ng:
         if int(basis.shape[1]) == 0:
             raise ValueError("All independent mu/Gamma DOFs consumed by constraints")
@@ -275,11 +327,14 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
     wall_residual = A @ mu + W @ gamma - rhs
     if symmetry is not None:
         mu, gamma = mu[mirror_index], gamma_map @ gamma
-    velocity = torch.einsum("fij,j->fi", grad, mu)
+    if dstatic["bg"] is not None:
+        velocity = torch.einsum("fki,fk->fi", dstatic["bg"], mu[dstatic["dof_face"]])
+    else:
+        velocity = torch.einsum("fij,j->fi", dstatic["grad"], mu)
     cp = 1.-(velocity*velocity).sum(dim=1)
     faceforces = -(cp*areas).unsqueeze(-1)*normals
     net = faceforces.sum(dim=0)
-    moment = torch.cross(centers - _t(mesh.reference_point, device), faceforces,
+    moment = torch.cross(centers - dstatic["ref_point"], faceforces,
                          dim=1).sum(dim=0)
     lift = torch.tensor([-math.sin(alpha), 0., math.cos(alpha)], dtype=DTYPE,
                         device=device)
@@ -287,11 +342,11 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
     total_cl = float(net @ lift/reference_area)
     per = []
     for group in mesh.groups:
-        force = faceforces[_i(group.face_ids, device)].sum(dim=0)
+        force = faceforces[dstatic["group_face_ids"][group.name]].sum(dim=0)
         G = gamma[slices[group.name]]
         full = torch.cat((torch.zeros(1, dtype=DTYPE, device=device), G,
                           torch.zeros(1, dtype=DTYPE, device=device)))
-        stations = _t(group.gamma_y, device)
+        stations = dstatic["group_gamma_y"][group.name]
         gamma_integral = float(torch.trapezoid(full, stations))
         # U_inf = 1 in this solver. A signed span integral can cancel on a
         # loaded group. Use the maximum local potential jump for visibility.

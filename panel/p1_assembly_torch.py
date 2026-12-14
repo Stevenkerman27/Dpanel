@@ -19,6 +19,30 @@ import functools
 
 import torch
 
+_CUDA_CHUNK_CACHE = {}
+
+
+def cuda_assembly_chunks(device, *, for_grad=False):
+    """Choose VRAM-safe (face_chunk, target_chunk) for CUDA weak doublet assembly."""
+    dev = torch.device(device)
+    if dev.type != "cuda":
+        return 64, 512
+    idx = 0 if dev.index is None else int(dev.index)
+    key = (idx, bool(for_grad))
+    cached = _CUDA_CHUNK_CACHE.get(key)
+    if cached is not None:
+        return cached
+    total = int(torch.cuda.get_device_properties(idx).total_memory)
+    gib = 1024 ** 3
+    if for_grad:
+        res = (64, 1024) if total >= 24 * gib else (64, 512)
+    elif total >= 12 * gib:
+        res = (128, 1024)
+    else:
+        res = (64, 1024)
+    _CUDA_CHUNK_CACHE[key] = res
+    return res
+
 
 def _trapezoid(values, stations, dtype=torch.float64):
     """Trapezoidal integral of values over stations, in dtype.
@@ -118,6 +142,82 @@ def _doublet_block(t, X, mask, bad_flags=None, check=True):
             else:
                 bad_flags[2] |= (gap <= 0).any()
         gd = gd - out[None] * torch.log1p(2.0 * ll[None] / gap)[:, :, None]
+    M = (X[:, None, :] - ctr[None]) * D[:, :, None] + h[:, :, None] * gd / (4.0 * torch.pi)
+    rows = D[:, :, None] / 3.0 + torch.einsum("tfi,fki->tfk", M, G)
+    if mask is not None:
+        B = 1.0 / 3.0 + torch.einsum("tfk,fik->tfi", X[:, None, :] - ctr[None], G)
+        rows = torch.where(mask[:, :, None], -0.5 * B, rows)
+    return rows
+
+
+def _source_invariants_torch(t, bad_flags=None, check=True):
+    """Precompute source-only triangle geometry once across all target chunks."""
+    e1 = t[:, 1] - t[:, 0]
+    e2 = t[:, 2] - t[:, 0]
+    raw = torch.linalg.cross(e1, e2)
+    scale = torch.linalg.vector_norm(raw, dim=1)
+    if check:
+        if bad_flags is None:
+            if bool((scale <= 0).any()):
+                raise ValueError("Zero-area source triangle")
+        else:
+            bad_flags[0] |= (scale <= 0).any()
+    normal = raw / scale[:, None]
+    g1 = torch.linalg.cross(e2, normal) / scale[:, None]
+    g2 = torch.linalg.cross(normal, e1) / scale[:, None]
+    G = torch.stack((-g1 - g2, g1, g2), dim=1)
+    ctr = t.mean(dim=1)
+    edges = torch.stack((t[:, 1] - t[:, 0], t[:, 2] - t[:, 1], t[:, 0] - t[:, 2]), dim=1)
+    ll = torch.linalg.vector_norm(edges, dim=2)
+    out = torch.linalg.cross(edges / ll[:, :, None], normal[:, None, :])
+    return t, normal, G, ctr, ll, out
+
+
+def _doublet_block_precomputed(inv, s0, s1, X, mask, bad_flags=None, check=True):
+    """Inference-only doublet block reusing precomputed source invariants."""
+    t_all, n_all, G_all, ctr_all, ll_all, out_all = inv
+    t = t_all[s0:s1]
+    normal = n_all[s0:s1]
+    G = G_all[s0:s1]
+    ctr = ctr_all[s0:s1]
+    ll = ll_all[s0:s1]
+    out = out_all[s0:s1]
+    r = t[None, :, :, :] - X[:, None, None, :]
+    L = torch.linalg.vector_norm(r, dim=3)
+    if check:
+        if bad_flags is None:
+            if bool((L == 0).any()):
+                raise ValueError("Source vertex target")
+        else:
+            bad_flags[1] |= (L == 0).any()
+    a, b, c = r[:, :, 0], r[:, :, 1], r[:, :, 2]
+    den = (L[:, :, 0] * L[:, :, 1] * L[:, :, 2]
+           + (a * b).sum(dim=2) * L[:, :, 2]
+           + (b * c).sum(dim=2) * L[:, :, 0]
+           + (c * a).sum(dim=2) * L[:, :, 1])
+    D = -2.0 * torch.atan2((a * torch.linalg.cross(b, c)).sum(dim=2), den) / (4.0 * torch.pi)
+    h = ((X[:, None, :] - t[None, :, 0, :]) * normal[None]).sum(dim=2)
+    gd = torch.zeros_like(r[:, :, 0])
+    for e_idx, (k, l) in enumerate(((0, 1), (1, 2), (2, 0))):
+        ll_e = ll[:, e_idx]
+        out_e = out[:, e_idx]
+        rk, rl = r[:, :, k], r[:, :, l]
+        dotr = (rk * rl).sum(dim=2)
+        product = L[:, :, k] * L[:, :, l]
+        op = dotr < 0
+        cr = torch.linalg.cross(rk, rl)
+        cr2 = (cr * cr).sum(dim=2)
+        plus = torch.where(op, cr2 / torch.where(op, product - dotr,
+                                                 torch.ones_like(product)),
+                           product + dotr)
+        gap = 2.0 * plus / (L[:, :, k] + L[:, :, l] + ll_e[None])
+        if check:
+            if bad_flags is None:
+                if bool((gap <= 0).any()):
+                    raise FloatingPointError("Near-singular edge geometry")
+            else:
+                bad_flags[2] |= (gap <= 0).any()
+        gd = gd - out_e[None] * torch.log1p(2.0 * ll_e[None] / gap)[:, :, None]
     M = (X[:, None, :] - ctr[None]) * D[:, :, None] + h[:, :, None] * gd / (4.0 * torch.pi)
     rows = D[:, :, None] / 3.0 + torch.einsum("tfi,fki->tfk", M, G)
     if mask is not None:
@@ -243,8 +343,14 @@ class _CachedWeakDoublet(torch.autograd.Function):
 def weak_doublet_matrix(triangles, points, test_weights, source_dofs, target_dofs,
                         source_size, target_size, *, self_faces=False,
                         face_chunk=64, target_chunk=512, checkpoint_blocks=True, device=None,
-                        target_face_offset=0, cached_matrix=None):
-    """Integrate each source block on the target faces before scattering its DOFs."""
+                        target_face_offset=0, cached_matrix=None, source_basis=None):
+    """Integrate each source block on the target faces before scattering its DOFs.
+
+    When `source_basis` (shape `(source_size, n_cols)`) is supplied on an inference
+    call, each source block is contracted directly against `source_basis` before
+    scattering into `(target_size, n_cols)`, eliminating intermediate
+    `(target_size, source_size)` allocations.
+    """
     tri = triangles.to(device=device)
     weights = test_weights.to(device=device).transpose(1, 2).contiguous()
     X = points.reshape(-1, 3).to(device=device)
@@ -259,10 +365,41 @@ def weak_doublet_matrix(triangles, points, test_weights, source_dofs, target_dof
             target_faces if self_faces else target_faces[:0], face_chunk, t_chunk)
         return matrix.to(device=points.device)
     source_faces = torch.arange(len(tri), device=tri.device)
-    matrix = tri.new_zeros((target_size, source_size))
     grad_needed = torch.is_grad_enabled() and any(
         t.requires_grad for t in (tri, X, weights))
+    if not grad_needed and tri.device.type == "cuda" and tri.dtype == torch.float64 and n_quad <= 25:
+        from .p1_triton_kernels import (
+            triton_available, triton_weak_doublet_A, triton_weak_doublet_W,
+        )
+        if triton_available(tri.device):
+            bad_src = torch.zeros(3, dtype=torch.bool, device=tri.device)
+            inv_t = _source_invariants_torch(tri, bad_flags=bad_src)
+            if bool(bad_src[0]):
+                raise ValueError("Zero-area source triangle")
+            pts_3d = points.to(device=tri.device)
+            tw_3d = test_weights.to(device=tri.device)
+            if source_basis is not None:
+                mat = triton_weak_doublet_W(
+                    inv_t, pts_3d, tw_3d, source_dofs,
+                    source_basis.to(device=tri.device), target_dofs, target_size,
+                )
+            else:
+                mat = triton_weak_doublet_A(
+                    inv_t, pts_3d, tw_3d, source_dofs, target_dofs,
+                    target_size, source_size, self_faces=self_faces,
+                    target_face_offset=target_face_offset,
+                )
+            return mat.to(device=points.device)
+    basis = None
+    if source_basis is not None and not grad_needed:
+        basis = source_basis.to(device=tri.device)
+        matrix = tri.new_zeros((target_size, int(basis.shape[1])))
+    else:
+        matrix = tri.new_zeros((target_size, source_size))
     bad_flags = None if grad_needed else torch.zeros(3, dtype=torch.bool, device=tri.device)
+    inv = None if grad_needed else _source_invariants_torch(tri, bad_flags=bad_flags)
+    col_buf = (tri.new_empty((target_size, 3 * min(face_chunk, max(len(tri), 1))))
+               if (not grad_needed and basis is None and len(tri) > 0) else None)
     for t0 in range(0, n_face, t_chunk):
         t1 = min(t0 + t_chunk, n_face)
         nf = t1 - t0
@@ -278,14 +415,28 @@ def weak_doublet_matrix(triangles, points, test_weights, source_dofs, target_dof
             if checkpoint_blocks and grad_needed:
                 kernel = functools.partial(_doublet_block, mask=mask)
                 rows = _checkpointed(kernel, tri[start:stop], X_sub)
+            elif inv is not None:
+                rows = _doublet_block_precomputed(inv, start, stop, X_sub, mask, bad_flags=bad_flags)
             else:
                 rows = _doublet_block(tri[start:stop], X_sub, mask, bad_flags=bad_flags)
             local = torch.bmm(w_sub, rows.reshape(nf, n_quad, -1))
-            columns = tri.new_zeros((target_size, 3 * (stop - start))).index_add_(
-                0, td_sub, local.flatten(0, 1))
-            matrix.index_add_(1, source_dofs[start:stop].reshape(-1), columns)
+            if basis is not None:
+                b_sub = basis[source_dofs[start:stop].reshape(-1)]
+                contrib = torch.matmul(local.flatten(0, 1), b_sub)
+                matrix.index_add_(0, td_sub, contrib)
+            elif col_buf is not None:
+                cols = col_buf[:, :3 * (stop - start)]
+                cols.zero_()
+                cols.index_add_(0, td_sub, local.flatten(0, 1))
+                matrix.index_add_(1, source_dofs[start:stop].reshape(-1), cols)
+            else:
+                columns = tri.new_zeros((target_size, 3 * (stop - start))).index_add_(
+                    0, td_sub, local.flatten(0, 1))
+                matrix.index_add_(1, source_dofs[start:stop].reshape(-1), columns)
     if bad_flags is not None:
         _raise_doublet_errors(bad_flags)
+    if source_basis is not None and grad_needed:
+        matrix = matrix @ source_basis.to(device=tri.device)
     return matrix.to(device=points.device)
 
 

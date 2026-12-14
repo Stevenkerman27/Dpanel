@@ -683,3 +683,206 @@ def closest_wall_surface(points, triangles, unit_normals, tri_min, tri_max, *,
         out_dir[i] = push
         closest_pt[i] = cp[best]
     return active, signed_d, out_dir, closest_pt
+
+
+def prepare_wall_surface_torch(wall_data, device="cuda"):
+    """Pre-upload static wall triangle data to a torch device for batched distance queries."""
+    import torch
+
+    triangles, unit_normals, tri_min, tri_max = wall_data
+    tri = torch.as_tensor(np.asarray(triangles, float), dtype=torch.float64, device=device)
+    nrm = torch.as_tensor(np.asarray(unit_normals, float), dtype=torch.float64, device=device)
+    tmin = torch.as_tensor(np.asarray(tri_min, float), dtype=torch.float64, device=device)
+    tmax = torch.as_tensor(np.asarray(tri_max, float), dtype=torch.float64, device=device)
+    a = tri[:, 0]
+    b = tri[:, 1]
+    c = tri[:, 2]
+    return dict(
+        device=torch.device(device),
+        a=a, b=b, c=c,
+        ab=b - a, ac=c - a, bc=c - b,
+        unit_normals=nrm,
+        tri_min=tmin,
+        tri_max=tmax,
+        mask_cache={},
+    )
+
+
+def _closest_points_on_tri_pairs_torch(p, a, b, c, ab, ac, bc):
+    """Exact Voronoi closest point for K paired (point, triangle) inputs on torch."""
+    import torch
+
+    ap = p - a
+    d1 = (ab * ap).sum(dim=1)
+    d2 = (ac * ap).sum(dim=1)
+
+    bp = p - b
+    d3 = (ab * bp).sum(dim=1)
+    d4 = (ac * bp).sum(dim=1)
+
+    cp = p - c
+    d5 = (ab * cp).sum(dim=1)
+    d6 = (ac * cp).sum(dim=1)
+
+    vc = d1 * d4 - d3 * d2
+    vb = d5 * d2 - d1 * d6
+    va = d3 * d6 - d5 * d4
+
+    # Face interior fallback
+    denom = 1.0 / torch.clamp(va + vb + vc, min=1e-300)
+    out = a + (vb * denom)[:, None] * ab + (vc * denom)[:, None] * ac
+
+    # Edge BC region
+    m_bc = (va <= 0.0) & ((d4 - d3) >= 0.0) & ((d5 - d6) >= 0.0)
+    num_bc = d4 - d3
+    w_bc = num_bc / torch.clamp(num_bc + (d5 - d6), min=1e-300)
+    out = torch.where(m_bc[:, None], b + w_bc[:, None] * bc, out)
+
+    # Edge AC region
+    m_ac = (vb <= 0.0) & (d2 >= 0.0) & (d6 <= 0.0)
+    w_ac = d2 / torch.clamp(d2 - d6, min=1e-300)
+    out = torch.where(m_ac[:, None], a + w_ac[:, None] * ac, out)
+
+    # Vertex C region
+    m_c = (d6 >= 0.0) & (d5 <= d6)
+    out = torch.where(m_c[:, None], c, out)
+
+    # Edge AB region
+    m_ab = (vc <= 0.0) & (d1 >= 0.0) & (d3 <= 0.0)
+    v_ab = d1 / torch.clamp(d1 - d3, min=1e-300)
+    out = torch.where(m_ab[:, None], a + v_ab[:, None] * ab, out)
+
+    # Vertex B region
+    m_b = (d3 >= 0.0) & (d4 <= d3)
+    out = torch.where(m_b[:, None], b, out)
+
+    # Vertex A region
+    m_a = (d1 <= 0.0) & (d2 <= 0.0)
+    out = torch.where(m_a[:, None], a, out)
+    return out
+
+
+def closest_wall_surface_torch(points, gpu_wall, *, margin, excluded_mask=None, mask_key=None):
+    """Batched GPU/torch equivalent of closest_wall_surface."""
+    import torch
+
+    pts_np = np.asarray(points, float).reshape(-1, 3)
+    n = len(pts_np)
+    active = np.zeros(n, dtype=bool)
+    signed_d = np.full(n, np.inf, dtype=float)
+    out_dir = np.zeros((n, 3), dtype=float)
+    closest_pt = np.zeros((n, 3), dtype=float)
+    n_faces = int(gpu_wall["a"].shape[0])
+    if n == 0 or n_faces == 0 or margin <= 0.0:
+        return active, signed_d, out_dir, closest_pt
+
+    dev = gpu_wall["device"]
+    with torch.inference_mode():
+        if excluded_mask is None:
+            f_idx = None
+            a, b, c = gpu_wall["a"], gpu_wall["b"], gpu_wall["c"]
+            ab, ac, bc = gpu_wall["ab"], gpu_wall["ac"], gpu_wall["bc"]
+            nrm = gpu_wall["unit_normals"]
+            tmin, tmax = gpu_wall["tri_min"], gpu_wall["tri_max"]
+        else:
+            sub = gpu_wall["mask_cache"].get(mask_key) if mask_key is not None else None
+            if sub is None:
+                valid_np = ~np.asarray(excluded_mask, dtype=bool)
+                if not np.any(valid_np):
+                    return active, signed_d, out_dir, closest_pt
+                f_idx = torch.as_tensor(np.flatnonzero(valid_np), dtype=torch.long, device=dev)
+                sub = (
+                    gpu_wall["a"][f_idx], gpu_wall["b"][f_idx], gpu_wall["c"][f_idx],
+                    gpu_wall["ab"][f_idx], gpu_wall["ac"][f_idx], gpu_wall["bc"][f_idx],
+                    gpu_wall["unit_normals"][f_idx],
+                    gpu_wall["tri_min"][f_idx], gpu_wall["tri_max"][f_idx],
+                )
+                if mask_key is not None:
+                    gpu_wall["mask_cache"][mask_key] = sub
+            a, b, c, ab, ac, bc, nrm, tmin, tmax = sub
+
+        m = int(a.shape[0])
+        if m == 0:
+            return active, signed_d, out_dir, closest_pt
+
+        pts = torch.as_tensor(pts_np, dtype=torch.float64, device=dev)
+        active_t = torch.zeros(n, dtype=torch.bool, device=dev)
+        signed_t = torch.full((n,), float("inf"), dtype=torch.float64, device=dev)
+        out_dir_t = torch.zeros((n, 3), dtype=torch.float64, device=dev)
+        closest_t = torch.zeros((n, 3), dtype=torch.float64, device=dev)
+
+        chunk = max(1, min(n, int(16_000_000 // max(m, 1))))
+        tol_scale = max(1.0, float(margin))
+        near_tol = 1e-10 * tol_scale
+        sign_tol = 1e-12 * tol_scale
+
+        for p0 in range(0, n, chunk):
+            p1 = min(n, p0 + chunk)
+            ps = pts[p0:p1]
+            hit = (
+                (tmin[None, :, 0] - margin <= ps[:, None, 0]) & (ps[:, None, 0] <= tmax[None, :, 0] + margin) &
+                (tmin[None, :, 1] - margin <= ps[:, None, 1]) & (ps[:, None, 1] <= tmax[None, :, 1] + margin) &
+                (tmin[None, :, 2] - margin <= ps[:, None, 2]) & (ps[:, None, 2] <= tmax[None, :, 2] + margin)
+            )
+            pairs = torch.nonzero(hit, as_tuple=False)
+            if pairs.numel() == 0:
+                continue
+            li = pairs[:, 0]
+            fj = pairs[:, 1]
+            p_pair = ps[li]
+            cp = _closest_points_on_tri_pairs_torch(
+                p_pair, a[fj], b[fj], c[fj], ab[fj], ac[fj], bc[fj]
+            )
+            diff = p_pair - cp
+            dist = torch.linalg.vector_norm(diff, dim=1)
+            keep = dist < margin
+            if not bool(keep.any()):
+                continue
+            li = li[keep]
+            fj = fj[keep]
+            cp = cp[keep]
+            diff = diff[keep]
+            dist = dist[keep]
+
+            sub_n = p1 - p0
+            min_d = torch.full((sub_n,), float("inf"), dtype=torch.float64, device=dev)
+            min_d.scatter_reduce_(0, li, dist, reduce="amin", include_self=True)
+            has_hit = torch.isfinite(min_d)
+            near = dist <= min_d[li] + near_tol
+            n_avg = torch.zeros((sub_n, 3), dtype=torch.float64, device=dev)
+            n_avg.index_add_(0, li[near], nrm[fj[near]])
+
+            # Pick deterministic best pair per active point (minimum dist; tie -> lowest pair index).
+            is_best = dist == min_d[li]
+            best_pair = torch.full((sub_n,), len(li), dtype=torch.long, device=dev)
+            pair_ids = torch.arange(len(li), dtype=torch.long, device=dev)
+            best_pair.scatter_reduce_(0, li[is_best], pair_ids[is_best], reduce="amin", include_self=True)
+
+            act_local = torch.nonzero(has_hit, as_tuple=False).reshape(-1)
+            bp = best_pair[act_local]
+            best_diff = diff[bp]
+            best_cp = cp[bp]
+            best_md = min_d[act_local]
+            best_nrm = nrm[fj[bp]]
+            na = n_avg[act_local]
+            na_norm = torch.linalg.vector_norm(na, dim=1)
+            na_unit = torch.where((na_norm > 1e-15)[:, None], na / torch.clamp(na_norm, min=1e-300)[:, None], best_nrm)
+
+            dot_n = (best_diff * na_unit).sum(dim=1)
+            sign = torch.where(dot_n >= -sign_tol, torch.ones_like(dot_n), -torch.ones_like(dot_n))
+            sdist = sign * best_md
+            use_vec = (sign > 0.0) & (best_md > sign_tol)
+            push = torch.where(use_vec[:, None], best_diff / torch.clamp(best_md, min=1e-300)[:, None], na_unit)
+
+            g_idx = act_local + p0
+            active_t[g_idx] = True
+            signed_t[g_idx] = sdist
+            out_dir_t[g_idx] = push
+            closest_t[g_idx] = best_cp
+
+        return (
+            active_t.cpu().numpy(),
+            signed_t.cpu().numpy(),
+            out_dir_t.cpu().numpy(),
+            closest_t.cpu().numpy(),
+        )

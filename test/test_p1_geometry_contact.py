@@ -129,3 +129,38 @@ def test_scale_aware_tolerance_admits_shallow_touch_and_refuses_deep_overlap():
     deep = tri + np.array([0., 0., -0.4])
     assert classify_swept_wall(swept_hull(deep, deep), WALL, tol=1e-10,
                                declared=DECLARED_VERTEX).violation
+
+
+def test_closest_wall_surface_torch_matches_cpu():
+    """Batched torch closest_wall_surface matches the NumPy reference on CPU and CUDA."""
+    import torch
+    from panel.p1_geometry_contact import (
+        closest_wall_surface,
+        closest_wall_surface_torch,
+        outward_wall_normals,
+        prepare_wall_surface_torch,
+    )
+    from panel.p1_lifting_g1 import make_wing
+
+    wing = make_wing(chord_panels=4, span_panels=6, span=4.0, wake_panels=2)
+    wall_data = outward_wall_normals(wing.xyz, wing.faces)
+    rng = np.random.default_rng(7)
+    pts = np.vstack([
+        wing.xyz[wing.faces].mean(axis=1)[:12] + rng.uniform(-0.08, 0.08, (12, 3)),
+        np.array([[0.5, 0.0, 0.0], [0.5, 0.0, 0.2], [5.0, 0.0, 0.0]]),
+    ])
+    excluded = np.zeros(len(wing.faces), dtype=bool)
+    excluded[:4] = True
+    ref_act, ref_sd, ref_dir, ref_cp = closest_wall_surface(
+        pts, *wall_data, margin=0.25, excluded_mask=excluded,
+    )
+    devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+    for dev in devices:
+        gpu_wall = prepare_wall_surface_torch(wall_data, device=dev)
+        act, sd, out_dir, cp = closest_wall_surface_torch(
+            pts, gpu_wall, margin=0.25, excluded_mask=excluded, mask_key="w",
+        )
+        assert np.array_equal(act, ref_act)
+        assert np.allclose(sd[act], ref_sd[act], atol=1e-12, rtol=1e-12)
+        assert np.allclose(out_dir[act], ref_dir[act], atol=1e-11, rtol=1e-11)
+        assert np.allclose(cp[act], ref_cp[act], atol=1e-12, rtol=1e-12)

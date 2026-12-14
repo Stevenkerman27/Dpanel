@@ -86,7 +86,12 @@ class TorchRegularizedP1SheetField(RegularizedP1SheetField):
             return max(1, int(chunk))
         nodes = order * order
         per_target = max(1, int(self.triangles.shape[0])) * nodes * 3 * 8
-        budget = max(1, int(CHUNK_BYTES // per_target))
+        byte_budget = CHUNK_BYTES
+        if self.device.type == "cuda":
+            idx = 0 if self.device.index is None else int(self.device.index)
+            if torch.cuda.get_device_properties(idx).total_memory >= 24 * (1024 ** 3):
+                byte_budget = 2.0e9
+        budget = max(1, int(byte_budget // per_target))
         return max(1, min(int(chunk), budget))
 
     # -- kernels ----------------------------------------------------------
@@ -132,6 +137,12 @@ class TorchRegularizedP1SheetField(RegularizedP1SheetField):
                 rows.append(torch.linalg.cross(self._gamma, term, dim=-1).sum(dim=0))
             return torch.stack(rows)
         _, weights, source = self._quadrature_pair(order)
+        if self.device.type == "cuda" and self.dtype == torch.float64:
+            from .p1_triton_kernels import triton_available, triton_regularized_area_velocity
+            if triton_available(self.device):
+                return triton_regularized_area_velocity(
+                    points, source, weights, self._face_core2, self._triangle_area2, self._gamma
+                )
         step = self._chunk(order, len(points), False)
         faces = int(self.triangles.shape[0])
         integral = torch.empty((points.shape[0], faces, 3), dtype=self.dtype,
@@ -183,7 +194,8 @@ class TorchRegularizedP1SheetField(RegularizedP1SheetField):
             raise ValueError("points must be a finite (N,3) array")
         if type(chunk_size) is not int or chunk_size < 1:
             raise ValueError("chunk_size must be a positive integer")
-        return self.velocity(pts, order=order, chunk=max(chunk_size, 16),
+        min_chunk = 256 if self.device.type == "cuda" else 16
+        return self.velocity(pts, order=order, chunk=max(chunk_size, min_chunk),
                              fan_order=fan_order, fan_strips=fan_strips)
 
     def __call__(self, point, *, order=None, fan_order=None, fan_strips=None):

@@ -15,6 +15,8 @@ from .p1_geometry_contact import (
     _segment_triangle_t,
     outward_wall_normals,
     closest_wall_surface,
+    prepare_wall_surface_torch,
+    closest_wall_surface_torch,
 )
 
 
@@ -218,7 +220,7 @@ def filament_velocity(points, start, end, strength, core_radius, block=512, *, r
             raise ValueError("zero-length filament")
         t = (b-a)/length[:, None]
         out = torch.empty_like(p)
-        step = max(block, 1024) if str(device).startswith("cuda") else block
+        step = max(block, 4096) if str(device).startswith("cuda") else block
         for i in range(0, len(p), step):
             r = p[i:i+step, None]-a
             z = (r*t).sum(-1)
@@ -265,12 +267,21 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
         step=step_fraction*mesh.reference_chord
         if str(device).startswith("cuda"):
             from dataclasses import replace
+            import torch
             from .p1_steady_free_wake import _potentials_at
-            probes = eval_points[:, None, None, :] + step*np.array([-1., 1.])[None,None,:,None]*np.eye(3)[:,None,:]
-            values = _potentials_at(replace(mesh, groups=()), state, probes.reshape(-1,3),
-                                    block=2048, backend="torch", device=device,
-                                    cached_wall=wall, cached_source=cached_wall_source)
-            velocity = np.diff(values.reshape(-1,3,2), axis=2)[:,:,0]/(2*step)
+            with torch.inference_mode():
+                ep_t = torch.as_tensor(np.asarray(eval_points, float), dtype=torch.float64, device=device)
+                eye_t = torch.eye(3, dtype=torch.float64, device=device)
+                signs_t = torch.tensor([-1.0, 1.0], dtype=torch.float64, device=device)
+                probes_t = (ep_t[:, None, None, :] + step * signs_t[None, None, :, None] * eye_t[None, :, None, :]).reshape(-1, 3)
+                values_t = _potentials_at(
+                    replace(mesh, groups=()), state, probes_t,
+                    block=2048, backend="torch", device=device,
+                    cached_wall=wall, cached_source=cached_wall_source,
+                    return_tensor=True,
+                )
+                v_t = values_t.reshape(-1, 3, 2)
+                velocity = ((v_t[:, :, 1] - v_t[:, :, 0]) / (2.0 * step)).detach().cpu().numpy()
         for axis in range(3) if not str(device).startswith("cuda") else ():
             offset=np.eye(3)[axis]*step
             for first in range(0,len(eval_points),32):
@@ -282,13 +293,31 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
         return velocity
 
     def _eval_wakes(eval_points, target_group=None):
-        vel = np.zeros_like(eval_points)
+        if not segments:
+            return np.zeros_like(eval_points)
+        if len(segments) == 1:
+            gname, a, b, gamma, radii, nrays = segments[0]
+            r_eff = (radii * inter_group_core_scale
+                     if (target_group is not None and gname != target_group and inter_group_core_scale > 1.0)
+                     else radii)
+            return filament_velocity(eval_points, a, b, gamma, r_eff, rays=nrays, device=device)
+        fin_a, fin_b, fin_g, fin_r = [], [], [], []
+        ray_a, ray_b, ray_g, ray_r = [], [], [], []
         for gname, a, b, gamma, radii, nrays in segments:
             r_eff = (radii * inter_group_core_scale
                      if (target_group is not None and gname != target_group and inter_group_core_scale > 1.0)
                      else radii)
-            vel += filament_velocity(eval_points, a, b, gamma, r_eff, rays=nrays, device=device)
-        return vel
+            cut = len(a) - nrays
+            if cut > 0:
+                fin_a.append(a[:cut]); fin_b.append(b[:cut]); fin_g.append(gamma[:cut]); fin_r.append(r_eff[:cut])
+            if nrays > 0:
+                ray_a.append(a[cut:]); ray_b.append(b[cut:]); ray_g.append(gamma[cut:]); ray_r.append(r_eff[cut:])
+        all_a = np.concatenate(fin_a + ray_a)
+        all_b = np.concatenate(fin_b + ray_b)
+        all_g = np.concatenate(fin_g + ray_g)
+        all_r = np.concatenate(fin_r + ray_r)
+        total_rays = sum(len(x) for x in ray_a)
+        return filament_velocity(eval_points, all_a, all_b, all_g, all_r, rays=total_rays, device=device)
 
     use_inter_scale = (point_groups is not None and inter_group_core_scale > 1.0 and len(mesh.groups) > 1)
     if mesh.symmetry:
@@ -341,7 +370,20 @@ def _group_attached_wall_mask(mesh, group, tol):
     return np.any(vert_mask[mesh.faces], axis=1)
 
 
-def avoid_wall_velocity(points, velocity, wall_data, clearance, *, excluded_mask=None, protect_mask=None):
+def _query_wall_distance(points, wall_data, margin, *, excluded_mask=None, gpu_wall=None, mask_key=None):
+    if gpu_wall is not None:
+        return closest_wall_surface_torch(
+            points, gpu_wall, margin=margin, excluded_mask=excluded_mask, mask_key=mask_key
+        )
+    triangles, unit_normals, tri_min, tri_max = wall_data
+    return closest_wall_surface(
+        points, triangles, unit_normals, tri_min, tri_max,
+        margin=margin, excluded_mask=excluded_mask,
+    )
+
+
+def avoid_wall_velocity(points, velocity, wall_data, clearance, *, excluded_mask=None, protect_mask=None,
+                        gpu_wall=None, mask_key=None):
     """Damp inward normal velocity and add gentle outward tangential slip near solid walls."""
     if wall_data is None or clearance <= 0.0:
         return velocity, 0
@@ -349,7 +391,6 @@ def avoid_wall_velocity(points, velocity, wall_data, clearance, *, excluded_mask
     vel = np.asarray(velocity, float)
     flat_pts = pts.reshape(-1, 3)
     flat_vel = vel.reshape(-1, 3).copy()
-    triangles, unit_normals, tri_min, tri_max = wall_data
     margin = 2.5 * clearance
     if protect_mask is not None:
         prot = np.asarray(protect_mask, dtype=bool).reshape(-1)
@@ -358,9 +399,9 @@ def avoid_wall_velocity(points, velocity, wall_data, clearance, *, excluded_mask
         query_idx = np.arange(len(flat_pts))
     if not len(query_idx):
         return vel, 0
-    active, signed_d, out_dir, _ = closest_wall_surface(
-        flat_pts[query_idx], triangles, unit_normals, tri_min, tri_max,
-        margin=margin, excluded_mask=excluded_mask,
+    active, signed_d, out_dir, _ = _query_wall_distance(
+        flat_pts[query_idx], wall_data, margin,
+        excluded_mask=excluded_mask, gpu_wall=gpu_wall, mask_key=mask_key,
     )
     hits = int(np.count_nonzero(active))
     if not hits:
@@ -385,32 +426,38 @@ def avoid_wall_velocity(points, velocity, wall_data, clearance, *, excluded_mask
 
 
 def _project_segment_outside_wall(p0, p1, seg_lengths, wall_data, clearance, *,
-                                  excluded_mask=None, protect_mask=None):
+                                  excluded_mask=None, protect_mask=None, gpu_wall=None, mask_key=None):
     """Push segment endpoints outward so the entire segment (t=0.25,0.5,0.75,1.0) clears solid walls."""
-    triangles, unit_normals, tri_min, tri_max = wall_data
     nxt = p1.copy()
     prot = np.zeros(len(nxt), dtype=bool) if protect_mask is None else np.asarray(protect_mask, dtype=bool)
     q_idx = np.flatnonzero(~prot)
     if not len(q_idx):
         return nxt, 0
     hits = 0
+    fracs = (0.25, 0.5, 0.75, 1.0)
     # Two projection passes ensure chordal midpoints and endpoints both stay outside the clearance envelope.
     for _ in range(2):
         pushed = np.zeros(len(nxt), dtype=bool)
-        # Collect worst (minimum signed distance) violation across 4 samples along each segment.
-        worst_sd = np.full(len(q_idx), np.inf, dtype=float)
-        worst_n = np.zeros((len(q_idx), 3), dtype=float)
-        worst_t = np.ones(len(q_idx), dtype=float)
-        for frac in (0.25, 0.5, 0.75, 1.0):
-            sample = p0[q_idx] + frac * (nxt[q_idx] - p0[q_idx])
-            active, sd, n_out, _ = closest_wall_surface(
-                sample, triangles, unit_normals, tri_min, tri_max,
-                margin=clearance, excluded_mask=excluded_mask,
-            )
-            improve = active & (sd < clearance) & (sd < worst_sd)
+        # Collect worst (minimum signed distance) violation across 4 samples along each segment in one batch.
+        p0_q = p0[q_idx]
+        dp_q = nxt[q_idx] - p0_q
+        samples = np.concatenate([p0_q + f * dp_q for f in fracs], axis=0)
+        active_all, sd_all, n_all, _ = _query_wall_distance(
+            samples, wall_data, clearance,
+            excluded_mask=excluded_mask, gpu_wall=gpu_wall, mask_key=mask_key,
+        )
+        m_q = len(q_idx)
+        active_4 = active_all.reshape(4, m_q)
+        sd_4 = sd_all.reshape(4, m_q)
+        n_4 = n_all.reshape(4, m_q, 3)
+        worst_sd = np.full(m_q, np.inf, dtype=float)
+        worst_n = np.zeros((m_q, 3), dtype=float)
+        worst_t = np.ones(m_q, dtype=float)
+        for fi, frac in enumerate(fracs):
+            improve = active_4[fi] & (sd_4[fi] < clearance) & (sd_4[fi] < worst_sd)
             if np.any(improve):
-                worst_sd[improve] = sd[improve]
-                worst_n[improve] = n_out[improve]
+                worst_sd[improve] = sd_4[fi, improve]
+                worst_n[improve] = n_4[fi, improve]
                 worst_t[improve] = frac
         need = worst_sd < clearance
         if not np.any(need):
@@ -431,9 +478,8 @@ def _project_segment_outside_wall(p0, p1, seg_lengths, wall_data, clearance, *,
 
 
 def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
-                                    excluded_mask=None, bridge_weights=None):
+                                    excluded_mask=None, bridge_weights=None, gpu_wall=None, mask_key=None):
     """Project a structured wake grid outside solid walls (streamwise + spanwise face clearance)."""
-    triangles, unit_normals, tri_min, tri_max = wall_data
     out = grid_xyz.copy()
     orig_dirs = np.diff(grid_xyz, axis=0)
     orig_norms = np.linalg.norm(orig_dirs, axis=2)
@@ -445,7 +491,7 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
         prot = (bridge_weights[k] < 0.5) if bridge_weights is not None else None
         out[k + 1], seg_hits = _project_segment_outside_wall(
             out[k], out[k + 1], lengths[k], wall_data, clearance,
-            excluded_mask=excluded_mask, protect_mask=prot,
+            excluded_mask=excluded_mask, protect_mask=prot, gpu_wall=gpu_wall, mask_key=mask_key,
         )
         hits += seg_hits
         # Also check spanwise edge midpoints and quad centers of row k -> k+1 to prevent
@@ -459,11 +505,16 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
                 span_mid = 0.5 * (out[k + 1, sq] + out[k + 1, sq + 1])
                 quad_ctr = 0.25 * (out[k, sq] + out[k, sq + 1] + out[k + 1, sq] + out[k + 1, sq + 1])
                 pushed = np.zeros(out.shape[1], dtype=bool)
-                for sample, scale in ((span_mid, 1.0), (quad_ctr, 1.5)):
-                    active, sd, n_out, _ = closest_wall_surface(
-                        sample, triangles, unit_normals, tri_min, tri_max,
-                        margin=clearance, excluded_mask=excluded_mask,
-                    )
+                both = np.concatenate((span_mid, quad_ctr), axis=0)
+                act_b, sd_b, n_b, _ = _query_wall_distance(
+                    both, wall_data, clearance,
+                    excluded_mask=excluded_mask, gpu_wall=gpu_wall, mask_key=mask_key,
+                )
+                n_sq = len(sq)
+                for sl_idx, scale in ((slice(0, n_sq), 1.0), (slice(n_sq, 2 * n_sq), 1.5)):
+                    active = act_b[sl_idx]
+                    sd = sd_b[sl_idx]
+                    n_out = n_b[sl_idx]
                     need = active & (sd < clearance)
                     if np.any(need):
                         js = sq[need]
@@ -483,7 +534,7 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
 
 
 def line_target_with_wall_avoidance(xyz, velocity, lengths, wall_data=None, clearance=0.0, *,
-                                    excluded_mask=None, bridge_weights=None):
+                                    excluded_mask=None, bridge_weights=None, gpu_wall=None, mask_key=None):
     """Integrate segment directions downstream with arclength preservation and near-wall slip."""
     target = line_target(xyz, velocity, lengths)
     if wall_data is None or clearance <= 0.0:
@@ -491,6 +542,7 @@ def line_target_with_wall_avoidance(xyz, velocity, lengths, wall_data=None, clea
     return _project_wake_grid_outside_wall(
         target, lengths, wall_data, clearance,
         excluded_mask=excluded_mask, bridge_weights=bridge_weights,
+        gpu_wall=gpu_wall, mask_key=mask_key,
     )
 
 
@@ -638,6 +690,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                for g in mesh.groups if bridge_width and g.contact_pairs is not None}
     base_clearance = float(wall_clearance) * float(mesh.reference_chord)
     wall_data = outward_wall_normals(mesh.xyz, mesh.faces) if base_clearance > 0.0 else None
+    gpu_wall = (prepare_wall_surface_torch(wall_data, device=assembly_device)
+                if (wall_data is not None and str(assembly_device).startswith("cuda")) else None)
     group_clearance = {}
     attached_wall_masks = {}
     if base_clearance > 0.0:
@@ -718,11 +772,13 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 v, v_hits = avoid_wall_velocity(
                     midpoints[g_idx].reshape(len(grid)-1, grid.shape[1], 3), v, wall_data, c_g,
                     excluded_mask=attached_wall_masks[group.name], protect_mask=prot,
+                    gpu_wall=gpu_wall, mask_key=group.name,
                 )
                 wall_avoidance_hits += v_hits
                 target, t_hits = line_target_with_wall_avoidance(
                     xyz, v, lengths[group.name], wall_data, c_g,
                     excluded_mask=attached_wall_masks[group.name], bridge_weights=bridge_w,
+                    gpu_wall=gpu_wall, mask_key=group.name,
                 )
                 wall_avoidance_hits += t_hits
             else:

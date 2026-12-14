@@ -305,15 +305,20 @@ def _symmetric_evaluate(points, evaluate_fn, chord):
 
 
 def _potentials_at(mesh, result, targets, *, block=20, cached_wall=None,
-                   cached_source=None, backend='numpy', device='cpu'):
+                   cached_source=None, backend='numpy', device='cpu', return_tensor=False):
     """Total uniform + all P1 wall + ALL P1 wake potential at off-sheet points."""
-    points=np.asarray(targets,float)
-    if points.ndim!=2 or points.shape[1]!=3:
-        raise ValueError('Off-surface targets must be (N,3)')
+    is_tensor = hasattr(targets, "detach") and hasattr(targets, "device")
+    if is_tensor:
+        points = targets
+        if points.ndim != 2 or points.shape[1] != 3:
+            raise ValueError('Off-surface targets must be (N,3)')
+    else:
+        points = np.asarray(targets, float)
+        if points.ndim != 2 or points.shape[1] != 3:
+            raise ValueError('Off-surface targets must be (N,3)')
     wall=_mesh(mesh) if cached_wall is None else cached_wall
     theta=np.deg2rad(result['alpha_deg'])
     U=np.array([np.cos(theta),0.,np.sin(theta)])
-    values=points@U
     mu_faces=np.asarray(result['mu'])[mesh.dof_face]
     gamma=np.asarray(result['gamma'])
     slices=[];n0=0
@@ -336,24 +341,49 @@ def _potentials_at(mesh, result, targets, *, block=20, cached_wall=None,
                 source=source_invariants(triangles,device=device)
                 n_src = len(triangles)
             density=torch.as_tensor(strength,dtype=torch.float64,device=device)
+            pts_t = (points.to(dtype=torch.float64, device=device) if is_tensor
+                     else torch.as_tensor(points, dtype=torch.float64, device=device))
+            U_t = torch.as_tensor(U, dtype=torch.float64, device=device)
+            out_t = pts_t @ U_t
+            from .p1_triton_kernels import triton_available, triton_doublet_potential
+            if triton_available(device):
+                out_t = out_t + triton_doublet_potential(source, pts_t, density)
+                if return_tensor:
+                    return out_t
+                return out_t.detach().cpu().numpy()
             bad = torch.zeros(2, dtype=torch.bool, device=device)
-            src_indices = [torch.arange(s, min(s+256, n_src), device=device)
-                           for s in range(0, n_src, 256)]
-            for st in range(0,len(points),block):
-                p=torch.as_tensor(points[st:st+block],dtype=torch.float64,device=device)
-                total=torch.zeros(len(p),dtype=torch.float64,device=device)
-                for index in src_indices:
-                    rows=block_rows(p,source,index,torch=torch,bad_flags=bad)
-                    total+=torch.einsum('bsa,sa->b',rows,density[index])
-                values[st:st+len(p)]+=total.detach().cpu().numpy()
+            src_block = 256
+            tgt_block = block
+            if str(device).startswith("cuda"):
+                dev_idx = torch.device(device).index or 0
+                vram = int(torch.cuda.get_device_properties(dev_idx).total_memory)
+                if vram >= 24 * (1024 ** 3):
+                    src_block = 512
+                    tgt_block = max(block, 4096)
+                elif vram >= 12 * (1024 ** 3):
+                    src_block = 512
+            src_slices = [slice(s, min(s + src_block, n_src)) for s in range(0, n_src, src_block)]
+            for st in range(0, len(pts_t), tgt_block):
+                ed = min(st + tgt_block, len(pts_t))
+                p = pts_t[st:ed]
+                total = torch.zeros(ed - st, dtype=torch.float64, device=device)
+                for sl in src_slices:
+                    rows = block_rows(p, source, sl, torch=torch, bad_flags=bad)
+                    total += torch.einsum('bsa,sa->b', rows, density[sl])
+                out_t[st:ed] += total
             flags = bad.cpu().tolist()
             if flags[0]:
                 raise ValueError("Source vertex coincides with a target point")
             if flags[1]:
                 raise FloatingPointError("Near-singular edge geometry")
-        return values
+            if return_tensor:
+                return out_t
+            return out_t.detach().cpu().numpy()
     if backend != 'numpy' or device != 'cpu':
         raise ValueError('Potential backend must be numpy/cpu or torch on an explicit device')
+    if is_tensor:
+        points = points.detach().cpu().numpy()
+    values = points @ U
     for st in range(0,len(points),block):
         ed=min(st+block,len(points));p=points[st:ed]
         _,_,D=influence_block(p,wall)
@@ -800,7 +830,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                            min_axial=0.08, frozen_guard=True,
                            probe_floor_fraction=0.0, relax_min_abs_y=0.0,
                            max_step_chord=0.0, slip_gate=0.0,
-                           wake_potential_backend='numpy', wake_device='cpu',
+                           wake_potential_backend='numpy', wake_device=None,
                            orientation_backtracking=True, max_step_fold_deg=45., galerkin_order=3,
                            fixed_span=False, assembly_device='cpu', intersection_guard=False,
                            cp_jump_tol=1e-2, stop_at_equilibrium=False, stop_at_map=False,
@@ -834,6 +864,8 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         raise ValueError('Invalid relaxation/iteration count or convergence tolerances')
     if symmetry is None:
         symmetry = mesh.symmetry
+    if wake_device is None:
+        wake_device = assembly_device if (core_radius is not None or wake_potential_backend == 'torch') else 'cpu'
     arc = transport == "arclength"
     aa = Anderson(anderson_m if arc else 0)
     if arc and not warm_start:

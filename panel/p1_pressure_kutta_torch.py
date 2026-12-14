@@ -159,13 +159,16 @@ class TorchStructuredPressureKutta:
         r = self.residual(z)
         return 0.5 * float(r @ r)
 
-    def gradient(self, z):
-        v, wall, p = self._split(z)
+    def gradient_from_split(self, v, wall, p):
         P = torch.as_tensor(self.pressure_jacobian(v), dtype=self.dtype, device=self.device)
         if P.shape[0] != self.n_pressure or P.shape[1] != self.n_full:
             raise ValueError("pressure_jacobian must be (n_pressure, n_unknown)")
         F = self.weight * (P @ self.N)
         return self._M.T @ wall + F.T @ (self.weight * p), F
+
+    def gradient(self, z):
+        v, wall, p = self._split(z)
+        return self.gradient_from_split(v, wall, p)
 
     # -- structured step --------------------------------------------------
     def _apply_inverse_gram(self, value):
@@ -183,13 +186,17 @@ class TorchStructuredPressureKutta:
         out = torch.linalg.solve_triangular(self._R, forward, upper=True)
         return out.squeeze(-1) if vector else out
 
-    def step(self, z):
-        g, F = self.gradient(z)
+    def step_from_gradient(self, g, F):
         Ginv_b = self._apply_inverse_gram(-g)
         Ginv_Ft = self._apply_inverse_gram(F.transpose(0, 1))
         S = torch.eye(self.n_pressure, dtype=self.dtype, device=self.device) + F @ Ginv_Ft
         y = torch.linalg.solve(S, F @ Ginv_b)
         w = Ginv_b - Ginv_Ft @ y
+        return w, S
+
+    def step(self, z):
+        g, F = self.gradient(z)
+        w, S = self.step_from_gradient(g, F)
         return w, g, S
 
     def _relative_optimality(self, g, F, r):
@@ -198,6 +205,20 @@ class TorchStructuredPressureKutta:
             + torch.sum(F * F))
         return float(torch.linalg.vector_norm(g, ord=float("inf"))
                      / max(float(jac_frobenius) * float(torch.linalg.vector_norm(r)), 1e-300))
+
+    def _metrics_from_state(self, g, F, wall, p, r):
+        """Batch all scalar diagnostics into a single device-to-host transfer."""
+        vals = torch.stack((
+            torch.linalg.vector_norm(g, ord=float("inf")),
+            torch.sum(F * F),
+            torch.linalg.vector_norm(r),
+            torch.linalg.vector_norm(wall),
+            torch.linalg.vector_norm(p),
+        )).detach().cpu().tolist()
+        g_inf, f_frob2, r_norm, wall_norm, p_norm = vals
+        jac_frob = (self._M_frobenius * self._M_frobenius + f_frob2) ** 0.5
+        relative = g_inf / max(jac_frob * r_norm, 1e-300)
+        return g_inf, relative, wall_norm / (wall.numel() ** 0.5), p_norm / (p.numel() ** 0.5)
 
     # -- driver -----------------------------------------------------------
     def solve(self, x0, *, max_nfev=100, ftol=1e-11, xtol=1e-11, gtol=1e-11,
@@ -208,14 +229,13 @@ class TorchStructuredPressureKutta:
             raise ValueError("x0 must have length %d" % self.n_free)
         v, wall, p = self._split(z)
         r = torch.cat((wall, self.weight * p))
-        cost = 0.5 * float(r @ r)
-        g, F = self.gradient(z)
+        g, F = self.gradient_from_split(v, wall, p)
         nfev = 1
         history = []
         status = 0
         message = "maximum number of function evaluations exceeded"
-        optimality = float(torch.linalg.vector_norm(g, ord=float("inf")))
-        relative = self._relative_optimality(g, F, r)
+        optimality, relative, wall_rms, p_rms = self._metrics_from_state(g, F, wall, p, r)
+        cost = 0.5 * float(r @ r)
         best_relative = float("inf")
         stalled = 0
         accepted_steps = 0
@@ -224,10 +244,10 @@ class TorchStructuredPressureKutta:
             if record_history:
                 history.append(dict(
                     iteration=accepted_steps, nfev=nfev, cost=cost,
-                    gradient_inf=float(torch.linalg.vector_norm(g, ord=float("inf"))),
+                    gradient_inf=float(optimality),
                     gradient_relative=float(relative),
-                    wall_rms=float(torch.linalg.vector_norm(wall) / wall.numel() ** 0.5),
-                    pressure_rms=float(torch.linalg.vector_norm(p) / p.numel() ** 0.5)))
+                    wall_rms=float(wall_rms),
+                    pressure_rms=float(p_rms)))
             if optimality <= gtol:
                 status = 1
                 message = "gradient tolerance reached"
@@ -250,9 +270,16 @@ class TorchStructuredPressureKutta:
                 status = 0
                 message = "maximum number of function evaluations exceeded"
                 break
-            w, g, S = self.step(z)
-            slope = float(g @ w)
-            if not bool(torch.isfinite(w).all()) or not bool(torch.isfinite(torch.tensor(slope))):
+            w, S = self.step_from_gradient(g, F)
+            slope_t = g @ w
+            step_scalars = torch.stack((
+                slope_t,
+                torch.linalg.vector_norm(z),
+                torch.linalg.vector_norm(w),
+                torch.isfinite(w).all().to(self.dtype),
+            )).detach().cpu().tolist()
+            slope, z_norm, w_norm, w_finite = step_scalars
+            if w_finite < 0.5 or not (slope == slope and abs(slope) != float("inf")):
                 status = 2
                 message = "structured step is not finite"
                 break
@@ -261,7 +288,7 @@ class TorchStructuredPressureKutta:
                 message = "structured step is not a descent direction"
                 break
             alpha = 1.0
-            scale = max(1.0, float(torch.linalg.vector_norm(z)))
+            scale = max(1.0, z_norm)
             accepted = False
             for _attempt in range(max_backtracks + 1):
                 trial = z + alpha * w
@@ -289,12 +316,11 @@ class TorchStructuredPressureKutta:
                 status = 0
                 message = "line search failed to reduce the residual"
                 break
-            step_norm = float(torch.linalg.vector_norm(alpha * w))
+            step_norm = alpha * w_norm
             z, v, wall, p, r, cost = trial, v_t, wall_t, p_t, r_t, cost_t
-            g, F = self.gradient(z)
+            g, F = self.gradient_from_split(v, wall, p)
             nfev += 1
-            optimality = float(torch.linalg.vector_norm(g, ord=float("inf")))
-            relative = self._relative_optimality(g, F, r)
+            optimality, relative, wall_rms, p_rms = self._metrics_from_state(g, F, wall, p, r)
             accepted_steps += 1
             if ftol > 0.0 and reduction <= ftol * cost:
                 status = 2
