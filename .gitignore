@@ -52,6 +52,7 @@ runs/
 *.out
 *.log
 *.raw
+verification/**/*.png
 
 # Local audit workspace, dependency snapshots, and toolchains
 /archive/
