@@ -123,10 +123,14 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
     if cached is None:
         L = torch.linalg.cholesky(_t(operators["M"], device))
         B = torch.linalg.solve_triangular(L, torch.hstack((A, W)), upper=False)
+        cached_reduction = None
+        last_x = None
     elif polar is not None:
         L, B, basis, model, recovery_receipt = cached
+        cached_reduction = None
+        last_x = None
     else:
-        L, wall, basis, model, recovery_receipt = cached
+        L, wall, basis, model, recovery_receipt, cached_reduction, last_x = cached
         B = torch.hstack((wall, torch.linalg.solve_triangular(L, W, upper=False)))
     if polar is not None:
         if "rhs" not in polar:
@@ -143,16 +147,44 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             polar["linear"] = solved, basis @ solved.x if ng else solved.x
         solved, response = polar["linear"]
         x = response @ direction
+        rank = int(solved.rank)
+        singular = solved.singular
+    elif ng and kutta == "pressure" and cache is not None:
+        # In free-wake pressure-Kutta iterations, x is only the initial guess for
+        # Gauss-Newton. Warm-start from the previous wake state, or solve the
+        # linear predictor via fast QR (falling back to SVD if near rank-deficient).
+        if int(basis.shape[1]) == 0:
+            raise ValueError("All independent mu/Gamma DOFs consumed by constraints")
+        if last_x is not None and int(last_x.shape[0]) == nm + ng:
+            x = last_x
+            rank = int(basis.shape[1])
+            singular = torch.empty(0, dtype=DTYPE, device=device)
+        else:
+            BM = B @ basis
+            Q0, R0 = torch.linalg.qr(BM, mode="reduced")
+            diag0 = R0.diagonal().abs()
+            if diag0.numel() and float(diag0.min()) > 1e-12 * max(float(diag0.max()), 1e-300):
+                z0 = torch.linalg.solve_triangular(R0, (Q0.mT @ bw)[:, None], upper=True)[:, 0]
+                x = basis @ z0
+                rank = int(BM.shape[1])
+                singular = diag0.sort(descending=True).values
+            else:
+                solved = lstsq(BM, bw, device=device)
+                x = basis @ solved.x
+                rank = int(solved.rank)
+                singular = solved.singular
     elif ng:
         if int(basis.shape[1]) == 0:
             raise ValueError("All independent mu/Gamma DOFs consumed by constraints")
         solved = lstsq(B @ basis, bw, device=device)
         x = basis @ solved.x
+        rank = int(solved.rank)
+        singular = solved.singular
     else:
         solved = lstsq(B, bw, device=device)
         x = solved.x
-    rank = int(solved.rank)
-    singular = solved.singular
+        rank = int(solved.rank)
+        singular = solved.singular
     from .p1_te_recovery import matched_te_velocity_maps
     if not ng:
         recovery_receipt = []
@@ -165,7 +197,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
                            for op in (top, bottom))
         model = TorchPressureModel((top, bottom), nm+ng, device=device)
         if cache is not None and polar is None:
-            cache[key] = L, B[:, :nm], basis, model, recovery_receipt
+            cache[key] = L, B[:, :nm], basis, model, recovery_receipt, None, None
     if polar is not None and cached is None:
         cache[key] = L, B, basis, model, recovery_receipt
     nonlinear, pressure_seconds = None, None
@@ -195,18 +227,18 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             initial = x
         pressure = solve_pressure_kutta_torch(
             wall_operator=B, wall_rhs=bw, kutta_operator=J, x0=initial, weight=kut_weight,
-            max_nfev=max_nfev, device=device, pressure_model=model, cache=polar)
+            max_nfev=max_nfev, device=device, pressure_model=model, cache=polar,
+            reduction=cached_reduction)
         rr = pressure.result
         reduction = pressure.reduction
-        floor_state = None
+        solver = pressure.solver
+        wall_reduced = solver._M
         if polar is not None:
-            solver = polar["solver"]
-            wall_reduced = solver._M
             if "floor" not in polar:
                 polar["floor"] = solver.wall_response(polar["rhs"])
             floor_state = polar["floor"] @ direction
         else:
-            wall_reduced = B @ reduction
+            floor_state = solver.wall_response(bw)
         pressure_seconds = time.perf_counter()-t_pressure
         x = pressure.state
         nonlinear = _acceptance_torch(result=rr, fun=fun, jac=jac, z=rr.x,
@@ -214,6 +246,9 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
                                       pressure_residual=model(x))
         if polar is not None:
             polar["previous"] = (x, response @ direction) if nonlinear["success"] else None
+        elif cache is not None:
+            cache[key] = (L, B[:, :nm], basis, model, recovery_receipt,
+                          reduction, x.detach() if nonlinear["success"] else None)
     elif kutta == "potential_jump":
         # Morino closure: J holds exactly, and the trailing-edge pressure difference is driven
         # to zero by Newton on the ng circulations.  The wall solution is affine in them, so the

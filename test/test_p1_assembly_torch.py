@@ -121,6 +121,17 @@ def test_cached_weak_doublet_batched_vjp_matches_directional_differences():
     difference = (seeds * (plus - minus)).flatten(1).sum(1) / (2 * eps)
     torch.testing.assert_close(adjoint, difference, rtol=1e-7, atol=1e-8)
 
+    # Explicit target_chunk=1 exercises multi-chunk primal and batched backward paths.
+    chunked_saved = weak_doublet_matrix(*inputs, dofs, dofs, 4, 4, self_faces=True,
+                                        face_chunk=1, target_chunk=1, checkpoint_blocks=False)
+    torch.testing.assert_close(chunked_saved, saved, rtol=1e-13, atol=1e-14)
+    chunked = weak_doublet_matrix(*inputs, dofs, dofs, 4, 4, self_faces=True,
+                                  face_chunk=1, target_chunk=1, checkpoint_blocks=False,
+                                  cached_matrix=saved)
+    chunked_grads = torch.autograd.grad(chunked, inputs, grad_outputs=seeds, is_grads_batched=True)
+    for g_chunk, g_ref in zip(chunked_grads, grads):
+        torch.testing.assert_close(g_chunk, g_ref, rtol=1e-13, atol=1e-14)
+
 
 @requires_torch
 def test_gradient_map_is_an_exact_scatter():

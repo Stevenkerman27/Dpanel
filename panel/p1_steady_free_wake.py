@@ -286,8 +286,26 @@ def _aspect_ratio(mesh: Mesh) -> np.ndarray:
     return e.max(axis=1)/e.min(axis=1)
 
 
+def _symmetric_evaluate(points, evaluate_fn, chord):
+    """Evaluate a y-symmetric vector field on unique y>=0 points and mirror."""
+    pts = np.asarray(points, float)
+    if not len(pts):
+        return np.empty_like(pts)
+    tol = 1e-10 * max(float(chord), 1.0)
+    sign = np.where(pts[:, 1] < -tol, -1.0, 1.0)
+    folded = pts.copy()
+    folded[:, 1] = np.where(sign < 0, -pts[:, 1], pts[:, 1])
+    key = np.round(folded / tol).astype(np.int64)
+    _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+    if len(first) < len(pts) and np.max(np.abs(folded - folded[first[inv]])) <= 2.0 * tol:
+        val = np.asarray(evaluate_fn(folded[first]), float)[inv]
+        val[:, 1] *= sign
+        return val
+    return evaluate_fn(pts)
+
+
 def _potentials_at(mesh, result, targets, *, block=20, cached_wall=None,
-                   backend='numpy', device='cpu'):
+                   cached_source=None, backend='numpy', device='cpu'):
     """Total uniform + all P1 wall + ALL P1 wake potential at off-sheet points."""
     points=np.asarray(targets,float)
     if points.ndim!=2 or points.shape[1]!=3:
@@ -307,18 +325,32 @@ def _potentials_at(mesh, result, targets, *, block=20, cached_wall=None,
     if backend == 'torch':
         import torch
         from .p1_batched_influence import source_invariants, block_rows
-        triangles=np.concatenate([wall.triangles]+[gm.triangles for gm,_ in slices])
-        strength=np.concatenate([mu_faces]+[gf for _,gf in slices])
-        source=source_invariants(triangles,device=device)
-        density=torch.as_tensor(strength,dtype=torch.float64,device=device)
-        for st in range(0,len(points),block):
-            p=torch.as_tensor(points[st:st+block],dtype=torch.float64,device=device)
-            total=torch.zeros(len(p),dtype=torch.float64,device=device)
-            for s in range(0,len(triangles),256):
-                index=torch.arange(s,min(s+256,len(triangles)),device=device)
-                rows=block_rows(p,source,index,torch=torch)
-                total+=torch.einsum('bsa,sa->b',rows,density[index])
-            values[st:st+len(p)]+=total.detach().cpu().numpy()
+        with torch.inference_mode():
+            if cached_source is not None and not slices:
+                source = cached_source
+                n_src = int(source["tri"].shape[0])
+                strength = mu_faces
+            else:
+                triangles=np.concatenate([wall.triangles]+[gm.triangles for gm,_ in slices])
+                strength=np.concatenate([mu_faces]+[gf for _,gf in slices])
+                source=source_invariants(triangles,device=device)
+                n_src = len(triangles)
+            density=torch.as_tensor(strength,dtype=torch.float64,device=device)
+            bad = torch.zeros(2, dtype=torch.bool, device=device)
+            src_indices = [torch.arange(s, min(s+256, n_src), device=device)
+                           for s in range(0, n_src, 256)]
+            for st in range(0,len(points),block):
+                p=torch.as_tensor(points[st:st+block],dtype=torch.float64,device=device)
+                total=torch.zeros(len(p),dtype=torch.float64,device=device)
+                for index in src_indices:
+                    rows=block_rows(p,source,index,torch=torch,bad_flags=bad)
+                    total+=torch.einsum('bsa,sa->b',rows,density[index])
+                values[st:st+len(p)]+=total.detach().cpu().numpy()
+            flags = bad.cpu().tolist()
+            if flags[0]:
+                raise ValueError("Source vertex coincides with a target point")
+            if flags[1]:
+                raise FloatingPointError("Near-singular edge geometry")
         return values
     if backend != 'numpy' or device != 'cpu':
         raise ValueError('Potential backend must be numpy/cpu or torch on an explicit device')
@@ -406,8 +438,10 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
         raise ValueError('Require positive gradient step << wake-side probe height')
     wall=_mesh(mesh)
     output={};summary={}
-    triangles=np.concatenate([wall.triangles]+[_wake_mesh(g).triangles for g in mesh.groups])
+    wake_meshes = [_wake_mesh(g) for g in mesh.groups]
+    triangles=np.concatenate([wall.triangles]+[wm.triangles for wm in wake_meshes])
     field = None
+    batched_vavg = None
     if core_radius is not None:
         from .p1_regularized_sheet_velocity_torch import TorchRegularizedP1SheetField
         from .p1_regularized_sheet_velocity import _triangle_geometry
@@ -422,9 +456,16 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
         field = TorchRegularizedP1SheetField(parts, diffusion=diffusion,
             stations=[None]+[stations(g) for g in mesh.groups], core_radius=core_radius*mesh.reference_chord,
             freestream=(np.cos(theta), 0., np.sin(theta)), quadrature_order=6, device=device)
+        all_centers = np.concatenate([wm.centers for wm in wake_meshes]) if wake_meshes else np.empty((0, 3))
+        if mesh.symmetry:
+            all_v = _symmetric_evaluate(
+                all_centers, lambda p: field.velocity(p, chunk=256), mesh.reference_chord)
+        else:
+            all_v = field.velocity(all_centers, chunk=256)
+        splits = np.cumsum([len(wm.centers) for wm in wake_meshes])[:-1]
+        batched_vavg = dict(zip((g.name for g in mesh.groups), np.split(all_v, splits)))
     wake_start=len(wall.triangles)
-    for g in mesh.groups:
-        wm=_wake_mesh(g)
+    for g, wm in zip(mesh.groups, wake_meshes):
         length=np.sqrt(wm.areas)
         h=probe_fraction*length
         shortest=_shortest_edges(wm)
@@ -436,7 +477,7 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
         step=step_fraction*length
         requested_h=h.copy()
         if field is not None:
-            vavg = field.velocity(wm.centers, chunk=128)
+            vavg = batched_vavg[g.name]
             jump = _triangle_geometry(*parts[len(output)+1])[-1]
             gradients = np.stack((vavg-jump/2, vavg+jump/2), axis=1)
             halvings = np.zeros(len(h), int)
@@ -535,7 +576,7 @@ class Anderson:
         return split(plain), None if mixed is None else split(mixed)
 
 
-def _edge_target(g, mat, face_velocity, *, min_axial, freeze, arclength=False):
+def _edge_target(g, mat, face_velocity, *, min_axial, freeze, arclength=False, release=None):
     """Integrate along the material edge of each extruded triangle.
 
     Both adjacent faces share one constant P1 streamwise slope. Average
@@ -557,6 +598,9 @@ def _edge_target(g, mat, face_velocity, *, min_axial, freeze, arclength=False):
     np.add.at(vel, end, w[:, None]*face_velocity)
     nodes = np.setdiff1d(mat.used, mat.attachments)
     vel[nodes] /= np.bincount(end, weights=w, minlength=len(x))[nodes, None]
+    if release is not None:
+        grid, weight = release
+        vel[grid[1:]] = vel[grid[1:]]*weight[..., None] + (1.-weight[..., None])*[1., 0., 0.]
     target = mat.reference_xyz.copy()
     blocked = np.zeros(len(x), bool)
     for node in mat.order[np.isin(mat.order, nodes)]:
@@ -763,7 +807,8 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                            stop_at_engineering=False, continue_steps=0,
                            load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
                            load_window=4, min_backtrack_factor=0.125,
-                           symmetry=None, transport="nodal", extrapolate=False, anderson_m=4, core_radius=None, diffusion=.04, warm_start=False):
+                           symmetry=None, transport="nodal", extrapolate=False, anderson_m=4, core_radius=None, diffusion=.04, warm_start=False,
+                           initial_alpha=None, bridge_width=None, static_operators=None):
     """Return final state, relaxed wake mesh, and complete iteration history.
 
     Iteration 0 is ALWAYS the original fixed-wake solution; downstream wake
@@ -793,10 +838,18 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
     aa = Anderson(anderson_m if arc else 0)
     if arc and not warm_start:
         from .automatic_wake import freestream_wake
-        mesh = freestream_wake(mesh, alpha_deg)
+        mesh = freestream_wake(mesh, alpha_deg if initial_alpha is None else initial_alpha)
     if transport not in ("nodal", "edge", "normal", "joint", "arclength") or (fixed_span and transport != "nodal"):
         raise ValueError("Use nodal transport for fixed span or edge/normal for extruded sheets")
     t0=time.perf_counter();mat={g.name:prepare_wake_material(g,streamwise=transport=="nodal") for g in mesh.groups}
+    release = {}
+    if arc and bridge_width:
+        from .p1_filament_free_wake import bridge_release, structured_wake
+        for g in mesh.groups:
+            if g.contact_pairs is not None:
+                grid = structured_wake(g)
+                lengths = np.linalg.norm(np.diff(g.wake_xyz[grid], axis=0), axis=2)
+                release[g.name] = (grid, bridge_release(g, grid, lengths, bridge_width*mesh.reference_chord))
     if intersection_guard:
         from .p1_coupled_material_wake import GeometryGates, geometry_audit, wake_wall_attachments
         gates = GeometryGates(max_step_fraction=float('inf'), max_fold_deg=max_step_fold_deg,
@@ -805,14 +858,21 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
     from .p1_galerkin_wall import assemble_galerkin_multi
     def wall(m):
         return wall_extension(m, alpha_deg) if core_radius is not None else m
-    fixed=assemble_galerkin_multi(wall(mesh),order=galerkin_order,assembly_device=assembly_device,
-                                  symmetry=symmetry)
+    if static_operators is not None:
+        fixed = reassemble_wake_only(wall(mesh), static_operators)
+        # Share static wall decomposition cache without leaking prior alpha's last_x
+        fixed["_material_wall_cache"] = {
+            k: (v[:6] + (None,) if len(v) == 7 else v)
+            for k, v in static_operators.get("_material_wall_cache", {}).items()
+        }
+    else:
+        fixed=assemble_galerkin_multi(wall(mesh),order=galerkin_order,assembly_device=assembly_device,
+                                      symmetry=symmetry)
+        fixed["_material_wall_cache"] = {}
     if symmetry:
         from .p1_symmetry import mirror_indices
         mirror = mirror_indices(np.vstack([g.wake_xyz for g in mesh.groups]),
                                 mesh.reference_chord*1e-9)
-    # This dictionary lives only as long as the fixed wall and its TE constraints.
-    fixed["_material_wall_cache"] = {}
     current=mesh
     history=[]
     state=None
@@ -844,7 +904,8 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
             stop_gamma = start_gamma + g.gamma_hat.shape[1]
             if transport in ("edge", "normal", "joint", "arclength"):
                 t,frozen_nodes=_edge_target(g,m,panel_velocity[g.name],min_axial=min_axial,
-                                             freeze=frozen_guard, arclength=arc)
+                                             freeze=frozen_guard, arclength=arc,
+                                             release=release.get(g.name))
                 if transport in ("normal", "joint") and not frozen_nodes:
                     gamma = state["gamma"][start_gamma:stop_gamma] if transport == "joint" else None
                     t = _normal_target(g, m, panel_velocity[g.name], t, gamma)
@@ -1042,4 +1103,5 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                     and history[-1]['wake_geometry_change'] is not None
                     and history[-1]['wake_geometry_change']<geometry_tol),
                 geometry_tol=geometry_tol,normal_slip_tol=slip_tol,cp_jump_tol=cp_jump_tol,
-                method='steady-material-streamline-free-wake-P1-G2')
+                method='steady-material-streamline-free-wake-P1-G2',
+                static_operators=fixed)

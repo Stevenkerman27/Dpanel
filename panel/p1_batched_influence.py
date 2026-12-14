@@ -96,7 +96,7 @@ def source_invariants(tris, *, device="cpu", dtype=None):
     }
 
 
-def block_rows(targets, src, index, *, torch):
+def block_rows(targets, src, index, *, torch, bad_flags=None):
     """Rows (Bt, Bs, 3) of the doublet kernel for one target/source block."""
     tri = src["tri"][index]                      # (Bs, 3, 3)
     n_hat = src["normal"][index]                 # (Bs, 3)
@@ -107,8 +107,11 @@ def block_rows(targets, src, index, *, torch):
 
     r = tri[None, :, :, :] - targets[:, None, None, :]   # (Bt, Bs, 3 vertices, 3 coords)
     distance = torch.linalg.norm(r, dim=-1)              # (Bt, Bs, 3)
-    if bool((distance == 0).any()):
-        raise ValueError("Source vertex coincides with a target point")
+    if bad_flags is None:
+        if bool((distance == 0).any()):
+            raise ValueError("Source vertex coincides with a target point")
+    else:
+        bad_flags[0] |= (distance == 0).any()
 
     a, b, c = r[..., 0, :], r[..., 1, :], r[..., 2, :]
     l0, l1, l2 = distance[..., 0], distance[..., 1], distance[..., 2]
@@ -130,8 +133,11 @@ def block_rows(targets, src, index, *, torch):
         denominator = torch.where(opposed, product - dot, torch.ones_like(product))
         plus = torch.where(opposed, cross_norm2 / denominator, product + dot)
         gap = 2.0 * plus / (distance[..., k] + distance[..., l] + lengths[:, k][None])
-        if bool((gap <= 0).any()):
-            raise FloatingPointError("Near-singular edge geometry")
+        if bad_flags is None:
+            if bool((gap <= 0).any()):
+                raise FloatingPointError("Near-singular edge geometry")
+        else:
+            bad_flags[1] |= (gap <= 0).any()
         gd = gd - outward[:, k][None] * torch.log1p(2.0 * lengths[:, k][None] / gap)[..., None]
     moment = ((targets[:, None, :] - centroid[None]) * solid[..., None]
               + height[..., None] * gd / (4.0 * np.pi))

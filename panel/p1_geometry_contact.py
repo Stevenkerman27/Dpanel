@@ -368,14 +368,18 @@ def _classify_set(points, wall_tri, *, tol, declared, area_tol,
     # No AABB early exit here: a set entirely behind the wall plane (deep
     # penetration) has a disjoint AABB along the normal yet still penetrates.
     # The caller already filters far-apart pairs by bounds.
-    area = coplanar_overlap_area(points, wall_tri, tol)
-    if area > area_tol:
-        return ContactClass("coplanar_overlap", 0., area, declared, True)
     distance, normal = _plane_distance(points, wall_tri)
     behind = distance < -tol
+    if not np.any(behind) and np.all(distance > tol):
+        return ContactClass("disjoint", 0., 0., declared, False)
+    # Coplanar overlap requires |np_ . nq| >= 1 - 1e-9 and |(q0 - p_mean) . np_| <= tol;
+    # skip expensive 6-point SVD whenever p_mean is clearly off the wall plane.
+    mean_offset = float(np.linalg.norm(wall_tri[0] - points.mean(axis=0)))
+    if abs(float(distance.mean())) <= tol + 1e-4 * mean_offset:
+        area = coplanar_overlap_area(points, wall_tri, tol)
+        if area > area_tol:
+            return ContactClass("coplanar_overlap", 0., area, declared, True)
     if not np.any(behind):
-        if np.all(distance > tol):
-            return ContactClass("disjoint", 0., 0., declared, False)
         return ContactClass("contact", 0., 0., declared, declared is None)
     depth = float(-distance.min())
     offending = [points[i] for i in np.nonzero(behind)[0]

@@ -32,7 +32,7 @@ from .p1_projection_duffy import area_terms, resolve_device
 from .p1_regularized_sheet_velocity import RegularizedP1SheetField
 
 # Bytes of temporary (target, face, node, 3) storage one chunk may allocate.
-CHUNK_BYTES = 2.0e8
+CHUNK_BYTES = 4.0e8
 
 
 class TorchRegularizedP1SheetField(RegularizedP1SheetField):
@@ -75,7 +75,10 @@ class TorchRegularizedP1SheetField(RegularizedP1SheetField):
             weights = (weight[:, None] * weight[None, :] * (1.0 - u)).reshape(-1)
             bary = np.stack(((1.0 - u) * (1.0 - v), u, (1.0 - u) * v),
                             axis=-1).reshape(-1, 3)
-            self._quadrature_torch[order] = (self._tensor(bary), self._tensor(weights))
+            bary_t = self._tensor(bary)
+            weights_t = self._tensor(weights)
+            source_t = torch.einsum("qv,fvi->fqi", bary_t, self._triangles)
+            self._quadrature_torch[order] = (bary_t, weights_t, source_t)
         return self._quadrature_torch[order]
 
     def _chunk(self, order, chunk, fan_mode):
@@ -128,8 +131,7 @@ class TorchRegularizedP1SheetField(RegularizedP1SheetField):
                 term = self._tensor(terms)
                 rows.append(torch.linalg.cross(self._gamma, term, dim=-1).sum(dim=0))
             return torch.stack(rows)
-        bary, weights = self._quadrature_pair(order)
-        source = torch.einsum("qv,fvi->fqi", bary, self._triangles)
+        _, weights, source = self._quadrature_pair(order)
         step = self._chunk(order, len(points), False)
         faces = int(self.triangles.shape[0])
         integral = torch.empty((points.shape[0], faces, 3), dtype=self.dtype,
@@ -159,16 +161,17 @@ class TorchRegularizedP1SheetField(RegularizedP1SheetField):
         fan_mode = self.area_quadrature == "projection_fan"
         step = self._chunk(n, chunk, fan_mode)
         out = np.empty_like(pts)
-        for first in range(0, len(pts), step):
-            block = pts[first:first + step]
-            target = self._tensor(block)
-            induced = (self.edge_velocity(target)
-                       + self.area_velocity(target, n, fan_order=fan_order,
-                                            fan_strips=fan_strips))
-            value = self._freestream[None, :] - induced / (4.0 * np.pi)
-            if not torch.isfinite(value).all():
-                raise FloatingPointError("nonfinite regularized P1 batch velocity")
-            out[first:first + block.shape[0]] = value.detach().cpu().numpy()
+        with torch.inference_mode():
+            for first in range(0, len(pts), step):
+                block = pts[first:first + step]
+                target = self._tensor(block)
+                induced = (self.edge_velocity(target)
+                           + self.area_velocity(target, n, fan_order=fan_order,
+                                                fan_strips=fan_strips))
+                value = self._freestream[None, :] - induced / (4.0 * np.pi)
+                if not torch.isfinite(value).all():
+                    raise FloatingPointError("nonfinite regularized P1 batch velocity")
+                out[first:first + block.shape[0]] = value.detach().cpu().numpy()
         if return_tensor:
             return self._tensor(out)
         return out

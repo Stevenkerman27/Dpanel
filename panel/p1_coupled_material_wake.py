@@ -602,6 +602,20 @@ def convex_overlap(p, q, tol):
     p, q = np.asarray(p, float), np.asarray(q, float)
     if not _bounds_overlap(p, q, tol):
         return False
+    # Quick triangle-normal separating-axis test before building all O(1000) hull SAT axes.
+    quick = []
+    for tri in (p[:3], p[3:], q[:3], q[3:]):
+        if len(tri) == 3:
+            n = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+            nn = float(np.linalg.norm(n))
+            if nn > 1e-30:
+                quick.append(n / nn)
+    if quick:
+        qa = np.asarray(quick)
+        pp, qq = p @ qa.T, q @ qa.T
+        if np.any((pp.max(axis=0) < qq.min(axis=0) - tol)
+                  | (qq.max(axis=0) < pp.min(axis=0) - tol)):
+            return False
     def vectors(x):
         edges = np.asarray([x[j]-x[i] for i, j in combinations(range(len(x)), 2)])
         normals = np.asarray([np.cross(x[j]-x[i], x[k]-x[i])
@@ -805,6 +819,10 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
         np.linalg.norm(wall[:, 1]-wall[:, 0], axis=1),
         np.linalg.norm(wall[:, 2]-wall[:, 1], axis=1)),
         np.linalg.norm(wall[:, 0]-wall[:, 2], axis=1))
+    wall_cross = np.cross(wall[:, 1]-wall[:, 0], wall[:, 2]-wall[:, 0])
+    wall_norm = np.linalg.norm(wall_cross, axis=1)
+    wall_unit = np.divide(wall_cross, np.where(wall_norm > 1e-30, wall_norm, 1.)[:, None])
+    wall_valid_n = wall_norm > 1e-30
     pairs = 0
     # Bounding boxes are computed once and compared for every pair at once; the
     # scan order (i ascending, j ascending among overlapping pairs) is the same
@@ -817,8 +835,15 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
     near_self = _bounds_candidates(hull_min, hull_max, hull_min, hull_max, tol)
     for i, hull in enumerate(swept):
         label, face_id = owners[i]
-        for j in np.nonzero(near_wall[i])[0]:
-            tri = wall[j]
+        js = np.nonzero(near_wall[i])[0]
+        if not len(js):
+            continue
+        # Fast vectorized plane-side filter: pairs strictly on the positive side
+        # of the wall plane are guaranteed disjoint without Python per-pair calls.
+        d_mat = np.einsum("jk,pk->jp", wall_unit[js], hull) - np.einsum("jk,jk->j", wall_unit[js], wall[js, 0])[:, None]
+        trivially_disjoint = wall_valid_n[js] & np.all(d_mat > tol, axis=1)
+        for idx_j, j in enumerate(js):
+            j = int(j)
             pairs += 1
             if pairs > gates.max_collision_pairs:
                 detail['contacts']['pairs_tested'] = pairs
@@ -826,6 +851,10 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
             entry = None if declared is None else declared.get((label, face_id, j))
             declared_kind = None if entry is None else entry[0]
             detail['contacts']['declared' if declared_kind is not None else 'undeclared'] += 1
+            detail['contacts']['tested'] += 1
+            if trivially_disjoint[idx_j]:
+                continue
+            tri = wall[j]
             region = None
             if declared_kind is not None:
                 # The WALL half of the shared simplex: the attachment is fixed,
@@ -834,7 +863,6 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
             graze = max(20.*tol, 0.02*float(wall_edge_min[j]))
             cls = classify_swept_wall(hull, tri, tol=tol, declared=declared_kind,
                                       declared_region=region, graze_tol=graze if region is not None else 0.)
-            detail['contacts']['tested'] += 1
             if cls.violation and not convex_overlap(hull, tri, tol):
                 continue
             if cls.kind != 'disjoint':

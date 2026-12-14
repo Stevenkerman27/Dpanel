@@ -41,6 +41,8 @@ def frozen_gradient(mesh, alpha, mode, objective, device="cpu"):
     loads,_ = fixed_wake_geometry(model,x,torch.cat(coords),mesh.reference_area,alpha,160,
                                   kutta="pressure",assembly_device=device)
     dx,dw = torch.autograd.grad(loads[0]*weights[0]+loads[1]*weights[1],(x,w))
+    if device == "cuda" and torch.cuda.is_available():
+        torch.cuda.empty_cache()
     return dict(wall=dx.numpy(),wake=dw.numpy(),normal=normal_gradient(mesh,dx.numpy()),
                 loads=loads.detach().numpy())
 

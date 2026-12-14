@@ -49,26 +49,44 @@ def _triangle_geometry(xyz, faces, values):
 
 def _edge_traces(xyz, faces, values, *, indices=False):
     """Combine opposite-oriented traces on each actual topological edge."""
-    traces = {}
-    for face, nodal in zip(np.asarray(faces, int), np.asarray(values, float)):
-        for i, j in ((0, 1), (1, 2), (2, 0)):
-            ai, bj = int(face[i]), int(face[j])
-            key = (min(ai, bj), max(ai, bj))
-            if ai < bj:
-                sign, pair = 1.0, (nodal[i], nodal[j])
-            else:
-                sign, pair = -1.0, (nodal[j], nodal[i])
-            traces.setdefault(key, np.zeros(2))
-            traces[key] += sign*np.asarray(pair)
-    keys = [key for key, pair in traces.items() if np.any(pair != 0.0)]
-    if indices:
-        return np.asarray(keys, int).reshape(-1,2), np.asarray([traces[k] for k in keys]).reshape(-1,2)
-    if not keys:
+    faces = np.asarray(faces, int)
+    values = np.asarray(values, float)
+    if len(faces) == 0:
+        if indices:
+            return np.empty((0, 2), int), np.empty((0, 2), float)
         return np.empty((0, 3)), np.empty((0, 3)), np.empty((0, 2))
-    ids = np.asarray(keys, int)
-    return (np.asarray(xyz, float)[ids[:, 0]],
-            np.asarray(xyz, float)[ids[:, 1]],
-            np.stack([traces[key] for key in keys]))
+    ai = faces[:, (0, 1, 2)].reshape(-1)
+    bj = faces[:, (1, 2, 0)].reshape(-1)
+    vi = values[:, (0, 1, 2)].reshape(-1)
+    vj = values[:, (1, 2, 0)].reshape(-1)
+    forward = ai < bj
+    u = np.where(forward, ai, bj)
+    v = np.where(forward, bj, ai)
+    w0 = np.where(forward, vi, -vj)
+    w1 = np.where(forward, vj, -vi)
+    # Encode canonical (u, v) pairs into one int64 key for O(E log E) grouping.
+    stride = int(v.max()) + 1
+    codes = u.astype(np.int64) * stride + v.astype(np.int64)
+    order = np.argsort(codes, kind="mergesort")
+    sorted_codes = codes[order]
+    change = np.empty(len(sorted_codes), bool)
+    change[0] = True
+    change[1:] = sorted_codes[1:] != sorted_codes[:-1]
+    starts = np.flatnonzero(change)
+    sum0 = np.add.reduceat(w0[order], starts)
+    sum1 = np.add.reduceat(w1[order], starts)
+    nonzero = (sum0 != 0.0) | (sum1 != 0.0)
+    if not nonzero.any():
+        if indices:
+            return np.empty((0, 2), int), np.empty((0, 2), float)
+        return np.empty((0, 3)), np.empty((0, 3)), np.empty((0, 2))
+    first = order[starts[nonzero]]
+    ids = np.column_stack((u[first], v[first]))
+    pair = np.column_stack((sum0[nonzero], sum1[nonzero]))
+    if indices:
+        return ids, pair
+    xyz_arr = np.asarray(xyz, float)
+    return xyz_arr[ids[:, 0]], xyz_arr[ids[:, 1]], pair
 
 
 class RegularizedP1SheetField:

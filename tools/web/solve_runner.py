@@ -258,7 +258,7 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
 
 def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta=None,
                assembly_device="cpu", sensitivity=False, anderson_m=4, core_radius=.035, diffusion=.04,
-               amr=None):
+               amr=None, static_cache=None):
     """Steady free wake: the wake shape and mu/Gamma are solved together."""
     from panel.p1_steady_free_wake import solve_steady_free_wake
 
@@ -307,11 +307,11 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
                 print(warning, flush=True)
     settings = dict(iterations=int(iterations), core_radius=core_radius, diffusion=diffusion,
                     anderson_m=anderson_m, save_callback=save, kutta=kutta)
+    if automatic and design in ("crm", "tandem"):
+        settings["initial_alpha"] = 0.
+        if design == "crm":
+            settings["bridge_width"] = 1.5
     if wake_method == "filament":
-        if automatic and design in ("crm", "tandem"):
-            settings["initial_alpha"] = 0.
-            if design == "crm":
-                settings["bridge_width"] = 1.5
         solver = solve_filament_free_wake
     elif wake_method == "sheet":
         solver = solve_steady_free_wake
@@ -327,8 +327,12 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
     if amr:
         value = _adaptive(model, alpha, "free_" + wake_method, assembly_device, amr, **settings)
     else:
+        if static_cache is not None and "ops" in static_cache:
+            settings["static_operators"] = static_cache["ops"]
         value = solver(model, alpha, relaxation=.5, intersection_guard=True, stop_at_engineering=True,
                        assembly_device=assembly_device, **settings)
+        if static_cache is not None and "ops" not in static_cache and "static_operators" in value:
+            static_cache["ops"] = value["static_operators"]
     history = []
     for row in value["history"]:
         history.append(dict(iteration=row.get("iteration"), CL=row.get("CL"),
@@ -474,7 +478,7 @@ def main(argv=None):
     parser.add_argument("--reference", default="{}")
     parser.add_argument("--kutta", default="production",
                         choices=["production", "pressure", "potential_jump", "signed_speed"])
-    parser.add_argument("--ncpu", type=int, default=min(8, os.cpu_count() or 1))
+    parser.add_argument("--ncpu", type=int, default=min(16, max(4, (os.cpu_count() or 1) // 2)))
     parser.add_argument("--sensitivity", action="store_true")
     parser.add_argument("--assembly-device", choices=["cpu", "cuda"], default="cpu")
     args = parser.parse_args(argv)
@@ -482,10 +486,11 @@ def main(argv=None):
         parser.error("--ncpu must be between 1 and the logical CPU count")
     for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[key] = str(args.ncpu)
+    import torch
+    torch.set_num_threads(args.ncpu)
     if args.assembly_device == "cuda":
         if args.wall_formulation != "galerkin":
             parser.error("CUDA assembly requires the P1 Galerkin wall form")
-        import torch
         if not torch.cuda.is_available():
             parser.error("--assembly-device cuda requires an available CUDA device")
     kutta = None if args.kutta == "production" else args.kutta
@@ -505,6 +510,7 @@ def main(argv=None):
     elif args.amr or args.wake in ("free", "free_filament"):
         if args.wall_formulation == "p0":
             parser.error("p0 is only available for a fixed wake")
+        free_static_cache = {} if (args.alphas and not args.amr and args.wake != "fixed") else None
         def solve_at(alpha):
             if args.wake == "fixed":
                 return solve_fixed(args.surface, alpha, json.loads(args.reference),
@@ -513,7 +519,8 @@ def main(argv=None):
                             json.loads(args.reference), amr=args.amr,
                             core_radius=args.core_radius, diffusion=args.diffusion, anderson_m=args.anderson_m,
                             wake_method="filament" if args.wake=="free_filament" else "sheet",
-                            kutta=kutta, assembly_device=args.assembly_device, sensitivity=args.sensitivity)
+                            kutta=kutta, assembly_device=args.assembly_device, sensitivity=args.sensitivity,
+                            static_cache=free_static_cache)
         if not args.alphas:
             result = solve_at(args.alpha)
         else:

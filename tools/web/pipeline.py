@@ -19,7 +19,7 @@ from . import params as params_module
 ROOT = Path(__file__).resolve().parents[2]
 RUNS = ROOT / "runs" / "web"
 ENV = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
-SOLVE_THREADS = min(4, os.cpu_count() or 1)
+SOLVE_THREADS = min(16, max(4, (os.cpu_count() or 1) // 2))
 def list_runs():
     runs = []
     if not RUNS.is_dir():

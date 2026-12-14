@@ -61,3 +61,26 @@ def test_residual_excludes_anchors_and_weights_area():
     d[2,2] = .01
     assert residual(g,d,1.) == pytest.approx(.01)
 
+
+def test_free_wake_static_operator_reuse_and_sheet_initial_alpha():
+    from panel.p1_filament_free_wake import solve_filament_free_wake
+    from panel.p1_steady_free_wake import solve_steady_free_wake
+    from tools.concept_sweep import configuration_meshes
+
+    mesh = dict(configuration_meshes(engineering=True))["swept30"]
+    ref_fil = solve_filament_free_wake(mesh, 8., iterations=2, relaxation=.5,
+                                       core_radius=.035, diffusion=.04, initial_alpha=0.)
+    reused_fil = solve_filament_free_wake(mesh, 8., iterations=2, relaxation=.5,
+                                          core_radius=.035, diffusion=.04, initial_alpha=0.,
+                                          static_operators=ref_fil["static_operators"])
+    assert reused_fil["state"]["CL"] == pytest.approx(ref_fil["state"]["CL"], abs=1e-11)
+
+    ref_sh = solve_steady_free_wake(mesh, 8., iterations=2, relaxation=.5,
+                                    transport="arclength", core_radius=.035, diffusion=.04,
+                                    initial_alpha=0.)
+    reused_sh = solve_steady_free_wake(mesh, 8., iterations=2, relaxation=.5,
+                                       transport="arclength", core_radius=.035, diffusion=.04,
+                                       initial_alpha=0., static_operators=ref_sh["static_operators"])
+    assert reused_sh["state"]["CL"] == pytest.approx(ref_sh["state"]["CL"], abs=1e-11)
+    assert ref_sh["history"][0]["CL"] == pytest.approx(ref_fil["history"][0]["CL"], abs=1e-10)
+

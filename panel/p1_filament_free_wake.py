@@ -205,61 +205,69 @@ def filament_velocity(points, start, end, strength, core_radius, block=512, *, r
     import torch
     def tensor(x):
         return torch.as_tensor(np.asarray(x, float), dtype=torch.float64, device=device)
-    p, a, b, gamma, core = map(tensor, (points, start, end, strength, core_radius))
-    if not (torch.isfinite(core) & (core > 0)).all():
-        raise ValueError("a finite positive vortex core radius is required")
-    length = (b-a).norm(dim=1)
-    if (length <= 1e-14).any():
-        raise ValueError("zero-length filament")
-    t = (b-a)/length[:, None]
-    out = torch.empty_like(p)
-    for i in range(0, len(p), block):
-        r = p[i:i+block, None]-a
-        z = (r*t).sum(-1)
-        rho = r-z[..., None]*t
-        d = rho.square().sum(-1)+core.square()
-        w = (z*torch.rsqrt(d+z.square())-(z-length)*torch.rsqrt(d+(z-length).square()))/d
-        if rays:
-            w[:, -rays:] = ((1+z[:, -rays:]*torch.rsqrt(d[:, -rays:]+z[:, -rays:].square()))
-                            /d[:, -rays:])
-        out[i:i+block] = (torch.linalg.cross(t[None], rho)*(w*gamma)[..., None]).sum(1)
-    return out.cpu().numpy()/(4*np.pi)
+    with torch.inference_mode():
+        p, a, b, gamma, core = map(tensor, (points, start, end, strength, core_radius))
+        if not (torch.isfinite(core) & (core > 0)).all():
+            raise ValueError("a finite positive vortex core radius is required")
+        length = (b-a).norm(dim=1)
+        if (length <= 1e-14).any():
+            raise ValueError("zero-length filament")
+        t = (b-a)/length[:, None]
+        out = torch.empty_like(p)
+        step = max(block, 1024) if str(device).startswith("cuda") else block
+        for i in range(0, len(p), step):
+            r = p[i:i+step, None]-a
+            z = (r*t).sum(-1)
+            rho = r-z[..., None]*t
+            d = rho.square().sum(-1)+core.square()
+            w = (z*torch.rsqrt(d+z.square())-(z-length)*torch.rsqrt(d+(z-length).square()))/d
+            if rays:
+                w[:, -rays:] = ((1+z[:, -rays:]*torch.rsqrt(d[:, -rays:]+z[:, -rays:].square()))
+                                /d[:, -rays:])
+            out[i:i+step] = (torch.linalg.cross(t[None], rho)*(w*gamma)[..., None]).sum(1)
+        return out.cpu().numpy()/(4*np.pi)
 
 
 def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=1e-4, device="cpu",
-                  diffusion=0., local_chords=None):
+                  diffusion=0., local_chords=None, cached_wall=None, cached_wall_source=None):
     """Freestream + exact P1 wall finite difference + regularized ribbon wake."""
     points=np.asarray(points,float)
-    wall=_mesh(mesh)
-    mu=np.asarray(state["mu"])[mesh.dof_face]
-    theta=np.deg2rad(state["alpha_deg"])
-    velocity=np.broadcast_to([np.cos(theta),0.,np.sin(theta)],points.shape).copy()
-    step=step_fraction*mesh.reference_chord
-    if device == "cuda":
-        from dataclasses import replace
-        from .p1_steady_free_wake import _potentials_at
-        probes = points[:, None, None, :] + step*np.array([-1., 1.])[None,None,:,None]*np.eye(3)[:,None,:]
-        values = _potentials_at(replace(mesh, groups=()), state, probes.reshape(-1,3),
-                                block=1024, backend="torch", device=device, cached_wall=wall)
-        velocity = np.diff(values.reshape(-1,3,2), axis=2)[:,:,0]/(2*step)
-    for axis in range(3) if device != "cuda" else ():
-        offset=np.eye(3)[axis]*step
-        for first in range(0,len(points),32):
-            p=points[first:first+32]
-            _,_,plus=influence_block(p+offset,wall)
-            _,_,minus=influence_block(p-offset,wall)
-            velocity[first:first+len(p),axis]+=np.einsum(
-                "bfa,fa->b",plus-minus,mu)/(2*step)
-    index=0
-    for group in mesh.groups:
-        count=group.gamma_hat.shape[1]
-        chord = mesh.reference_chord if local_chords is None else np.asarray(local_chords[group.name])
-        a,b,gamma,radii,nrays=wake_ring_segments(group,state["gamma"][index:index+count],subdivisions,
-                                           core=core_radius*chord, diffusion=diffusion,
-                                           direction=[np.cos(theta),0.,np.sin(theta)])
-        velocity+=filament_velocity(points,a,b,gamma,radii,rays=nrays,device=device)
-        index+=count
-    return velocity
+    def _eval(eval_points):
+        wall=_mesh(mesh) if cached_wall is None else cached_wall
+        mu=np.asarray(state["mu"])[mesh.dof_face]
+        theta=np.deg2rad(state["alpha_deg"])
+        velocity=np.broadcast_to([np.cos(theta),0.,np.sin(theta)],eval_points.shape).copy()
+        step=step_fraction*mesh.reference_chord
+        if device == "cuda":
+            from dataclasses import replace
+            from .p1_steady_free_wake import _potentials_at
+            probes = eval_points[:, None, None, :] + step*np.array([-1., 1.])[None,None,:,None]*np.eye(3)[:,None,:]
+            values = _potentials_at(replace(mesh, groups=()), state, probes.reshape(-1,3),
+                                    block=2048, backend="torch", device=device,
+                                    cached_wall=wall, cached_source=cached_wall_source)
+            velocity = np.diff(values.reshape(-1,3,2), axis=2)[:,:,0]/(2*step)
+        for axis in range(3) if device != "cuda" else ():
+            offset=np.eye(3)[axis]*step
+            for first in range(0,len(eval_points),32):
+                p=eval_points[first:first+32]
+                _,_,plus=influence_block(p+offset,wall)
+                _,_,minus=influence_block(p-offset,wall)
+                velocity[first:first+len(p),axis]+=np.einsum(
+                    "bfa,fa->b",plus-minus,mu)/(2*step)
+        index=0
+        for group in mesh.groups:
+            count=group.gamma_hat.shape[1]
+            chord = mesh.reference_chord if local_chords is None else np.asarray(local_chords[group.name])
+            a,b,gamma,radii,nrays=wake_ring_segments(group,state["gamma"][index:index+count],subdivisions,
+                                               core=core_radius*chord, diffusion=diffusion,
+                                               direction=[np.cos(theta),0.,np.sin(theta)])
+            velocity+=filament_velocity(eval_points,a,b,gamma,radii,rays=nrays,device=device)
+            index+=count
+        return velocity
+    if mesh.symmetry:
+        from .p1_steady_free_wake import _symmetric_evaluate
+        return _symmetric_evaluate(points, _eval, mesh.reference_chord)
+    return _eval(points)
 
 
 def bridge_release(group, grid, lengths, width):
@@ -324,7 +332,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                              intersection_guard=False, stop_at_engineering=False,
                              load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
                              load_window=4, min_backtrack_factor=0.125,
-                             assembly_device="cpu", kutta="pressure", anderson_m=4):
+                             assembly_device="cpu", kutta="pressure", anderson_m=4,
+                             static_operators=None):
     """Run steady filament free-wake iterations with separated engineering/balance checks."""
     if (iterations<0 or not 0<relaxation<=1 or geometry_tol<=0 or direction_tol<=0
             or slip_tol<=0 or cp_jump_tol<=0 or load_cl_tol<=0 or load_cd_tol<=0
@@ -354,9 +363,21 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     def wall(m):
         extended = wall_extension(m, alpha_deg)
         return ribbon_quadrature(extended, {g.name: structured_wake(g) for g in extended.groups})
-    static=assemble_galerkin_multi(wall(mesh),order=galerkin_order,
-                                   assembly_device=assembly_device)
-    static["_material_wall_cache"] = {}
+    if static_operators is not None:
+        static = reassemble_wake_only(wall(mesh), static_operators)
+        static["_material_wall_cache"] = {
+            k: (v[:6] + (None,) if len(v) == 7 else v)
+            for k, v in static_operators.get("_material_wall_cache", {}).items()
+        }
+    else:
+        static=assemble_galerkin_multi(wall(mesh),order=galerkin_order,
+                                       assembly_device=assembly_device)
+        static["_material_wall_cache"] = {}
+    cached_wall = static["mesh"]
+    cached_wall_source = None
+    if assembly_device == "cuda":
+        from .p1_batched_influence import source_invariants
+        cached_wall_source = source_invariants(cached_wall.triangles, device=assembly_device)
     current=mesh;history=[];status="completed"
     stop = None
     for iteration in range(iterations+1):
@@ -369,7 +390,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         centers=[g.wake_xyz[g.wake_faces].mean(axis=1) for g in current.groups]
         points=np.concatenate(midpoints+centers)
         velocity=wake_velocity(current,state,points,core_radius,subdivisions,device=assembly_device,
-                               diffusion=diffusion, local_chords=local_chords)
+                               diffusion=diffusion, local_chords=local_chords,
+                               cached_wall=cached_wall, cached_wall_source=cached_wall_source)
         map_rms=0.
         targets={};offset=0;direction_error=0.;map_error=0.;updates=0.
         face_offset=sum(len(p) for p in midpoints)
@@ -545,4 +567,5 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                                             load_window=load_window,
                                             min_backtrack_factor=min_backtrack_factor),
                 seconds=time.perf_counter()-start,
-                core_radius=core_radius,subdivisions=subdivisions)
+                core_radius=core_radius,subdivisions=subdivisions,
+                static_operators=static)

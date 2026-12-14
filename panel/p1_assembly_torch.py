@@ -54,14 +54,28 @@ def mesh_kernel(xyz, faces, *, device=None, dtype=torch.float64):
                 areas=scale / 2, basis_gradients=gradients)
 
 
-def _doublet_block(t, X, mask):
+def _raise_doublet_errors(bad_flags):
+    flags = bad_flags.detach().cpu().tolist()
+    if flags[0]:
+        raise ValueError("Zero-area source triangle")
+    if flags[1]:
+        raise ValueError("Source vertex target")
+    if flags[2]:
+        raise FloatingPointError("Near-singular edge geometry")
+
+
+def _doublet_block(t, X, mask, bad_flags=None, check=True):
     """One source block of the doublet operator: (targets, chunk, 3) rows, pre-scatter."""
     e1 = t[:, 1] - t[:, 0]
     e2 = t[:, 2] - t[:, 0]
     raw = torch.linalg.cross(e1, e2)
     scale = torch.linalg.vector_norm(raw, dim=1)
-    if bool((scale <= 0).any()):
-        raise ValueError("Zero-area source triangle")
+    if check:
+        if bad_flags is None:
+            if bool((scale <= 0).any()):
+                raise ValueError("Zero-area source triangle")
+        else:
+            bad_flags[0] |= (scale <= 0).any()
     normal = raw / scale[:, None]
     g1 = torch.linalg.cross(e2, normal) / scale[:, None]
     g2 = torch.linalg.cross(normal, e1) / scale[:, None]
@@ -69,8 +83,12 @@ def _doublet_block(t, X, mask):
     ctr = t.mean(dim=1)
     r = t[None, :, :, :] - X[:, None, None, :]
     L = torch.linalg.vector_norm(r, dim=3)
-    if bool((L == 0).any()):
-        raise ValueError("Source vertex target")
+    if check:
+        if bad_flags is None:
+            if bool((L == 0).any()):
+                raise ValueError("Source vertex target")
+        else:
+            bad_flags[1] |= (L == 0).any()
     a, b, c = r[:, :, 0], r[:, :, 1], r[:, :, 2]
     den = (L[:, :, 0] * L[:, :, 1] * L[:, :, 2]
            + (a * b).sum(dim=2) * L[:, :, 2]
@@ -93,8 +111,12 @@ def _doublet_block(t, X, mask):
                                                 torch.ones_like(product)),
                            product + dotr)
         gap = 2.0 * plus / (L[:, :, k] + L[:, :, l] + ll[None])
-        if bool((gap <= 0).any()):
-            raise FloatingPointError("Near-singular edge geometry")
+        if check:
+            if bad_flags is None:
+                if bool((gap <= 0).any()):
+                    raise FloatingPointError("Near-singular edge geometry")
+            else:
+                bad_flags[2] |= (gap <= 0).any()
         gd = gd - out[None] * torch.log1p(2.0 * ll[None] / gap)[:, :, None]
     M = (X[:, None, :] - ctr[None]) * D[:, :, None] + h[:, :, None] * gd / (4.0 * torch.pi)
     rows = D[:, :, None] / 3.0 + torch.einsum("tfi,fki->tfk", M, G)
@@ -146,17 +168,22 @@ def doublet_matrix(triangles, targets, *, self_faces=None, face_dofs=None, ndof=
     self_index = None if self_faces is None else torch.as_tensor(
         self_faces, dtype=torch.long, device=tri.device)
     arange_all = torch.arange(n_face, device=tri.device)
+    grad_needed = torch.is_grad_enabled() and any(
+        t.requires_grad for t in (tri, X))
+    bad_flags = None if grad_needed else torch.zeros(3, dtype=torch.bool, device=tri.device)
     for f0 in range(0, n_face, face_chunk):
         f1 = min(n_face, f0 + face_chunk)
         mask = None if self_index is None else (
             self_index[:, None] == arange_all[None, f0:f1])
-        if checkpoint_blocks:
+        if checkpoint_blocks and grad_needed:
             rows = _checkpointed(functools.partial(_doublet_block, mask=mask), tri[f0:f1], X)
         else:
-            rows = _doublet_block(tri[f0:f1], X, mask)
+            rows = _doublet_block(tri[f0:f1], X, mask, bad_flags=bad_flags)
         block = dofs[f0:f1]
         for k in range(3):
             A.scatter_add_(1, block[:, k][None, :].expand(n_target, f1 - f0), rows[:, :, k])
+    if bad_flags is not None:
+        _raise_doublet_errors(bad_flags)
     return A
 
 
@@ -165,41 +192,57 @@ class _CachedWeakDoublet(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, matrix, tri, X, weights, source_dofs, target_dofs,
-                target_faces, face_chunk):
+                target_faces, face_chunk, target_chunk):
         ctx.save_for_backward(tri, X, weights, source_dofs, target_dofs, target_faces)
         ctx.face_chunk = face_chunk
+        ctx.target_chunk = target_chunk
         return matrix
 
     @staticmethod
     def backward(ctx, matrix_grad):
         tri, X, weights, source_dofs, target_dofs, target_faces = ctx.saved_tensors
         n_face, _, n_quad = weights.shape
-        tri_grad = []
-        points_grad = torch.zeros_like(X)
-        weights_grad = torch.zeros_like(weights)
+        t_chunk = max(1, int(ctx.target_chunk))
+        tri_grad = None
+        points_chunks = []
+        weights_chunks = []
+        source_faces = torch.arange(len(tri), device=tri.device)
         with torch.enable_grad():
-            points = X.detach().requires_grad_()
-            tests = weights.detach().requires_grad_()
-            for start in range(0, len(tri), ctx.face_chunk):
-                stop = min(start + ctx.face_chunk, len(tri))
-                block = tri[start:stop].detach().requires_grad_()
-                mask = (target_faces[:, None] == torch.arange(start, stop, device=tri.device)
-                        if target_faces.numel() else None)
-                rows = _doublet_block(block, points, mask).reshape(n_face, n_quad, -1)
-                local = torch.bmm(tests, rows).flatten(0, 1)
-                # Gather both DOF axes, the transpose of the forward scatter.
-                seed = matrix_grad.index_select(1, source_dofs[start:stop].reshape(-1))
-                seed = seed.index_select(0, target_dofs)
-                dt, dx, dw = torch.autograd.grad(local, (block, points, tests), seed)
-                tri_grad.append(dt)
-                points_grad = points_grad + dx
-                weights_grad = weights_grad + dw
-        return None, torch.cat(tri_grad), points_grad, weights_grad, None, None, None, None
+            for t0 in range(0, n_face, t_chunk):
+                t1 = min(t0 + t_chunk, n_face)
+                nf = t1 - t0
+                p0, p1 = t0 * n_quad, t1 * n_quad
+                pts_slice = X[p0:p1].detach().requires_grad_()
+                wts_slice = weights[t0:t1].detach().requires_grad_()
+                td_slice = target_dofs[t0 * 3:t1 * 3]
+                tf_slice = target_faces[p0:p1] if target_faces.numel() else target_faces
+                seed_rows = matrix_grad.index_select(0, td_slice)
+                t_parts = []
+                p_acc = None
+                w_acc = None
+                for start in range(0, len(tri), ctx.face_chunk):
+                    stop = min(start + ctx.face_chunk, len(tri))
+                    block = tri[start:stop].detach().requires_grad_()
+                    mask = (tf_slice[:, None] == source_faces[None, start:stop]
+                            if tf_slice.numel() else None)
+                    rows = _doublet_block(block, pts_slice, mask, check=False).reshape(nf, n_quad, -1)
+                    local = torch.bmm(wts_slice, rows).flatten(0, 1)
+                    # Gather both DOF axes, the transpose of the forward scatter.
+                    seed = seed_rows.index_select(1, source_dofs[start:stop].reshape(-1))
+                    dt, dx, dw = torch.autograd.grad(local, (block, pts_slice, wts_slice), seed)
+                    t_parts.append(dt)
+                    p_acc = dx if p_acc is None else p_acc + dx
+                    w_acc = dw if w_acc is None else w_acc + dw
+                t_chunk_grad = torch.cat(t_parts)
+                tri_grad = t_chunk_grad if tri_grad is None else tri_grad + t_chunk_grad
+                points_chunks.append(p_acc)
+                weights_chunks.append(w_acc)
+        return None, tri_grad, torch.cat(points_chunks), torch.cat(weights_chunks), None, None, None, None, None
 
 
 def weak_doublet_matrix(triangles, points, test_weights, source_dofs, target_dofs,
                         source_size, target_size, *, self_faces=False,
-                        face_chunk=64, checkpoint_blocks=True, device=None,
+                        face_chunk=64, target_chunk=512, checkpoint_blocks=True, device=None,
                         target_face_offset=0, cached_matrix=None):
     """Integrate each source block on the target faces before scattering its DOFs."""
     tri = triangles.to(device=device)
@@ -208,25 +251,41 @@ def weak_doublet_matrix(triangles, points, test_weights, source_dofs, target_dof
     source_dofs = source_dofs.to(device=device)
     target_dofs = target_dofs.to(device=device).reshape(-1)
     n_face, n_quad = points.shape[:2]
+    t_chunk = max(1, int(target_chunk)) if tri.device.type == "cuda" else max(n_face, 1)
     target_faces = (torch.arange(n_face, device=tri.device) + target_face_offset).repeat_interleave(n_quad)
     if cached_matrix is not None:
         matrix = _CachedWeakDoublet.apply(
             cached_matrix.to(device=tri.device), tri, X, weights, source_dofs, target_dofs,
-            target_faces if self_faces else target_faces[:0], face_chunk)
+            target_faces if self_faces else target_faces[:0], face_chunk, t_chunk)
         return matrix.to(device=points.device)
     source_faces = torch.arange(len(tri), device=tri.device)
     matrix = tri.new_zeros((target_size, source_size))
-    for start in range(0, len(tri), face_chunk):
-        stop = min(start + face_chunk, len(tri))
-        mask = (target_faces[:, None] == source_faces[None, start:stop]
-                if self_faces else None)
-        kernel = functools.partial(_doublet_block, mask=mask)
-        rows = (_checkpointed(kernel, tri[start:stop], X)
-                if checkpoint_blocks else kernel(tri[start:stop], X))
-        local = torch.bmm(weights, rows.reshape(n_face, n_quad, -1))
-        columns = tri.new_zeros((target_size, 3 * (stop - start))).index_add_(
-            0, target_dofs, local.flatten(0, 1))
-        matrix.index_add_(1, source_dofs[start:stop].reshape(-1), columns)
+    grad_needed = torch.is_grad_enabled() and any(
+        t.requires_grad for t in (tri, X, weights))
+    bad_flags = None if grad_needed else torch.zeros(3, dtype=torch.bool, device=tri.device)
+    for t0 in range(0, n_face, t_chunk):
+        t1 = min(t0 + t_chunk, n_face)
+        nf = t1 - t0
+        p0, p1 = t0 * n_quad, t1 * n_quad
+        X_sub = X[p0:p1]
+        w_sub = weights[t0:t1]
+        td_sub = target_dofs[t0 * 3:t1 * 3]
+        tf_sub = target_faces[p0:p1] if self_faces else None
+        for start in range(0, len(tri), face_chunk):
+            stop = min(start + face_chunk, len(tri))
+            mask = (tf_sub[:, None] == source_faces[None, start:stop]
+                    if self_faces else None)
+            if checkpoint_blocks and grad_needed:
+                kernel = functools.partial(_doublet_block, mask=mask)
+                rows = _checkpointed(kernel, tri[start:stop], X_sub)
+            else:
+                rows = _doublet_block(tri[start:stop], X_sub, mask, bad_flags=bad_flags)
+            local = torch.bmm(w_sub, rows.reshape(nf, n_quad, -1))
+            columns = tri.new_zeros((target_size, 3 * (stop - start))).index_add_(
+                0, td_sub, local.flatten(0, 1))
+            matrix.index_add_(1, source_dofs[start:stop].reshape(-1), columns)
+    if bad_flags is not None:
+        _raise_doublet_errors(bad_flags)
     return matrix.to(device=points.device)
 
 

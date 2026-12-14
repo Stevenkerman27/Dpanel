@@ -83,29 +83,32 @@ def _assemble_cuda(tris, dofs, areas, ndof, bary, qweights, wake_tris,
                    wake_dofs, wake_basis, wake_only, targets=None):
     from .p1_assembly_torch import weak_doublet_matrix
 
-    tris, areas, bary, qweights, wake_tris, wake_basis = (
-        torch.as_tensor(value, dtype=torch.float64, device="cuda")
-        for value in (tris, areas, bary, qweights, wake_tris, wake_basis))
-    dofs = torch.as_tensor(dofs, dtype=torch.long, device="cuda")
-    wake_dofs = torch.as_tensor(wake_dofs, dtype=torch.long, device="cuda")
-    A = None if wake_only else tris.new_zeros((ndof, ndof))
-    W = tris.new_zeros((ndof, wake_basis.shape[1]))
-    b = None if wake_only else tris.new_zeros((ndof, 3))
-    # Bound temporary kernel storage as the number of wall faces grows.
-    count = len(tris) if targets is None else targets
-    for start in range(0, count, 1024):
-        batch = slice(start, min(count, start + 1024))
-        points = torch.einsum("qk,fkj->fqj", bary, tris[batch])
-        weights = (2 * areas[batch, None] * qweights)[:, :, None] * bary
-        if not wake_only:
-            A += weak_doublet_matrix(tris, points, weights, dofs, dofs[batch],
-                                     ndof, ndof, self_faces=True, target_face_offset=start)
-            b.index_add_(0, dofs[batch].flatten(), -(weights.transpose(1, 2) @ points).flatten(0, 1))
-        if wake_basis.shape[1]:
-            W += weak_doublet_matrix(wake_tris, points, weights, wake_dofs, dofs[batch],
-                                     len(wake_basis), ndof) @ wake_basis
-    return (None if wake_only else A.cpu().numpy(), W.cpu().numpy(),
-            None if wake_only else b.cpu().numpy())
+    with torch.inference_mode():
+        tris, areas, bary, qweights, wake_tris, wake_basis = (
+            torch.as_tensor(value, dtype=torch.float64, device="cuda")
+            for value in (tris, areas, bary, qweights, wake_tris, wake_basis))
+        dofs = torch.as_tensor(dofs, dtype=torch.long, device="cuda")
+        wake_dofs = torch.as_tensor(wake_dofs, dtype=torch.long, device="cuda")
+        A = None if wake_only else tris.new_zeros((ndof, ndof))
+        W = tris.new_zeros((ndof, wake_basis.shape[1]))
+        b = None if wake_only else tris.new_zeros((ndof, 3))
+        # Bound temporary kernel storage as the number of wall faces grows.
+        count = len(tris) if targets is None else targets
+        for start in range(0, count, 1024):
+            batch = slice(start, min(count, start + 1024))
+            points = torch.einsum("qk,fkj->fqj", bary, tris[batch])
+            weights = (2 * areas[batch, None] * qweights)[:, :, None] * bary
+            if not wake_only:
+                A += weak_doublet_matrix(tris, points, weights, dofs, dofs[batch],
+                                         ndof, ndof, self_faces=True, target_face_offset=start,
+                                         target_chunk=1024, checkpoint_blocks=False)
+                b.index_add_(0, dofs[batch].flatten(), -(weights.transpose(1, 2) @ points).flatten(0, 1))
+            if wake_basis.shape[1]:
+                W += weak_doublet_matrix(wake_tris, points, weights, wake_dofs, dofs[batch],
+                                         len(wake_basis), ndof, target_chunk=1024,
+                                         checkpoint_blocks=False) @ wake_basis
+        return (None if wake_only else A.cpu().numpy(), W.cpu().numpy(),
+                None if wake_only else b.cpu().numpy())
 
 
 def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64,
@@ -167,9 +170,11 @@ def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64,
     result["W"]=W
     if static is None:
         M=np.zeros((nm,nm))
-        local=np.array([[2.,1.,1.],[1.,2.,1.],[1.,1.,2.]])
-        for f,face_dofs in enumerate(dofs[:targets]):
-            M[np.ix_(face_dofs,face_dofs)]+=(areas[f]/12.)*local
+        sub = dofs[:targets]
+        w = areas[:targets] / 12.
+        for a in range(3):
+            for b in range(3):
+                np.add.at(M, (sub[:, a], sub[:, b]), w * (2. if a == b else 1.))
         result.update(A=A,M=M,b_xyz=bxyz,order=order,block=block,
                       target_face_batch=target_face_batch,wall_formulation="galerkin",
                       assembly_device=assembly_device)

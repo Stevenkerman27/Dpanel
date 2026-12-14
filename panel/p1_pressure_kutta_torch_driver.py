@@ -85,11 +85,12 @@ class TorchPressureSolve:
     reduced: "torch.Tensor"
     reduction: "torch.Tensor"
     result: object
+    solver: object = None
 
 
 def solve_pressure_kutta_torch(*, wall_operator, wall_rhs, kutta_operator, pressure_model,
                                x0, weight=5., max_nfev=80, rcond=1e-11, device=None,
-                               dtype=torch.float64, cache=None):
+                               dtype=torch.float64, cache=None, reduction=None):
     """Reduced pressure-Kutta solve on tensors; returns the full state.
 
     Parameters are the production objects: the weighted wall block and its right
@@ -111,7 +112,10 @@ def solve_pressure_kutta_torch(*, wall_operator, wall_rhs, kutta_operator, press
     if solver is None:
         from time import perf_counter
         start_factor = perf_counter()
-        reduction = null_space(kutta, rcond=rcond, device=device, dtype=dtype)
+        if reduction is None:
+            reduction = null_space(kutta, rcond=rcond, device=device, dtype=dtype)
+        else:
+            reduction = torch.as_tensor(reduction, dtype=dtype, device=device)
         if reduction.shape[1] == 0:
             raise ValueError("All independent mu/Gamma DOFs consumed by constraints")
         solver = TorchStructuredPressureKutta(wall_operator=wall, reduction=reduction,
@@ -127,4 +131,5 @@ def solve_pressure_kutta_torch(*, wall_operator, wall_rhs, kutta_operator, press
     reduced0 = reduction.mT @ start
     result = solver.solve(reduced0, max_nfev=max_nfev)
     state = reduction @ result.x
-    return TorchPressureSolve(state=state, reduced=result.x, reduction=reduction, result=result)
+    return TorchPressureSolve(state=state, reduced=result.x, reduction=reduction,
+                              result=result, solver=solver)

@@ -138,7 +138,10 @@ class TorchStructuredPressureKutta:
         self.bw = rhs
 
     def wall_response(self, rhs):
-        return torch.linalg.solve_triangular(self._R, self._Q.mT @ rhs, upper=True)
+        vector = rhs.ndim == 1
+        b = rhs.unsqueeze(-1) if vector else rhs
+        out = torch.linalg.solve_triangular(self._R, self._Q.mT @ b, upper=True)
+        return out.squeeze(-1) if vector else out
 
     def _split(self, z):
         v = self.N @ z
