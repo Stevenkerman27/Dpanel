@@ -338,6 +338,21 @@ def _pack_field(batch, row, field, wall_count):
     row["field"] = dict(field, wake_vertices=vertices[wall_count:])
 
 
+def _sweep(alphas, solve_one):
+    rows = []
+    for alpha in alphas:
+        try:
+            row = solve_one(alpha)
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            print(f"α={alpha}° 求解失败：{error}", flush=True)
+            row = dict(alpha=alpha, resolved=False, status="failed", error=error)
+        rows.append(row)
+    if all("error" in row for row in rows):
+        raise RuntimeError("全部迎角求解失败：" + rows[0]["error"])
+    return rows
+
+
 def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *, fields=False):
     from panel.automatic_wake import solve_active_wakes
     from panel.p1_lifting_g2 import FixedWakePolarSolver
@@ -351,9 +366,8 @@ def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *
     batch = {}
     if not automatic:
         cache[None] = FixedWakePolarSolver(model, kutta=kutta, assembly_device=assembly_device)
-    rows = []
-    for alpha in alphas:
-        print(f"固定尾迹 {len(rows)+1}/{len(alphas)} · α={alpha}°", flush=True)
+    def fixed_at(alpha):
+        print(f"固定尾迹 · α={alpha}°", flush=True)
         active = model
         if automatic:
             active, state, receipt = solve_active_wakes(model, alpha, kutta=kutta,
@@ -363,16 +377,20 @@ def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *
         drag = sum(exact_trefftz_piecewise_linear(g["gamma_y"], [0.,*g["gamma"],0.],
             U=1., density=1., reference_area=model.reference_area)["CDi_ideal"]
             for g in state["group_results"])
-        rows.append(dict(alpha=alpha, CL=state["CL"], CDi=drag, CD_pressure=state["CD_pressure"],
+        row = dict(alpha=alpha, CL=state["CL"], CDi=drag, CD_pressure=state["CD_pressure"],
                          CM_y=state["CM_y"], wake_selection=receipt,
-                         resolved=all(g["wake_activity"]!="unresolved" for g in state["group_results"])))
+                   resolved=all(g["wake_activity"]!="unresolved" for g in state["group_results"]))
         if fields:
-            rows[-1].update(group_rows=[{k:g.get(k) for k in ("name","CL_pressure","CL_gamma")}
+            row.update(group_rows=[{k:g.get(k) for k in ("name","CL_pressure","CL_gamma")}
                                         for g in state["group_results"]])
-            _pack_field(batch, rows[-1], _full_field(active, state["cp"]), len(active.xyz))
+            _pack_field(batch, row, _full_field(active, state["cp"]), len(active.xyz))
+        batch["kutta"] = state["kutta"]
+        return row
+
+    rows = _sweep(alphas, fixed_at)
     setup = sum(s.setup_seconds for s in cache.values())
     return dict(batch, mode="fixed_polar", polar=rows, topologies=len(cache), setup_seconds=setup,
-                reference_area=model.reference_area, kutta=state["kutta"],
+                reference_area=model.reference_area,
                 CDi_method="sum_of_ideal_planar_sheets",
                 mean_solve_seconds=(time.perf_counter()-start-setup)/len(rows))
 
@@ -429,8 +447,9 @@ def main(argv=None):
         if not args.alphas:
             result = free_at(args.alpha)
         else:
-            result = dict(mode="free_polar", polar=[])
-            for alpha in args.alphas:
+            result = dict(mode="free_polar")
+
+            def free_row(alpha):
                 row = free_at(alpha)
                 field = row.pop("field")
                 if args.fields:
@@ -438,7 +457,9 @@ def main(argv=None):
                     _pack_field(result, row, field, n)
                 row.update(alpha=alpha, CD_pressure=row["CD"], CM_y=row["CM"],
                            resolved=bool(row["converged"]))
-                result["polar"].append(row)
+                return row
+
+            result["polar"] = _sweep(args.alphas, free_row)
     elif args.wall_formulation == "p0":
         result = solve_fixed_p0(Path(args.surface))
     else:

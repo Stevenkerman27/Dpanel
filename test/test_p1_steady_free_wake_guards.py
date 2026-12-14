@@ -19,6 +19,32 @@ from panel.p1_steady_free_wake import (
     prepare_wake_material, solve_steady_free_wake)
 
 
+@pytest.mark.parametrize("persistent", [False, True])
+def test_deformation_retries_all_sheets_or_stops_safely(monkeypatch, persistent):
+    from panel import p1_steady_free_wake as solver
+    model = make_conventional_fixture(wake_panels=2)
+    limit = solver._limit_wake_step
+    requests = []
+
+    def reject_last_sheet(old, target, *args, **kwargs):
+        requests.append(target - old)
+        if len(requests) == len(model.groups) or persistent:
+            return None, None
+        return limit(old, target, *args, **kwargs)
+
+    monkeypatch.setattr(solver, "_limit_wake_step", reject_last_sheet)
+    result = solve_steady_free_wake(model, iterations=1, intersection_guard=False)
+    update = result["history"][0]["orientation_backtracking"]
+    if persistent:
+        assert result["status"] == "blocked_geometry" and not result["converged"]
+        assert update["reason"] == "deformation"
+        assert result["iterations"] == 0
+    else:
+        assert update["accepted"] and update["factor"] == .5
+        for a, b in zip(requests[:len(model.groups)], requests[len(model.groups):], strict=True):
+            np.testing.assert_allclose(b, .5*a, atol=1e-14)
+
+
 def test_shortest_edge_scales_the_two_sided_probe():
     model = make_conventional_fixture(wake_panels=2)
     g = model.groups[0]

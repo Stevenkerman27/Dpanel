@@ -741,7 +741,9 @@ def _limit_wake_step(old, target, faces, reference_area, *, cap, max_step_fold_d
             return trial, info
         nodes = np.unique(faces[bad])
         trial[nodes] = .5*(old[nodes]+trial[nodes])
-    raise ArithmeticError("Cannot bound incremental wake deformation")
+    # Adjacent faces share nodes: local clipping can move a fold downstream.
+    # Reject the entire candidate so all sheets retry at the same reduced scale.
+    return None, None
 
 
 def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
@@ -960,15 +962,18 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                 factor = min(float(a.min()) for a in scales.values())
                 candidate = {}
                 record["orientation_diagnostics"] = {}
+                reason = None
                 for g in current.groups:
                     trial = g.wake_xyz+scales[g.name][:, None]*(target[g.name]-g.wake_xyz)
                     trial[mat[g.name].attachments] = mat[g.name].reference_xyz[mat[g.name].attachments]
                     candidate[g.name], info = _limit_wake_step(
                         g.wake_xyz, trial, g.wake_faces, mat[g.name].panel_area,
                         cap=.5*mesh.reference_chord, max_step_fold_deg=max_step_fold_deg)
+                    if info is None:
+                        reason = "deformation"
+                        break
                     record["orientation_diagnostics"][g.name] = info
-                reason = None
-                if intersection_guard:
+                if reason is None and intersection_guard:
                     audit = geometry_audit(current, candidate, mat, gates, declared=declared)
                     reason = audit['reason']
                     record['geometry_contacts'] = audit['detail']['contacts']
@@ -978,9 +983,9 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                     record["accelerated"] = False
                     target = plain
                     continue
-                if reason not in ("wall", "intersection"):
+                if reason not in ("wall", "intersection", "deformation"):
                     break
-                if reason == "wall":
+                if reason in ("wall", "deformation"):
                     for scale in scales.values():
                         scale *= .5
                 else:

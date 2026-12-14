@@ -8,6 +8,24 @@ from panel.p1_steady_free_wake import prepare_wake_material
 from tools.web import params, pipeline, solve_runner
 
 
+def test_partial_free_sweep_preserves_fields(tmp_path, monkeypatch):
+    def solve(surface, alpha, *args, **kwargs):
+        if alpha in (-5, 4):
+            raise ArithmeticError("invalid wake")
+        return dict(CL=alpha, CD=0., CM=0., converged=True, wall_vertices=1,
+                    field=dict(vertices=[[0, 0, 0], [1, 0, alpha]], faces=[], cp=[alpha]))
+
+    monkeypatch.setattr(solve_runner, "solve_free", solve)
+    solve_runner.main(["--surface", "unused", "--out", str(tmp_path), "--wake", "free",
+                       "--fields", "--alphas", "-5", "0", "4", "8"])
+    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    rows = result["polar"]
+    assert [r["resolved"] for r in rows] == [False, True, False, True]
+    assert rows[2]["error"] == "ArithmeticError: invalid wake"
+    assert rows[1]["field"]["cp"] == [0]
+    assert rows[3]["field"]["wake_vertices"] == [[1, 0, 8]]
+
+
 @pytest.mark.parametrize("obstacle", [False, True])
 def test_web_cad_wakes_share_wall_solve_and_keep_separate_circulation(tmp_path, obstacle):
     pytest.importorskip("gmsh")

@@ -975,9 +975,13 @@ function openResult(result) {
   const select = el('point');
   select.replaceChildren();
   if (!state.batch) return;
-  result.polar.forEach((r,i) => select.add(new Option(r.alpha + '°' + (r.resolved ? '' : ' ⚠'), i)));
+  result.polar.forEach((r,i) => {
+    const option = new Option(r.alpha + '°' + (r.error ? ' 失败' : r.resolved ? '' : ' ⚠'), i);
+    option.disabled = !r.field;
+    select.add(option);
+  });
   state.resultViewMode = el('resultViewMode').value = 'polar';
-  selectPoint(0);
+  selectPoint(result.polar.findIndex(r => r.field));
 }
 
 function selectPoint(i) {
@@ -997,9 +1001,13 @@ el('point').onchange = () => {
 
 const columns = ['alpha','CL','CDi','CD_pressure','CM_y','resolved'];
 el('csv').onclick = () => {
-  const lines = state.batch.polar.map(r => columns.map(k => r[k]).join(','));
+  const keys = [...columns, 'status', 'error'];
+  const lines = state.batch.polar.map(r => keys.map(k => {
+    const value = String(r[k] ?? '');
+    return /[",\r\n]/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value;
+  }).join(','));
   const link = document.createElement('a');
-  link.href = URL.createObjectURL(new Blob([[columns.join(','), ...lines].join('\r\n')], {type:'text/csv'}));
+  link.href = URL.createObjectURL(new Blob([[keys.join(','), ...lines].join('\r\n')], {type:'text/csv'}));
   link.download = 'polar.csv';
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
@@ -1032,10 +1040,16 @@ function renderResult() {
       const button = document.createElement('button');
       button.textContent = r.alpha + '°';
       button.setAttribute('aria-pressed', i === +el('point').value);
-      button.onclick = tr.onclick = () => showAngle(i);
+      button.disabled = !r.field;
+      if (r.field) button.onclick = tr.onclick = () => showAngle(i);
+      if (r.error) {
+        button.textContent += ' 失败';
+        button.title = tr.title = r.error;
+      }
       strip.append(button);
       for (const k of columns) tr.insertCell().textContent = k === 'resolved'
-        ? (r.resolved ? '通过' : '待核查') : k === 'alpha' ? r.alpha : r[k]?.toFixed(5) ?? '·';
+        ? (r.error ? '失败' : r.status === 'blocked_geometry' ? '几何受阻' : r.resolved ? '通过' : '待核查')
+        : k === 'alpha' ? r.alpha : r[k]?.toFixed(5) ?? '·';
     });
   }
   const modes = el('resultViewMode');
