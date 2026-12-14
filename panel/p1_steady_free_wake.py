@@ -483,7 +483,37 @@ def _node_velocities(g, face_velocity):
     return total
 
 
-def _edge_target(g, mat, face_velocity, *, min_axial, freeze):
+class Anderson:
+    """Type II on the relaxed map, with scale-relative ridge regularization."""
+    def __init__(self, m):
+        self.m = m
+        self.history = []
+
+    def mix(self, x, y):
+        if not self.m:
+            return None
+        self.history.append((y.ravel(), (y-x).ravel()))
+        self.history = self.history[-(self.m+1):]
+        if len(self.history) < 2:
+            return None
+        dy, dr = np.diff(np.array(self.history), axis=0).transpose(1, 2, 0)
+        gram = dr.T @ dr
+        ridge = max(np.trace(gram)*1e-10, 1e-30)
+        coef = np.linalg.solve(gram+ridge*np.eye(len(gram)), dr.T @ self.history[-1][1])
+        return y-(dy @ coef).reshape(y.shape)
+
+    def propose(self, mesh, targets, mirror=None):
+        current = np.vstack([g.wake_xyz for g in mesh.groups])
+        plain = np.vstack(list(targets.values()))
+        if mirror is not None:
+            plain = .5*(plain+plain[mirror]*[1., -1., 1.])
+        mixed = self.mix(current, plain)
+        def split(values):
+            return dict(zip(targets, np.split(values, np.cumsum([len(t) for t in targets.values()])[:-1])))
+        return split(plain), None if mixed is None else split(mixed)
+
+
+def _edge_target(g, mat, face_velocity, *, min_axial, freeze, arclength=False):
     """Integrate along the material edge of each extruded triangle.
 
     Both adjacent faces share one constant P1 streamwise slope. Average
@@ -511,11 +541,15 @@ def _edge_target(g, mat, face_velocity, *, min_axial, freeze):
         parent = mat.predecessor[node]
         if parent < 0 or station[parent] != station[node]:
             raise ValueError("Missing upstream material edge")
-        blocked[node] = blocked[parent] or vel[node, 0] < min_axial
+        speed = np.linalg.norm(vel[node]) if arclength else vel[node, 0]
+        blocked[node] = blocked[parent] or speed < min_axial
         if blocked[node]:
             if not freeze:
                 raise ValueError("Reverse flow on a material edge")
             target[node] = g.wake_xyz[node]
+        elif arclength:
+            length = np.linalg.norm(mat.reference_xyz[node]-mat.reference_xyz[parent])
+            target[node] = target[parent]+length*vel[node]/speed
         else:
             target[node, 1:] = (target[parent, 1:] + (x[node]-x[parent])
                                 * vel[node, 1:]/vel[node, 0])
@@ -705,7 +739,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                            stop_at_engineering=False, continue_steps=0,
                            load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
                            load_window=4, min_backtrack_factor=0.125,
-                           symmetry=None, transport="nodal", extrapolate=False):
+                           symmetry=None, transport="nodal", extrapolate=False, anderson_m=4):
     """Return final state, relaxed wake mesh, and complete iteration history.
 
     Iteration 0 is ALWAYS the original fixed-wake solution; downstream wake
@@ -731,7 +765,12 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         raise ValueError('Invalid relaxation/iteration count or convergence tolerances')
     if symmetry is None:
         symmetry = mesh.symmetry
-    if transport not in ("nodal", "edge", "normal", "joint") or (fixed_span and transport != "nodal"):
+    arc = transport == "arclength"
+    aa = Anderson(anderson_m if arc else 0)
+    if arc:
+        from .automatic_wake import freestream_wake
+        mesh = freestream_wake(mesh, alpha_deg)
+    if transport not in ("nodal", "edge", "normal", "joint", "arclength") or (fixed_span and transport != "nodal"):
         raise ValueError("Use nodal transport for fixed span or edge/normal for extruded sheets")
     t0=time.perf_counter();mat={g.name:prepare_wake_material(g,streamwise=transport=="nodal") for g in mesh.groups}
     if intersection_guard:
@@ -777,9 +816,9 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         for g in current.groups:
             m=mat[g.name]
             stop_gamma = start_gamma + g.gamma_hat.shape[1]
-            if transport in ("edge", "normal", "joint"):
+            if transport in ("edge", "normal", "joint", "arclength"):
                 t,frozen_nodes=_edge_target(g,m,panel_velocity[g.name],min_axial=min_axial,
-                                             freeze=frozen_guard)
+                                             freeze=frozen_guard, arclength=arc)
                 if transport in ("normal", "joint") and not frozen_nodes:
                     gamma = state["gamma"][start_gamma:stop_gamma] if transport == "joint" else None
                     t = _normal_target(g, m, panel_velocity[g.name], t, gamma)
@@ -822,7 +861,8 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                 record.setdefault('clipped_nodes',{})[g.name]=np.flatnonzero(movable)[scale<1.].tolist()
             x_new[movable]=g.wake_xyz[movable]+step
             # The x-stations and material Gamma basis never move/reinterpolate.
-            x_new[m.used,0]=m.reference_xyz[m.used,0]
+            if not arc:
+                x_new[m.used,0]=m.reference_xyz[m.used,0]
             x_new[m.attachments]=m.reference_xyz[m.attachments]
             d=np.linalg.norm(x_new[movable]-g.wake_xyz[movable],axis=1)
             displacement.append(float(d.max()/mesh.reference_chord) if len(d) else 0.)
@@ -891,16 +931,12 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
             record['proposed_geometry_change']=record['wake_geometry_change']
             record['wake_geometry_change']=history[-2]['wake_geometry_change'] if i>0 else None
             break
-        if symmetry:
-            xyz = np.vstack(list(target.values()))
-            xyz = .5*(xyz + xyz[mirror]*[1., -1., 1.])
-            start = 0
-            for name, coordinates in target.items():
-                target[name] = xyz[start:start+len(coordinates)]
-                start += len(coordinates)
+        plain, mixed = aa.propose(current, target, mirror if symmetry else None)
+        target = mixed or plain
+        record["accelerated"] = mixed is not None
         if orientation_backtracking or intersection_guard:
             scales = {g.name: np.ones(len(g.wake_xyz)) for g in current.groups}
-            for attempt in range(5):
+            for attempt in range(5+int(mixed is not None)):
                 factor = min(float(a.min()) for a in scales.values())
                 candidate = {}
                 record["orientation_diagnostics"] = {}
@@ -916,6 +952,12 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                     audit = geometry_audit(current, candidate, mat, gates, declared=declared)
                     reason = audit['reason']
                     record['geometry_contacts'] = audit['detail']['contacts']
+                if target is mixed and (reason or any(d["min_factor"] < .999999
+                                        for d in record["orientation_diagnostics"].values())):
+                    aa.history.clear()
+                    record["accelerated"] = False
+                    target = plain
+                    continue
                 if reason not in ("wall", "intersection"):
                     break
                 if reason == "wall":

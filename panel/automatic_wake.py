@@ -248,6 +248,23 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     return mesh
 
 
+def freestream_wake(mesh, alpha_deg):
+    """Uniform arc stations on uncut lines, preserving length and attachment IDs."""
+    from .p1_filament_free_wake import structured_wake
+    from .p1_steady_free_wake import with_wake_xyz
+    a = np.radians(alpha_deg)
+    direction = np.array([np.cos(a), 0., np.sin(a)])
+    targets = {}
+    for g in mesh.groups:
+        grid = structured_wake(g)
+        lines = g.wake_xyz[grid]
+        length = np.linalg.norm(lines[-1]-lines[0], axis=1)
+        xyz = g.wake_xyz.copy()
+        xyz[grid] = lines[0] + np.linspace(0., 1., len(grid))[:, None, None]*length[:, None]*direction
+        targets[g.name] = xyz
+    return with_wake_xyz(mesh, targets)
+
+
 def solve_active_wakes(mesh, alpha, *, kutta=None, assembly_device="cpu"):
     """Inference only. Verify loss of small sheets against the all-candidate solution."""
     from .p1_lifting_g2 import solve_multi

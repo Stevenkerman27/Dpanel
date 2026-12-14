@@ -259,7 +259,7 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
     elif wake_method == "sheet":
         settings = {}
         if automatic and data.get("design"):
-            settings.update(transport="edge", stop_at_engineering=True)
+            settings.update(transport="arclength", stop_at_engineering=True)
             if assembly_device == "cuda":
                 settings.update(wake_potential_backend="torch", wake_device="cuda", wake_velocity_block=1024)
         value = solve_steady_free_wake(model, alpha, kutta=kutta,

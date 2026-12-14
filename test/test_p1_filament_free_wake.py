@@ -147,7 +147,11 @@ def test_intersection_guard_reports_blocked_without_moving_root(monkeypatch):
     result=module.solve_filament_free_wake(mesh,4.,iterations=1,core_radius=.08,
                                           intersection_guard=True)
     assert result["status"]=="blocked_intersection"
-    np.testing.assert_array_equal(result["mesh"].groups[0].wake_xyz,mesh.groups[0].wake_xyz)
+    from panel.automatic_wake import freestream_wake
+    initial = freestream_wake(mesh, 4.).groups[0]
+    np.testing.assert_array_equal(result["mesh"].groups[0].wake_xyz, initial.wake_xyz)
+    roots = initial.wake_attachment_nodes
+    np.testing.assert_array_equal(initial.wake_xyz[roots], mesh.groups[0].wake_xyz[roots])
     assert not result["converged"]
 
 

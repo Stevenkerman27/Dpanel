@@ -21,7 +21,7 @@ def structured_wake(group):
     grid=np.arange(len(group.wake_xyz)).reshape(-1,count)
     if group.material_station is not None:
         grid[0] = group.wake_attachment_nodes
-    if len(grid)<2 or not np.array_equal(np.sort(group.wake_attachment_nodes),grid[0]):
+    if len(grid)<2 or not np.array_equal(np.sort(group.wake_attachment_nodes),np.arange(count)):
         raise ValueError("filament experiment requires an attached first wake row")
     expected=[]
     for k in range(len(grid)-1):
@@ -267,7 +267,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                              intersection_guard=False, stop_at_engineering=False,
                              load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
                              load_window=4, min_backtrack_factor=0.125,
-                             assembly_device="cpu", kutta="pressure"):
+                             assembly_device="cpu", kutta="pressure", anderson_m=4):
     """Run steady filament free-wake iterations with separated engineering/balance checks."""
     if (iterations<0 or not 0<relaxation<=1 or geometry_tol<=0 or direction_tol<=0
             or slip_tol<=0 or cp_jump_tol<=0 or load_cl_tol<=0 or load_cd_tol<=0
@@ -276,6 +276,13 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         raise ValueError("invalid iteration count, relaxation, or convergence tolerances")
     from .p1_steady_free_wake import _aggregate_balance_diagnostics, _load_window_span
     start=time.perf_counter()
+    from .automatic_wake import freestream_wake
+    from .p1_steady_free_wake import Anderson
+    from .p1_symmetry import mirror_indices
+    mesh = freestream_wake(mesh, alpha_deg)
+    aa = Anderson(anderson_m)
+    mirror = mirror_indices(np.vstack([g.wake_xyz for g in mesh.groups]),
+                            mesh.reference_chord*1e-9) if mesh.symmetry else None
     grids={g.name:structured_wake(g) for g in mesh.groups}
     lengths={g.name:np.linalg.norm(np.diff(g.wake_xyz[grids[g.name]],axis=0),axis=2)
              for g in mesh.groups}
@@ -285,6 +292,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         gates = GeometryGates(max_step_fraction=float('inf'))
         declared = wake_wall_attachments(mesh, gates.tolerance_fraction*mesh.reference_chord)
     static=assemble_galerkin_multi(mesh,order=galerkin_order,assembly_device=assembly_device)
+    static["_material_wall_cache"] = {}
     current=mesh;history=[];status="completed"
     for iteration in range(iterations+1):
         ops=static if iteration==0 else reassemble_wake_only(current,static)
@@ -370,6 +378,9 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         if iteration==iterations or (stop_at_engineering and all(record["engineering_checks"].values())):
             break
         factor=1.
+        plain, mixed = aa.propose(current, targets, mirror)
+        targets = mixed or plain
+        record["accelerated"] = mixed is not None
         reason="geometry"
         for attempt in range(20):
             candidate={};valid=True
@@ -391,12 +402,20 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 valid = reason is None
             if valid:
                 break
+            if targets is mixed:
+                targets = plain
+                record["accelerated"] = False
+                aa.history.clear()
+                continue
             if attempt<19:
                 factor*=.5
         record["backtracking_factor"]=factor
         if not valid:
             status="blocked_"+reason
             break
+        record["proposed_geometry_change"] = max(
+            float(np.linalg.norm(candidate[g.name]-g.wake_xyz, axis=1).max()/mesh.reference_chord)
+            for g in current.groups)
         current=with_wake_xyz(current,candidate)
     if status == "completed":
         for group in current.groups:
