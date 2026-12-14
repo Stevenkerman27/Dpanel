@@ -263,7 +263,7 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
                     save_callback=save,
                     assembly_device=assembly_device, kutta=kutta)
     elif wake_method == "sheet":
-        settings = dict(core_radius=core_radius, wake_device=assembly_device,
+        settings = dict(core_radius=core_radius, diffusion=diffusion, wake_device=assembly_device,
                         stop_at_engineering=True, anderson_m=anderson_m)
         if automatic and data.get("design"):
             settings.update(transport="arclength", stop_at_engineering=True)
@@ -281,6 +281,7 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
                             accelerated=row.get("accelerated"), load_window_span=row.get("load_window_span"),
                             contacts=row.get("geometry_contacts"),
                             CD=row.get("CD_pressure"), jump_rms=row.get("jump_rms"),
+                            map_rms=row.get("map_rms"), step_rms=row.get("step_rms"),
                             raw_map_residual=row.get("raw_map_residual"),
                             normal_slip_rms={k: v["normal_slip_rms"] for k, v in row.get("wakes", {}).items()},
                             pressure_kutta_rms=row.get("pressure_kutta_rms"),
@@ -291,7 +292,7 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
                             wake_cp_jump_rms={k: v.get("wake_cp_jump_rms") for k, v in row.get("wakes", {}).items()},
                             geometry_update=row.get("orientation_backtracking"),
                             geometry_reason=row.get("geometry_reason"),
-                            backtracking_factor=row.get("backtracking_factor"),
+                            backtracking_factor=row.get("backtracking_factor", row.get("orientation_backtracking", {}).get("factor")),
                             pre_existing_wall_pairs=row.get("geometry_contacts", {}).get("pre_existing")))
     final = value["state"]
     rows = []
@@ -307,7 +308,8 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
     if sensitivity:
         _sensitivity(field, value["mesh"], final, assembly_device)
     last = history[-1] if history else {}
-    return dict(mode="free", wake_method=wake_method, wake_method_requested=requested_method,
+    from panel.wake_far_field import EXTENSION
+    return dict(mode="free", extension_chords=EXTENSION, wake_method=wake_method, wake_method_requested=requested_method,
                 wall_vertices=len(value["mesh"].xyz),
                 transport="arclength" if wake_method=="filament" else settings.get("transport","nodal"),
                 warning=warning, wall_formulation=final["wall_formulation"],

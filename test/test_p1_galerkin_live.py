@@ -114,14 +114,17 @@ def test_web_fixed_and_free_start_on_same_weak_model(tmp_path):
     filament=solve_free(surface,4.,1,reference,wake_method="filament")
     assert fixed["wall_formulation"]==free["wall_formulation"]=="galerkin"
     assert fixed["CL_gamma"] > 0. and free["CL_gamma"] > 0.
-    np.testing.assert_allclose(fixed["CL"],free["CL"],rtol=1e-12,atol=1e-12)
-    np.testing.assert_allclose(fixed["CL_gamma"],free["CL_gamma"],rtol=1e-12,atol=1e-12)
+    from panel.wake_far_field import wall_extension
     from panel.automatic_wake import freestream_wake
     from panel.p1_lifting_g2 import solve_multi
     from tools.web.solve_runner import load_p1_model
     model, _ = load_p1_model(surface, json.loads(surface.read_text()), reference)
     from panel.p1_filament_free_wake import structure_cad_wake
-    initial = freestream_wake(structure_cad_wake(model, wake_panels=8), 4.)
+    for reference_mesh, value in ((model, fixed), (wall_extension(model, 4.), free)):
+        independent = solve_multi(reference_mesh, 4.)
+        for key in ("CL","CL_gamma"):
+            np.testing.assert_allclose(independent[key],value[key],rtol=1e-12,atol=1e-12)
+    initial = wall_extension(freestream_wake(structure_cad_wake(model, wake_panels=8), 4.), 4.)
     np.testing.assert_allclose(solve_multi(initial,4.)["CL"],filament["history"][0]["CL"],
                                rtol=1e-10,atol=1e-10)
     assert filament["wake_method"]=="filament"

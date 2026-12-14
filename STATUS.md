@@ -8,7 +8,7 @@ Web 工作台支持逗号分隔迎角、升序批算、逐角 Cp 与尾迹回放
 
 Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算。
 
-面片自由尾迹局部限步失败时全局减半重试，耗尽则返回最后有效状态并标记几何受阻。Web 扫角按角隔离异常，失败原因随 CSV 导出。BWB 8°（CUDA，20 轮，97.3 s）首步减半通过，载荷稳定，映射与位移未达 L1；下一步验证更长迭代及跨构型稳健性。
+面片自由尾迹局部限步失败时全局减半重试，耗尽则返回最后有效状态并标记几何受阻。Web 扫角按角隔离异常，失败原因随 CSV 导出。BWB 远场与收敛复核见 P1-5。
 
 - **固定尾迹主线（基本成熟）**：PyTorch P1 Galerkin 弱壁面 + `pressure` Kutta（默认）+ `area` 同节点后缘恢复，支持无标签闭合外壁自动尖脊识别、镜像对称装配、连续翼根势跃传递、六构型参数化放样库（`screen`/`design`/`check`）、精确 Trefftz 诱导阻力 `CDi`、固定拓扑外壁隐式伴随（逐源块 checkpoint 降显存）及本地浏览器工作台（`tools/web`）。
 - **自由尾迹主线（有限核涡带与正则化材料面片）**：
@@ -35,7 +35,9 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
 
 - 数据：[工程基准](verification/concept_sweep/engineering.json)、[外部对照](verification/concept_sweep/free_vsp.json)、[极曲线](verification/concept_sweep/polar_reuse.json)。单一环境与约束见 AGENTS.md。
 - 当前待办（按 [docs/ROADMAP_P1.md](docs/ROADMAP_P1.md) 顺次推进）：
-  1. **[ ] P1-5（BWB 实测暴露快修）**：消除有限长尾迹末排人工起动涡 $-\Gamma(y)$（速度核改半无限拖曳射线 + 壁面矩阵 `W` 拼 `20c–30c` 刚性远场延拓，修复 16° BWB 末排 `-32.3°` 下扎）；修正 L1 过度严格的单点 `map`/`not_collapsed` 硬卡口；补齐 `sheet` 流向弥散并将 Web 首选自由尾迹设为 `free_filament`。
+  1. **[x] P1-5**：半无限射线、24c 壁面延拓、面积 RMS 和局部严重限幅比例；Web 首选涡线。BWB 6028 面 CUDA 8/12/16° 涡线 5/6/8 步、面片 5/9/7 步，均 3/3，零自交。末段 +8.08/+8.12°，相邻差 0.34/0.33°，五步最大 ΔCL 7.89e−6/9.86e−6、ΔCDp ≤2.15e−6；含续算及并发 349.1/310.7 s。涡线/面片 16° 从 4c 延至 12c ΔCL +6.53e−5/+7.01e−5。
+     −5°~20° 四构型 CUDA 30/32，149.7 s，串列翼 16/20° 仍真交；12° 后翼固定/自由/VSPAERO CL .437/.405/.427，CM_y −.968/−.910/−1.016。双翼 20° 翻面差 <1e−8 counts，6→10 格 ΔCL +.0975，展向敏感性仍明显。非宏观首轮 727 通过 8 跳过，4 个失败修复后相关组 11/11，远场微测 5/5。
+     复现：`python -m tools.wake_far_study --case all --surface runs/web/20261214-135359-78aee7/mesh/surface.json --out runs/far.json`；`--case controls --out verification/concept_sweep/far_controls.json`。分路线结果见 verification/concept_sweep/far_{filament,sheet}.json。
   2. **[ ] P2-AMR（统一伴随自适应加密）**：基于冻结尾迹伴随同时支持固定尾迹壁面加密、自由尾迹壁面加密与自由尾迹流向自动插排，产出对比基准 `verification/concept_sweep/amr.json`。
 - 后续遗留：串列翼两张尾迹接近时的裁切与再连接；固定尾迹工程误差包络；多翼 Trefftz `CDi` 交叉项。
 

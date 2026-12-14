@@ -54,7 +54,9 @@ class TorchRegularizedP1SheetField(RegularizedP1SheetField):
         self._edge_mu0 = self._tensor(self.edge_mu[:, 0])
         self._edge_slope = ((self._tensor(self.edge_mu[:, 1]) - self._edge_mu0)
                             / self._edge_length)
-        self._core2 = float(self.core_radius)**2
+        self._face_core2 = self._tensor(self.face_core2)
+        self._edge_core2 = self._tensor(self.edge_core2)
+        self._rays = self._tensor(self.rays).bool()
         self._triangles = self._tensor(self.triangles)
         self._triangle_area2 = self._tensor(self._triangle_area2)
         self._gamma = self._tensor(self.gamma)
@@ -92,10 +94,11 @@ class TorchRegularizedP1SheetField(RegularizedP1SheetField):
         r = points[:, None, :] - self._edge_a[None, :, :]
         axial = (r * self._edge_tangent[None]).sum(dim=-1)
         rho = r - axial[:, :, None] * self._edge_tangent[None]
-        effective2 = (rho * rho).sum(dim=-1) + self._core2
+        effective2 = (rho * rho).sum(dim=-1) + self._edge_core2
         root0 = torch.sqrt(effective2 + axial * axial)
         root1 = torch.sqrt(effective2 + (axial - self._edge_length) ** 2)
         i0 = (axial / root0 - (axial - self._edge_length) / root1) / effective2
+        i0 = torch.where(self._rays, (1+axial/root0)/effective2, i0)
         i1 = axial * i0 + 1.0 / root0 - 1.0 / root1
         weighted = self._edge_mu0 * i0 + self._edge_slope * i1
         cross = torch.linalg.cross(self._edge_tangent[None].expand_as(rho), rho, dim=-1)
@@ -134,7 +137,7 @@ class TorchRegularizedP1SheetField(RegularizedP1SheetField):
         for first in range(0, points.shape[0], step):
             block = points[first:first + step]
             r = block[:, None, None, :] - source[None, :, :, :]
-            den = ((r * r).sum(dim=-1) + self._core2).pow(1.5)
+            den = ((r * r).sum(dim=-1) + self._face_core2[:,None]).pow(1.5)
             integral[first:first + block.shape[0]] = torch.einsum(
                 "q,bfq,bfqi->bfi", weights, 1.0 / den, r)
         integral = integral * self._triangle_area2[None, :, None]

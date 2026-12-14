@@ -607,7 +607,7 @@ function solveControls() {
   const batch = angles().length > 1, wake = el('wake').value;
   el('sensitivity').disabled = batch;
   for (const id of ['iterations','anderson_m','core_radius','diffusion']) {
-    el(id).parentElement.hidden = wake === 'fixed' || (id === 'diffusion' && wake !== 'free_filament')
+    el(id).parentElement.hidden = wake === 'fixed'
       || (id === 'anderson_m' && wake === 'free' && !state.build?.design);
   }
   el('route').textContent = wake === 'fixed' ? (batch ? '固定尾迹 · 分解复用与热启动' : '')
@@ -1089,7 +1089,11 @@ function renderResult() {
     if (last) {
       setResultRow('推进 / Anderson 加速步', (result.transport === 'arclength' ? '弧长' : '节点') +
         ' / ' + result.history.filter(r=>r.accelerated).length);
-      setResultRow('映射残差 / 回溯因子', fmt(last.raw_map_residual) + ' / ' + fmt(last.backtracking_factor,3));
+      const step = result.history.at(-2);
+      setResultRow('远场延拓', result.extension_chords + 'c · 半无限拖曳涡');
+      setResultRow('映射 / 步长 RMS', fmt(last.map_rms) + ' / ' + fmt(step?.step_rms));
+      setResultRow('映射峰值 / 全局回溯', fmt(Math.max(...Object.values([last.raw_map_residual].flatMap(v =>
+        typeof v === 'number' ? [v] : Object.values(v || {}))))) + ' / ' + fmt(step?.backtracking_factor,3));
       if (last.geometry_reason || !engOk) setResultRow('终止原因', last.geometry_reason || result.status, true);
       if (last.contacts?.intersection_pair) setResultRow('相交面元', JSON.stringify(last.contacts.intersection_pair), true);
     }

@@ -17,6 +17,7 @@ roll-up and far wake. The wall equation uses the Galerkin weak form.
 """
 from __future__ import annotations
 
+from .wake_far_field import mobile_step, residual, stations, wall_extension
 from dataclasses import dataclass, replace
 import time
 
@@ -393,7 +394,7 @@ def _safe_probe_scales(centers, normals, heights, steps, triangles, own_faces,
 def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
                        probe_fraction=0.055, step_fraction=0.009,
                        probe_floor_fraction=0.0, block=24,
-                       potential_backend='numpy', device='cpu', extrapolate=False, core_radius=None):
+                       potential_backend='numpy', device='cpu', extrapolate=False, core_radius=None, diffusion=0.):
     """PV approximate velocity at EVERY wake-face centroid from both sheet sides.
 
     Evaluate the complete P1 potential on each side of each sheet then take
@@ -418,7 +419,8 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
             parts.append((group.wake_xyz, group.wake_faces, values))
             start = stop
         theta = np.radians(state["alpha_deg"])
-        field = TorchRegularizedP1SheetField(parts, core_radius=core_radius*mesh.reference_chord,
+        field = TorchRegularizedP1SheetField(parts, diffusion=diffusion,
+            stations=[None]+[stations(g) for g in mesh.groups], core_radius=core_radius*mesh.reference_chord,
             freestream=(np.cos(theta), 0., np.sin(theta)), quadrature_order=6, device=device)
     wake_start=len(wall.triangles)
     for g in mesh.groups:
@@ -761,7 +763,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                            stop_at_engineering=False, continue_steps=0,
                            load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
                            load_window=4, min_backtrack_factor=0.125,
-                           symmetry=None, transport="nodal", extrapolate=False, anderson_m=4, core_radius=None):
+                           symmetry=None, transport="nodal", extrapolate=False, anderson_m=4, core_radius=None, diffusion=.04):
     """Return final state, relaxed wake mesh, and complete iteration history.
 
     Iteration 0 is ALWAYS the original fixed-wake solution; downstream wake
@@ -801,7 +803,9 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                               max_area_ratio=float('inf'))
         declared = wake_wall_attachments(mesh, gates.tolerance_fraction*mesh.reference_chord)
     from .p1_galerkin_wall import assemble_galerkin_multi
-    fixed=assemble_galerkin_multi(mesh,order=galerkin_order,assembly_device=assembly_device,
+    def wall(m):
+        return wall_extension(m, alpha_deg) if core_radius is not None else m
+    fixed=assemble_galerkin_multi(wall(mesh),order=galerkin_order,assembly_device=assembly_device,
                                   symmetry=symmetry)
     if symmetry:
         from .p1_symmetry import mirror_indices
@@ -815,13 +819,13 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
     blocked_geometry=False
     engineering_stop = None
     for i in range(iterations+1):
-        ops=reassemble_wake_only(current,fixed) if i else fixed
+        ops=reassemble_wake_only(wall(current),fixed) if i else fixed
         state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,operators=ops)
         panel_velocity,slip=mean_wake_velocity(current,state,
                     probe_fraction=probe_fraction,step_fraction=step_fraction,
                     probe_floor_fraction=probe_floor_fraction,
                     block=wake_velocity_block,potential_backend=wake_potential_backend,
-                    device=wake_device, extrapolate=extrapolate, core_radius=core_radius)
+                    device=wake_device, extrapolate=extrapolate, core_radius=core_radius, diffusion=diffusion)
         record=dict(iteration=i,CL=state['CL'],CL_gamma=state['CL_gamma'],
                 CD_pressure=state['CD_pressure'],CM_y=state['CM_y'],
                 elapsed_seconds=time.perf_counter()-t0,
@@ -854,6 +858,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
             x_new=g.wake_xyz.copy()
             movable=np.zeros(len(x_new),bool);movable[m.used]=True
             movable[m.attachments]=False
+            record["map_rms"] = max(record.get("map_rms", 0.), residual(g, t-g.wake_xyz, mesh.reference_chord))
             record.setdefault('raw_map_residual',{})[g.name]=float(
                 np.linalg.norm(t[m.used]-g.wake_xyz[m.used],axis=1).max()/mesh.reference_chord)
             record.setdefault('attachment_target_displacement',{})[g.name]=float(
@@ -897,13 +902,11 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         current_contacts_ok = (not prev_contacts.get("pre_existing")
                                and not prev_contacts.get("violations_count"))
         prev_factor = prev_record.get("orientation_backtracking", {}).get("factor", 1.0)
-        local_factor = min((d["min_factor"] for d in prev_record.get("orientation_diagnostics", {}).values()),
-                           default=1.)
-        not_collapsed = prev_factor*local_factor >= min_backtrack_factor
+        not_collapsed = mobile_step(prev_factor, prev_record.get("severe_fraction", 0.), min_backtrack_factor)
         inner_ok = (all(r["wake_activity"] != "unresolved" for r in state["group_results"])
                     and bool(np.isfinite([state["CL"], state["CD_pressure"], state["CM_y"]]).all()))
-        map_ok = max(record["raw_map_residual"].values()) < geometry_tol
-        step_ok = i > 0 and prev_record["wake_geometry_change"] < geometry_tol
+        map_ok = record["map_rms"] < geometry_tol
+        step_ok = i > 0 and prev_record["step_rms"] < geometry_tol
         mobile_ok = not any(frozen.values())
         span = _load_window_span(history, load_window)
         loads_ok = bool(
@@ -958,8 +961,8 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         record["accelerated"] = mixed is not None
         if orientation_backtracking or intersection_guard:
             scales = {g.name: np.ones(len(g.wake_xyz)) for g in current.groups}
+            factor = 1.
             for attempt in range(5+int(mixed is not None)):
-                factor = min(float(a.min()) for a in scales.values())
                 candidate = {}
                 record["orientation_diagnostics"] = {}
                 reason = None
@@ -986,6 +989,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                 if reason not in ("wall", "intersection", "deformation"):
                     break
                 if reason in ("wall", "deformation"):
+                    factor *= .5
                     for scale in scales.values():
                         scale *= .5
                 else:
@@ -1006,10 +1010,18 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                 blocked_geometry=True
                 record['wake_geometry_change']=0.
                 break
+            severe = 0
+            for g in current.groups:
+                requested = np.linalg.norm(target[g.name]-g.wake_xyz, axis=1)
+                actual = np.linalg.norm(candidate[g.name]-g.wake_xyz, axis=1)
+                severe += int(np.sum(actual < min_backtrack_factor*requested))
+            record["severe_fraction"] = severe/max(1, sum(record["relaxed_nodes"].values()))
             target=candidate
             record['wake_geometry_change']=max(
                 float(np.linalg.norm(target[g.name]-g.wake_xyz, axis=1).max()/mesh.reference_chord)
                 for g in current.groups)
+        record["step_rms"] = max(residual(g, target[g.name]-g.wake_xyz, mesh.reference_chord)
+                                 for g in current.groups)
         current=with_wake_xyz(current,target)
     engineering_converged=bool(not blocked_geometry and all(history[-1]["engineering_checks"].values()))
     physical_equilibrium=bool(not blocked_geometry and all(history[-1]["equilibrium_checks"].values()))

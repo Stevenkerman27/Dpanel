@@ -47,7 +47,7 @@ def _triangle_geometry(xyz, faces, values):
     return tri, normal, gamma, av, grad
 
 
-def _edge_traces(xyz, faces, values):
+def _edge_traces(xyz, faces, values, *, indices=False):
     """Combine opposite-oriented traces on each actual topological edge."""
     traces = {}
     for face, nodal in zip(np.asarray(faces, int), np.asarray(values, float)):
@@ -61,6 +61,8 @@ def _edge_traces(xyz, faces, values):
             traces.setdefault(key, np.zeros(2))
             traces[key] += sign*np.asarray(pair)
     keys = [key for key, pair in traces.items() if np.any(pair != 0.0)]
+    if indices:
+        return np.asarray(keys, int).reshape(-1,2), np.asarray([traces[k] for k in keys]).reshape(-1,2)
     if not keys:
         return np.empty((0, 3)), np.empty((0, 3)), np.empty((0, 2))
     ids = np.asarray(keys, int)
@@ -78,7 +80,7 @@ class RegularizedP1SheetField:
     """
 
     def __init__(self, parts, *, freestream=(1.0, 0.0, 0.0),
-                 core_radius, quadrature_order=48,
+                 core_radius, quadrature_order=48, stations=None, diffusion=0.,
                  area_quadrature="legacy_duffy", fan_order=16, fan_strips=8,
                  fan_swap=False, fan_refinement_order=None,
                  fan_refinement_strips=None, near_ratio=2.0,
@@ -158,9 +160,38 @@ class RegularizedP1SheetField:
         self.last_adaptive = None
         self._quadrature = {}
         tri_parts, normal_parts, gamma_parts, edge_a, edge_b, edge_mu = [], [], [], [], [], []
-        for xyz, faces, values in parts:
+        if diffusion < 0 or (diffusion and area_quadrature != "legacy_duffy"):
+            raise ValueError("diffusion needs nonnegative rate and Duffy area quadrature")
+        edge_core, face_core, rays = [], [], []
+        for index, (xyz, faces, values) in enumerate(parts):
             tri, normal, gamma, _av, _grad = _triangle_geometry(xyz, faces, values)
-            a, b, mu = _edge_traces(xyz, faces, values)
+            ids, mu = _edge_traces(xyz, faces, values, indices=True)
+            info = None if stations is None else stations[index]
+            s = np.zeros(len(xyz))
+            terminal = np.zeros(len(xyz), bool)
+            if info is not None:
+                s, last = info
+                terminal[last] = True
+            face_core.append(self.core_radius**2+diffusion*s[faces].mean(axis=1))
+            cut = terminal[ids].all(axis=1)
+            a,b = np.asarray(xyz)[ids[~cut]].transpose(1,0,2)
+            edge_core.append(self.core_radius**2+diffusion*s[ids[~cut]].mean(axis=1))
+            rays.append(np.zeros(len(a), bool))
+            if cut.any():
+                # Extend each P1 trace: endpoint filaments and a distributed
+                # d(mu)/dt between them. Integrate the latter by Gauss nodes.
+                q,w = np.polynomial.legendre.leggauss(6)
+                t = np.r_[0., (q+1)/2, 1.]
+                u,v = ids[cut].T
+                left,right = mu[cut].T
+                strength = np.column_stack((left, (right-left)[:,None]*w/2, -right)).ravel()
+                starts = (xyz[u,None]+(xyz[v]-xyz[u])[:,None]*t[:,None]).reshape(-1,3)
+                station = (s[u,None]+(s[v]-s[u])[:,None]*t).ravel()
+                edge_core.append(self.core_radius**2+diffusion*station)
+                rays.append(np.ones(len(starts), bool))
+                a = np.vstack((a, starts))
+                b = np.vstack((b, starts+self.freestream/np.linalg.norm(self.freestream)))
+                mu = np.vstack((mu[~cut], np.column_stack((strength,strength))))
             tri_parts.append(tri)
             normal_parts.append(normal)
             gamma_parts.append(gamma)
@@ -170,6 +201,9 @@ class RegularizedP1SheetField:
                 edge_mu.append(mu)
         if not tri_parts:
             raise ValueError("at least one nonempty P1 sheet part is required")
+        self.rays = np.concatenate(rays)
+        self.edge_core2 = np.concatenate(edge_core)
+        self.face_core2 = np.concatenate(face_core)
         self.triangles = np.concatenate(tri_parts)
         # Cache the doubled area in the same order as self.triangles: compute it
         # from the concatenated array so that the per-part lists no longer have
@@ -215,10 +249,11 @@ class RegularizedP1SheetField:
         r = point[None, :]-self.edge_a
         axial = np.einsum("ei,ei->e", r, tangent)
         rho = r-axial[:, None]*tangent
-        effective2 = np.einsum("ei,ei->e", rho, rho)+self.core_radius**2
+        effective2 = np.einsum("ei,ei->e", rho, rho)+self.edge_core2
         root0 = np.sqrt(effective2+axial**2)
         root1 = np.sqrt(effective2+(axial-length)**2)
         i0 = (axial/root0-(axial-length)/root1)/effective2
+        i0[self.rays] = ((1+axial/root0)/effective2)[self.rays]
         # I1 = integral_0^L s ds / (effective2 + (q-s)^2)^(3/2).
         i1 = axial*i0 + 1.0/root0-1.0/root1
         slope = (self.edge_mu[:, 1]-self.edge_mu[:, 0])/length
@@ -278,7 +313,7 @@ class RegularizedP1SheetField:
         bary, weights = self._quadrature[order]
         source = np.einsum("qv,fvi->fqi", bary, self.triangles)
         r = point[None, None, :]-source
-        den = (np.einsum("fqi,fqi->fq", r, r)+self.core_radius**2)**1.5
+        den = (np.einsum("fqi,fqi->fq", r, r)+self.face_core2[:,None])**1.5
         # Duffy map Jacobian is |(x1-x0) x (x2-x0)| * (1-u).
         area_integral = np.einsum(
             "fq,fqi->fi", weights[None, :]/den, r)*self._triangle_area2[:, None]
@@ -377,7 +412,7 @@ class RegularizedP1SheetField:
         for first in range(0, len(pts), chunk_size):
             p = pts[first:first+chunk_size]
             r = p[:, None, None, :]-source[None, :, :, :]
-            den = (np.einsum("cfqi,cfqi->cfq", r, r)+self.core_radius**2)**1.5
+            den = (np.einsum("cfqi,cfqi->cfq", r, r)+self.face_core2[:,None])**1.5
             area_integral = np.einsum(
                 "cfq,cfqi->cfi", weights[None, None, :]/den, r)
             area_integral *= self._triangle_area2[None, :, None]

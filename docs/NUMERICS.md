@@ -84,12 +84,17 @@ $$\min_s \|L^{-1}(A_{\mathrm{full}} s - b)\|^2 \quad \text{s.t.} \quad C s = 0, 
    - `inner`：内层壁面与 Kutta 求解通过，载荷有限；
    - `contacts` / `geometry`：**当前步**无穿壁、无预存接触冲突、无非邻接自交（早期瞬态接触不永久污染后续步）；
    - `mobile`：无轴向停滞冻结节点（面片路径）；
-   - `map` & `step`：未松弛映射残差与上一步有效步长均 `< geometry_tol`；
-   - `not_collapsed`：上一步几何回溯因子 $\ge$ `min_backtrack_factor`；
+   - `map` & `step`：各组未松弛映射与上一步实际位移的活动节点面积加权 RMS 均 `< geometry_tol`（相邻三角形面积集总，除以参考弦长，排除附着点）。`map_rms`、`step_rms` 按组取大；`raw_map_residual` 与位移峰值仅诊断；
+   - `not_collapsed`：上一步全局回溯因子至少为 `min_backtrack_factor`，且实际/请求位移低于该门限的活动节点比例不超过 25%；
    - `loads`：近 `load_window` 状态载荷极差满足 `CL < load_cl_tol`、`CD_pressure < load_cd_tol`、`CM_y < load_cm_tol`。
 2. **L2 物理平衡诊断（`balance_diagnostics`、`balance_checks`、`physical_equilibrium`）**：
    - 独立报告全尾迹面积加权 `area_normal_slip_rms`、`area_cp_jump_rms`、均值绝对残差及载荷归一化值（除以 $\max(1, |C_L|)$），仅供网格加密与算法研究参考，**不阻塞单网格工程收敛**。
    - 仅当调用方显式要求强平衡不动点（如 `stop_at_equilibrium=True` 或自由尾迹精确隐式伴随）时检查 `physical_equilibrium`。
+
+### 自由尾迹开边界
+
+有限核涡带与正则化面片均去除末排横向闭合涡。沿来流延伸半无限拖曳涡，Rosenhead–Moore 轴向积分上限取 +1。面片按有向边端值及面内线性变化的六点 Gauss 积分延伸。核半径平方按材料弧长增长 `rc0² + diffusion*s`，面、边按节点平均弧长取值，射线冻结在末排，壁面不弥散。弥散面片使用 Duffy 积分。固定尾迹与旧版无核探针保留原边界。
+壁面 W 单独拼接沿来流 24c 的刚性延拓，沿用末排环量基；自由节点、接触、面积统计、回放均不包含延拓片。
 
 ## 9 硬件、线程与进程约束
 
