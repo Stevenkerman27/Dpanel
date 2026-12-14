@@ -10,10 +10,11 @@ from .material_equilibrium import DEVICE, biplane
 from .wake_residual_study import flip_strip
 
 
-def evaluate(model, alpha, radius=.035, diffusion=.04, *, follow=0, iterations=20):
+def evaluate(model, alpha, radius=.035, diffusion=.04, *, follow=0, iterations=20,
+             aft_load=None, **settings):
     result = solve_filament_free_wake(model, alpha, relaxation=.5, iterations=iterations,
         assembly_device=DEVICE, stop_at_engineering=True, intersection_guard=True,
-        core_radius=radius, diffusion=diffusion, continue_steps=follow)
+        core_radius=radius, diffusion=diffusion, continue_steps=follow, **settings)
     history = result["history"]
     h = next((t for t in history if all(t["engineering_checks"].values())), history[-1])
     row = dict(alpha=alpha, radius=radius, diffusion=diffusion, steps=h["iteration"],
@@ -24,6 +25,9 @@ def evaluate(model, alpha, radius=.035, diffusion=.04, *, follow=0, iterations=2
         row[k] = h[k]
         row["drift_"+k] = max(abs(t[k]-h[k]) for t in history[h["iteration"]:])
     row["aft_CL"] = next(g["CL_pressure"] for g in h["groups"] if g["name"]==aft)
+    if aft_load:
+        row["aft_CL"] = aft_load(result["state"])
+    row.update(settings, direction_error=h["direction_residual"])
     return row
 
 

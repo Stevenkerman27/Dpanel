@@ -5,6 +5,25 @@ from panel.automatic_wake import freestream_wake
 from panel.p1_steady_free_wake import _edge_target, prepare_wake_material
 
 
+def test_bridge_releases_downstream_and_tail_is_independent():
+    from tools.concept_sweep import engineering_models, tail_pressure
+    from panel.p1_filament_free_wake import bridge_release
+    _, mesh = next(engineering_models())
+    for g in mesh.groups:
+        grid = structured_wake(g)
+        weight = bridge_release(g, grid, np.ones_like(grid[1:], float), 1.5)
+        assert (np.diff(weight, axis=0) >= 0).all()
+        assert weight[-1].min() > 0
+        assert weight[0].min() == 0
+    load = tail_pressure(mesh, "screen")
+    cp = np.zeros(len(mesh.faces))
+    cp[0] = 1.
+    assert load(dict(cp=cp, alpha_deg=0)) == 0
+    tri = mesh.xyz[mesh.faces]
+    cp[:] = np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])[:,2]
+    assert load(dict(cp=cp, alpha_deg=0)) < 0
+
+
 def test_regularized_zero_strength_sheet():
     from panel.p1_steady_free_wake import mean_wake_velocity
     m = freestream_wake(biplane(4, 3), 20)

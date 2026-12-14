@@ -16,6 +16,15 @@ def run(case):
     return study(case, Path(folder)/f"{case}.json" if folder else None)
 
 
+def test_engineering_free_wake():
+    results = run("engineering")["results"]
+    assert set(results) == {"crm_screen", "crm_design", "canard", "tandem", "swept30", "taper10"}
+    for rows in results.values():
+        assert [r["alpha"] for r in rows] == list(FREE_ANGLES)
+        assert all(np.isfinite([r["aft_CL"], r["fixed"]["aft_CL"], r["CM_y"]]).all() for r in rows)
+    assert sum(r["L1"] for rows in results.values() for r in rows) >= 46
+
+
 def test_wake_residuals(record_property):
     results = run("residuals")["results"]
     base = {r["alpha"]: r["trace"] for r in results[0]["rows"]}

@@ -835,7 +835,7 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
             cls = classify_swept_wall(hull, tri, tol=tol, declared=declared_kind,
                                       declared_region=region, graze_tol=graze if region is not None else 0.)
             detail['contacts']['tested'] += 1
-            if cls.kind == 'contact' and cls.violation and not convex_overlap(hull, tri, tol):
+            if cls.violation and not convex_overlap(hull, tri, tol):
                 continue
             if cls.kind != 'disjoint':
                 kinds = detail['contacts']['kinds']

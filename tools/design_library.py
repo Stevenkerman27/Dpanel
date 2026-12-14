@@ -67,11 +67,11 @@ DESIGNS = dict(crm=transport, bwb=_bwb, joined_wing=lambda cfg: _closed_wing(cfg
                twin_tail=_twin_tail, downstream_body=_downstream_body)
 
 
-def design_mesh(name, *, config="design", n=None, wake_panels=1, symmetry=True):
+def design_mesh(name, *, config="design", n=None, wake_panels=1, symmetry=True, wake_chords=12.):
     """Pass a preset or MeshConfig. n is the compact study resolution."""
     if n is not None:
         config = MeshConfig(n, 2*n, max(6, n))
     cfg = PRESETS[config] if isinstance(config, str) else config
     model = candidate_mesh(*mirror_parts(DESIGNS[name](cfg)), reference_area=4., reference_chord=1.,
-                           wake_panels=wake_panels)
+                           wake_panels=wake_panels, wake_chords=wake_chords)
     return model if symmetry else replace(model, symmetry=False)

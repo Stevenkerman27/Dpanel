@@ -17,9 +17,59 @@ ROOT = Path(__file__).resolve().parents[1]
 CASE_FILE = ROOT / "verification" / "issue92" / "b3_cases.json"
 
 
+def engineering_vsp(vsp, exe, work, out):
+    import subprocess
+    from .concept_sweep import FREE_ANGLES
+    from vspapi.results import read_polar
+    report = dict(version=vsp.GetVSPVersion(), wake_iters=8, cases={})
+    for name in ("tandem", "swept30"):
+        vsp.ClearVSPModel()
+        for j in range(2 if name=="tandem" else 1):
+            wing = vsp.AddGeom("WING", "")
+            vsp.SetDriverGroup(wing, 1, vsp.SPAN_WSECT_DRIVER, vsp.ROOTC_WSECT_DRIVER,
+                               vsp.TIPC_WSECT_DRIVER)
+            for key, val in dict(Span=2., Root_Chord=1., Tip_Chord=1., Sweep=30. if name=="swept30" else 0.,
+                                 Sweep_Location=0., SectTess_U=13).items():
+                vsp.SetParmVal(wing, key, "XSec_1", val)
+            for i in (0,1):
+                vsp.SetParmVal(wing, "Camber", f"XSecCurve_{i}", 0.)
+                vsp.SetParmVal(wing, "ThickChord", f"XSecCurve_{i}", .12)
+            vsp.SetParmVal(wing, "Tess_W", "Shape", 25)
+            vsp.SetParmVal(wing, "X_Rel_Location", "XForm", 1.6*j)
+            vsp.SetParmVal(wing, "Z_Rel_Location", "XForm", .6*j)
+            vsp.SetSetFlag(wing, vsp.SET_FIRST_USER, True)
+            vsp.Update()
+        vsp.WriteVSPFile(str(work/f"{name}.vsp3"), vsp.SET_ALL)
+        b3_vspaero._geometry.symmetry = 1
+        geom = b3_vspaero._geometry(vsp, "panel")
+        if geom.resolve() != work/f"{name}.vspgeom":
+            (work/f"{name}.vspgeom").write_bytes(geom.read_bytes())
+        spec = dict(sref=4., cref=1., half_span=2., moment_reference=[0.]*3, symmetry=1,
+                    alphas_deg=FREE_ANGLES)
+        b3_vspaero._sweep_config(spec, wake_iters=8).write(work/f"{name}.vspaero")
+        with (work/f"{name}.log").open("w") as log:
+            subprocess.run([str(exe), "-omp", "4", name], cwd=work, stdout=log,
+                           stderr=subprocess.STDOUT, check=True)
+        rows = read_polar(work/f"{name}.polar")
+        if [r["AoA"] for r in rows] != list(FREE_ANGLES):
+            raise ValueError("incomplete VSPAERO polar")
+        polar = [{k:r[k] for k in ("AoA","CLwtot","CMiy","CDiw")} for r in rows]
+        if name == "tandem":
+            blocks = (work/f"{name}.lod").read_text().split("Sref_")[1:]
+            for point, block in zip(polar, blocks, strict=True):
+                strips = [line.split() for line in block.splitlines() if line.split()[:2]==["8","2"]]
+                if not strips or any(abs(float(s[3])-2.6)>1e-4 for s in strips):
+                    raise ValueError("missing tandem rear wing strips")
+                point["aft_CL"] = sum(float(s[9])*(float(s[11])-float(s[14])) for s in strips)*2/4
+        report["cases"][name] = polar
+        print(name, polar[-1], flush=True)
+    out.write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")
+
+
 def main(argv=None):
     manifest = json.loads(CASE_FILE.read_text(encoding="utf-8"))
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engineering", action="store_true")
     parser.add_argument("--case", action="append", choices=manifest["cases"])
     parser.add_argument("--out", type=Path, default=ROOT / "runs/verification/vspaero")
     parser.add_argument("--vsp-root", type=Path, required=True)
@@ -33,6 +83,10 @@ def main(argv=None):
         sys.path.insert(0, str(vsp_root / "python" / package))
     import openvsp
 
+    if args.engineering:
+        workdir = ROOT/"runs"/"verification"/"free_vsp"
+        workdir.mkdir(parents=True, exist_ok=True)
+        return engineering_vsp(openvsp, exe, workdir, args.out)
     workdir = args.out.resolve() / f"vsp_{uuid4().hex[:12]}"
     workdir.mkdir(parents=True)
     alphas = manifest["alphas_deg"]

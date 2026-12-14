@@ -247,6 +247,19 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
     return velocity
 
 
+def bridge_release(group, grid, lengths, width):
+    """Blend across the constant-jump wall continuation, releasing aft of its end."""
+    root = group.wake_xyz[grid[0]]
+    interior = np.nonzero(np.count_nonzero(group.gamma_hat[grid[0]], axis=1) > 1)[0]
+    if not len(interior):
+        raise ValueError("bridge release requires interpolated wall contacts")
+    radius = max(abs(root[interior[0]-1,1]), abs(root[interior[-1]+1,1]))
+    span = np.maximum(abs(root[:,1])-radius, 0.)
+    x = root[:,0]+np.cumsum(lengths, axis=0)-lengths*.5
+    aft = np.maximum(0., x-root[interior,0].max())
+    return -np.expm1(-((span/width)**4+(aft/width)**2))
+
+
 def line_target(xyz, velocity, lengths):
     """Integrate segment directions downstream while preserving material lengths."""
     speed=np.linalg.norm(velocity,axis=2)
@@ -290,6 +303,7 @@ def audit_nonadjacent_intersections(xyz, faces, tol=1e-9):
 def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.25,
                              core_radius=.035, subdivisions=6, galerkin_order=3,
                              diffusion=.04, local_chords=None, continue_steps=0,
+                             bridge_width=None, initial_alpha=None,
                              geometry_tol=.002, direction_tol=.01, slip_tol=.01,
                              cp_jump_tol=.01, max_nfev=80, save_callback=None,
                              intersection_guard=False, stop_at_engineering=False,
@@ -307,13 +321,15 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     from .automatic_wake import freestream_wake
     from .p1_steady_free_wake import Anderson
     from .p1_symmetry import mirror_indices
-    mesh = freestream_wake(mesh, alpha_deg)
+    mesh = freestream_wake(mesh, alpha_deg if initial_alpha is None else initial_alpha)
     aa = Anderson(anderson_m)
     mirror = mirror_indices(np.vstack([g.wake_xyz for g in mesh.groups]),
                             mesh.reference_chord*1e-9) if mesh.symmetry else None
     grids={g.name:structured_wake(g) for g in mesh.groups}
     lengths={g.name:np.linalg.norm(np.diff(g.wake_xyz[grids[g.name]],axis=0),axis=2)
              for g in mesh.groups}
+    release = {g.name: bridge_release(g, grids[g.name], lengths[g.name], bridge_width*mesh.reference_chord)
+               for g in mesh.groups if bridge_width and g.contact_pairs is not None}
     if intersection_guard:
         from .p1_coupled_material_wake import GeometryGates, geometry_audit, wake_wall_attachments
         materials = {g.name:prepare_wake_material(g) for g in mesh.groups}
@@ -348,6 +364,9 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             direction/=np.linalg.norm(direction,axis=2)[:,:,None]
             unit=v/np.linalg.norm(v,axis=2)[:,:,None]
             direction_error=max(direction_error,float(np.linalg.norm(direction-unit,axis=2).max()))
+            if group.name in release:
+                weight = release[group.name][..., None]
+                v = v*weight+(1-weight)*[1.,0.,0.]
             target=line_target(xyz,v,lengths[group.name])
             map_error=max(map_error,float(np.linalg.norm(target-xyz,axis=2).max()/mesh.reference_chord))
             new=group.wake_xyz.copy()

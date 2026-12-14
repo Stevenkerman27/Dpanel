@@ -245,10 +245,10 @@ def test_orientation_backtracking_cannot_turn_a_large_map_residual_into_converge
     cross0 = np.cross(before[:,1]-before[:,0],before[:,2]-before[:,0])
     cross1 = np.cross(after[:,1]-after[:,0],after[:,2]-after[:,0])
     assert np.all(np.einsum("fi,fi->f",cross0,cross1)>0)
-    assert result["history"][0]["orientation_backtracking"]["factor"] < 1.
     diagnostic = result["history"][0]["orientation_diagnostics"]["lifting_0"]
-    assert diagnostic["trial_ratio"] < 0.
-    assert len(diagnostic["nodes"]) == 3
+    assert diagnostic["min_factor"] < .125
+    assert diagnostic["accepted_max"] <= .5*mesh.reference_chord
+    assert not result["history"][1]["engineering_checks"]["not_collapsed"]
     assert max(result["history"][0]["raw_map_residual"].values()) > 1.
     assert not result["converged"]
 

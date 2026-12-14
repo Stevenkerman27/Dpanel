@@ -75,3 +75,12 @@ python -m tools.vspaero_compare --vsp-root D:/3D/Projects/OpenVSP-3.56.0-win64 -
 1. 固定尾迹诱导阻力以精确 Trefftz `CDi` 为主口径；压力阻力在 `design`/`check` 档位作工程参考；
 2. 跨软件比较须记录软件版本、参考面积、尾迹设置和压缩性/弯度对齐条件，不把外部工具当作绝对真值；
 3. 多翼 Euler 展向效率对照参考 `test/test_euler_span_efficiency.py`（Schirra & Watmuff 椭圆/新月单双翼与 Chao & van Dam 梯形翼）。
+
+### 自由尾迹工程基准
+
+- `python -m tools.concept_sweep --case engineering --out verification/concept_sweep/engineering.json`：六种模型各八点；水平固定尾迹逐点参照，压力积分采用同一参考面积、原点力矩。串列翼从水平初值自由推进。CRM 共壁后翼按放样尾翼面序单独积分。
+- `python -m tools.vspaero_compare --engineering --vsp-root D:/3D/Projects/OpenVSP-3.57.1-win64 --out verification/concept_sweep/free_vsp.json`：同平面形、NACA 0012、S=4、c=1、原点力矩，厚面板、对称、8 次尾迹迭代。取 CLwtot、CMiy 和 CDiw，串列后翼按第二张涡片的 Cl 减 Clo 乘条带面积后镜像。对比升力与俯仰趋势，网格与翼型尾缘离散不同。
+
+CRM 采用约束材料线：共壁势跃连接段沿轴向延拓，按离开连接段的展向距离和越过末端的轴向距离，在 1.5c 尺度内连续释放至流速方向。L1 检验该约束映射，direction_error 保留未约束方向差；不能将其当作无约束卷起验证。
+
+同迎角趋势对照见 [工程极曲线](../verification/concept_sweep/engineering.json) 和 [OpenVSP](../verification/concept_sweep/free_vsp.json)。串列翼有效区间至 12°，该点 DPanel/VSPAERO 的 CL 为 1.139/1.254，CM_y 为 −.860/−1.016，后翼 CL 为 .381/.427。后掠翼 20° CL 为 1.152/1.229，CM_y 为 −.842/−.869。总体升力上升、俯仰力矩下降趋势一致，幅值有差异；不把受阻点纳入趋势验证。

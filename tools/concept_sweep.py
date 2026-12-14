@@ -131,7 +131,7 @@ def biplanes(angles=FREE_ANGLES, transport="edge"):
     return results
 
 
-def configurations(angles=ANGLES):
+def configuration_meshes(*, engineering=False):
     from panel.automatic_wake import candidate_mesh
     from panel.p1_symmetry import mirror_faces
     from panel.p1_lifting_g1 import make_wing
@@ -150,13 +150,71 @@ def configurations(angles=ANGLES):
         "v_tail": [main, surface(2., .5, (1.8, 0., .35), sweep=.3, rise=.8)],
         "tandem": [main, surface(origin=(1.6, 0., .6))],
     }
-    results = []
+    if engineering:
+        layouts = {k: layouts[k] for k in ("canard", "tandem")}
+        layouts["swept30"] = [surface(sweep=np.tan(np.pi/6))]
     for name, parts in layouts.items():
         offsets = np.cumsum([0]+[len(x) for x, _ in parts])
         model = candidate_mesh(np.vstack([x for x, _ in parts]),
                                np.vstack([f+i for i, (_, f) in zip(offsets, parts)]),
-                               reference_area=4., reference_chord=1., symmetry=True)
+                               reference_area=4., reference_chord=1., symmetry=True,
+                               **(dict(wake_panels=8,wake_chords=4.) if engineering else {}))
+        yield name, model
+
+
+def configurations(angles=ANGLES):
+    results = []
+    for name, model in configuration_meshes():
         results.append(dict(name=name, sheets=len(model.groups), rows=fixed_polar(model, angles)))
+    return results
+
+
+def engineering_models():
+    from .design_library import design_mesh
+    from panel.loft_mesh import PRESETS
+    for preset in ("screen", "design"):
+        yield "crm_"+preset, design_mesh("crm", config=preset, wake_panels=4, wake_chords=4.)
+    yield from configuration_meshes(engineering=True)
+    yield "taper10", tapered_wing(PRESETS["design"])
+
+
+def tail_pressure(mesh, preset):
+    from .transport_geometry import transport
+    from panel.loft_mesh import PRESETS
+    parts = transport(PRESETS[preset])
+    first, count = (len(f) for _,f in parts[:2])
+    ids = np.arange(first,first+count)
+    ids = np.r_[ids, ids+len(mesh.faces)//2]
+    tri = mesh.xyz[mesh.faces[ids]]
+    av = np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])/2
+    def load(state):
+        a = np.radians(state["alpha_deg"])
+        return float(-state["cp"][ids] @ av @ [-np.sin(a),0.,np.cos(a)] / mesh.reference_area)
+    return load
+
+
+def engineering():
+    from .wake_core_study import evaluate
+    results = {}
+    for name, mesh in engineering_models():
+        rows = results[name] = []
+        print(name, len(mesh.faces), len(mesh.groups), flush=True)
+        ops = assemble_galerkin_multi(mesh, symmetry=True, assembly_device=DEVICE)
+        aft = max(mesh.groups, key=lambda g: g.te_xyz[:,0].mean()).name
+        crm = name.startswith("crm_")
+        aft_load = tail_pressure(mesh,name[4:]) if crm else None
+        settings = dict(initial_alpha=0., bridge_width=1.5) if crm else {}
+        if name=="tandem":
+            settings.update(initial_alpha=0.)
+        for a in FREE_ANGLES:
+            fixed = solve_multi(mesh, a, operators=ops)
+            row = evaluate(mesh, a, aft_load=aft_load, **settings)
+            row["fixed"] = {k: fixed[k] for k in ("CL","CD_pressure","CM_y")}
+            row["fixed"]["aft_CL"] = next(g["CL_pressure"] for g in fixed["group_results"] if g["name"]==aft)
+            if aft_load:
+                row["fixed"]["aft_CL"] = aft_load(fixed)
+            rows.append(row)
+            print(name, a, row["L1"], row["status"], round(row["seconds"],2), flush=True)
     return results
 
 
@@ -217,7 +275,7 @@ def sizing():
 from .adaptive_study import study as adaptive_study, high_angle
 from .wake_residual_study import residuals
 
-CASES = dict(roots=roots, biplanes=biplanes, configurations=configurations, adaptive=adaptive_study,
+CASES = dict(engineering=engineering, roots=roots, biplanes=biplanes, configurations=configurations, adaptive=adaptive_study,
              high_angle=high_angle, residuals=residuals,
              designs=designs, sizing=sizing, junctions=junctions, nodal=lambda: biplanes(transport="nodal"))
 
