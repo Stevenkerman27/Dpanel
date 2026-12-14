@@ -8,6 +8,32 @@ from panel.p1_steady_free_wake import prepare_wake_material
 from tools.web import params, pipeline, solve_runner
 
 
+@pytest.mark.parametrize("wake", ["fixed", "free", "free_filament"])
+def test_adaptive_web_fields(tmp_path, wake):
+    from tools.concept_sweep import configuration_meshes
+    mesh = dict(configuration_meshes(engineering=True))["swept30"]
+    surface = tmp_path / "surface.json"
+    surface.write_text(json.dumps(dict(schema="dpanel.full_wall.v1", design={"name": "swept30"},
+        coordinates=mesh.xyz.tolist(), faces=mesh.faces.tolist(), reference_area=mesh.reference_area,
+        reference_chord=mesh.reference_chord)), encoding="utf-8")
+    amr = dict(rounds=1, objective="CL", strategy="adjoint", wall_growth=.2,
+               wake_insert_rows=0 if wake == "fixed" else 1)
+    solve_runner.main(["--surface", str(surface), "--out", str(tmp_path), "--wake", wake,
+                       "--amr", json.dumps(amr), "--iterations", "24", "--fields",
+                       *(["--alphas", "2", "4"] if wake == "fixed" else ["--alpha", "4"])])
+    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    for row in result.get("polar", [result]):
+        base, refined = row["levels"]
+        field = row["field"]
+        assert base["faces"] < refined["faces"] == len(field["faces"]) == len(field["cp"])
+        assert np.max(field["wake_faces"]) < len(field["vertices"])
+        assert sum(field["refined"]) == 2 * (refined["faces"] - base["faces"])
+        assert len(field["refined_wake"]) == len(field["wake_faces"])
+        assert sum(field["refined_wake"]) == 2 * (refined["wake_faces"] - base["wake_faces"])
+        if wake != "fixed":
+            assert row["extension_chords"] > 0 and refined["wake_faces"] > base["wake_faces"]
+
+
 def test_partial_free_sweep_preserves_fields(tmp_path, monkeypatch):
     def solve(surface, alpha, *args, **kwargs):
         if alpha in (-5, 4):

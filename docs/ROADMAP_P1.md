@@ -178,6 +178,8 @@
 
 ### [x] P2-AMR：统一伴随驱动自适应加密（固定尾迹 + 冻结尾迹自由尾迹）
 
+- [x] Web 接入开放远场诊断、逐角加密预算与策略、各级载荷统计和 Cp 加密区叠加。
+
 - **背景与定位（层面 A 差异化核心能力）**：
   - 仓库已具备 [panel/adaptive_mesh.py](../panel/adaptive_mesh.py)（基于偶极梯度跳跃的对称共形壁面加密原型）与 [panel/face_sensitivity.py](../panel/face_sensitivity.py) / [panel/p1_cst_gradient.py](../panel/p1_cst_gradient.py)（对 `xyz` 和 `wake_xyz` 均可微的 PyTorch 隐式伴随）。
   - 采用**冻结尾迹伴随（Frozen-Wake Adjoint）**（不触碰被冻结的 `1e-9` 全耦合伴随），用同一套可微架构同时实现**固定尾迹壁面加密**、**自由尾迹壁面加密**与**自由尾迹流向自动插排**，用更少面元达到更高工程精度。

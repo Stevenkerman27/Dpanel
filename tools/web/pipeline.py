@@ -349,7 +349,7 @@ def _spawn(job, command, log_path):
 
 def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
           ncpu=SOLVE_THREADS, kutta="production", assembly_device="cpu", sensitivity=False,
-          alphas=None, anderson_m=4, core_radius=.035, diffusion=.04):
+          alphas=None, anderson_m=4, core_radius=.035, diffusion=.04, amr=None):
     """Run the solve in a child process, retrying native crashes.
 
     Isolation keeps the HTTP server alive when a native dependency crashes.
@@ -376,6 +376,8 @@ def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
         if wake != "fixed":
             command.extend(["--anderson-m", str(anderson_m), "--core-radius", str(core_radius),
                             "--diffusion", str(diffusion)])
+        if amr:
+            command.extend(["--amr", json.dumps(amr)])
         if sensitivity:
             command.append("--sensitivity")
         if attempt == 0:
@@ -564,7 +566,11 @@ def run_job(job, options):
         diffusion = float(options.get("diffusion", .04))
         if type(m) is not int or not 0 <= m <= 12 or not 0 < radius <= 1 or not 0 <= diffusion <= 1:
             raise ValueError("请检查 Anderson 窗口、涡核半径与弥散系数")
-        result = solve(job, surface, wake, alpha, iterations, reference, ncpu=ncpu,
+        amr = options.get("amr")
+        if amr is not None:
+            from .solve_runner import validate_amr
+            validate_amr(amr, wake, kutta, options.get("sensitivity"))
+        result = solve(job, surface, wake, alpha, iterations, reference, ncpu=ncpu, amr=amr,
                        alphas=alphas, anderson_m=m, core_radius=radius, diffusion=diffusion,
                        kutta=kutta, assembly_device=device, sensitivity=options.get("sensitivity", False))
         result = _plain(result)
@@ -583,7 +589,7 @@ def run_job(job, options):
             job.say(result["warning"])
         result["options"] = dict(alpha=alpha, wake=wake, wall_formulation="galerkin",
                                  alphas=alphas, kutta=kutta, anderson_m=m, core_radius=radius, diffusion=diffusion,
-                                 size=size, iterations=iterations,
+                                 size=size, iterations=iterations, amr=amr,
                                  ncpu=ncpu,
                                  sensitivity=bool(options.get("sensitivity")), device_requested=device, device_used=result["assembly_device"])
         result["mesh_info"] = mesh_info

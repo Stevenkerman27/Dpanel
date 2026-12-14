@@ -605,16 +605,23 @@ function angles() {
 }
 function solveControls() {
   const batch = angles().length > 1, wake = el('wake').value;
-  el('sensitivity').disabled = batch;
+  const amr = el('amr').value;
+  el('amrOptions').hidden = !amr;
+  el('objective').parentElement.hidden = amr !== 'adjoint';
+  el('wake_insert_rows').parentElement.hidden = wake === 'fixed';
+  el('wall_growth').min = wake === 'fixed' ? 1 : 0;
+  el('sensitivity').disabled = batch || !!amr;
+  el('kutta').disabled = !!amr;
+  if (amr) el('kutta').value = 'pressure';
   for (const id of ['iterations','anderson_m','core_radius','diffusion']) {
     el(id).parentElement.hidden = wake === 'fixed'
       || (id === 'anderson_m' && wake === 'free' && !state.build?.design);
   }
-  el('route').textContent = wake === 'fixed' ? (batch ? '固定尾迹 · 分解复用与热启动' : '')
+  el('route').textContent = wake === 'fixed' ? (batch ? (amr ? '固定尾迹 · 逐角独立加密' : '固定尾迹 · 分解复用与热启动') : '')
     : (wake === 'free_filament' ? '有限核涡带 · 弧长推进' : '正则化面片 · ' + (state.build?.design ? '弧长推进' : '节点推进'))
-      + (batch ? ' · 逐角独立迭代' : '');
+      + ' · 远尾迹开放延拓 24c' + (batch ? ' · 逐角独立迭代' : '');
 }
-el('wake').onchange = el('alpha').oninput = solveControls;
+el('amr').onchange = el('wake').onchange = el('alpha').oninput = solveControls;
 solveControls();
 
 function sceneField() {
@@ -623,6 +630,7 @@ function sceneField() {
   const key = state.resultViewMode;
   if (!field[key]) return null;
   return { vertices: field.vertices, faces: field.faces, cp: field[key], sensitivity: key !== 'cp',
+           refined: key === 'cp' && field.refined, refinedWake: key === 'cp' && field.refined_wake,
            wake: field.wake_faces || [], mode: 'cp', mirror: false, fitFacesOnly: true };
 }
 
@@ -854,7 +862,8 @@ function renderScene(scene, width, height, targetOptions) {
     el('cpMin').textContent = cpHi.toPrecision(5);
     el('legend').querySelector('.legend-note').textContent = scene.sensitivity
       ? (state.resultViewMode === 'dCL_dn' ? '∂CL/∂n' : '∂CD/∂n') + ' · m⁻¹'
-      : '壁面 Cp · α ' + state.result.alpha + '°';
+      : '壁面 Cp · α ' + state.result.alpha + '°' +
+        (scene.refined?.some?.(Boolean) || scene.refinedWake?.some?.(Boolean) ? ' · 洋红线：加密区' : '');
   }
 
   const toScreen = (p) => [width / 2 + p.sx * scale, height / 2 + p.sy * scale];
@@ -874,8 +883,9 @@ function renderScene(scene, width, height, targetOptions) {
         target.fillStyle = 'rgb(' + end.map(v => Math.round(245+(v-245)*t)).join(',') + ')';
       } else target.fillStyle = cpColor(scalar, cpLo, cpHi, 0.95);
       target.fill();
-      target.strokeStyle = 'rgba(0,0,0,0.18)';
-      target.lineWidth = 0.4;
+      const refined = scene.refined?.[item.index];
+      target.strokeStyle = refined ? '#ed16a8' : 'rgba(0,0,0,0.18)';
+      target.lineWidth = refined ? 1 : 0.4;
       target.stroke();
     } else {
       const s = shade(item.normal);
@@ -920,7 +930,11 @@ function renderScene(scene, width, height, targetOptions) {
     target.fillStyle = 'rgba(90,170,255,0.10)';
     target.strokeStyle = 'rgba(90,170,255,0.28)';
     target.lineWidth = 0.5;
-    for (const face of scene.wake) {
+    for (const [i, face] of scene.wake.entries()) {
+      if (scene.refinedWake) {
+        target.strokeStyle = scene.refinedWake[i] ? '#ed16a8' : 'rgba(90,170,255,0.28)';
+        target.lineWidth = scene.refinedWake[i] ? 1 : .5;
+      }
       const pts = face.map((index) => toScreen(projected[index]));
       target.beginPath();
       target.moveTo(pts[0][0], pts[0][1]);
@@ -987,7 +1001,7 @@ function openResult(result) {
 function selectPoint(i) {
   const batch = state.batch, row = batch.polar[i];
   el('point').value = i;
-  const field = {...row.field, faces:batch.wall.faces,
+  const field = row.field.faces ? row.field : {...row.field, faces:batch.wall.faces,
     vertices:batch.wall.vertices.concat(row.field.wake_vertices)};
   state.result = {...batch, ...row, field, CD:row.CD_pressure, CM:row.CM_y,
     mode:batch.mode === 'fixed_polar' ? 'fixed' : 'free'};
@@ -1066,6 +1080,13 @@ function renderResult() {
   el('resultTime').textContent = solveSeconds ? Number(solveSeconds).toFixed(1) + ' s' : '';
   const fmt = (v, digits) => (v === null || v === undefined ? '-' : Number(v).toFixed(digits === undefined ? 5 : digits));
   setResultRow('CL', fmt(result.CL));
+  if (result.levels) {
+    const count = result.levels.length - 1, limit = result.options?.amr?.rounds ?? count;
+    setResultRow('加密轮数', count + ' / ' + limit + (count < limit ? ' · 未收敛，停止加密' : ''), count < limit);
+    for (const [i,l] of result.levels.entries())
+      setResultRow('第 ' + i + ' 级 · 壁面 / 尾迹', l.faces + ' / ' + l.wake_faces + ' · CL ' + fmt(l.CL));
+    if (result.CDi != null) setResultRow('Trefftz CDi（各片求和）', fmt(result.CDi));
+  }
   if (state.batch) {
     el('resultMode').textContent += ' · ' + result.polar.filter(r=>r.resolved).length + '/' + result.polar.length;
     if (result.topologies != null) {
@@ -1090,7 +1111,8 @@ function renderResult() {
       setResultRow('推进 / Anderson 加速步', (result.transport === 'arclength' ? '弧长' : '节点') +
         ' / ' + result.history.filter(r=>r.accelerated).length);
       const step = result.history.at(-2);
-      setResultRow('远场延拓', result.extension_chords + 'c · 半无限拖曳涡');
+      if (result.extension_chords) setResultRow('远场延拓', result.extension_chords + 'c · 半无限拖曳涡');
+      if (result.geometry_tol) setResultRow('有效面积加权 RMS 容差', result.geometry_tol + ' c');
       setResultRow('映射 / 步长 RMS', fmt(last.map_rms) + ' / ' + fmt(step?.step_rms));
       setResultRow('映射峰值 / 全局回溯', fmt(Math.max(...Object.values([last.raw_map_residual].flatMap(v =>
         typeof v === 'number' ? [v] : Object.values(v || {}))))) + ' / ' + fmt(step?.backtracking_factor,3));
@@ -1222,6 +1244,15 @@ async function doSolve() {
       kutta: el('kutta').value,
       ncpu: Number(el('ncpu').value),
     };
+    if (el('amr').value) {
+      for (const input of el('amrOptions').querySelectorAll('input')) {
+        if (!input.parentElement.hidden && (!input.value || !input.reportValidity())) throw Error('请检查加密预算');
+      }
+      body.amr = {strategy: el('amr').value, objective: el('objective').value,
+        rounds: Number(el('rounds').value), wall_growth: Number(el('wall_growth').value)/100,
+        wake_insert_rows: body.wake === 'fixed' ? 0 : Number(el('wake_insert_rows').value)};
+      if (!body.amr.wall_growth && !body.amr.wake_insert_rows) throw Error('壁面增长和尾迹插排不能同时为零');
+    }
     if (body.wake !== 'fixed') {
       for (const id of ['iterations','anderson_m','core_radius','diffusion']) {
         if (el(id).parentElement.hidden) continue;
@@ -1434,6 +1465,13 @@ function applyRunRecord(record) {
   if (options.sensitivity != null) el('sensitivity').checked = options.sensitivity;
   if (options.wake) el('wake').value = options.wake;
   if (options.alphas) el('alpha').value = options.alphas.join(', ');
+  el('amr').value = options.amr?.strategy || '';
+  if (options.amr) {
+    el('objective').value = options.amr.objective;
+    el('rounds').value = options.amr.rounds;
+    el('wall_growth').value = Math.round(options.amr.wall_growth * 100);
+    el('wake_insert_rows').value = options.wake === 'fixed' ? 2 : options.amr.wake_insert_rows;
+  }
   for (const id of ['anderson_m','core_radius','diffusion','kutta','ncpu'])
     if (options[id] != null) el(id).value = options[id];
   solveControls();

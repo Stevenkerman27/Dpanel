@@ -84,14 +84,17 @@ def _automatic_wall(data, reference, *, wake_panels, wake_chords=12.):
                           wake_panels=wake_panels, wake_chords=wake_chords, symmetry=data.get("symmetry", True))
 
 
-def _full_field(model, cp):
+def _full_field(model, cp, refinement=None):
     vertices = model.xyz.tolist()
     wakes = []
     for group in model.groups:
         wakes.extend((group.wake_faces + len(vertices)).tolist())
         vertices.extend(group.wake_xyz.tolist())
-    return dict(vertices=vertices, faces=model.faces.tolist(), cp=cp.tolist(),
+    field = dict(vertices=vertices, faces=model.faces.tolist(), cp=cp.tolist(),
                 wake_faces=wakes, mirror=False, chord=model.reference_chord)
+    if refinement:
+        field.update(refinement)
+    return field
 
 
 def load_p1_model(surface, data, reference):
@@ -123,7 +126,47 @@ def _sensitivity(field, model, state, device):
     return field
 
 
-def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", sensitivity=False):
+def validate_amr(amr, wake, kutta, sensitivity):
+    if kutta not in (None, "pressure", "production") or sensitivity:
+        raise ValueError("自适应加密需要 pressure 闭合，不能同时输出敏感性云图")
+    if not isinstance(amr, dict) or set(amr) != {
+            "strategy", "objective", "rounds", "wall_growth", "wake_insert_rows"}:
+        raise ValueError("请检查自适应加密设置")
+    rounds, growth, rows = amr["rounds"], amr["wall_growth"], amr["wake_insert_rows"]
+    if (amr["strategy"] not in ("adjoint", "recovery", "uniform")
+            or amr["objective"] not in ("CL", "CD_pressure")
+            or type(rounds) is not int or not 1 <= rounds <= 5
+            or type(growth) not in (float, int) or not 0 <= growth <= 1
+            or type(rows) is not int or not 0 <= rows <= 16
+            or (wake == "fixed" and rows) or not (growth or rows)):
+        raise ValueError("请检查加密策略、目标和预算，至少加密壁面或尾迹之一")
+
+
+def _adaptive(model, alpha, mode, device, amr, **settings):
+    from panel.adjoint_amr import adaptive_solve
+    if not model.groups or not model.symmetry or any(g.wake_wall_indices is None for g in model.groups):
+        raise ValueError("自适应加密需要对称自动挤出尾迹，请选择设计库中的对称机翼")
+    print(f"α={alpha}° 自适应加密：{mode} · {amr['strategy']}", flush=True)
+    value = adaptive_solve(model, alpha, wake_mode=mode, device=device, **amr, **settings)
+    # Wall bisection appends midpoints. Wake insertion renumbers entire strips,
+    # so propagate interval flags through every split in material order.
+    refined_wake = []
+    for g in model.groups:
+        width = 2 * (len(g.wake_attachment_nodes) - 1)
+        flags = [False] * (len(g.wake_faces) // width)
+        for level in value["levels"]:
+            for index in sorted(level.get("insertions", {}).get(g.name, []), reverse=True):
+                flags[index:index+1] = [True, True]
+        refined_wake.extend(flag for flag in flags for _ in range(width))
+    value["refinement"] = dict(refined=(value["mesh"].faces >= len(model.xyz)).any(axis=1).tolist(),
+                               refined_wake=refined_wake)
+    for i, level in enumerate(value["levels"]):
+        print(f"AMR {i}/{amr['rounds']} 壁面={level['faces']} 尾迹={level['wake_faces']} "
+              f"CL={level['CL']:+.6f} 收敛={level['converged']}", flush=True)
+    return value
+
+
+def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", sensitivity=False, amr=None):
     """Fixed wake with the same full-span P1 model as the free-wake solver."""
     from panel.p1_lifting_g2 import solve_multi
 
@@ -131,9 +174,16 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
     if data.get("schema") == "dpanel.full_wall.v1":
         from panel.automatic_wake import solve_active_wakes
         model = _automatic_wall(data, reference, wake_panels=1)
-        model, state, receipt = solve_active_wakes(model, alpha, kutta=kutta, assembly_device=assembly_device)
+        extra = {}
+        if amr:
+            value = _adaptive(model, alpha, "fixed", assembly_device, amr)
+            model, state, receipt = value["mesh"], value["state"], None
+            extra.update(levels=value["levels"], converged=value["converged"],
+                         CDi=_drag(state, model.reference_area))
+        else:
+            model, state, receipt = solve_active_wakes(model, alpha, kutta=kutta, assembly_device=assembly_device)
         cp = state["cp"]
-        field = _full_field(model, cp)
+        field = _full_field(model, cp, value["refinement"] if amr else None)
         if sensitivity:
             _sensitivity(field, model, state, assembly_device)
         return dict(mode="fixed", wall_formulation="galerkin", kutta=state["kutta"], wake_selection=receipt,
@@ -147,7 +197,9 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
                     history=None, group_rows=[dict(group=g["name"], CL_pressure=g["CL_pressure"],
                         CL_gamma=g["CL_gamma"], wake_activity=g["wake_activity"],
                         peak_gamma_over_Uc=g["peak_gamma_over_Uc"]) for g in state["group_results"]],
-                    field=field)
+                    field=field, **extra)
+    if amr:
+        raise ValueError("自适应加密需要对称自动挤出尾迹")
     structured = data.get("schema") == "dpanel.grass_fixed_topology.v1"
     model, wing = load_p1_model(surface, data, reference)
     print("P1 Galerkin 固定尾迹（半翼镜像为全翼）", flush=True)
@@ -205,7 +257,8 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
 
 
 def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta=None,
-               assembly_device="cpu", sensitivity=False, anderson_m=4, core_radius=.035, diffusion=.04):
+               assembly_device="cpu", sensitivity=False, anderson_m=4, core_radius=.035, diffusion=.04,
+               amr=None):
     """Steady free wake: the wake shape and mu/Gamma are solved together."""
     from panel.p1_steady_free_wake import solve_steady_free_wake
 
@@ -216,6 +269,8 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
         model = _automatic_wall(data, reference, wake_panels=4 if design == "crm" else 8,
                                 wake_chords=4. if design else 12.)
         if not model.groups:
+            if amr:
+                raise ValueError("未找到可加密的尾迹")
             result = solve_fixed(surface, alpha, reference, kutta, assembly_device)
             result.update(mode="free", wake_method=wake_method, wake_method_requested=wake_method,
                           status="no_sharp_ridge", iterations=0, history=[], converged=None,
@@ -250,31 +305,30 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
                 wake_method = "sheet"
                 warning = "已改用面片自由尾迹：" + str(error)
                 print(warning, flush=True)
+    settings = dict(iterations=int(iterations), core_radius=core_radius, diffusion=diffusion,
+                    anderson_m=anderson_m, save_callback=save, kutta=kutta)
     if wake_method == "filament":
-        settings = {}
         if automatic and design in ("crm", "tandem"):
             settings["initial_alpha"] = 0.
             if design == "crm":
                 settings["bridge_width"] = 1.5
-        value = solve_filament_free_wake(model, alpha, iterations=int(iterations),
-                    relaxation=0.5, intersection_guard=True,
-                    stop_at_engineering=True, core_radius=core_radius, diffusion=diffusion,
-                    anderson_m=anderson_m, **settings,
-                    save_callback=save,
-                    assembly_device=assembly_device, kutta=kutta)
+        solver = solve_filament_free_wake
     elif wake_method == "sheet":
-        settings = dict(core_radius=core_radius, diffusion=diffusion, wake_device=assembly_device,
-                        stop_at_engineering=True, anderson_m=anderson_m)
-        if automatic and data.get("design"):
-            settings.update(transport="arclength", stop_at_engineering=True)
+        solver = solve_steady_free_wake
+        if amr or (automatic and data.get("design")):
             if assembly_device == "cuda":
-                settings.update(wake_potential_backend="torch", wake_device="cuda", wake_velocity_block=1024)
-        value = solve_steady_free_wake(model, alpha, kutta=kutta,
-                                       iterations=int(iterations), relaxation=.5,
-                                       intersection_guard=True,
-                                       save_callback=save, assembly_device=assembly_device, **settings)
+                settings.update(wake_potential_backend="torch", wake_velocity_block=1024)
+            if not amr:
+                settings["transport"] = "arclength"
+        if not amr:
+            settings["wake_device"] = assembly_device
     else:
         raise ValueError("未知自由尾迹方法")
+    if amr:
+        value = _adaptive(model, alpha, "free_" + wake_method, assembly_device, amr, **settings)
+    else:
+        value = solver(model, alpha, relaxation=.5, intersection_guard=True, stop_at_engineering=True,
+                       assembly_device=assembly_device, **settings)
     history = []
     for row in value["history"]:
         history.append(dict(iteration=row.get("iteration"), CL=row.get("CL"),
@@ -304,20 +358,22 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
                          gamma_sum=result.get("Gamma_integral"),
                          CL_gamma=result.get("CL_gamma"),
                          CL_pressure=result.get("CL_pressure")))
-    field = _full_field(value["mesh"], final["cp"])
+    field = _full_field(value["mesh"], final["cp"], value.get("refinement"))
     if sensitivity:
         _sensitivity(field, value["mesh"], final, assembly_device)
     last = history[-1] if history else {}
     from panel.wake_far_field import EXTENSION
     return dict(mode="free", extension_chords=EXTENSION, wake_method=wake_method, wake_method_requested=requested_method,
                 wall_vertices=len(value["mesh"].xyz),
-                transport="arclength" if wake_method=="filament" else settings.get("transport","nodal"),
+                levels=value.get("levels"), panels=len(value["mesh"].faces),
+                geometry_tol=value.get("engineering_tolerances", {}).get("geometry_tol"),
+                transport="arclength" if amr or wake_method=="filament" else settings.get("transport","nodal"),
                 warning=warning, wall_formulation=final["wall_formulation"],
                 kutta=final["kutta"],
                 CL=last.get("CL"), CL_gamma=final["CL_gamma"], lift_area=final["lift_area"],
                 reference_area=float(model.reference_area), CD=last.get("CD"),
                 CM=final.get("CM_y"), cp=None, residual=None,
-                seconds=value.get("seconds"),
+                seconds=value.get("total_seconds", value.get("seconds")),
                 converged=bool(value.get("engineering_converged", value.get("converged"))),
                 engineering_converged=bool(value.get("engineering_converged", value.get("converged"))),
                 physical_equilibrium=bool(value.get("physical_equilibrium", False)),
@@ -355,10 +411,15 @@ def _sweep(alphas, solve_one):
     return rows
 
 
+def _drag(state, area):
+    from panel.trefftz_energy_exact import exact_trefftz_piecewise_linear
+    return sum(exact_trefftz_piecewise_linear(g["gamma_y"], [0.,*g["gamma"],0.],
+               U=1., density=1., reference_area=area)["CDi_ideal"] for g in state["group_results"])
+
+
 def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *, fields=False):
     from panel.automatic_wake import solve_active_wakes
     from panel.p1_lifting_g2 import FixedWakePolarSolver
-    from panel.trefftz_energy_exact import exact_trefftz_piecewise_linear
     data = json.loads(Path(surface).read_text(encoding="utf-8"))
     automatic = data.get("schema") == "dpanel.full_wall.v1"
     model = (_automatic_wall(data, reference, wake_panels=1) if automatic
@@ -376,9 +437,7 @@ def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *
                 assembly_device=assembly_device, polar_cache=cache)
         else:
             state, receipt = cache[None].solve(alpha), None
-        drag = sum(exact_trefftz_piecewise_linear(g["gamma_y"], [0.,*g["gamma"],0.],
-            U=1., density=1., reference_area=model.reference_area)["CDi_ideal"]
-            for g in state["group_results"])
+        drag = _drag(state, model.reference_area)
         row = dict(alpha=alpha, CL=state["CL"], CDi=drag, CD_pressure=state["CD_pressure"],
                          CM_y=state["CM_y"], wake_selection=receipt,
                    resolved=all(g["wake_activity"]!="unresolved" for g in state["group_results"]))
@@ -407,6 +466,7 @@ def main(argv=None):
     parser.add_argument("--alpha", type=float, default=4.0)
     parser.add_argument("--alphas", type=float, nargs="+")
     parser.add_argument("--fields", action="store_true")
+    parser.add_argument("--amr", type=json.loads)
     parser.add_argument("--anderson-m", type=int, default=4)
     parser.add_argument("--core-radius", type=float, default=.035)
     parser.add_argument("--diffusion", type=float, default=.04)
@@ -434,34 +494,44 @@ def main(argv=None):
     started = time.time()
     if args.alphas and (args.wall_formulation != "galerkin" or args.sensitivity):
         parser.error("--alphas requires P1 without sensitivity")
-    if args.alphas and args.wake == "fixed":
+    if args.amr is not None:
+        validate_amr(args.amr, args.wake, kutta, args.sensitivity)
+        if args.wall_formulation != "galerkin":
+            parser.error("AMR requires P1")
+        kutta = "pressure"
+    if args.alphas and args.wake == "fixed" and not args.amr:
         result = solve_polar(args.surface, args.alphas, json.loads(args.reference),
                              kutta=kutta, assembly_device=args.assembly_device, fields=args.fields)
-    elif args.wake in ("free", "free_filament"):
+    elif args.amr or args.wake in ("free", "free_filament"):
         if args.wall_formulation == "p0":
             parser.error("p0 is only available for a fixed wake")
-        def free_at(alpha):
+        def solve_at(alpha):
+            if args.wake == "fixed":
+                return solve_fixed(args.surface, alpha, json.loads(args.reference),
+                                   kutta, args.assembly_device, amr=args.amr)
             return solve_free(Path(args.surface), alpha, args.iterations,
-                            json.loads(args.reference),
+                            json.loads(args.reference), amr=args.amr,
                             core_radius=args.core_radius, diffusion=args.diffusion, anderson_m=args.anderson_m,
                             wake_method="filament" if args.wake=="free_filament" else "sheet",
                             kutta=kutta, assembly_device=args.assembly_device, sensitivity=args.sensitivity)
         if not args.alphas:
-            result = free_at(args.alpha)
+            result = solve_at(args.alpha)
         else:
-            result = dict(mode="free_polar")
+            result = dict(mode="fixed_polar" if args.wake == "fixed" else "free_polar")
 
-            def free_row(alpha):
-                row = free_at(alpha)
+            def polar_row(alpha):
+                row = solve_at(alpha)
                 field = row.pop("field")
-                if args.fields:
+                if args.fields and args.amr:
+                    row["field"] = field
+                elif args.fields:
                     n = row.get("wall_vertices", len(field["vertices"]))
                     _pack_field(result, row, field, n)
                 row.update(alpha=alpha, CD_pressure=row["CD"], CM_y=row["CM"],
                            resolved=bool(row["converged"]))
                 return row
 
-            result["polar"] = _sweep(args.alphas, free_row)
+            result["polar"] = _sweep(args.alphas, polar_row)
     elif args.wall_formulation == "p0":
         result = solve_fixed_p0(Path(args.surface))
     else:
