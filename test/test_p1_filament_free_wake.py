@@ -248,3 +248,113 @@ def test_filament_study_cli_saves_audited_result(tmp_path):
         env=env,capture_output=True,text=True,timeout=60)
     assert result.returncode==0,result.stderr
     assert json.loads((tmp_path/"recomputed.json").read_text(encoding="utf-8"))["state_source"].startswith("recomputed")
+
+
+def test_inter_group_core_scale_only_smooths_cross_group_and_keeps_symmetry():
+    from panel.p1_filament_free_wake import wake_velocity
+    from panel.p1_lifting_g2 import solve_multi
+
+    w1 = make_wing(chord_panels=3, span_panels=4, wake_panels=2, wake_length=2.)
+    w2 = make_wing(chord_panels=3, span_panels=4, wake_panels=2, wake_length=2.)
+    single = combine_wings([w1], names=["main"], origins=[(0., 0., 0.)])
+    state_s = solve_multi(single, 6., galerkin_order=2)
+    pts_s = np.array([[1.5, .4, .05], [1.5, -.4, .05]])
+    v1 = wake_velocity(single, state_s, pts_s, .04, 2, point_groups=["main", "main"], inter_group_core_scale=1.0)
+    v2 = wake_velocity(single, state_s, pts_s, .04, 2, point_groups=["main", "main"], inter_group_core_scale=2.0)
+    np.testing.assert_allclose(v1, v2, atol=1e-14, rtol=0)
+
+    from tools.concept_sweep import configuration_meshes
+
+    bi = dict(configuration_meshes(engineering=True))["tandem"]
+    state_b = solve_multi(bi, 6., galerkin_order=2)
+    pts_b = np.array([[1.5, .5, .02], [1.5, -.5, .02], [2.0, .5, .02], [2.0, -.5, .02]])
+    g0, g1 = bi.groups[0].name, bi.groups[1].name
+    groups_b = [g0, g0, g1, g1]
+    vb1 = wake_velocity(bi, state_b, pts_b, .04, 2, point_groups=groups_b, inter_group_core_scale=1.0)
+    vb2 = wake_velocity(bi, state_b, pts_b, .04, 2, point_groups=groups_b, inter_group_core_scale=2.0)
+    # Cross-group core thickening changes velocity near the other wake and preserves y-symmetry.
+    assert np.max(np.abs(vb1 - vb2)) > 1e-6
+    np.testing.assert_allclose(vb2[0, [0, 2]], vb2[1, [0, 2]], atol=1e-13)
+    np.testing.assert_allclose(vb2[0, 1], -vb2[1, 1], atol=1e-13)
+    np.testing.assert_allclose(vb2[2, [0, 2]], vb2[3, [0, 2]], atol=1e-13)
+    np.testing.assert_allclose(vb2[2, 1], -vb2[3, 1], atol=1e-13)
+
+
+def test_geometry_audit_inter_group_crossing_keeps_same_group_and_wall_strict():
+    from panel.p1_coupled_material_wake import GeometryGates, geometry_audit, wake_wall_attachments
+    from panel.p1_steady_free_wake import prepare_wake_material
+
+    w1 = make_wing(chord_panels=3, span_panels=4, wake_panels=2, wake_length=2.)
+    w2 = make_wing(chord_panels=3, span_panels=4, wake_panels=2, wake_length=2.)
+    mesh = combine_wings([w1, w2], names=["fore", "aft"], origins=[(0., 0., 0.), (1.6, 0., .35)])
+    materials = {g.name: prepare_wake_material(g) for g in mesh.groups}
+    gates = GeometryGates(max_step_fraction=float("inf"))
+    declared = wake_wall_attachments(mesh, gates.tolerance_fraction * mesh.reference_chord)
+
+    # Move the aft-most row of 'fore' upward so its wake crosses 'aft' wake cleanly behind the aft wing.
+    cand = {g.name: g.wake_xyz.copy() for g in mesh.groups}
+    g0 = mesh.groups[0]
+    grid0 = structured_wake(g0)
+    cand["fore"][grid0[2], 2] += 0.65
+    cand["fore"][grid0[2], 0] += 0.35
+    strict = geometry_audit(mesh, cand, materials, gates, declared=declared, allow_inter_group_crossing=False)
+    relaxed = geometry_audit(mesh, cand, materials, gates, declared=declared, allow_inter_group_crossing=True)
+    assert strict["reason"] == "intersection"
+    assert relaxed["reason"] is None
+    assert relaxed["detail"]["contacts"].get("inter_group_crossings_count", 0) > 0
+
+    # Wall penetration must still be strictly rejected even with allow_inter_group_crossing=True.
+    wall_cand = {g.name: g.wake_xyz.copy() for g in mesh.groups}
+    wall_cand["fore"][grid0[1], 2] += 0.35
+    wall_cand["fore"][grid0[1], 0] += 0.10
+    wall_audit = geometry_audit(mesh, wall_cand, materials, gates, declared=declared, allow_inter_group_crossing=True)
+    assert wall_audit["reason"] == "wall"
+
+
+def test_wall_avoidance_tangential_slip_and_arclength_projection():
+    from panel.p1_filament_free_wake import avoid_wall_velocity, line_target_with_wall_avoidance
+    from panel.p1_geometry_contact import closest_wall_surface, outward_wall_normals
+
+    # Build a closed unit box [1,2] x [-1,1] x [0.4,0.6] with inverted orientation to test auto-flip.
+    box = make_wing(chord_panels=3, span_panels=4, wake_panels=2, thickness=0.12)
+    mesh = combine_wings([box], origins=[(1.6, 0., .6)])
+    wall_data = outward_wall_normals(mesh.xyz, mesh.faces)
+    # Test orientation invariance: flipping faces gives the exact same outward normals.
+    flipped = outward_wall_normals(mesh.xyz, mesh.faces[:, [0, 2, 1]])
+    np.testing.assert_allclose(wall_data[1], flipped[1], atol=1e-14)
+
+    # A point just below the lower surface at x=2.0, y=0.0, z=0.52 (below z~0.54) moving upward (+z).
+    pt = np.array([[2.0, 0.0, 0.51]])
+    active, sd, n_out, _ = closest_wall_surface(pt, *wall_data, margin=0.1)
+    assert active[0] and sd[0] > 0.0 and n_out[0, 2] < -0.5
+
+    vel = np.array([[1.0, 0.0, 0.5]])  # strongly inward toward lower surface
+    adj, hits = avoid_wall_velocity(pt, vel, wall_data, clearance=0.05)
+    assert hits == 1
+    assert float(np.dot(adj[0], n_out[0])) >= -1e-9  # inward normal component damped/reversed
+    assert adj[0, 0] > 0.5  # tangential streamwise slip preserved
+
+    # Segment marching directly into the wing keeps root fixed, preserves exact length, and clears wall.
+    xyz = np.array([[[1.3, 0.0, 0.48]], [[1.8, 0.0, 0.48]], [[2.3, 0.0, 0.48]]])
+    v_grid = np.broadcast_to([0.97, 0.0, 0.24], (2, 1, 3)).copy()
+    lengths = np.full((2, 1), 0.5)
+    target, t_hits = line_target_with_wall_avoidance(xyz, v_grid, lengths, wall_data, clearance=0.05)
+    assert t_hits > 0
+    np.testing.assert_array_equal(target[0], xyz[0])
+    np.testing.assert_allclose(np.linalg.norm(np.diff(target, axis=0), axis=2), lengths, atol=1e-12)
+    _, sd_after, _, _ = closest_wall_surface(target[1:].reshape(-1, 3), *wall_data, margin=0.05)
+    assert np.all(sd_after >= 0.049)
+
+
+def test_filament_tandem_16deg_converges_without_wall_or_self_intersection():
+    from tools.concept_sweep import configuration_meshes
+
+    tandem = dict(configuration_meshes(engineering=True))["tandem"]
+    res = solve_filament_free_wake(
+        tandem, 16., relaxation=0.5, iterations=20, initial_alpha=0.0,
+        stop_at_engineering=True, intersection_guard=True,
+    )
+    assert res["status"] == "completed"
+    assert res["converged"] is True
+    assert res["history"][-1]["wall_avoidance_hits"] > 0
+    assert res["history"][-2]["backtracking_factor"] >= 0.125

@@ -83,4 +83,4 @@ python -m tools.vspaero_compare --vsp-root D:/3D/Projects/OpenVSP-3.56.0-win64 -
 
 CRM 采用约束材料线：共壁势跃连接段沿轴向延拓，按离开连接段的展向距离和越过末端的轴向距离，在 1.5c 尺度内连续释放至流速方向。L1 检验该约束映射，direction_error 保留未约束方向差；不能将其当作无约束卷起验证。
 
-同迎角趋势对照见 [工程极曲线](../verification/concept_sweep/engineering.json) 和 [OpenVSP](../verification/concept_sweep/free_vsp.json)。串列翼有效区间至 12°，该点 DPanel/VSPAERO 的 CL 为 1.180/1.254（−5.94%），CM_y 为 −.911/−1.016，后翼 CL 为 .405/.427。后掠翼 20° CL 为 1.172/1.229（−4.67%），CM_y 为 −.858/−.869。总体升力上升、俯仰力矩下降趋势一致，幅值差异较 P1-5 远场延拓修复前显著收窄；不把受阻点纳入趋势验证。
+同迎角趋势对照见 [工程极曲线](../verification/concept_sweep/engineering.json) 和 [OpenVSP](../verification/concept_sweep/free_vsp.json)。接入涡线异组有限核平滑穿越与近壁切向滑移排斥后，六构型工程基准 −5°~20° 全量达成 **48/48 (100%)** L1 收敛：串列翼 12°/16°/20° DPanel/VSPAERO 的 CL 分别为 1.183/1.254（−5.7%）、1.535/1.630（−5.9%）、1.847/2.033（−9.1%），后翼 CL 分别为 .408/.427、.516/.532、.602/.651，CM_y 分别为 −.917/−1.016、−1.181/−1.304、−1.411/−1.631。后掠翼 20° CL 为 1.172/1.229（−4.67%），CM_y 为 −.858/−.869。全迎角升力上升、后翼受扰减升及俯仰力矩变化趋势与 VSPAERO 一致。

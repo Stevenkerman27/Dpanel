@@ -779,7 +779,8 @@ def clip_step_update(old, target, caps, *, roots=None, reference=None,
     return new, ledger
 
 
-def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_scale=None):
+def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_scale=None,
+                   allow_inter_group_crossing=False):
     """Validate the ENTIRE candidate atomically; return reason plus audit detail.
 
     The wall test classifies every swept wake triangle against every
@@ -953,6 +954,14 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
                 detail['contacts']['pairs_tested'] = pairs
                 return dict(reason='intersection_budget', detail=detail)
             if synchronous_overlap(hull, swept[j], tol):
+                if allow_inter_group_crossing and owners[i][0] != owners[j][0]:
+                    crossings = detail["contacts"].setdefault("inter_group_crossings", [])
+                    detail["contacts"]["inter_group_crossings_count"] = (
+                        detail["contacts"].get("inter_group_crossings_count", 0) + 1
+                    )
+                    if len(crossings) < 20:
+                        crossings.append([owners[i], owners[j]])
+                    continue
                 detail["contacts"]["intersection_pair"] = [owners[i], owners[j]]
                 detail["contacts"]["at_endpoint"] = convex_overlap(hull[3:], swept[j][3:], tol)
                 return dict(reason='intersection', detail=detail)

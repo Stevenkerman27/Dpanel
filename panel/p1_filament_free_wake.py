@@ -10,7 +10,12 @@ from .p1_galerkin_wall import assemble_galerkin_multi
 from .p1_lifting_g1 import _interpolation_basis
 from .p1_lifting_g2 import _mesh, solve_multi
 from .p1_steady_free_wake import prepare_wake_material, reassemble_wake_only, with_wake_xyz
-from .p1_geometry_contact import coplanar_overlap_area, _segment_triangle_t
+from .p1_geometry_contact import (
+    coplanar_overlap_area,
+    _segment_triangle_t,
+    outward_wall_normals,
+    closest_wall_surface,
+)
 
 
 def structured_wake(group):
@@ -228,14 +233,35 @@ def filament_velocity(points, start, end, strength, core_radius, block=512, *, r
 
 
 def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=1e-4, device="cpu",
-                  diffusion=0., local_chords=None, cached_wall=None, cached_wall_source=None):
-    """Freestream + exact P1 wall finite difference + regularized ribbon wake."""
+                  diffusion=0., local_chords=None, cached_wall=None, cached_wall_source=None,
+                  point_groups=None, inter_group_core_scale=1.0):
+    """Freestream + exact P1 wall finite difference + regularized ribbon wake.
+
+    When point_groups is supplied alongside inter_group_core_scale > 1.0 on a
+    multi-group mesh, filament segments from group A acting on evaluation points
+    belonging to group B != A use a widened core radius (radii * inter_group_core_scale)
+    to model viscous core thickening during inter-wake interaction.
+    """
     points=np.asarray(points,float)
-    def _eval(eval_points):
+    if inter_group_core_scale < 1.0:
+        raise ValueError("inter_group_core_scale must be >= 1.0")
+    theta=np.deg2rad(state["alpha_deg"])
+    direction=[np.cos(theta),0.,np.sin(theta)]
+    segments=[]
+    index=0
+    for group in mesh.groups:
+        count=group.gamma_hat.shape[1]
+        chord = mesh.reference_chord if local_chords is None else np.asarray(local_chords[group.name])
+        a,b,gamma,radii,nrays=wake_ring_segments(group,state["gamma"][index:index+count],subdivisions,
+                                           core=core_radius*chord, diffusion=diffusion,
+                                           direction=direction)
+        segments.append((group.name, a, b, gamma, radii, nrays))
+        index+=count
+
+    def _eval_wall(eval_points):
         wall=_mesh(mesh) if cached_wall is None else cached_wall
         mu=np.asarray(state["mu"])[mesh.dof_face]
-        theta=np.deg2rad(state["alpha_deg"])
-        velocity=np.broadcast_to([np.cos(theta),0.,np.sin(theta)],eval_points.shape).copy()
+        velocity=np.broadcast_to(direction,eval_points.shape).copy()
         step=step_fraction*mesh.reference_chord
         if str(device).startswith("cuda"):
             from dataclasses import replace
@@ -253,20 +279,219 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
                 _,_,minus=influence_block(p-offset,wall)
                 velocity[first:first+len(p),axis]+=np.einsum(
                     "bfa,fa->b",plus-minus,mu)/(2*step)
-        index=0
-        for group in mesh.groups:
-            count=group.gamma_hat.shape[1]
-            chord = mesh.reference_chord if local_chords is None else np.asarray(local_chords[group.name])
-            a,b,gamma,radii,nrays=wake_ring_segments(group,state["gamma"][index:index+count],subdivisions,
-                                               core=core_radius*chord, diffusion=diffusion,
-                                               direction=[np.cos(theta),0.,np.sin(theta)])
-            velocity+=filament_velocity(eval_points,a,b,gamma,radii,rays=nrays,device=device)
-            index+=count
         return velocity
+
+    def _eval_wakes(eval_points, target_group=None):
+        vel = np.zeros_like(eval_points)
+        for gname, a, b, gamma, radii, nrays in segments:
+            r_eff = (radii * inter_group_core_scale
+                     if (target_group is not None and gname != target_group and inter_group_core_scale > 1.0)
+                     else radii)
+            vel += filament_velocity(eval_points, a, b, gamma, r_eff, rays=nrays, device=device)
+        return vel
+
+    use_inter_scale = (point_groups is not None and inter_group_core_scale > 1.0 and len(mesh.groups) > 1)
     if mesh.symmetry:
         from .p1_steady_free_wake import _symmetric_evaluate
-        return _symmetric_evaluate(points, _eval, mesh.reference_chord)
-    return _eval(points)
+        if not use_inter_scale:
+            return _symmetric_evaluate(points, lambda ep: _eval_wall(ep) + _eval_wakes(ep), mesh.reference_chord)
+        velocity = _symmetric_evaluate(points, _eval_wall, mesh.reference_chord)
+        pg = np.asarray(point_groups)
+        for gname in dict.fromkeys(pg.tolist()):
+            mask = pg == gname
+            velocity[mask] += _symmetric_evaluate(
+                points[mask], lambda ep, gn=gname: _eval_wakes(ep, gn), mesh.reference_chord
+            )
+        return velocity
+    if not use_inter_scale:
+        return _eval_wall(points) + _eval_wakes(points)
+    velocity = _eval_wall(points)
+    pg = np.asarray(point_groups)
+    for gname in dict.fromkeys(pg.tolist()):
+        mask = pg == gname
+        velocity[mask] += _eval_wakes(points[mask], gname)
+    return velocity
+
+
+def _group_attached_wall_mask(mesh, group, tol):
+    """Mask wall triangles within 1-ring of this wake group's trailing-edge anchors."""
+    n_faces = len(mesh.faces)
+    mask = np.zeros(n_faces, dtype=bool)
+    if n_faces == 0 or not len(group.wake_attachment_nodes):
+        return mask
+    anchors = np.asarray(group.wake_xyz, float)[group.wake_attachment_nodes]
+    wall_xyz = np.asarray(mesh.xyz, float)
+    a_min = anchors.min(axis=0) - tol
+    a_max = anchors.max(axis=0) + tol
+    cand_v = np.flatnonzero(np.all((wall_xyz >= a_min) & (wall_xyz <= a_max), axis=1))
+    if not len(cand_v):
+        return mask
+    d2 = np.sum((wall_xyz[cand_v, None, :] - anchors[None, :, :]) ** 2, axis=2).min(axis=1)
+    attached_v = cand_v[d2 <= tol * tol]
+    if not len(attached_v):
+        return mask
+    vert_mask = np.zeros(len(wall_xyz), dtype=bool)
+    vert_mask[attached_v] = True
+    # Direct attachment faces
+    ring0 = np.any(vert_mask[mesh.faces], axis=1)
+    if not np.any(ring0):
+        return mask
+    # Expand 1 ring on wall vertices so the first wake segment leaving the TE is not pushed.
+    vert_mask[mesh.faces[ring0].ravel()] = True
+    return np.any(vert_mask[mesh.faces], axis=1)
+
+
+def avoid_wall_velocity(points, velocity, wall_data, clearance, *, excluded_mask=None, protect_mask=None):
+    """Damp inward normal velocity and add gentle outward tangential slip near solid walls."""
+    if wall_data is None or clearance <= 0.0:
+        return velocity, 0
+    pts = np.asarray(points, float)
+    vel = np.asarray(velocity, float)
+    flat_pts = pts.reshape(-1, 3)
+    flat_vel = vel.reshape(-1, 3).copy()
+    triangles, unit_normals, tri_min, tri_max = wall_data
+    margin = 2.5 * clearance
+    if protect_mask is not None:
+        prot = np.asarray(protect_mask, dtype=bool).reshape(-1)
+        query_idx = np.flatnonzero(~prot)
+    else:
+        query_idx = np.arange(len(flat_pts))
+    if not len(query_idx):
+        return vel, 0
+    active, signed_d, out_dir, _ = closest_wall_surface(
+        flat_pts[query_idx], triangles, unit_normals, tri_min, tri_max,
+        margin=margin, excluded_mask=excluded_mask,
+    )
+    hits = int(np.count_nonzero(active))
+    if not hits:
+        return vel, 0
+    idx = query_idx[active]
+    sd = signed_d[active]
+    n_out = out_dir[active]
+    v_loc = flat_vel[idx]
+    t = np.clip((margin - sd) / clearance, 0.0, 1.0)
+    w = t * t * (3.0 - 2.0 * t)
+    vn = np.einsum("ij,ij->i", v_loc, n_out)
+    inward = vn < 0.0
+    if np.any(inward):
+        v_loc[inward] -= (w[inward] * vn[inward])[:, None] * n_out[inward]
+    inside = sd < clearance
+    if np.any(inside):
+        speed = np.maximum(np.linalg.norm(v_loc[inside], axis=1), 1e-6)
+        push = np.clip((clearance - sd[inside]) / clearance, 0.0, 1.5) * speed
+        v_loc[inside] += push[:, None] * n_out[inside]
+    flat_vel[idx] = v_loc
+    return flat_vel.reshape(vel.shape), hits
+
+
+def _project_segment_outside_wall(p0, p1, seg_lengths, wall_data, clearance, *,
+                                  excluded_mask=None, protect_mask=None):
+    """Push segment endpoints outward so the entire segment (t=0.25,0.5,0.75,1.0) clears solid walls."""
+    triangles, unit_normals, tri_min, tri_max = wall_data
+    nxt = p1.copy()
+    prot = np.zeros(len(nxt), dtype=bool) if protect_mask is None else np.asarray(protect_mask, dtype=bool)
+    q_idx = np.flatnonzero(~prot)
+    if not len(q_idx):
+        return nxt, 0
+    hits = 0
+    # Two projection passes ensure chordal midpoints and endpoints both stay outside the clearance envelope.
+    for _ in range(2):
+        pushed = np.zeros(len(nxt), dtype=bool)
+        # Collect worst (minimum signed distance) violation across 4 samples along each segment.
+        worst_sd = np.full(len(q_idx), np.inf, dtype=float)
+        worst_n = np.zeros((len(q_idx), 3), dtype=float)
+        worst_t = np.ones(len(q_idx), dtype=float)
+        for frac in (0.25, 0.5, 0.75, 1.0):
+            sample = p0[q_idx] + frac * (nxt[q_idx] - p0[q_idx])
+            active, sd, n_out, _ = closest_wall_surface(
+                sample, triangles, unit_normals, tri_min, tri_max,
+                margin=clearance, excluded_mask=excluded_mask,
+            )
+            improve = active & (sd < clearance) & (sd < worst_sd)
+            if np.any(improve):
+                worst_sd[improve] = sd[improve]
+                worst_n[improve] = n_out[improve]
+                worst_t[improve] = frac
+        need = worst_sd < clearance
+        if not np.any(need):
+            break
+        ii = q_idx[need]
+        # Scale push by 1/t (capped) so moving p1 lifts the point at fraction t clear of the wall.
+        lift = (clearance - worst_sd[need]) / np.maximum(worst_t[need], 0.35)
+        nxt[ii] += lift[:, None] * worst_n[need]
+        pushed[ii] = True
+        hits += int(np.count_nonzero(need))
+        if seg_lengths is not None:
+            seg = nxt[pushed] - p0[pushed]
+            seg_len = np.linalg.norm(seg, axis=1)
+            good = seg_len > 1e-12
+            p_idx = np.flatnonzero(pushed)[good]
+            nxt[p_idx] = p0[p_idx] + (seg_lengths[p_idx] / seg_len[good])[:, None] * seg[good]
+    return nxt, hits
+
+
+def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
+                                    excluded_mask=None, bridge_weights=None):
+    """Project a structured wake grid outside solid walls (streamwise + spanwise face clearance)."""
+    triangles, unit_normals, tri_min, tri_max = wall_data
+    out = grid_xyz.copy()
+    orig_dirs = np.diff(grid_xyz, axis=0)
+    orig_norms = np.linalg.norm(orig_dirs, axis=2)
+    hits = 0
+    for k in range(len(out) - 1):
+        # Re-anchor row k+1 onto the possibly shifted row k preserving exact segment arclength.
+        good_d = orig_norms[k] > 1e-12
+        out[k + 1, good_d] = out[k, good_d] + (lengths[k, good_d] / orig_norms[k, good_d])[:, None] * orig_dirs[k, good_d]
+        prot = (bridge_weights[k] < 0.5) if bridge_weights is not None else None
+        out[k + 1], seg_hits = _project_segment_outside_wall(
+            out[k], out[k + 1], lengths[k], wall_data, clearance,
+            excluded_mask=excluded_mask, protect_mask=prot,
+        )
+        hits += seg_hits
+        # Also check spanwise edge midpoints and quad centers of row k -> k+1 to prevent
+        # coarse wake triangles from straddling/slicing a downstream wing tip or trailing edge.
+        if out.shape[1] > 1:
+            span_prot = (
+                (prot[:-1] | prot[1:]) if prot is not None else np.zeros(out.shape[1] - 1, dtype=bool)
+            )
+            sq = np.flatnonzero(~span_prot)
+            if len(sq):
+                span_mid = 0.5 * (out[k + 1, sq] + out[k + 1, sq + 1])
+                quad_ctr = 0.25 * (out[k, sq] + out[k, sq + 1] + out[k + 1, sq] + out[k + 1, sq + 1])
+                pushed = np.zeros(out.shape[1], dtype=bool)
+                for sample, scale in ((span_mid, 1.0), (quad_ctr, 1.5)):
+                    active, sd, n_out, _ = closest_wall_surface(
+                        sample, triangles, unit_normals, tri_min, tri_max,
+                        margin=clearance, excluded_mask=excluded_mask,
+                    )
+                    need = active & (sd < clearance)
+                    if np.any(need):
+                        js = sq[need]
+                        lift = (scale * (clearance - sd[need]))[:, None] * n_out[need]
+                        np.add.at(out[k + 1], js, lift)
+                        np.add.at(out[k + 1], js + 1, lift)
+                        pushed[js] = True
+                        pushed[js + 1] = True
+                        hits += int(np.count_nonzero(need))
+                if np.any(pushed):
+                    seg = out[k + 1, pushed] - out[k, pushed]
+                    seg_len = np.linalg.norm(seg, axis=1)
+                    good = seg_len > 1e-12
+                    p_idx = np.flatnonzero(pushed)[good]
+                    out[k + 1, p_idx] = out[k, p_idx] + (lengths[k, p_idx] / seg_len[good])[:, None] * seg[good]
+    return out, hits
+
+
+def line_target_with_wall_avoidance(xyz, velocity, lengths, wall_data=None, clearance=0.0, *,
+                                    excluded_mask=None, bridge_weights=None):
+    """Integrate segment directions downstream with arclength preservation and near-wall slip."""
+    target = line_target(xyz, velocity, lengths)
+    if wall_data is None or clearance <= 0.0:
+        return target, 0
+    return _project_wake_grid_outside_wall(
+        target, lengths, wall_data, clearance,
+        excluded_mask=excluded_mask, bridge_weights=bridge_weights,
+    )
 
 
 def bridge_release(group, grid, lengths, width):
@@ -322,6 +547,60 @@ def audit_nonadjacent_intersections(xyz, faces, tol=1e-9):
     return pairs
 
 
+def _deflect_wall_violations(current, candidate, violations, grids, lengths, wall_unit, clearance_len):
+    """Push only the vertices of wake faces that penetrated a wall along that wall's outward normal."""
+    if not violations:
+        return False
+    group_map = {g.name: g for g in current.groups}
+    pushes = {}
+    counts = {}
+    base_push = max(0.25 * clearance_len, 1e-3 * current.reference_chord)
+    for v in violations:
+        gname = v.get("group")
+        wface = v.get("wake_face")
+        wall_f = v.get("wall_face")
+        if gname not in group_map or wface is None or wall_f is None:
+            continue
+        group = group_map[gname]
+        anchors = set(int(a) for a in group.wake_attachment_nodes)
+        n_out = wall_unit[int(wall_f)]
+        depth = max(float(v.get("depth", 0.0)), 0.0)
+        # Cap single deflection to avoid jumping across an airfoil; iterate gently instead.
+        mag = min(max(depth + 0.15 * clearance_len, base_push), max(1.5 * clearance_len, 0.08 * current.reference_chord))
+        delta = mag * n_out
+        for node in group.wake_faces[int(wface)]:
+            node = int(node)
+            if node in anchors:
+                continue
+            key = (gname, node)
+            if key not in pushes:
+                pushes[key] = delta.copy()
+                counts[key] = 1
+            else:
+                pushes[key] += delta
+                counts[key] += 1
+    if not pushes:
+        return False
+    touched = set()
+    for (gname, node), vec in pushes.items():
+        candidate[gname][node] = candidate[gname][node] + vec / counts[(gname, node)]
+        touched.add(gname)
+    # Restore exact segment arclengths downstream of any deflected node.
+    for gname in touched:
+        group = group_map[gname]
+        grid = grids[gname]
+        gxyz = candidate[gname][grid].copy()
+        seg_lens = lengths[gname]
+        for k in range(len(gxyz) - 1):
+            seg = gxyz[k + 1] - gxyz[k]
+            nrm = np.linalg.norm(seg, axis=1)
+            good = nrm > 1e-12
+            gxyz[k + 1, good] = gxyz[k, good] + (seg_lens[k, good] / nrm[good])[:, None] * seg[good]
+        candidate[gname][grid] = gxyz
+        candidate[gname][group.wake_attachment_nodes] = group.wake_xyz[group.wake_attachment_nodes]
+    return True
+
+
 def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.25,
                              core_radius=.035, subdivisions=6, galerkin_order=3,
                              diffusion=.04, local_chords=None, continue_steps=0,
@@ -332,12 +611,15 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                              load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
                              load_window=4, min_backtrack_factor=0.125,
                              assembly_device="cpu", solve_device="cpu", kutta="pressure", anderson_m=4,
-                             static_operators=None):
+                             static_operators=None,
+                             allow_inter_wake_crossing=True, inter_group_core_scale=1.5,
+                             wall_clearance=0.04):
     """Run steady filament free-wake iterations with separated engineering/balance checks."""
     if (iterations<0 or not 0<relaxation<=1 or geometry_tol<=0 or direction_tol<=0
             or slip_tol<=0 or cp_jump_tol<=0 or load_cl_tol<=0 or load_cd_tol<=0
             or load_cm_tol<=0 or not isinstance(load_window,int) or load_window<2
-            or not 0<min_backtrack_factor<=1):
+            or not 0<min_backtrack_factor<=1 or inter_group_core_scale < 1.0
+            or wall_clearance < 0.0):
         raise ValueError("invalid iteration count, relaxation, or convergence tolerances")
     from .p1_steady_free_wake import _aggregate_balance_diagnostics, _load_window_span
     start=time.perf_counter()
@@ -354,6 +636,20 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
              for g in mesh.groups}
     release = {g.name: bridge_release(g, grids[g.name], lengths[g.name], bridge_width*mesh.reference_chord)
                for g in mesh.groups if bridge_width and g.contact_pairs is not None}
+    base_clearance = float(wall_clearance) * float(mesh.reference_chord)
+    wall_data = outward_wall_normals(mesh.xyz, mesh.faces) if base_clearance > 0.0 else None
+    group_clearance = {}
+    attached_wall_masks = {}
+    if base_clearance > 0.0:
+        for g in mesh.groups:
+            # Adapt clearance to coarse wake segment sagitta so large wake triangles
+            # do not slice curved downstream wingtips, while fine wakes stay tight.
+            med_len = float(np.median(lengths[g.name])) if lengths[g.name].size else 0.0
+            c_g = min(max(base_clearance, 0.16 * med_len), 0.12 * float(mesh.reference_chord))
+            group_clearance[g.name] = c_g
+            attached_wall_masks[g.name] = _group_attached_wall_mask(
+                mesh, g, max(1e-6 * mesh.reference_chord, 0.25 * c_g)
+            )
     if intersection_guard:
         from .p1_coupled_material_wake import GeometryGates, geometry_audit, wake_wall_attachments
         materials = {g.name:prepare_wake_material(g) for g in mesh.groups}
@@ -387,15 +683,22 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                     +g.wake_xyz[grids[g.name]][1:]).reshape(-1,3)/2
                    for g in current.groups]
         centers=[g.wake_xyz[g.wake_faces].mean(axis=1) for g in current.groups]
+        point_groups = np.concatenate(
+            [np.full(len(p), g.name, dtype=object) for g, p in zip(current.groups, midpoints)]
+            + [np.full(len(c), g.name, dtype=object) for g, c in zip(current.groups, centers)]
+        )
         points=np.concatenate(midpoints+centers)
         velocity=wake_velocity(current,state,points,core_radius,subdivisions,device=assembly_device,
                                diffusion=diffusion, local_chords=local_chords,
-                               cached_wall=cached_wall, cached_wall_source=cached_wall_source)
+                               cached_wall=cached_wall, cached_wall_source=cached_wall_source,
+                               point_groups=point_groups,
+                               inter_group_core_scale=inter_group_core_scale)
         map_rms=0.
         targets={};offset=0;direction_error=0.;map_error=0.;updates=0.
+        wall_avoidance_hits = 0
         face_offset=sum(len(p) for p in midpoints)
         slips=[];min_area=float("inf");min_projection=float("inf")
-        for group in current.groups:
+        for g_idx, group in enumerate(current.groups):
             grid=grids[group.name]
             xyz=group.wake_xyz[grid]
             size=(len(grid)-1)*grid.shape[1]
@@ -405,10 +708,25 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             direction/=np.linalg.norm(direction,axis=2)[:,:,None]
             unit=v/np.linalg.norm(v,axis=2)[:,:,None]
             direction_error=max(direction_error,float(np.linalg.norm(direction-unit,axis=2).max()))
-            if group.name in release:
-                weight = release[group.name][..., None]
+            bridge_w = release.get(group.name)
+            if bridge_w is not None:
+                weight = bridge_w[..., None]
                 v = v*weight+(1-weight)*[1.,0.,0.]
-            target=line_target(xyz,v,lengths[group.name])
+            if wall_data is not None:
+                c_g = group_clearance[group.name]
+                prot = (bridge_w < 0.5) if bridge_w is not None else None
+                v, v_hits = avoid_wall_velocity(
+                    midpoints[g_idx].reshape(len(grid)-1, grid.shape[1], 3), v, wall_data, c_g,
+                    excluded_mask=attached_wall_masks[group.name], protect_mask=prot,
+                )
+                wall_avoidance_hits += v_hits
+                target, t_hits = line_target_with_wall_avoidance(
+                    xyz, v, lengths[group.name], wall_data, c_g,
+                    excluded_mask=attached_wall_masks[group.name], bridge_weights=bridge_w,
+                )
+                wall_avoidance_hits += t_hits
+            else:
+                target=line_target(xyz,v,lengths[group.name])
             map_error=max(map_error,float(np.linalg.norm(target-xyz,axis=2).max()/mesh.reference_chord))
             delta = np.zeros_like(group.wake_xyz)
             delta[grid] = target-xyz
@@ -440,7 +758,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                     map_rms=map_rms,raw_map_residual=map_error,direction_residual=direction_error,
                     normal_slip_rms=slip_rms,minimum_area_ratio=min_area,
                     minimum_projection_ratio=min_projection,
-                    proposed_geometry_change=updates)
+                    proposed_geometry_change=updates,
+                    wall_avoidance_hits=wall_avoidance_hits)
         history.append(record)
         prev_record = history[-2] if iteration > 0 else {}
         prev_contacts = prev_record.get("geometry_contacts", {})
@@ -474,7 +793,13 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         if iteration==iterations or iteration == stop:
             break
         factor=1.
-        plain, mixed = aa.propose(current, targets, mirror)
+        if wall_avoidance_hits > 0 and map_rms > 0.02:
+            # While the wake is still sliding past a downstream wall with large updates,
+            # use damped fixed-point steps; re-enable Anderson once settled near the wall.
+            aa.history.clear()
+            plain, mixed = targets, None
+        else:
+            plain, mixed = aa.propose(current, targets, mirror)
         targets = mixed or plain
         record["accelerated"] = mixed is not None
         reason="geometry"
@@ -493,11 +818,36 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 candidate[group.name]=xyz
             reason="geometry"
             if valid and intersection_guard:
-                audit = geometry_audit(current, candidate, materials, gates, declared=declared)
-                reason = audit['reason']
-                record['geometry_contacts'] = audit['detail']['contacts']
-                record['geometry_reason'] = reason
-                valid = reason is None
+                audit = geometry_audit(current, candidate, materials, gates, declared=declared,
+                                       allow_inter_group_crossing=allow_inter_wake_crossing)
+                # Layer 2 fallback: when a coarse triangle grazes a downstream wall, locally
+                # deflect only the violating wake-face vertices along that wall's outward normal.
+                if audit['reason'] == 'wall' and wall_data is not None:
+                    for _ in range(3):
+                        viols = audit['detail']['contacts'].get('violations') or []
+                        if not _deflect_wall_violations(current, candidate, viols, grids, lengths,
+                                                        wall_data[1], base_clearance):
+                            break
+                        revalid = True
+                        for group in current.groups:
+                            old = group.wake_xyz[group.wake_faces]
+                            new = candidate[group.name][group.wake_faces]
+                            old_n = np.cross(old[:, 1] - old[:, 0], old[:, 2] - old[:, 0])
+                            new_n = np.cross(new[:, 1] - new[:, 0], new[:, 2] - new[:, 0])
+                            revalid &= bool(np.all(np.linalg.norm(new_n, axis=1) > 1e-12 * mesh.reference_chord**2)
+                                            and np.all(np.einsum("fi,fi->f", old_n, new_n) > 0))
+                        if not revalid:
+                            valid = False
+                            break
+                        audit = geometry_audit(current, candidate, materials, gates, declared=declared,
+                                               allow_inter_group_crossing=allow_inter_wake_crossing)
+                        if audit['reason'] != 'wall':
+                            break
+                if valid:
+                    reason = audit['reason']
+                    record['geometry_contacts'] = audit['detail']['contacts']
+                    record['geometry_reason'] = reason
+                    valid = reason is None
             if valid:
                 break
             if targets is mixed:

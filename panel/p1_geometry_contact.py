@@ -507,3 +507,179 @@ def _segment_triangle_t(p, q, tri, tol):
         return None
     t = f * float(np.dot(e2, qv))
     return t if -tol <= t <= 1.0 + tol else None
+
+
+def outward_wall_normals(xyz, faces):
+    """Return wall triangles, outward unit normals, and per-face AABBs.
+
+    Closed connected components whose signed volume is negative have their
+    normals flipped so the returned normals always point into the fluid.
+    """
+    xyz = np.asarray(xyz, float)
+    faces = np.asarray(faces, int)
+    tri = xyz[faces]
+    cross = _cross3(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    norm = np.linalg.norm(cross, axis=1)
+    unit = np.divide(cross, np.where(norm > 1e-30, norm, 1.0)[:, None])
+    # Orient each connected component outward by signed volume.
+    n_faces = len(faces)
+    if n_faces:
+        vert_to_faces = {}
+        for fi, face in enumerate(faces):
+            for v in face:
+                vert_to_faces.setdefault(int(v), []).append(fi)
+        visited = np.zeros(n_faces, dtype=bool)
+        vol_terms = np.einsum("ij,ij->i", tri[:, 0], cross)
+        for start in range(n_faces):
+            if visited[start]:
+                continue
+            comp = []
+            stack = [start]
+            visited[start] = True
+            while stack:
+                f = stack.pop()
+                comp.append(f)
+                for v in faces[f]:
+                    for nb in vert_to_faces[int(v)]:
+                        if not visited[nb]:
+                            visited[nb] = True
+                            stack.append(nb)
+            if float(vol_terms[comp].sum()) < 0.0:
+                unit[comp] *= -1.0
+    return tri, unit, tri.min(axis=1), tri.max(axis=1)
+
+
+def _closest_points_on_tri_batch(point, tri):
+    """Exact closest points from one 3D point to a batch of (M, 3, 3) triangles."""
+    a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
+    ab = b - a
+    ac = c - a
+    ap = point - a
+    d1 = np.einsum("ij,ij->i", ab, ap)
+    d2 = np.einsum("ij,ij->i", ac, ap)
+
+    bp = point - b
+    d3 = np.einsum("ij,ij->i", ab, bp)
+    d4 = np.einsum("ij,ij->i", ac, bp)
+
+    cp = point - c
+    d5 = np.einsum("ij,ij->i", ab, cp)
+    d6 = np.einsum("ij,ij->i", ac, cp)
+
+    vc = d1 * d4 - d3 * d2
+    vb = d5 * d2 - d1 * d6
+    va = d3 * d6 - d5 * d4
+
+    out = np.empty_like(a)
+    done = np.zeros(len(tri), dtype=bool)
+
+    # Vertex A region
+    m = (d1 <= 0.0) & (d2 <= 0.0)
+    out[m] = a[m]
+    done |= m
+
+    # Vertex B region
+    m = (~done) & (d3 >= 0.0) & (d4 <= d3)
+    out[m] = b[m]
+    done |= m
+
+    # Edge AB region
+    m = (~done) & (vc <= 0.0) & (d1 >= 0.0) & (d3 <= 0.0)
+    if np.any(m):
+        v = d1[m] / np.maximum(d1[m] - d3[m], 1e-300)
+        out[m] = a[m] + v[:, None] * ab[m]
+        done |= m
+
+    # Vertex C region
+    m = (~done) & (d6 >= 0.0) & (d5 <= d6)
+    out[m] = c[m]
+    done |= m
+
+    # Edge AC region
+    m = (~done) & (vb <= 0.0) & (d2 >= 0.0) & (d6 <= 0.0)
+    if np.any(m):
+        w = d2[m] / np.maximum(d2[m] - d6[m], 1e-300)
+        out[m] = a[m] + w[:, None] * ac[m]
+        done |= m
+
+    # Edge BC region
+    m = (~done) & (va <= 0.0) & ((d4 - d3) >= 0.0) & ((d5 - d6) >= 0.0)
+    if np.any(m):
+        num = d4[m] - d3[m]
+        den = np.maximum(num + (d5[m] - d6[m]), 1e-300)
+        w = num / den
+        out[m] = b[m] + w[:, None] * (c[m] - b[m])
+        done |= m
+
+    # Face interior region
+    m = ~done
+    if np.any(m):
+        denom = 1.0 / np.maximum(va[m] + vb[m] + vc[m], 1e-300)
+        v = vb[m] * denom
+        w = vc[m] * denom
+        out[m] = a[m] + v[:, None] * ab[m] + w[:, None] * ac[m]
+    return out
+
+
+def closest_wall_surface(points, triangles, unit_normals, tri_min, tri_max, *,
+                         margin, excluded_mask=None):
+    """Query signed wall distance and outward push direction for points within margin.
+
+    Returns (active, signed_distance, outward_dir, closest_point) where active is
+    a boolean mask of points with unsigned distance < margin to a non-excluded
+    wall triangle. Points strictly outside the margin keep signed_distance = inf.
+    """
+    pts = np.asarray(points, float).reshape(-1, 3)
+    n = len(pts)
+    active = np.zeros(n, dtype=bool)
+    signed_d = np.full(n, np.inf, dtype=float)
+    out_dir = np.zeros((n, 3), dtype=float)
+    closest_pt = np.zeros((n, 3), dtype=float)
+    if n == 0 or len(triangles) == 0 or margin <= 0.0:
+        return active, signed_d, out_dir, closest_pt
+
+    valid_faces = np.ones(len(triangles), dtype=bool) if excluded_mask is None else ~np.asarray(excluded_mask, dtype=bool)
+    if not np.any(valid_faces):
+        return active, signed_d, out_dir, closest_pt
+
+    f_idx = np.flatnonzero(valid_faces)
+    tmin = tri_min[f_idx]
+    tmax = tri_max[f_idx]
+    for i, p in enumerate(pts):
+        cand = np.flatnonzero(
+            (tmin[:, 0] - margin <= p[0]) & (p[0] <= tmax[:, 0] + margin) &
+            (tmin[:, 1] - margin <= p[1]) & (p[1] <= tmax[:, 1] + margin) &
+            (tmin[:, 2] - margin <= p[2]) & (p[2] <= tmax[:, 2] + margin)
+        )
+        if not len(cand):
+            continue
+        faces_i = f_idx[cand]
+        cp = _closest_points_on_tri_batch(p, triangles[faces_i])
+        diff = p - cp
+        dist = np.linalg.norm(diff, axis=1)
+        min_d = float(dist.min())
+        if min_d >= margin:
+            continue
+        near = dist <= min_d + 1e-10 * max(1.0, margin)
+        n_avg = unit_normals[faces_i[near]].sum(axis=0)
+        n_norm = float(np.linalg.norm(n_avg))
+        if n_norm > 1e-15:
+            n_avg = n_avg / n_norm
+        else:
+            best = int(np.argmin(dist))
+            n_avg = unit_normals[faces_i[best]]
+        best = int(np.argmin(dist))
+        vec = diff[best]
+        dot_n = float(np.dot(vec, n_avg))
+        # Negative signed distance means the point penetrated inside the closed wall.
+        sign = 1.0 if dot_n >= -1e-12 * max(1.0, margin) else -1.0
+        sdist = sign * min_d
+        if sign > 0.0 and min_d > 1e-12 * max(1.0, margin):
+            push = vec / min_d
+        else:
+            push = n_avg
+        active[i] = True
+        signed_d[i] = sdist
+        out_dir[i] = push
+        closest_pt[i] = cp[best]
+    return active, signed_d, out_dir, closest_pt

@@ -22,7 +22,7 @@ def test_engineering_free_wake():
     for rows in results.values():
         assert [r["alpha"] for r in rows] == list(FREE_ANGLES)
         assert all(np.isfinite([r["aft_CL"], r["fixed"]["aft_CL"], r["CM_y"]]).all() for r in rows)
-    assert sum(r["L1"] for rows in results.values() for r in rows) >= 46
+    assert sum(r["L1"] for rows in results.values() for r in rows) == 48
 
 
 def test_wake_residuals(record_property):
