@@ -39,6 +39,17 @@ def structured_wake(group):
     return grid
 
 
+def ribbon_quadrature(mesh, grids):
+    """Average both linear interpolants of each warped ribbon quad in W."""
+    groups = []
+    for g in mesh.groups:
+        grid = grids[g.name]
+        a,b,c,d = grid[:-1,:-1],grid[1:,:-1],grid[1:,1:],grid[:-1,1:]
+        faces = np.stack((a,b,c,a,c,d,a,b,d,b,c,d), axis=-1).reshape(-1,3)
+        groups.append(replace(g, wake_faces=faces, gamma_hat=.5*g.gamma_hat))
+    return replace(mesh, groups=tuple(groups))
+
+
 def resample_structured_wake(mesh, wake_panels=8):
     """Refine an already structured straight-extruded wake along each line."""
     if not isinstance(wake_panels, int) or wake_panels < 1:
@@ -143,7 +154,7 @@ def structure_cad_wake(mesh, wake_panels=8):
     return replace(mesh,groups=tuple(groups))
 
 
-def wake_ring_segments(group, gamma, subdivisions=1):
+def wake_ring_segments(group, gamma, subdivisions=1, *, core=None, diffusion=0.):
     """Approximate a P1 wake by midpoint-strength vortex ribbons."""
     if not isinstance(subdivisions,int) or subdivisions<1:
         raise ValueError("subdivisions must be a positive integer")
@@ -160,35 +171,49 @@ def wake_ring_segments(group, gamma, subdivisions=1):
     starts=np.concatenate((lines[:-1].reshape(-1,3),lines[0,:-1],lines[-1,:-1]))
     ends=np.concatenate((lines[1:].reshape(-1,3),lines[0,1:],lines[-1,1:]))
     strength=np.r_[np.tile(jumps,len(grid)-1),values,-values]
+    if core is not None:
+        s = np.vstack((np.zeros(lines.shape[1]), np.cumsum(np.linalg.norm(
+            np.diff(lines, axis=0), axis=2), axis=0)))
+        station = np.r_[((s[1:]+s[:-1])/2).ravel(), np.zeros(len(values)), (s[-1,1:]+s[-1,:-1])/2]
+        radii = np.interp(np.linspace(0, 1, lines.shape[1]), np.linspace(0, 1, grid.shape[1]),
+                          np.broadcast_to(core, (grid.shape[1],)))
+        edge = (radii[1:]+radii[:-1])/2
+        return starts, ends, strength, segment_cores(np.r_[np.tile(radii,len(grid)-1),edge,edge],
+                                                      diffusion, station)
     return starts,ends,strength
 
 
-def filament_velocity(points, start, end, strength, core_radius, block=32):
-    """Vectorized Rosenhead-Moore segment integral, including self segments."""
-    points=np.asarray(points,float)
-    start=np.asarray(start,float);end=np.asarray(end,float)
-    strength=np.asarray(strength,float)
-    if core_radius<=0 or not np.isfinite(core_radius):
+def segment_cores(radius, delta, s):
+    if delta < 0 or np.any(np.asarray(radius) <= 0):
+        raise ValueError("positive core radius and nonnegative diffusion required")
+    return np.sqrt(np.square(radius)+delta*np.asarray(s))
+
+
+def filament_velocity(points, start, end, strength, core_radius, block=512, *, device="cpu"):
+    """Batched Rosenhead-Moore integral with a scalar or per-segment core."""
+    import torch
+    def tensor(x):
+        return torch.as_tensor(np.asarray(x, float), dtype=torch.float64, device=device)
+    p, a, b, gamma, core = map(tensor, (points, start, end, strength, core_radius))
+    if not (torch.isfinite(core) & (core > 0)).all():
         raise ValueError("a finite positive vortex core radius is required")
-    delta=end-start
-    length=np.linalg.norm(delta,axis=1)
-    if np.any(length<=1e-14):
+    length = (b-a).norm(dim=1)
+    if (length <= 1e-14).any():
         raise ValueError("zero-length filament")
-    tangent=delta/length[:,None]
-    out=np.zeros_like(points)
-    for first in range(0,len(points),block):
-        r=points[first:first+block,None,:]-start[None,:,:]
-        axial=np.einsum("bsi,si->bs",r,tangent)
-        rho=r-axial[:,:,None]*tangent[None,:,:]
-        effective=np.einsum("bsi,bsi->bs",rho,rho)+core_radius**2
-        integral=(axial/np.sqrt(effective+axial**2)
-                  -(axial-length)/np.sqrt(effective+(axial-length)**2))/effective
-        out[first:first+block]=np.sum(np.cross(tangent[None,:,:],rho)
-                                     *(integral*strength[None,:])[:,:,None],axis=1)/(4*np.pi)
-    return out
+    t = (b-a)/length[:, None]
+    out = torch.empty_like(p)
+    for i in range(0, len(p), block):
+        r = p[i:i+block, None]-a
+        z = (r*t).sum(-1)
+        rho = r-z[..., None]*t
+        d = rho.square().sum(-1)+core.square()
+        w = (z*torch.rsqrt(d+z.square())-(z-length)*torch.rsqrt(d+(z-length).square()))/d
+        out[i:i+block] = (torch.linalg.cross(t[None], rho)*(w*gamma)[..., None]).sum(1)
+    return out.cpu().numpy()/(4*np.pi)
 
 
-def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=1e-4, device="cpu"):
+def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=1e-4, device="cpu",
+                  diffusion=0., local_chords=None):
     """Freestream + exact P1 wall finite difference + regularized ribbon wake."""
     points=np.asarray(points,float)
     wall=_mesh(mesh)
@@ -214,8 +239,10 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
     index=0
     for group in mesh.groups:
         count=group.gamma_hat.shape[1]
-        a,b,gamma=wake_ring_segments(group,state["gamma"][index:index+count],subdivisions)
-        velocity+=filament_velocity(points,a,b,gamma,core_radius)
+        chord = mesh.reference_chord if local_chords is None else np.asarray(local_chords[group.name])
+        a,b,gamma,radii=wake_ring_segments(group,state["gamma"][index:index+count],subdivisions,
+                                           core=core_radius*chord, diffusion=diffusion)
+        velocity+=filament_velocity(points,a,b,gamma,radii,device=device)
         index+=count
     return velocity
 
@@ -261,7 +288,8 @@ def audit_nonadjacent_intersections(xyz, faces, tol=1e-9):
 
 
 def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.25,
-                             core_radius=.05, subdivisions=2, galerkin_order=3,
+                             core_radius=.035, subdivisions=6, galerkin_order=3,
+                             diffusion=.04, local_chords=None, continue_steps=0,
                              geometry_tol=.002, direction_tol=.01, slip_tol=.01,
                              cp_jump_tol=.01, max_nfev=80, save_callback=None,
                              intersection_guard=False, stop_at_engineering=False,
@@ -291,11 +319,13 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         materials = {g.name:prepare_wake_material(g) for g in mesh.groups}
         gates = GeometryGates(max_step_fraction=float('inf'))
         declared = wake_wall_attachments(mesh, gates.tolerance_fraction*mesh.reference_chord)
-    static=assemble_galerkin_multi(mesh,order=galerkin_order,assembly_device=assembly_device)
+    static=assemble_galerkin_multi(ribbon_quadrature(mesh, grids),order=galerkin_order,
+                                   assembly_device=assembly_device)
     static["_material_wall_cache"] = {}
     current=mesh;history=[];status="completed"
+    stop = None
     for iteration in range(iterations+1):
-        ops=static if iteration==0 else reassemble_wake_only(current,static)
+        ops=static if iteration==0 else reassemble_wake_only(ribbon_quadrature(current, grids),static)
         state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,
                           operators=ops)
         midpoints=[(g.wake_xyz[grids[g.name]][:-1]
@@ -303,7 +333,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                    for g in current.groups]
         centers=[g.wake_xyz[g.wake_faces].mean(axis=1) for g in current.groups]
         points=np.concatenate(midpoints+centers)
-        velocity=wake_velocity(current,state,points,core_radius,subdivisions,device=assembly_device)
+        velocity=wake_velocity(current,state,points,core_radius,subdivisions,device=assembly_device,
+                               diffusion=diffusion, local_chords=local_chords)
         targets={};offset=0;direction_error=0.;map_error=0.;updates=0.
         face_offset=sum(len(p) for p in midpoints)
         slips=[];min_area=float("inf");min_projection=float("inf")
@@ -338,7 +369,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             min_projection=min(min_projection,float(np.min(
                 np.einsum("fi,fi->f",cross,ref_n)/np.einsum("fi,fi->f",ref_n,ref_n))))
         slip_rms=float(np.sqrt(np.mean(np.asarray(slips)**2)))
-        record=dict(iteration=iteration,CL=state["CL"],CL_gamma=state["CL_gamma"],
+        record=dict(iteration=iteration,CL=state["CL"],CL_gamma=state["CL_gamma"], groups=state["group_results"],
                     CD_pressure=state["CD_pressure"],CM_y=state["CM_y"],
                     elapsed_seconds=time.perf_counter()-start,
                     wall_dual_rms=state["wall_dual_rms"],jump_rms=state["jump_rms"],
@@ -375,7 +406,9 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         )
         if save_callback:
             save_callback(iteration,current,state,record)
-        if iteration==iterations or (stop_at_engineering and all(record["engineering_checks"].values())):
+        if stop_at_engineering and stop is None and all(record["engineering_checks"].values()):
+            stop = iteration + continue_steps
+        if iteration==iterations or iteration == stop:
             break
         factor=1.
         plain, mixed = aa.propose(current, targets, mirror)
@@ -386,6 +419,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             candidate={};valid=True
             for group in current.groups:
                 xyz=group.wake_xyz+factor*(targets[group.name]-group.wake_xyz)
+                anchors = group.wake_attachment_nodes
+                xyz[anchors] = group.wake_xyz[anchors]
                 old=group.wake_xyz[group.wake_faces]
                 new=xyz[group.wake_faces]
                 old_n=np.cross(old[:,1]-old[:,0],old[:,2]-old[:,0])

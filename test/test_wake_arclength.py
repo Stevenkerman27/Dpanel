@@ -5,6 +5,17 @@ from panel.automatic_wake import freestream_wake
 from panel.p1_steady_free_wake import _edge_target, prepare_wake_material
 
 
+def test_regularized_zero_strength_sheet():
+    from panel.p1_steady_free_wake import mean_wake_velocity
+    m = freestream_wake(biplane(4, 3), 20)
+    state = dict(alpha_deg=20, gamma=np.zeros(sum(g.gamma_hat.shape[1] for g in m.groups)),
+                 mu=np.zeros(m.ndof_mu))
+    v, diag = mean_wake_velocity(m, state, core_radius=.03)
+    for name, values in v.items():
+        assert diag[name]["area_cp_jump_rms"] == 0
+        assert np.max(abs(values[:, 2]-np.sin(np.radians(20)))) < 1e-12
+
+
 def test_uniform_oblique_flow_fixed_point():
     mesh = biplane(6, 12)
     v = np.array([np.cos(np.radians(20)), 0., np.sin(np.radians(20))])

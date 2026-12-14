@@ -103,3 +103,7 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 
 - 统一环境：`C:/Users/zyx20/anaconda3/envs/myml/python.exe`；OpenVSP 不装包，通过 `PYTHONPATH` 引用外部目录（见 [vspapi/README.md](../vspapi/README.md)）。
 - 核心测试契约见 [VALIDATION.md](VALIDATION.md) 与 [test/README.md](../test/README.md)；当前基线数字只记 [STATUS.md](../STATUS.md)。
+
+### 自由尾迹选路
+
+无下游裁切的规则材料线调用 solve_filament_free_wake，core_radius=0.035 为参考弦比例，可传 local_chords={组名: 各附着站弦长数组}，diffusion=0 关闭弥散。多流体区间或机身裁切保留原拓扑，用 solve_steady_free_wake(transport="nodal", core_radius=.035)；结构化面片可选 transport="arclength"。anderson_m=0 关闭加速。

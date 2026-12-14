@@ -127,7 +127,7 @@ class TorchRegularizedP1SheetField(RegularizedP1SheetField):
             return torch.stack(rows)
         bary, weights = self._quadrature_pair(order)
         source = torch.einsum("qv,fvi->fqi", bary, self._triangles)
-        step = self._chunk(order, 1, False)
+        step = self._chunk(order, len(points), False)
         faces = int(self.triangles.shape[0])
         integral = torch.empty((points.shape[0], faces, 3), dtype=self.dtype,
                                device=self.device)

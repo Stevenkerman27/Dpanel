@@ -249,21 +249,20 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
                 warning = "已改用面片自由尾迹：" + str(error)
                 print(warning, flush=True)
     if wake_method == "filament":
-        print("涡线尾迹: 重建为 8 段结构化尾迹，涡核=0.05c，展向细分=2", flush=True)
+        print("有限核涡带：初始涡核=0.035c，展向细分=6", flush=True)
         value = solve_filament_free_wake(model, alpha, iterations=int(iterations),
-                    relaxation=0.25, core_radius=0.05*model.reference_chord,
-                    subdivisions=2, intersection_guard=True,
+                    relaxation=0.5, intersection_guard=True,
                     stop_at_engineering=bool(automatic and data.get("design")),
                     save_callback=save,
                     assembly_device=assembly_device, kutta=kutta)
     elif wake_method == "sheet":
-        settings = {}
+        settings = dict(core_radius=.035, wake_device=assembly_device)
         if automatic and data.get("design"):
             settings.update(transport="arclength", stop_at_engineering=True)
             if assembly_device == "cuda":
                 settings.update(wake_potential_backend="torch", wake_device="cuda", wake_velocity_block=1024)
         value = solve_steady_free_wake(model, alpha, kutta=kutta,
-                                       iterations=int(iterations), relaxation=1. if settings else .25,
+                                       iterations=int(iterations), relaxation=.5,
                                        intersection_guard=True,
                                        save_callback=save, assembly_device=assembly_device, **settings)
     else:

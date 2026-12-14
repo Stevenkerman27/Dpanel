@@ -393,7 +393,7 @@ def _safe_probe_scales(centers, normals, heights, steps, triangles, own_faces,
 def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
                        probe_fraction=0.055, step_fraction=0.009,
                        probe_floor_fraction=0.0, block=24,
-                       potential_backend='numpy', device='cpu', extrapolate=False):
+                       potential_backend='numpy', device='cpu', extrapolate=False, core_radius=None):
     """PV approximate velocity at EVERY wake-face centroid from both sheet sides.
 
     Evaluate the complete P1 potential on each side of each sheet then take
@@ -406,6 +406,20 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
     wall=_mesh(mesh)
     output={};summary={}
     triangles=np.concatenate([wall.triangles]+[_wake_mesh(g).triangles for g in mesh.groups])
+    field = None
+    if core_radius is not None:
+        from .p1_regularized_sheet_velocity_torch import TorchRegularizedP1SheetField
+        from .p1_regularized_sheet_velocity import _triangle_geometry
+        parts = [(mesh.xyz, mesh.faces, state["mu"][mesh.dof_face])]
+        start = 0
+        for group in mesh.groups:
+            stop = start + group.gamma_hat.shape[1]
+            values = group.gamma_hat[group.wake_faces] @ state["gamma"][start:stop]
+            parts.append((group.wake_xyz, group.wake_faces, values))
+            start = stop
+        theta = np.radians(state["alpha_deg"])
+        field = TorchRegularizedP1SheetField(parts, core_radius=core_radius*mesh.reference_chord,
+            freestream=(np.cos(theta), 0., np.sin(theta)), quadrature_order=6, device=device)
     wake_start=len(wall.triangles)
     for g in mesh.groups:
         wm=_wake_mesh(g)
@@ -419,24 +433,30 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
             h=np.maximum(h,probe_floor_fraction*shortest)
         step=step_fraction*length
         requested_h=h.copy()
-        h,step,halvings=_safe_probe_scales(wm.centers,wm.normals,h,step,triangles,
-                                           wake_start+np.arange(len(wm.faces)),
-                                           mesh.reference_chord)
-        wake_start+=len(wm.faces)
-        e=np.eye(3)
-        sides = np.array([-1.,1.,-.5,.5] if extrapolate else [-1.,1.])
-        centers=wm.centers[:,None,None,:]+(sides[None,:,None,None]
-                               *h[:,None,None,None]*wm.normals[:,None,None,:])
-        pts=centers[:,:,:,None,:]+np.array([-1.,1.])[None,None,None,:,None]*step[:,None,None,None,None]*e[None,None,:,None,:]
-        # pts shape (face,side,axis,+/- sign,xyz), and pairwise gradient
-        f=wm.centers.shape[0]
-        v=_potentials_at(mesh,state,pts.reshape(-1,3),block=block,cached_wall=wall,
-                         backend=potential_backend,device=device)
-        v=v.reshape(f,len(sides),3,2)
-        gradients=(v[:,:,:,1]-v[:,:,:,0])/(2*step[:,None,None])
-        if extrapolate:
-            gradients = 2*gradients[:,2:] - gradients[:,:2]
-        vavg=gradients.mean(axis=1)
+        if field is not None:
+            vavg = field.velocity(wm.centers, chunk=128)
+            jump = _triangle_geometry(*parts[len(output)+1])[-1]
+            gradients = np.stack((vavg-jump/2, vavg+jump/2), axis=1)
+            halvings = np.zeros(len(h), int)
+        else:
+            h,step,halvings=_safe_probe_scales(wm.centers,wm.normals,h,step,triangles,
+                                               wake_start+np.arange(len(wm.faces)),
+                                               mesh.reference_chord)
+            wake_start+=len(wm.faces)
+            e=np.eye(3)
+            sides = np.array([-1.,1.,-.5,.5] if extrapolate else [-1.,1.])
+            centers=wm.centers[:,None,None,:]+(sides[None,:,None,None]
+                                   *h[:,None,None,None]*wm.normals[:,None,None,:])
+            pts=centers[:,:,:,None,:]+np.array([-1.,1.])[None,None,None,:,None]*step[:,None,None,None,None]*e[None,None,:,None,:]
+            # pts shape (face,side,axis,+/- sign,xyz), and pairwise gradient
+            f=wm.centers.shape[0]
+            v=_potentials_at(mesh,state,pts.reshape(-1,3),block=block,cached_wall=wall,
+                             backend=potential_backend,device=device)
+            v=v.reshape(f,len(sides),3,2)
+            gradients=(v[:,:,:,1]-v[:,:,:,0])/(2*step[:,None,None])
+            if extrapolate:
+                gradients = 2*gradients[:,2:] - gradients[:,:2]
+            vavg=gradients.mean(axis=1)
         slip=np.einsum('fi,fi->f',vavg,wm.normals)
         # Pressure continuity on a vortex sheet is a separate *dynamic*
         # condition; kinematic streamline relaxation does not guarantee it.
@@ -448,7 +468,7 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
         # increase the influence of a refined patch on this diagnostic.
         def rms(data):
             return float(np.sqrt(np.average(data**2, weights=wm.areas)))
-        summary[g.name]=dict(n_panels=f, area=float(wm.areas.sum()),
+        summary[g.name]=dict(n_panels=len(wm.faces), area=float(wm.areas.sum()),
                 area_mean_abs_slip=float(np.average(abs(slip), weights=wm.areas)),
                 area_mean_abs_jump=float(np.average(abs(cp_difference), weights=wm.areas)),
                 peak_slip_face=int(np.argmax(np.abs(slip))),
@@ -739,7 +759,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                            stop_at_engineering=False, continue_steps=0,
                            load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
                            load_window=4, min_backtrack_factor=0.125,
-                           symmetry=None, transport="nodal", extrapolate=False, anderson_m=4):
+                           symmetry=None, transport="nodal", extrapolate=False, anderson_m=4, core_radius=None):
     """Return final state, relaxed wake mesh, and complete iteration history.
 
     Iteration 0 is ALWAYS the original fixed-wake solution; downstream wake
@@ -799,7 +819,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                     probe_fraction=probe_fraction,step_fraction=step_fraction,
                     probe_floor_fraction=probe_floor_fraction,
                     block=wake_velocity_block,potential_backend=wake_potential_backend,
-                    device=wake_device, extrapolate=extrapolate)
+                    device=wake_device, extrapolate=extrapolate, core_radius=core_radius)
         record=dict(iteration=i,CL=state['CL'],CL_gamma=state['CL_gamma'],
                 CD_pressure=state['CD_pressure'],CM_y=state['CM_y'],
                 elapsed_seconds=time.perf_counter()-t0,

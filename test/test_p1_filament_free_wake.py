@@ -17,6 +17,18 @@ from panel.p1_steady_free_wake import _potentials_at, _wake_mesh
 from panel.regularized_vortex_filament import regularized_segment_velocity
 
 
+def test_segment_cores_match_separate_integrals():
+    from panel.p1_filament_free_wake import segment_cores
+    p = np.array([[.4, .1, .03]])
+    a = np.array([[0.,0.,0.], [1.,0.,0.]])
+    b = a+[1.,0.,0.]
+    cores = segment_cores(.03, .01, [0., 1.])
+    np.testing.assert_allclose(cores**2, [.0009, .0109])
+    v = filament_velocity(p, a, b, [1., 1.], cores)
+    ref = sum(filament_velocity(p, [x], [y], [1.], r) for x,y,r in zip(a,b,cores))
+    np.testing.assert_allclose(v, ref, atol=1e-13)
+
+
 def test_vectorized_filament_matches_existing_regularized_kernel():
     point=np.array([[.2,.4,.7],[-.3,.2,.5]])
     a=np.array([[-1.,0.,0.],[0.,1.,0.]])

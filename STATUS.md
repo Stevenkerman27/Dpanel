@@ -19,7 +19,7 @@ Web 结果页显示半透明尾迹，视角中心和缩放仅按壁面计算。
 
 1. **[x] P1-1**：原第 5 步末次回溯 8°、16° 终点真交，12°、20° 异步误报。同步二分 + 碰撞节点缩步后 8/12/16/20° 仍全部终点真交（451/448、324/321、387/384、324/320），CUDA 分别 21.23（冷）/4.20/5.95/5.34 s，原始映射 0.70–4.24c。19 项通过；其余角度与稳健性/趋势沿用下方基线。
 2. **[x] P1-2**：`python -m tools.wake_step_study --case arc --out verification/concept_sweep/arclength.json`：224 面 stream CUDA 8/8 零接触，27.59 s 含冷启动；20° 14→8 步、3.72→2.73 s，ΔCL 4.04e−6。五步漂移 CL/CD ≤5.67e−6/1.99e−6。20° 6→10 格 ΔCL/CD +.09316/+.03137，翻对角 −21.22 counts；stream 后翼 CL/整机 CM_y 相对来流固定初值 −.01395/+.01500。35 项通过。
-3. **[ ] P1-3**：显式涡核正则化（$r_c$ 解耦网格尺寸 + 流向弥散 $r_c(s)$）+ CUDA 批处理速度核提速（`filament_velocity` + `TorchRegularizedP1SheetField`），固化涡带/面片双路线分工。
+3. **[x] P1-3**：`python -m tools.wake_core_study --case all --out verification/concept_sweep/core.json`：CUDA taper10 1020 面 8/8，30.77 s，20° 7.83 s；dense 20° 9 步，五步 CL/CD 漂移 2.11e−7/1.70e−7，6→10 格 ΔCL/CD +.09267/+.03126，双剖分平均翻面差 <1e−8 counts。相对来流固定基准后翼 CL −.01328，CM_y +.01197。20° 三核弥散均过、常核均未过；47 通过 1 跳过。
 4. **[ ] P1-4**：多翼强干扰与六构型设计库 −5°~20° 大迎角自由尾迹工程基准与 VSPAERO/Euler 趋势验收。
 5. **[ ] P2-Polar**：固定尾迹多迎角极曲线复用单次算子装配、Cholesky/QR 预分解与上一迎角 $\gamma$ 热启动，接入 CLI 与 Web 扫角。
 

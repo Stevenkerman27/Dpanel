@@ -100,3 +100,7 @@ $$\min_s \|L^{-1}(A_{\mathrm{full}} s - b)\|^2 \quad \text{s.t.} \quad C s = 0, 
 | 进程隔离 | 同一 Windows 进程内避免先调用 PyTorch 后调用 SciPy LAPACK（可能触发访问冲突）；基准与验证脚本按需分进程执行 |
 | 线程控制 | 对比测试与证据复算统一设 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`；Web/日常计算默认 4 线程 |
 | 非生产依赖 | 生产求解链不依赖 JAX；OpenVSP 仅通过 `PYTHONPATH` 供外部对照调用 |
+
+### 自由尾迹的有限核
+
+涡带对弯曲四边形两种 P1 剖分等权积分 W，操作仅用于积分；拓扑和碰撞使用原网格。各涡段用 Rosenhead–Moore 积分，半径平方为 (core_radius × chord)² + diffusion × s，s 是当前材料线到段中点的弧长。diffusion 具有长度单位，几何缩放时同步缩放。材料面片的正则化场直接积分壁面与尾迹；用面内势跃梯度重建两侧速度，仅用于 L2 诊断。
