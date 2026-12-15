@@ -3,11 +3,11 @@
 const el = (id) => document.getElementById(id);
 const state = {
   schema: [], bodySchema: [], bodyDefaults: {},
-  devices: [], deviceMap: {},
+  devices: [], deviceMap: {}, benchmarks: [],
   parts: [], selected: 0,
-  build: null, result: null, mesh: null, meshLoading: false, jobId: null,
+  build: null, rawResult: null, result: null, mesh: null, meshLoading: false, jobId: null,
   tab: 'geom', resultViewMode: 'cp', cpFullRange: false, busy: false, dirty: true, poll: null,
-  sections: null, sectionIndex: 0,
+  sections: null, sectionIndex: 0, densityIndex: 0,
 };
 const SECTION_FIELDS = ['leading_edge_xyz', 'chord', 'twist_radians', 'cst'];
 function deepClone(value) { return JSON.parse(JSON.stringify(value)); }
@@ -428,10 +428,52 @@ function sectionOutline3D(sections, frames, index, count) {
 
 function markDirty() { state.dirty = true; updateHint(); }
 
+function parseSizeSpecs() {
+  const raw = String(el('size').value || '').trim();
+  const parts = raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+  const specs = [];
+  const keys = new Set();
+  let bad = !parts.length || parts.length > 8;
+  for (const part of parts) {
+    const low = part.toLowerCase();
+    if (['screen', 'design', 'check'].includes(low)) {
+      if (keys.has('p:' + low)) bad = true;
+      keys.add('p:' + low);
+      specs.push(low);
+    } else if (/^\d+x\d+$/.test(low)) {
+      const [nc, ns] = low.split('x').map(Number);
+      if (!(nc >= 2 && nc <= 32 && ns >= 4 && ns <= 96) || keys.has('g:' + low)) bad = true;
+      keys.add('g:' + low);
+      specs.push(low);
+    } else {
+      const v = Number(part);
+      if (!Number.isFinite(v) || v < 0.05 || v > 10 || keys.has('s:' + v)) bad = true;
+      keys.add('s:' + v);
+      specs.push(v);
+    }
+  }
+  el('size').setCustomValidity(bad ? '请输入 1–8 个不重复网格尺寸（0.05–10 m、screen/design/check 或 4x12）' : '');
+  return { raw, specs, multi: specs.length > 1, valid: !bad };
+}
+
+function sizeMatchesMesh() {
+  if (!state.mesh) return false;
+  const parsed = parseSizeSpecs();
+  if (!parsed.valid) return false;
+  if (parsed.multi) {
+    return JSON.stringify(state.mesh.sizes || []) === JSON.stringify(parsed.specs);
+  }
+  if (state.mesh.sizes && state.mesh.sizes.length === 1) {
+    return String(state.mesh.sizes[0]) === String(parsed.specs[0]);
+  }
+  return String(state.mesh.size) === String(parsed.specs[0]);
+}
+
 function updateHint() {
   el('anglePicker').hidden = !state.batch || state.tab !== 'result';
-  if (state.tab === 'result' && state.resultViewMode === 'polar') {
-    el('viewHint').textContent = 'α / °';
+  el('densityPicker').hidden = !(state.rawResult?.density_rows?.length > 1) || state.tab !== 'result';
+  if (state.tab === 'result' && ['polar', 'convergence', 'compare'].includes(state.resultViewMode)) {
+    el('viewHint').textContent = state.resultViewMode === 'convergence' ? '壁面面元数 N' : 'α / ° · CL-CD 对照';
     return;
   }
   const hint = el('viewHint');
@@ -439,16 +481,18 @@ function updateHint() {
   else if (state.tab === 'geom') hint.textContent = '左键旋转 · 滚轮缩放';
   else if (state.tab === 'mesh') {
     if (!state.mesh) hint.textContent = '尚无计算网格';
-    else if (state.build?.design && state.mesh.size !== Number(el('size').value))
+    else if (state.build?.design && !sizeMatchesMesh())
       hint.textContent = '网格尺寸已变化，请重新生成网格';
+    else if (state.build?.design && state.mesh.multi_meshes)
+      hint.textContent = state.mesh.multi_meshes.length + ' 档网格已就绪 · 预览最细 ' + state.mesh.faces.length + ' 面';
     else if (state.build?.design) hint.textContent = '壁面 ' + state.mesh.faces.length +
       ' 面 · 候选尾迹 ' + state.mesh.wake_groups + ' 组';
-    else if (state.dirty || state.mesh.size !== Number(el('size').value) ||
+    else if (state.dirty || !sizeMatchesMesh() ||
              state.mesh.alpha !== angles()[0]) hint.textContent = '网格参数已变化，请重新生成';
     else hint.textContent = '壁面 ' + state.mesh.faces.length + ' 面板 · 尾迹 ' + state.mesh.wake_panels + ' 面板';
   } else if (state.tab === 'result') {
     hint.textContent = state.result && state.result.field
-      ? (state.resultViewMode.startsWith('dC') ? '沿外法向 · 对称位移' + (state.result.mode === 'free' ? ' · 冻结尾迹' : '') : state.resultViewMode === 'cp' ? '壁面 Cp' : '压力积分 · 半展向') : '先求解一次';
+      ? (state.resultViewMode.startsWith('dC') ? '沿外法向 · 对称位移' + (state.result.mode === 'free' ? ' · 冻结尾迹' : '') : state.resultViewMode === 'cp' ? '壁面 Cp' : '压力积分 · 半展向') : '切换「收敛/对照」视图或点击求解生成 3D Cp';
   }
 }
 
@@ -648,12 +692,13 @@ function angles() {
 }
 function solveControls() {
   const batch = angles().length > 1, wake = el('wake').value;
+  const multiMesh = parseSizeSpecs().multi;
   const amr = el('amr').value;
   el('amrOptions').hidden = !amr;
   el('objective').parentElement.hidden = amr !== 'adjoint';
   el('wake_insert_rows').parentElement.hidden = wake === 'fixed';
   el('wall_growth').min = wake === 'fixed' ? 1 : 0;
-  el('sensitivity').disabled = batch || !!amr;
+  el('sensitivity').disabled = batch || multiMesh || !!amr;
   el('kutta').disabled = !!amr;
   if (amr) el('kutta').value = 'pressure';
   for (const id of ['iterations','anderson_m','core_radius','diffusion']) {
@@ -662,13 +707,14 @@ function solveControls() {
   }
   const machBox = el('machSetting');
   if (machBox) machBox.hidden = wake !== 'fixed' || !!amr;
-  el('route').textContent = wake === 'fixed'
+  const meshTag = multiMesh ? ' · 网格收敛批算(' + parseSizeSpecs().specs.length + '档)' : '';
+  el('route').textContent = (wake === 'fixed'
     ? (batch ? (amr ? '固定尾迹 · 逐角独立加密' : '固定尾迹 · 分解复用与热启动 · 诱导阻力看 Trefftz CDi')
       : '固定尾迹 · 诱导阻力看 Trefftz CDi，压力阻力需达到 design/check 档')
     : (wake === 'free_filament' ? '有限核涡带 · 弧长推进' : '正则化面片 · ' + (state.build?.design ? '弧长推进' : '节点推进'))
-      + ' · 远尾迹开放延拓 24c' + (batch ? ' · 逐角独立迭代' : '');
+      + ' · 远尾迹开放延拓 24c' + (batch ? ' · 逐角独立迭代' : '')) + meshTag;
 }
-el('amr').onchange = el('wake').onchange = el('alpha').oninput = solveControls;
+el('amr').onchange = el('wake').onchange = el('alpha').oninput = el('size').oninput = solveControls;
 solveControls();
 
 function sceneField() {
@@ -781,7 +827,358 @@ function drawSpanwisePressure(kind, width, height, result, targetContext) {
   return true;
 }
 
+function drawStar(context, cx, cy, r) {
+  context.beginPath();
+  for (let i = 0; i < 10; i += 1) {
+    const rad = i % 2 === 0 ? r : r * 0.45;
+    const ang = -Math.PI / 2 + (i * Math.PI) / 5;
+    const x = cx + Math.cos(ang) * rad;
+    const y = cy + Math.sin(ang) * rad;
+    if (i === 0) context.moveTo(x, y);
+    else context.lineTo(x, y);
+  }
+  context.closePath();
+}
+
+function drawLegendStrip(items, width, top) {
+  ctx.save();
+  ctx.font = '11px Consolas, "Microsoft YaHei", sans-serif';
+  let x = 85;
+  let y = top;
+  items.forEach((item) => {
+    const textWidth = ctx.measureText(item.label).width;
+    if (x + textWidth + 32 > width - 16) {
+      x = 85;
+      y += 15;
+    }
+    ctx.strokeStyle = item.color || '#5cc8f2';
+    ctx.fillStyle = item.color || '#5cc8f2';
+    ctx.lineWidth = 2;
+    ctx.setLineDash(item.dashed ? [5, 3] : []);
+    if (item.markerOnly) {
+      drawStar(ctx, x + 8, y - 4, 4.5);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(x, y - 4);
+      ctx.lineTo(x + 16, y - 4);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#cfd9e6';
+    ctx.fillText(item.label, x + 21, y);
+    x += textWidth + 36;
+  });
+  ctx.restore();
+  return y + 8;
+}
+
+function drawConvergence(conv, spanload, width, height) {
+  if (!conv || !conv.series || !conv.series.length) return;
+  const topOffset = 22 + drawLegendStrip(
+    conv.series.map((s) => ({ label: s.label, color: s.color, dashed: s.dashed, markerOnly: s.markerOnly })),
+    width,
+    18
+  );
+  ctx.save();
+  ctx.font = '12px "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = '#dce6f2';
+  ctx.fillText(conv.title || '网格收敛性曲线', 12, 16);
+  ctx.restore();
+
+  const metrics = (conv.metrics && conv.metrics.length ? conv.metrics : ['CL', 'CDi', 'CD_pressure']).slice();
+  const hasSpanload = Boolean(spanload && spanload.groups && Object.keys(spanload.groups).length);
+  const panelCount = metrics.length + (hasSpanload ? 1 : 0);
+  const availH = Math.max(120, height - topOffset - 6);
+  const panelH = availH / panelCount;
+  const left = 92, right = 28, plotW = Math.max(80, width - left - right);
+
+  const allX = [];
+  conv.series.forEach((s) => (s.points || []).forEach((p) => { if (Number.isFinite(p[conv.x_key || 'panels'])) allX.push(p[conv.x_key || 'panels']); }));
+  const xMinRaw = Math.min(...allX), xMaxRaw = Math.max(...allX);
+  const xPad = xMaxRaw === xMinRaw ? Math.max(1, xMinRaw * 0.2) : (xMaxRaw - xMinRaw) * 0.08;
+  const xLo = xMinRaw - xPad, xHi = xMaxRaw + xPad;
+  const mapX = (xv) => left + plotW * ((xv - xLo) / (xHi - xLo || 1));
+
+  const labelsMap = {
+    CL: 'CL', CDi: 'Trefftz CDi', CD_pressure: 'CD_pressure',
+    span_efficiency: '展向效率 e', error_CL: '|ΔCL| 误差', error_CD_pressure: '|ΔCDp| 误差',
+  };
+
+  ctx.save();
+  ctx.font = '11px Consolas, monospace';
+  metrics.forEach((metric, j) => {
+    const yTop = topOffset + j * panelH + 14;
+    const boxH = Math.max(36, panelH - 34);
+    const yVals = [];
+    conv.series.forEach((s) => (s.points || []).forEach((p) => {
+      if (Number.isFinite(p[metric])) yVals.push(p[metric]);
+    }));
+    const refs = (conv.references && conv.references[metric]) || [];
+    refs.forEach((r) => { if (Number.isFinite(r.value)) yVals.push(r.value); });
+    if (!yVals.length) return;
+    let lo = Math.min(...yVals), hi = Math.max(...yVals);
+    const span = hi - lo;
+    const pad = span === 0 ? Math.max(1e-4, Math.abs(hi) * 0.05) : span * 0.14;
+    lo -= pad; hi += pad;
+    const mapY = (yv) => yTop + boxH * ((hi - yv) / (hi - lo || 1));
+
+    ctx.fillStyle = '#bacadd';
+    ctx.fillText(labelsMap[metric] || metric, 8, yTop + 4);
+    ctx.fillStyle = '#7f8b9c';
+    ctx.fillText(hi.toPrecision(4), 8, yTop + 18);
+    ctx.fillText(lo.toPrecision(4), 8, yTop + boxH);
+    ctx.strokeStyle = '#2d3b4c';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(left, yTop, plotW, boxH);
+
+    refs.forEach((r) => {
+      const ry = mapY(r.value);
+      ctx.save();
+      ctx.strokeStyle = r.color || '#ff9d5c';
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(left, ry); ctx.lineTo(left + plotW, ry); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = r.color || '#ff9d5c';
+      ctx.fillText(r.label + ' (' + Number(r.value).toPrecision(4) + ')', left + 8, Math.max(yTop + 11, ry - 4));
+      ctx.restore();
+    });
+
+    conv.series.forEach((s, si) => {
+      const pts = (s.points || []).filter((p) => Number.isFinite(p[metric]) && Number.isFinite(p[conv.x_key || 'panels']));
+      if (!pts.length) return;
+      ctx.save();
+      ctx.strokeStyle = s.color || '#5cc8f2';
+      ctx.fillStyle = s.color || '#5cc8f2';
+      ctx.lineWidth = 2;
+      if (s.dashed) ctx.setLineDash([5, 4]);
+      if (!s.markerOnly && pts.length > 1) {
+        ctx.beginPath();
+        pts.forEach((p, idx) => {
+          const px = mapX(p[conv.x_key || 'panels']), py = mapY(p[metric]);
+          if (idx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      pts.forEach((p, idx) => {
+        const px = mapX(p[conv.x_key || 'panels']), py = mapY(p[metric]);
+        if (s.markerOnly) {
+          drawStar(ctx, px, py, 5);
+          ctx.fill();
+        } else {
+          ctx.beginPath(); ctx.arc(px, py, 3.8, 0, 2 * Math.PI); ctx.fill();
+        }
+        if (si === 0 && state.rawResult?.density_rows && idx === state.densityIndex) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(px, py, 7, 0, 2 * Math.PI); ctx.stroke();
+          ctx.strokeStyle = s.color || '#5cc8f2';
+        }
+        if (si === 0 || s.markerOnly) {
+          ctx.fillStyle = '#d7e2ee';
+          const lbl = p.tag ? p.tag + (j === 0 ? ' (' + p.panels + ')' : '') : String(p.panels);
+          if (j === metrics.length - 1 && !hasSpanload) {
+            ctx.fillText(lbl, Math.min(left + plotW - 60, px - 14), yTop + boxH + 14);
+          } else if (j === 0 && p.tag) {
+            ctx.fillText(p.tag, Math.min(left + plotW - 50, px + 6), Math.max(yTop + 12, py - 5));
+          }
+        }
+      });
+      ctx.restore();
+    });
+  });
+
+  if (hasSpanload) {
+    const j = metrics.length;
+    const yTop = topOffset + j * panelH + 14;
+    const boxH = Math.max(36, panelH - 34);
+    const eta = spanload.eta;
+    ctx.fillStyle = '#bacadd';
+    ctx.fillText('展向 Γ*(η)', 8, yTop + 4);
+    ctx.strokeStyle = '#2d3b4c';
+    ctx.strokeRect(left, yTop, plotW, boxH);
+    const groupNames = Object.keys(spanload.groups);
+    const allG = [];
+    groupNames.forEach((g) => {
+      allG.push(...spanload.groups[g].dpanel, ...spanload.groups[g].euler);
+    });
+    const gLo = 0, gHi = Math.max(0.8, ...allG) * 1.1;
+    const gx = (e) => left + plotW * (e / 0.9);
+    const gy = (v) => yTop + boxH * ((gHi - v) / (gHi - gLo));
+    const gColors = ['#5cc8f2', '#67d996'];
+    groupNames.forEach((name, gi) => {
+      const grp = spanload.groups[name];
+      ctx.strokeStyle = gColors[gi % gColors.length];
+      ctx.fillStyle = gColors[gi % gColors.length];
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      eta.forEach((e, idx) => {
+        if (idx === 0) ctx.moveTo(gx(e), gy(grp.dpanel[idx]));
+        else ctx.lineTo(gx(e), gy(grp.dpanel[idx]));
+      });
+      ctx.stroke();
+      eta.forEach((e, idx) => {
+        drawStar(ctx, gx(e), gy(grp.euler[idx]), 4.5);
+        ctx.fill();
+      });
+    });
+    ctx.fillStyle = '#9aa7b8';
+    ctx.fillText('实线=DPanel · 五角星=Euler文献 (η=0..0.8)', left + 8, yTop + boxH - 6);
+  }
+  ctx.restore();
+}
+
+function drawCompare(result, width, height) {
+  const refPolars = result?.reference_polars;
+  const rows = result?.polar;
+  const series = refPolars?.series?.length
+    ? refPolars.series
+    : (rows ? [{ label: '当前极曲线', color: '#5cc8f2', points: rows }] : []);
+  if (!series.length) return;
+
+  const legendH = drawLegendStrip(
+    series.map((s) => ({ label: s.label, color: s.color, dashed: s.dashed, markerOnly: s.markerOnly })),
+    width,
+    22
+  );
+  ctx.save();
+  ctx.font = '12px "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = '#dce6f2';
+  ctx.fillText((refPolars && refPolars.title) || 'CL / CD 极曲线与文献对比', 12, 16);
+  ctx.restore();
+
+  const topOffset = 10 + legendH;
+  const hasAft = series.some((s) => (s.points || []).some((p) => Number.isFinite(p.aft_CL)));
+  const hasCM = series.some((s) => (s.points || []).some((p) => Number.isFinite(p.CM_y)));
+  const hasCD = series.some((s) => (s.points || []).some((p) => Number.isFinite(p.CDi) || Number.isFinite(p.CD_pressure)));
+
+  const panels = [
+    { kind: 'alpha_y', key: 'CL', title: 'CL vs α' },
+    ...(hasCD ? [{ kind: 'cd_compare', title: 'CDi / CD_pressure vs α' }] : []),
+    ...(hasCD ? [{ kind: 'cl_cd', title: 'CL - CD 极曲线 (升阻包络)' }] : []),
+    ...(hasAft ? [{ kind: 'alpha_y', key: 'aft_CL', title: '后翼 aft_CL vs α' }] : hasCM ? [{ kind: 'alpha_y', key: 'CM_y', title: 'CM_y vs α' }] : []),
+  ];
+  const cols = panels.length >= 3 && width >= 620 ? 2 : 1;
+  const numRows = Math.ceil(panels.length / cols);
+  const cellW = width / cols;
+  const cellH = Math.max(120, (height - topOffset - 6) / numRows);
+
+  ctx.save();
+  ctx.font = '11px Consolas, monospace';
+  panels.forEach((panel, idx) => {
+    const col = idx % cols, row = Math.floor(idx / cols);
+    const x0 = col * cellW + 76, y0 = topOffset + row * cellH + 18;
+    const pW = Math.max(80, cellW - 96), pH = Math.max(50, cellH - 42);
+    ctx.fillStyle = '#bacadd';
+    ctx.fillText(panel.title, col * cellW + 10, y0 - 4);
+    ctx.strokeStyle = '#2d3b4c';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x0, y0, pW, pH);
+
+    if (panel.kind === 'cl_cd') {
+      const ptsAll = [];
+      series.forEach((s) => (s.points || []).forEach((p) => {
+        const cd = Number.isFinite(p.CDi) ? p.CDi : p.CD_pressure;
+        if (Number.isFinite(cd) && Number.isFinite(p.CL)) ptsAll.push([cd, p.CL]);
+      }));
+      if (!ptsAll.length) return;
+      let cdLo = Math.min(...ptsAll.map((q) => q[0])), cdHi = Math.max(...ptsAll.map((q) => q[0]));
+      let clLo = Math.min(...ptsAll.map((q) => q[1])), clHi = Math.max(...ptsAll.map((q) => q[1]));
+      const cdSpan = cdHi - cdLo || Math.max(1e-4, Math.abs(cdHi) * 0.2);
+      const clSpan = clHi - clLo || Math.max(1e-3, Math.abs(clHi) * 0.2);
+      cdLo -= cdSpan * 0.1; cdHi += cdSpan * 0.12;
+      clLo -= clSpan * 0.1; clHi += clSpan * 0.12;
+      const mx = (v) => x0 + pW * ((v - cdLo) / (cdHi - cdLo || 1));
+      const my = (v) => y0 + pH * ((clHi - v) / (clHi - clLo || 1));
+      ctx.fillStyle = '#7f8b9c';
+      ctx.fillText(clHi.toFixed(3), col * cellW + 8, y0 + 10);
+      ctx.fillText(clLo.toFixed(3), col * cellW + 8, y0 + pH);
+      ctx.fillText('CD ' + cdLo.toFixed(4), x0, y0 + pH + 13);
+      ctx.fillText(cdHi.toFixed(4), x0 + pW - 44, y0 + pH + 13);
+      series.forEach((s) => {
+        const pts = (s.points || []).map((p) => ({
+          cd: Number.isFinite(p.CDi) ? p.CDi : p.CD_pressure, cl: p.CL, tag: p.tag,
+        })).filter((p) => Number.isFinite(p.cd) && Number.isFinite(p.cl));
+        if (!pts.length) return;
+        ctx.save();
+        ctx.strokeStyle = s.color || '#5cc8f2';
+        ctx.fillStyle = s.color || '#5cc8f2';
+        ctx.lineWidth = 2;
+        if (s.dashed) ctx.setLineDash([5, 4]);
+        if (!s.markerOnly && pts.length > 1) {
+          ctx.beginPath();
+          pts.forEach((p, i) => { if (i === 0) ctx.moveTo(mx(p.cd), my(p.cl)); else ctx.lineTo(mx(p.cd), my(p.cl)); });
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        pts.forEach((p) => {
+          const px = mx(p.cd), py = my(p.cl);
+          if (s.markerOnly) { drawStar(ctx, px, py, 5.5); ctx.fill(); }
+          else { ctx.beginPath(); ctx.arc(px, py, 3, 0, 2 * Math.PI); ctx.fill(); }
+          if (p.tag) { ctx.fillStyle = '#d7e2ee'; ctx.fillText(p.tag, px + 6, py - 4); ctx.fillStyle = s.color || '#5cc8f2'; }
+        });
+        ctx.restore();
+      });
+      return;
+    }
+
+    const keys = panel.kind === 'cd_compare' ? ['CDi', 'CD_pressure'] : [panel.key];
+    const xVals = [], yVals = [];
+    series.forEach((s) => (s.points || []).forEach((p) => {
+      if (!Number.isFinite(p.alpha)) return;
+      keys.forEach((k) => {
+        if (Number.isFinite(p[k])) { xVals.push(p.alpha); yVals.push(p[k]); }
+      });
+    }));
+    if (!xVals.length || !yVals.length) return;
+    let xLo = Math.min(...xVals), xHi = Math.max(...xVals);
+    if (xLo === xHi) { xLo -= 1; xHi += 1; }
+    let yLo = Math.min(...yVals), yHi = Math.max(...yVals);
+    const ySpan = yHi - yLo || Math.max(1e-4, Math.abs(yHi) * 0.15);
+    yLo -= ySpan * 0.1; yHi += ySpan * 0.1;
+    const mx = (v) => x0 + pW * ((v - xLo) / (xHi - xLo));
+    const my = (v) => y0 + pH * ((yHi - v) / (yHi - yLo));
+    ctx.fillStyle = '#7f8b9c';
+    ctx.fillText(yHi.toPrecision(4), col * cellW + 8, y0 + 10);
+    ctx.fillText(yLo.toPrecision(4), col * cellW + 8, y0 + pH);
+    ctx.fillText(xLo.toFixed(1) + '°', x0, y0 + pH + 13);
+    ctx.fillText(xHi.toFixed(1) + '°', x0 + pW - 30, y0 + pH + 13);
+
+    series.forEach((s) => {
+      const k = panel.kind === 'cd_compare'
+        ? ((s.points || []).some((p) => Number.isFinite(p.CDi)) ? 'CDi' : 'CD_pressure')
+        : panel.key;
+      const pts = (s.points || []).filter((p) => Number.isFinite(p.alpha) && Number.isFinite(p[k]));
+      if (!pts.length) return;
+      ctx.save();
+      ctx.strokeStyle = s.color || '#5cc8f2';
+      ctx.fillStyle = s.color || '#5cc8f2';
+      ctx.lineWidth = 2;
+      if (s.dashed) ctx.setLineDash([5, 4]);
+      if (!s.markerOnly && pts.length > 1) {
+        ctx.beginPath();
+        pts.forEach((p, i) => { if (i === 0) ctx.moveTo(mx(p.alpha), my(p[k])); else ctx.lineTo(mx(p.alpha), my(p[k])); });
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      pts.forEach((p) => {
+        const px = mx(p.alpha), py = my(p[k]);
+        if (s.markerOnly) { drawStar(ctx, px, py, 5.5); ctx.fill(); }
+        else { ctx.beginPath(); ctx.arc(px, py, 3, 0, 2 * Math.PI); ctx.fill(); }
+      });
+      ctx.restore();
+    });
+  });
+  ctx.restore();
+}
+
 function drawPolar(rows, width, height) {
+  if (state.rawResult?.reference_polars?.series?.length) {
+    drawCompare(state.rawResult, width, height);
+    return;
+  }
   const keys = ['CL','CDi','CD_pressure','CM_y'].filter(k=>rows.some(r=>Number.isFinite(r[k])));
   const h = height / keys.length;
   const x = r => 85 + (width-112)*(r.alpha-rows[0].alpha)/(rows.at(-1).alpha-rows[0].alpha);
@@ -825,6 +1222,18 @@ function draw() {
   const width = view.width / ratio, height = view.height / ratio;
   ctx.fillStyle = '#0d1116';
   ctx.fillRect(0, 0, width, height);
+  if (state.tab === 'result' && state.resultViewMode === 'convergence' && state.rawResult?.convergence) {
+    el('viewEmpty').style.display = 'none';
+    el('legend').classList.add('hidden');
+    drawConvergence(state.rawResult.convergence, state.rawResult.spanload_compare, width, height);
+    return;
+  }
+  if (state.tab === 'result' && state.resultViewMode === 'compare' && (state.rawResult?.reference_polars || state.batch)) {
+    el('viewEmpty').style.display = 'none';
+    el('legend').classList.add('hidden');
+    drawCompare(state.rawResult, width, height);
+    return;
+  }
   if (state.tab === 'result' && state.batch && state.resultViewMode === 'polar') {
     el('viewEmpty').style.display = 'none';
     el('legend').classList.add('hidden');
@@ -1024,19 +1433,78 @@ function setResultRow(label, value, warn) {
 }
 
 function openResult(result) {
-  state.batch = result?.polar ? result : null;
-  state.result = result;
+  state.rawResult = result || null;
+  state.densityIndex = result?.density_rows?.length ? result.density_rows.length - 1 : 0;
+  const densitySelect = el('densityPoint');
+  densitySelect.replaceChildren();
+  if (result?.density_rows?.length > 1) {
+    result.density_rows.forEach((r, idx) => {
+      densitySelect.add(new Option((r.tag || ('网格 ' + (idx + 1))) + ' (' + r.panels + '面)', idx));
+    });
+    densitySelect.value = String(state.densityIndex);
+  }
+
+  const activeSource = (result?.density_rows?.length ? result.density_rows[state.densityIndex] : null) || result;
+  const polarSource = activeSource?.polar ? { ...result, ...activeSource } : (result?.polar ? result : null);
+  state.batch = polarSource;
+  state.result = result ? { ...result, ...activeSource, field: activeSource?.field || result.field } : null;
+
   const select = el('point');
   select.replaceChildren();
-  if (!state.batch) return;
-  result.polar.forEach((r,i) => {
-    const option = new Option(r.alpha + '°' + (r.error ? ' 失败' : r.resolved ? '' : ' ⚠'), i);
-    option.disabled = !r.field;
-    select.add(option);
-  });
-  state.resultViewMode = el('resultViewMode').value = 'polar';
-  selectPoint(result.polar.findIndex(r => r.field));
+  if (state.batch) {
+    state.batch.polar.forEach((r, i) => {
+      const option = new Option(r.alpha + '°' + (r.error ? ' 失败' : r.resolved ? '' : ' ⚠'), i);
+      option.disabled = !r.field;
+      select.add(option);
+    });
+    const firstIdx = state.batch.polar.findIndex((r) => r.field);
+    if (firstIdx >= 0) selectPoint(firstIdx);
+  }
+
+  if (result?.convergence) {
+    state.resultViewMode = el('resultViewMode').value = 'convergence';
+  } else if (result?.reference_polars) {
+    state.resultViewMode = el('resultViewMode').value = 'compare';
+  } else if (state.batch) {
+    state.resultViewMode = el('resultViewMode').value = 'polar';
+  } else {
+    state.resultViewMode = el('resultViewMode').value = 'cp';
+  }
 }
+
+function selectDensity(idx) {
+  const rows = state.rawResult?.density_rows;
+  if (!rows || !rows[idx]) return;
+  state.densityIndex = idx;
+  el('densityPoint').value = String(idx);
+  const row = rows[idx];
+  if (row.polar) {
+    state.batch = { ...state.rawResult, ...row };
+    const select = el('point');
+    select.replaceChildren();
+    state.batch.polar.forEach((r, i) => {
+      const option = new Option(r.alpha + '°' + (r.error ? ' 失败' : r.resolved ? '' : ' ⚠'), i);
+      option.disabled = !r.field;
+      select.add(option);
+    });
+    const firstIdx = state.batch.polar.findIndex((r) => r.field);
+    if (firstIdx >= 0) selectPoint(firstIdx);
+  } else {
+    state.result = {
+      ...state.rawResult,
+      ...row,
+      CD: row.CD_pressure ?? state.rawResult.CD,
+      CM: row.CM_y ?? state.rawResult.CM,
+      field: row.field || state.rawResult.field,
+    };
+  }
+}
+el('densityPoint').onchange = () => {
+  selectDensity(+el('densityPoint').value);
+  renderResult();
+  updateHint();
+  draw();
+};
 
 function selectPoint(i) {
   const batch = state.batch, row = batch.polar[i];
@@ -1076,7 +1544,58 @@ function showAngle(i) {
 
 function renderResult() {
   solveControls();
-  if (!state.result) state.batch = null;
+  if (!state.result) { state.batch = null; state.rawResult = null; }
+  const rawRes = state.rawResult || state.result;
+  const convOpt = el('resultViewMode').querySelector('[value="convergence"]');
+  const cmpOpt = el('resultViewMode').querySelector('[value="compare"]');
+  const hasConv = Boolean(rawRes?.convergence);
+  const hasCmp = Boolean(rawRes?.reference_polars || state.batch);
+  convOpt.disabled = convOpt.hidden = !hasConv;
+  cmpOpt.disabled = cmpOpt.hidden = !hasCmp;
+
+  const convTable = el('convergenceTable');
+  const convPts = rawRes?.density_rows || rawRes?.convergence?.series?.[0]?.points || null;
+  convTable.hidden = !(convPts && convPts.length > 0 && rawRes?.convergence);
+  convTable.replaceChildren();
+  if (!convTable.hidden) {
+    const useEff = convPts.some((p) => Number.isFinite(p.span_efficiency));
+    const head = convTable.createTHead().insertRow();
+    const cols = ['网格', '面数', 'CL', 'CDi', useEff ? '展向效率 e' : 'CDp', '偏差/耗时'];
+    cols.forEach((c) => { head.insertCell().textContent = c; });
+    const body = convTable.createTBody();
+    convPts.forEach((p, idx) => {
+      const tr = body.insertRow();
+      const clickable = Boolean(rawRes?.density_rows?.[idx]);
+      if (clickable) {
+        tr.classList.toggle('active', idx === state.densityIndex);
+        tr.onclick = () => {
+          selectDensity(idx);
+          if (state.rawResult?.density_rows?.[idx]?.field && state.resultViewMode === 'convergence') {
+            state.resultViewMode = el('resultViewMode').value = 'cp';
+          }
+          renderResult();
+          updateHint();
+          draw();
+        };
+      }
+      tr.insertCell().textContent = p.tag || '-';
+      tr.insertCell().textContent = p.panels ?? '-';
+      tr.insertCell().textContent = Number.isFinite(p.CL) ? p.CL.toFixed(4) : '·';
+      tr.insertCell().textContent = Number.isFinite(p.CDi) ? p.CDi.toFixed(5) : '·';
+      tr.insertCell().textContent = useEff
+        ? (Number.isFinite(p.span_efficiency) ? p.span_efficiency.toFixed(4) : '·')
+        : (Number.isFinite(p.CD_pressure) ? p.CD_pressure.toFixed(5) : '·');
+      let note = '-';
+      if (Number.isFinite(p.CL_err_pct)) note = `CL ${p.CL_err_pct >= 0 ? '+' : ''}${p.CL_err_pct.toFixed(2)}%`;
+      else if (Number.isFinite(p.e_err_pct)) note = `e ${p.e_err_pct >= 0 ? '+' : ''}${p.e_err_pct.toFixed(2)}%`;
+      else if (Number.isFinite(p.CDp_vs_check_pct)) note = `CDp ${p.CDp_vs_check_pct >= 0 ? '+' : ''}${p.CDp_vs_check_pct.toFixed(1)}%`;
+      else if (Number.isFinite(p.CDi_vs_finest_pct)) note = `ΔCDi ${p.CDi_vs_finest_pct >= 0 ? '+' : ''}${p.CDi_vs_finest_pct.toFixed(2)}%`;
+      else if (Number.isFinite(p.error_CL)) note = `ΔCL ${p.error_CL.toFixed(4)}`;
+      else if (Number.isFinite(p.seconds)) note = `${p.seconds.toFixed(2)}s`;
+      tr.insertCell().textContent = note;
+    });
+  }
+
   const grid = el('polarTable'), polar = el('resultViewMode').querySelector('[value="polar"]');
   grid.hidden = el('csv').hidden = polar.disabled = polar.hidden = !state.batch;
   grid.replaceChildren();
@@ -1108,13 +1627,16 @@ function renderResult() {
   }
   const modes = el('resultViewMode');
   for (const key of ['dCL_dn','dCD_dn']) modes.querySelector('[value="'+key+'"]').disabled = !state.result?.field?.[key];
-  if (modes.selectedOptions[0]?.disabled) state.resultViewMode = modes.value = 'cp';
+  if (modes.selectedOptions[0]?.disabled) {
+    state.resultViewMode = modes.value = hasConv ? 'convergence' : (hasCmp ? 'compare' : 'cp');
+  }
   const table = el('resultTable');
   table.innerHTML = '';
   const result = state.result;
   if (!result) { el('resultMode').textContent = ''; el('resultMode').className = 'badge'; return; }
-  el('resultMode').textContent = result.mode === 'free'
-    ? (result.wake_method === 'filament' ? '涡线自由尾迹' : '面元自由尾迹') : '固定尾迹';
+  el('resultMode').textContent = result.benchmark_title ? result.benchmark_title
+    : (result.mode === 'free'
+      ? (result.wake_method === 'filament' ? '涡线自由尾迹' : '面元自由尾迹') : '固定尾迹');
   el('resultMode').className = 'badge' + (result.mode === 'free' ? ' free' : '');
   const solveSeconds = result.runner_seconds === undefined ? result.seconds : result.runner_seconds;
   el('resultTime').textContent = solveSeconds ? Number(solveSeconds).toFixed(1) + ' s' : '';
@@ -1191,13 +1713,33 @@ function renderResult() {
   if (options.solve_device) setResultRow('线性求解设备', options.solve_device.toUpperCase());
   if (result.kutta) setResultRow('Kutta 闭包', result.kutta);
   if (result.ncpu !== undefined) setResultRow('CPU 线程', String(result.ncpu));
+  if (result.note) setResultRow('对照说明', result.note, false);
+  if (result.span_efficiency != null) setResultRow('展向效率 e', fmt(result.span_efficiency, 4));
+  const refs = rawRes?.references || rawRes?.convergence?.references;
+  if (refs?.CL?.[0]) {
+    const refCl = refs.CL[0].value;
+    const err = Number.isFinite(result.CL) ? ((result.CL / refCl - 1) * 100).toFixed(2) + '%' : '-';
+    setResultRow('Euler 参考 CL', fmt(refCl, 4) + '（当前偏差 ' + err + '）');
+  }
+  if (refs?.CDi?.[0]) {
+    const refCd = refs.CDi[0].value;
+    const err = Number.isFinite(result.CDi) ? ((result.CDi / refCd - 1) * 100).toFixed(2) + '%' : '-';
+    setResultRow('Euler 参考 CDi', fmt(refCd, 5) + '（当前偏差 ' + err + '）');
+  }
+  if (refs?.span_efficiency?.[0]) {
+    const refE = refs.span_efficiency[0].value;
+    const err = Number.isFinite(result.span_efficiency) ? ((result.span_efficiency / refE - 1) * 100).toFixed(2) + '%' : '-';
+    setResultRow('Euler 参考 e', fmt(refE, 4) + '（当前偏差 ' + err + '）');
+  }
   if (result.warning) setResultRow('', result.warning, true);
   if (result.device_note) setResultRow('', result.device_note, true);
 }
 
 /* ---------------- build / solve ---------------- */
 function setBusy(value) {
-  ['loadDesign', 'designName'].forEach(id => el(id).disabled = value);
+  ['loadDesign', 'designName', 'loadBenchmark', 'benchmarkName', 'presetSizes'].forEach((id) => {
+    if (el(id)) el(id).disabled = value;
+  });
   state.busy = value;
   ['runHistory', 'newWorkbench', 'mesh', 'solve', 'editParts', 'build', 'addWing', 'addBody', 'delPart'].forEach((id) => { el(id).disabled = value; });
   if (!value) {
@@ -1241,8 +1783,9 @@ async function doBuild() {
 
 async function doMesh() {
   solveControls();
-  if (!el('alpha').reportValidity()) return;
+  if (!el('alpha').reportValidity() || !el('size').reportValidity()) return;
   if (!state.build?.design && !state.parts.some((p) => p.kind === 'wing')) { logLine('[错误] 需要至少一个升力面'); return; }
+  const parsedSize = parseSizeSpecs();
   setBusy(true);
   try {
     if (!state.build?.design && (!state.jobId || state.dirty)) {
@@ -1253,15 +1796,17 @@ async function doMesh() {
     const body = {
       job: state.jobId,
       alpha: angles()[0],
-      size: Number(el('size').value),
+      size: parsedSize.raw,
+      sizes: parsedSize.specs,
     };
     state.result = null;
+    state.rawResult = null;
     state.mesh = null;
     state.dirty = false;
     renderResult();
     clearLog();
     logLine(
-      '网格生成中：尺寸=' + body.size + ' m，迎角=' + body.alpha + '°');
+      '网格生成中：密度=' + parsedSize.raw + '，迎角=' + body.alpha + '°');
     await api('/api/mesh', body);
     await pollMesh();
   } catch (error) {
@@ -1273,11 +1818,11 @@ async function doMesh() {
 
 async function doSolve() {
   solveControls();
-  if (!el('alpha').reportValidity()) return;
+  if (!el('alpha').reportValidity() || !el('size').reportValidity()) return;
   if (!state.build?.design && !state.parts.some((p) => p.kind === 'wing')) { logLine('[错误] 需要至少一个升力面'); return; }
-  if (!state.mesh || state.dirty || (state.build?.design && state.mesh.size !== Number(el('size').value)) ||
-      (!state.build?.design && (state.mesh.size !== Number(el('size').value) ||
-      state.mesh.alpha !== angles()[0]))) {
+  const parsedSize = parseSizeSpecs();
+  if (!state.mesh || state.dirty || !sizeMatchesMesh() ||
+      (!state.build?.design && state.mesh.alpha !== angles()[0])) {
     logLine('[错误] 请先按当前网格设置生成网格');
     return;
   }
@@ -1286,7 +1831,8 @@ async function doSolve() {
     const body = {
       job: state.jobId,
       alpha: angles()[0],
-      size: Number(el('size').value),
+      size: parsedSize.raw,
+      sizes: parsedSize.specs,
       wake: el('wake').value, sensitivity: !el('sensitivity').disabled && el('sensitivity').checked,
       iterations: Number(el('iterations').value),
       device: el('device').value,
@@ -1450,12 +1996,43 @@ function showDesign(design) {
   for (const id of ['partList', 'editor']) el(id).closest('.card').hidden = active;
   el('editParts').hidden = !active;
   el('build').hidden = active;
-  if (active) {
+  if (active && design.kind !== 'benchmark') {
     el('designName').value = design.name;
+  } else if (active && design.kind === 'benchmark') {
+    el('benchmarkName').value = design.name;
   }
-  el('designStatus').textContent = active ? el('designName').selectedOptions[0].textContent +
-    (state.mesh ? ' · 已生成 ' + state.mesh.faces.length + ' 面网格' : ' · 几何已加载') : '';
+  const titleText = active
+    ? (design.kind === 'benchmark'
+      ? (el('benchmarkName').selectedOptions[0]?.textContent || design.name)
+      : el('designName').selectedOptions[0].textContent)
+    : '';
+  el('designStatus').textContent = active
+    ? titleText + (state.mesh ? ' · 已生成 ' + state.mesh.faces.length + ' 面网格' : ' · 几何已加载')
+    : '';
 }
+
+el('presetSizes').addEventListener('click', () => {
+  const design = state.build?.design;
+  if (design?.kind === 'benchmark' && design.name === 'euler_tapered') el('size').value = '4x12, 8x24, 12x40';
+  else if (design?.kind === 'benchmark' && design.name.startsWith('euler_')) el('size').value = '4x12, 6x20, 8x32';
+  else if (design) el('size').value = 'screen, design, check';
+  else el('size').value = '0.55, 0.35, 0.22';
+  solveControls();
+  updateHint();
+});
+
+el('loadBenchmark').onclick = async () => {
+  const benchId = el('benchmarkName').value;
+  if (!benchId) return;
+  setBusy(true);
+  try {
+    const data = await api('/api/benchmark', { id: benchId });
+    applyRunRecord(data);
+    el('runHistory').value = '';
+    logLine('已加载公开基准对照结果与三维几何：' + benchId);
+  } catch (error) { logLine('[错误] ' + error.message); }
+  finally { setBusy(false); }
+};
 
 el('editParts').addEventListener('click', () => {
   if (state.busy) return;
@@ -1519,6 +2096,12 @@ function applyRunRecord(record) {
   if (options.sensitivity != null) el('sensitivity').checked = options.sensitivity;
   if (options.wake) el('wake').value = options.wake;
   if (options.alphas) el('alpha').value = options.alphas.join(', ');
+  if (options.mach != null && el('mach')) el('mach').value = options.mach;
+  if (options.benchmark_defaults) {
+    if (options.benchmark_defaults.alpha) el('alpha').value = options.benchmark_defaults.alpha;
+    if (options.benchmark_defaults.mach != null && el('mach')) el('mach').value = options.benchmark_defaults.mach;
+    if (options.benchmark_defaults.size) el('size').value = options.benchmark_defaults.size;
+  }
   el('amr').value = options.amr?.strategy || '';
   if (options.amr) {
     el('objective').value = options.amr.objective;
@@ -1671,6 +2254,27 @@ el('refreshDevices').addEventListener('click', async () => {
   }
 });
 
+function renderBenchmarks(items) {
+  state.benchmarks = items || [];
+  const select = el('benchmarkName');
+  select.replaceChildren();
+  const groups = new Map();
+  state.benchmarks.forEach((item) => {
+    const grpName = item.group || '基准';
+    if (!groups.has(grpName)) groups.set(grpName, []);
+    groups.get(grpName).push(item);
+  });
+  for (const [grpName, list] of groups.entries()) {
+    const og = document.createElement('optgroup');
+    og.label = grpName;
+    list.forEach((item) => {
+      og.appendChild(new Option(item.label, item.id));
+    });
+    select.appendChild(og);
+  }
+  el('loadBenchmark').disabled = !state.benchmarks.length;
+}
+
 async function boot() {
   try {
     const schema = await api('/api/schema');
@@ -1681,6 +2285,7 @@ async function boot() {
     el('ncpu').value = schema.solve_threads || 4;
     el('ncpu').max = schema.cpu_count || 128;
     renderDevices(schema.devices);
+    renderBenchmarks(schema.benchmarks);
     await refreshRunHistory();
     state.parts = [{ kind: 'wing', name: '主翼', params: wingDefaults(), origin: [0, 0, 0] }];
     selectPart(0);

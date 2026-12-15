@@ -71,13 +71,15 @@ main { flex: 1; display: flex; min-height: 0; }
 .resultbar-body { flex: 1; display: flex; min-height: 0; }
 [hidden] { display:none !important; }
 .results { flex:1; min-width:0; overflow:auto; }
-#polarTable { width:100%; border-collapse:collapse; font:12px Consolas,monospace; }
-#polarTable td { padding:5px; text-align:right; white-space:nowrap; }
-#polarTable thead { position:sticky; top:0; background:#232d3a; color:#aec4db; }
-#polarTable tbody tr { cursor:pointer; }
-#polarTable tbody tr:hover, #polarTable .active { background:#204660; color:white; }
-#anglePicker, #angleStrip { display:flex; align-items:center; gap:6px; color:#cee6fa; font-size:13px; }
-#point { background:#192533; color:#cee6fa; border:1px solid #5489ad; padding:4px; }
+#polarTable, #convergenceTable { width:100%; border-collapse:collapse; font:12px Consolas,monospace; margin-bottom:4px; }
+#polarTable td, #convergenceTable td { padding:5px; text-align:right; white-space:nowrap; }
+#polarTable thead, #convergenceTable thead { position:sticky; top:0; background:#232d3a; color:#aec4db; }
+#polarTable tbody tr, #convergenceTable tbody tr { cursor:pointer; }
+#polarTable tbody tr:hover, #polarTable .active, #convergenceTable tbody tr:hover, #convergenceTable .active { background:#204660; color:white; }
+#anglePicker, #densityPicker, #angleStrip { display:flex; align-items:center; gap:6px; color:#cee6fa; font-size:13px; }
+#point, #densityPoint { background:#192533; color:#cee6fa; border:1px solid #5489ad; padding:4px; }
+.bench-row select { flex: 2; min-width: 0; background:#121821; border:1px solid #2b3542; border-radius:4px; color:#e2eaf4; padding:4px 6px; font-size:12px; }
+.size-head { display:flex; align-items:center; justify-content:space-between; gap:4px; }
 #angleStrip { flex:none; overflow-x:auto; white-space:nowrap; padding:5px 12px; }
 #angleStrip button { flex:none; min-width:52px; }
 #angleStrip button[aria-pressed=true] { background:#86daef; color:#10232e; }

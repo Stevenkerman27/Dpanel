@@ -23,6 +23,8 @@
       <button class="tab" data-tab="mesh">网格</button>
       <button class="tab" data-tab="result">结果</button>
       <select id="resultViewMode" class="result-view-mode" aria-label="气动结果视图">
+        <option value="convergence" hidden disabled>网格收敛曲线</option>
+        <option value="compare" hidden disabled>CL / CD 文献对照</option>
         <option value="polar" hidden disabled>扫角曲线</option>
         <option value="cp">壁面 Cp</option>
         <option value="dCL_dn">CL 法向敏感性</option>
@@ -30,6 +32,7 @@
         <option value="lift">升力展向分布</option>
         <option value="drag">阻力展向分布</option>
       </select>
+      <label id="densityPicker" hidden>网格 <select id="densityPoint" aria-label="网格密度"></select></label>
       <label id="anglePicker" hidden>迎角 <select id="point" aria-label="结果迎角"></select></label>
       <span id="viewHint" class="hint">左键旋转 · 滚轮缩放</span>
     </div>
@@ -51,7 +54,7 @@
       </div>
       <div id="angleStrip" hidden role="group" aria-label="切换迎角"></div>
       <div class="resultbar-body">
-        <div class="results"><table id="polarTable" hidden></table><table id="resultTable"></table></div>
+        <div class="results"><table id="convergenceTable" hidden></table><table id="polarTable" hidden></table><table id="resultTable"></table></div>
         <pre id="log"></pre>
       </div>
     </section>
@@ -70,6 +73,10 @@
         </select>
         <button id="loadDesign" class="primary" disabled>加载</button>
         <button id="editParts" type="button" hidden>返回几何编辑</button>
+      </div>
+      <div class="row bench-row">
+        <select id="benchmarkName" aria-label="公开基准与对照结果"><option value="">加载公开对照 / Euler 标模…</option></select>
+        <button id="loadBenchmark" class="primary" disabled>加载对照</button>
       </div>
     </section>
     <section class="card grow">
@@ -104,7 +111,10 @@
       <div class="card-head">求解</div>
       <div class="grid2">
         <label class="wide">迎角 α（°，逗号分隔）<input id="alpha" value="4" placeholder="-5, 0, 4, 8, 12"></label>
-        <label id="sizeSetting">网格尺寸 m<input id="size" type="number" value="0.35" step="0.01" min="0.05"></label>
+        <label id="sizeSetting">
+          <span class="size-head">网格尺寸 / 密度（逗号分隔）<button id="presetSizes" type="button" class="mini" title="一键填入三档网格收敛序列">3档</button></span>
+          <input id="size" type="text" value="0.35" placeholder="0.55, 0.35, 0.22 或 screen, design, check">
+        </label>
         <label>尾迹
           <select id="wake"><option value="fixed">固定</option><option value="free_filament">自由（涡线，推荐）</option><option value="free">自由（面元）</option></select>
         </label>

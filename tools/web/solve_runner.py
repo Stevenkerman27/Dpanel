@@ -101,6 +101,9 @@ def load_p1_model(surface, data, reference):
     from panel.p1_lifting_g1 import from_dpanel_half_surface
     from panel.p1_lifting_g2 import combine_wings, from_grouped_half_surface
 
+    if data.get("schema") == "dpanel.multi_lifting.v1":
+        from tools.web.benchmarks import deserialize_multi_mesh
+        return deserialize_multi_mesh(data), None
     if data.get("schema") == "dpanel.half_wake_groups.v1":
         return from_grouped_half_surface(data, reference), None
     if data.get("schema") == "dpanel.grass_fixed_topology.v1":
@@ -214,35 +217,51 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
     if amr:
         raise ValueError("自适应加密需要对称自动挤出尾迹")
     structured = data.get("schema") == "dpanel.grass_fixed_topology.v1"
+    multi_lifting = data.get("schema") == "dpanel.multi_lifting.v1"
     model, wing = load_p1_model(surface, data, reference)
-    print("P1 Galerkin 固定尾迹（半翼镜像为全翼）", flush=True)
+    print("P1 Galerkin 固定尾迹（全展标模网格）" if multi_lifting else "P1 Galerkin 固定尾迹（半翼镜像为全翼）", flush=True)
     # kutta=None follows the production closure (panel/p1_lifting_g2.PRODUCTION_KUTTA) so the
     # forward job cannot silently report a different closure than the differentiable path.
     state = solve_multi(model, alpha, kutta=kutta, assembly_device=assembly_device,
                         device=solve_device, mach=mach_val)
-    cdi = _drag(state, model.reference_area)
+    heights = data.get("trefftz_heights")
+    cdi = _drag(state, model.reference_area, heights)
+    cdi_method = (
+        "parallel_mutual_sheets"
+        if (heights and len(heights) == len(state["group_results"]) > 1)
+        else "sum_of_ideal_planar_sheets"
+    )
+    span_m = float(data.get("span_m") or (model.xyz[:, 1].max() - model.xyz[:, 1].min()))
+    span_eff = (
+        float(state["CL_gamma"] ** 2 * model.reference_area / (3.141592653589793 * span_m * span_m * cdi))
+        if (span_m > 0 and cdi > 0) else None
+    )
     guidance = fixed_wake_drag_guidance(panels=len(model.faces), tier=tier)
     print(f"阻力口径提示: {guidance['summary']}", flush=True)
     faces = data.get("faces") or []
-    cp = state["cp"][:len(faces)]
-    vertices = data["coordinates"]
-    wake_faces = data.get("wake_faces") or []
-    if structured:
-        offset = len(vertices)
-        vertices = vertices + wing.wake_xyz.tolist()
-        wake_faces = (wing.wake_faces + offset).tolist()
-    field = dict(vertices=vertices, faces=faces, cp=cp.tolist(),
-                 wake_faces=wake_faces, chord=model.reference_chord, mirror=not structured)
-    if structured:
-        import numpy as np
+    if multi_lifting:
+        cp = state["cp"]
+        field = _full_field(model, cp)
+    else:
+        cp = state["cp"][:len(faces)]
+        vertices = data["coordinates"]
+        wake_faces = data.get("wake_faces") or []
+        if structured:
+            offset = len(vertices)
+            vertices = vertices + wing.wake_xyz.tolist()
+            wake_faces = (wing.wake_faces + offset).tolist()
+        field = dict(vertices=vertices, faces=faces, cp=cp.tolist(),
+                     wake_faces=wake_faces, chord=model.reference_chord, mirror=not structured)
+        if structured:
+            import numpy as np
 
-        half = (len(wing.gamma_y) - 1) // 2
-        # make_wing emits upper/lower banks in chord, span, triangle order, then both tip caps.
-        strips = np.concatenate((np.arange(half - 1, -1, -1), np.arange(half)))
-        face_strips = np.tile(np.repeat(strips, 2), 2 * data["chord_panels"])
-        face_strips = np.pad(face_strips, (0, len(faces) - len(face_strips)),
-                             constant_values=half - 1)
-        field.update(span_edges=wing.gamma_y[half:].tolist(), face_strips=face_strips.tolist())
+            half = (len(wing.gamma_y) - 1) // 2
+            # make_wing emits upper/lower banks in chord, span, triangle order, then both tip caps.
+            strips = np.concatenate((np.arange(half - 1, -1, -1), np.arange(half)))
+            face_strips = np.tile(np.repeat(strips, 2), 2 * data["chord_panels"])
+            face_strips = np.pad(face_strips, (0, len(faces) - len(face_strips)),
+                                 constant_values=half - 1)
+            field.update(span_edges=wing.gamma_y[half:].tolist(), face_strips=face_strips.tolist())
     rows = []
     for group in state["group_results"]:
         gamma = group["gamma"]
@@ -265,7 +284,8 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
                 CL=state["CL"], CL_gamma=state["CL_gamma"],
                 lift_area=state["lift_area"],
                 reference_area=float(model.reference_area),
-                CD=state["CD_pressure"], CDi=cdi, CDi_method="sum_of_ideal_planar_sheets",
+                CD=state["CD_pressure"], CDi=cdi, CDi_method=cdi_method,
+                span_efficiency=span_eff,
                 CM=state["CM_y"],
                 mach=mach_val, beta=beta_val,
                 compressibility=state.get("compressibility", "incompressible"),
@@ -314,9 +334,21 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
     warning = None
     if wake_method == "filament":
         from panel.p1_filament_free_wake import (resample_structured_wake, structure_cad_wake,
-                                                 solve_filament_free_wake)
+                                                 structured_wake, solve_filament_free_wake)
         if automatic:
             pass
+        elif data.get("schema") == "dpanel.multi_lifting.v1":
+            try:
+                for g in model.groups:
+                    structured_wake(g)
+                model = resample_structured_wake(model, wake_panels=8)
+            except ValueError:
+                try:
+                    model = structure_cad_wake(model, wake_panels=8)
+                except ValueError as error:
+                    wake_method = "sheet"
+                    warning = "已改用面片自由尾迹：" + str(error)
+                    print(warning, flush=True)
         elif data.get("schema") == "dpanel.grass_fixed_topology.v1":
             model = resample_structured_wake(model, wake_panels=8)
         else:
@@ -437,7 +469,10 @@ def _sweep(alphas, solve_one):
     return rows
 
 
-def _drag(state, area):
+def _drag(state, area, heights=None):
+    if heights and len(heights) == len(state["group_results"]) > 1:
+        from tools.euler_span_efficiency import ideal_parallel_drag
+        return ideal_parallel_drag(state["group_results"], heights, area)
     from panel.trefftz_energy_exact import exact_trefftz_piecewise_linear
     return sum(exact_trefftz_piecewise_linear(g["gamma_y"], [0.,*g["gamma"],0.],
                U=1., density=1., reference_area=area)["CDi_ideal"] for g in state["group_results"])
@@ -462,6 +497,12 @@ def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *
     if not automatic:
         cache[None] = FixedWakePolarSolver(model, kutta=kutta, assembly_device=assembly_device,
                                            device=solve_device, mach=mach_val)
+    heights = data.get("trefftz_heights")
+    cdi_method = (
+        "parallel_mutual_sheets"
+        if (heights and len(heights) == len(model.groups) > 1)
+        else "sum_of_ideal_planar_sheets"
+    )
     def fixed_at(alpha):
         print(f"固定尾迹 · α={alpha}°" + (f" · M={mach_val:g}" if mach_val > 0 else ""), flush=True)
         active = model
@@ -471,7 +512,7 @@ def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *
                 polar_cache=cache, mach=mach_val)
         else:
             state, receipt = cache[None].solve(alpha), None
-        drag = _drag(state, model.reference_area)
+        drag = _drag(state, model.reference_area, heights)
         row = dict(alpha=alpha, CL=state["CL"], CDi=drag, CD_pressure=state["CD_pressure"],
                          CM_y=state["CM_y"], wake_selection=receipt,
                    resolved=all(g["wake_activity"]!="unresolved" for g in state["group_results"]))
@@ -489,7 +530,7 @@ def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *
                 mach=mach_val, beta=beta_val,
                 compressibility=("incompressible" if mach_val == 0.0 else "gothert_prandtl_glauert"),
                 drag_guidance=guidance,
-                CDi_method="sum_of_ideal_planar_sheets",
+                CDi_method=cdi_method,
                 mean_solve_seconds=(time.perf_counter()-start-setup)/len(rows))
 
 

@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from . import benchmarks
 from . import compute_devices
 from . import params as params_module
 from . import pipeline
@@ -90,8 +91,12 @@ class Handler(BaseHTTPRequestHandler):
                                  defaults=params_module.normalise({})[0],
                                  reference=params_module.reference(params_module.normalise({})[0]),
                                  runs=str(pipeline.RUNS), devices=_devices(),
+                                 benchmarks=benchmarks.list_benchmarks(),
                                  solve_threads=pipeline.SOLVE_THREADS,
                                  cpu_count=os.cpu_count() or 1))
+            return
+        if path == "/api/benchmarks":
+            self._send(200, dict(benchmarks=benchmarks.list_benchmarks()))
             return
         if path == "/api/devices":
             refresh = parse_qs(parsed.query).get("refresh", ["0"])[0] in ("1", "true", "yes")
@@ -143,8 +148,10 @@ class Handler(BaseHTTPRequestHandler):
                                  wake_panels=len(data.get("wake_faces") or []),
                                  mirror=data.get("mirror", True),
                                  size=(job.mesh_options or {}).get("size"),
+                                 sizes=(job.mesh_options or {}).get("sizes"),
                                  alpha=(job.mesh_options or {}).get("alpha"),
                                  preset=(job.mesh_options or {}).get("preset"),
+                                 multi_meshes=(job.mesh_info or {}).get("multi_meshes"),
                                  wake_groups=(job.mesh_info or {}).get("wake_groups")))
             return
         self._send(404, {"error": "not found: " + path})
@@ -161,6 +168,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/design":
                 job = pipeline.new_job()
                 record = pipeline.load_design(job, body)
+                with LOCK:
+                    JOBS[job.run_dir.name] = job
+                self._send(200, record)
+                return
+            if path == "/api/benchmark":
+                job = pipeline.new_job()
+                record = pipeline.load_benchmark(job, body)
                 with LOCK:
                     JOBS[job.run_dir.name] = job
                 self._send(200, record)
@@ -195,7 +209,9 @@ class Handler(BaseHTTPRequestHandler):
                 if job.state in ("meshing", "solving"):
                     self._send(409, {"error": "job already running"})
                     return
-                requested_size = float(body.get("size", 0.3))
+                raw_size = body.get("sizes") if "sizes" in body else body.get("size", 0.3)
+                specs = benchmarks.parse_size_list(raw_size)
+                requested_size = specs[0]
                 requested_alpha = float(body.get("alpha", 4.0))
                 target = compute_devices.parse_device_id(body.get("device", "cpu"))
                 if target["kind"] == "remote":
@@ -211,7 +227,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not job.mesh_info or not job.mesh_options:
                     self._send(409, {"error": "请先生成计算网格"})
                     return
-                if not pipeline.mesh_matches(job, requested_size, requested_alpha):
+                if not pipeline.mesh_matches(job, requested_size, requested_alpha, sizes=specs):
                     self._send(409, {"error": "网格设置已变化，请重新生成网格"})
                     return
                 job.cancel.clear()

@@ -350,7 +350,8 @@ def _spawn(job, command, log_path):
 
 def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
           ncpu=SOLVE_THREADS, kutta="production", assembly_device="cpu", sensitivity=False,
-          alphas=None, anderson_m=4, core_radius=.035, diffusion=.04, amr=None, mach=0.0):
+          alphas=None, anderson_m=4, core_radius=.035, diffusion=.04, amr=None, mach=0.0,
+          solve_subdir="solve"):
     """Run the solve in a local child process or on a remote SSH GPU server.
 
     Isolation keeps the HTTP server alive when a native dependency crashes.
@@ -359,8 +360,8 @@ def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
     """
     target = compute_devices.parse_device_id(assembly_device)
     if target["kind"] == "remote":
-        directory = job.run_dir / "solve"
-        log_path = job.run_dir / "solve.log"
+        directory = job.run_dir / solve_subdir
+        log_path = job.run_dir / f"{solve_subdir}.log"
         return compute_devices.run_remote_solve(
             job, target, surface, directory, log_path,
             wake=wake, alpha=alpha, iterations=iterations, reference=reference,
@@ -373,8 +374,8 @@ def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
         if attempt:
             job.say("求解进程崩溃（%s），第 %d 次重试" % (_exit_text(last), attempt))
             time.sleep(0.5)
-        directory = job.run_dir / ("solve" if attempt == 0 else "solve_retry%d" % attempt)
-        log_path = job.run_dir / ("solve.log" if attempt == 0 else "solve_retry%d.log" % attempt)
+        directory = job.run_dir / (solve_subdir if attempt == 0 else f"{solve_subdir}_retry{attempt}")
+        log_path = job.run_dir / (f"{solve_subdir}.log" if attempt == 0 else f"{solve_subdir}_retry{attempt}.log")
         command = [sys.executable, "-m", "tools.web.solve_runner",
                    "--surface", str(surface), "--out", str(directory),
                    "--wake", wake, "--alpha", "%g" % float(alpha),
@@ -438,49 +439,243 @@ def load_design(job, options):
     return record
 
 
-def mesh_matches(job, size, alpha):
-    return bool(job.mesh_options and job.mesh_options.get("size") == size
-                and ((job.build or {}).get("design") or job.mesh_options.get("alpha") == alpha))
+def load_benchmark(job, options):
+    """Load a preset benchmark geometry and archived reference results into a Web job."""
+    from tools.web.benchmarks import load_benchmark_record
+
+    bench_id = str(options.get("id") or "")
+    mesh, meta, surface_dict, result_dict, logs = load_benchmark_record(bench_id)
+    design = dict(
+        name=bench_id,
+        kind="benchmark",
+        design_name=meta.get("design_name"),
+        references=meta.get("references"),
+        trefftz_heights=meta.get("trefftz_heights"),
+        span_m=meta.get("span_m"),
+    )
+    job.build = dict(
+        design=design,
+        mesh=dict(vertices=mesh.xyz.tolist(), faces=mesh.faces.tolist()),
+        reference=dict(
+            area=float(mesh.reference_area),
+            chord=float(mesh.reference_chord),
+            point=mesh.reference_point.tolist(),
+        ),
+    )
+    mesh_dir = job.run_dir / "mesh"
+    mesh_dir.mkdir(parents=True, exist_ok=True)
+    (mesh_dir / "surface.json").write_text(json.dumps(surface_dict), encoding="utf-8")
+
+    mesh_info = dict(
+        panels=len(mesh.faces),
+        vertices=len(mesh.xyz),
+        wake_groups=len(mesh.groups),
+        wake_panels=sum(len(g.wake_faces) for g in mesh.groups),
+        mesh_type="benchmark",
+        tag=meta.get("tag"),
+    )
+    default_size = meta.get("default_size", "0.35")
+    default_alpha = float(result_dict.get("alpha", 4.0))
+    mesh_options = dict(size=default_size, sizes=[default_size], alpha=default_alpha)
+
+    res = dict(result_dict)
+    res_opts = dict(
+        alpha=default_alpha,
+        wake=res.get("mode", "fixed") if res.get("mode") in ("fixed", "free") else "fixed",
+        mach=float(res.get("mach", 0.0)),
+        size=default_size,
+        benchmark_defaults=dict(
+            size=meta.get("default_size", "0.35"),
+            alpha=meta.get("default_alpha", str(default_alpha)),
+            mach=float(meta.get("default_mach", res.get("mach", 0.0))),
+        ),
+    )
+    if res.get("wake_method") == "filament":
+        res_opts["wake"] = "free_filament"
+    res["options"] = res_opts
+    res["mesh_info"] = mesh_info
+
+    job.mesh_info = mesh_info
+    job.mesh_options = mesh_options
+    job.result = res
+    job.state = "done"
+    job.log = list(logs)
+    for key, value in {
+        "params": {},
+        "bodies": [],
+        "build": job.build,
+        "mesh_info": mesh_info,
+        "mesh_options": mesh_options,
+        "summary": res,
+    }.items():
+        (job.run_dir / (key + ".json")).write_text(json.dumps(value), encoding="utf-8")
+    (job.run_dir / "solve.log").write_text("\n".join(logs) + "\n", encoding="utf-8")
+    record = load_run(job.run_dir.name)
+    record["log"] = list(job.log)
+    return record
+
+
+def mesh_matches(job, size, alpha, sizes=None):
+    opts = job.mesh_options or {}
+    if not opts:
+        return False
+    is_design = bool((job.build or {}).get("design"))
+    if not is_design and opts.get("alpha") != alpha:
+        return False
+    if sizes is not None:
+        if len(sizes) > 1:
+            return opts.get("sizes") == sizes
+        if opts.get("sizes") == sizes:
+            return True
+        size = sizes[0]
+    return opts.get("size") == size
+
+
+def _build_one_mesh(job, design, spec, alpha, target_dir):
+    """Build one mesh surface JSON into `target_dir` and return (surface_path, mesh_info, tag)."""
+    from tools.web.benchmarks import build_benchmark_mesh, mesh_to_surface_dict, parse_size_spec
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    kind, val, label = parse_size_spec(spec)
+    if design and design.get("kind") == "benchmark":
+        model, meta = build_benchmark_mesh(design["name"], spec)
+        surface = mesh_to_surface_dict(model, bench_id=design["name"], meta=meta)
+        surf_path = target_dir / "surface.json"
+        surf_path.write_text(json.dumps(surface), encoding="utf-8")
+        info = dict(
+            panels=len(model.faces),
+            vertices=len(model.xyz),
+            wake_groups=len(model.groups),
+            wake_panels=sum(len(g.wake_faces) for g in model.groups),
+            mesh_type="benchmark",
+            tag=meta.get("tag", label),
+        )
+        return surf_path, info, str(meta.get("tag", label))
+
+    if design:
+        from tools.design_library import design_mesh
+        from panel.loft_mesh import PRESETS
+
+        if kind == "preset":
+            cfg = PRESETS[str(val)]
+            tag = str(val)
+        elif kind == "size":
+            size = float(val)
+            if not 0.05 <= size <= 10.0:
+                raise ValueError("案例网格尺寸需在 0.05 至 10 m 内")
+            cfg = MeshConfig(max(4, round(1.0 / size)), max(4, round(2.0 / size)), max(6, round(1.0 / size)))
+            tag = f"{size:g} m"
+        else:
+            raise ValueError("设计库构型请使用数值尺寸 (m) 或 screen/design/check")
+        model = design_mesh(design["name"], config=cfg)
+        surface = dict(
+            schema="dpanel.full_wall.v1",
+            design=dict(design, config=tag if tag in PRESETS else None),
+            coordinates=model.xyz.tolist(),
+            faces=model.faces.tolist(),
+            mirror=False,
+            symmetry=True,
+            reference_area=model.reference_area,
+            reference_chord=model.reference_chord,
+            moment_reference=model.reference_point.tolist(),
+        )
+        surf_path = target_dir / "surface.json"
+        surf_path.write_text(json.dumps(surface), encoding="utf-8")
+        info = dict(
+            panels=len(model.faces),
+            vertices=len(model.xyz),
+            wake_groups=len(model.groups),
+            wake_panels=sum(len(g.wake_faces) for g in model.groups),
+            mesh_type="design_library",
+            tag=tag,
+        )
+        return surf_path, info, tag
+
+    from tools.web.benchmarks import PRESET_SIZES
+
+    if kind == "preset":
+        size = float(PRESET_SIZES[str(val)])
+        tag = f"{val} ({size:g}m)"
+    elif kind == "size":
+        size = float(val)
+        tag = f"{size:g} m"
+    else:
+        raise ValueError("自定义几何请使用数值尺寸 (m) 或 screen/design/check")
+    _, info = mesh_surface(job, (job.build or {}).get("params") or params_module.normalise({})[0], size, alpha)
+    surf_src = job.run_dir / "mesh" / "surface.json"
+    surf_dst = target_dir / "surface.json"
+    if surf_src.resolve() != surf_dst.resolve():
+        shutil.copy2(surf_src, surf_dst)
+    info = dict(info, tag=tag)
+    return surf_dst, info, tag
 
 
 def run_mesh(job, options):
-    """Generate and save the solver mesh without starting the solve."""
+    """Generate and save one or multiple solver meshes without starting the solve."""
+    from tools.web.benchmarks import parse_size_list
+
     alpha = float(options.get("alpha", 4.0))
-    size = float(options.get("size", 0.3))
+    raw_size = options.get("sizes") if "sizes" in options else options.get("size", 0.35)
     try:
+        specs = parse_size_list(raw_size)
         job.mesh_info = None
         job.mesh_options = None
         job.result = None
         (job.run_dir / "summary.json").unlink(missing_ok=True)
+        meshes_root = job.run_dir / "meshes"
+        if meshes_root.exists():
+            shutil.rmtree(meshes_root)
         job.state = "meshing"
         design = (job.build or {}).get("design")
-        if design:
-            from tools.design_library import design_mesh
-            from panel.loft_mesh import MeshConfig
-            if not .05 <= size <= 10.:
-                raise ValueError("案例网格尺寸需在 0.05 至 10 m 内")
-            cfg = MeshConfig(max(4, round(1./size)), max(4, round(2./size)), max(6, round(1./size)))
-            model = design_mesh(design["name"], config=cfg)
+
+        if len(specs) == 1:
+            spec = specs[0]
+            out = job.run_dir / "mesh"
+            if out.exists():
+                shutil.rmtree(out)
+            _, mesh_info, tag = _build_one_mesh(job, design, spec, alpha, out)
+            mesh_options = dict(size=spec, sizes=specs, alpha=alpha, tag=tag)
+        else:
+            job.say("开始多网格密度批量生成：共 %d 档 (%s)" % (len(specs), ", ".join(str(s) for s in specs)))
+            levels_meta = []
+            for idx, spec in enumerate(specs):
+                job.check()
+                sub = meshes_root / f"m{idx}"
+                surf_path, info, tag = _build_one_mesh(job, design, spec, alpha, sub)
+                levels_meta.append(
+                    dict(
+                        index=idx,
+                        spec=spec,
+                        tag=tag,
+                        panels=int(info["panels"]),
+                        wake_panels=int(info.get("wake_panels", 0)),
+                        wake_groups=int(info.get("wake_groups", 0)),
+                        mesh_type=info.get("mesh_type"),
+                        surface=str(surf_path.relative_to(job.run_dir)),
+                    )
+                )
+                job.say("  [%d/%d] %s -> 壁面 %d 面" % (idx + 1, len(specs), tag, info["panels"]))
+            # Sort coarse -> fine so convergence curves progress monotonically by panel count.
+            levels_meta.sort(key=lambda item: item["panels"])
+            finest = levels_meta[-1]
             out = job.run_dir / "mesh"
             if out.exists():
                 shutil.rmtree(out)
             out.mkdir(parents=True)
-            surface = dict(schema="dpanel.full_wall.v1", design=design,
-                           coordinates=model.xyz.tolist(), faces=model.faces.tolist(),
-                           mirror=False, symmetry=True, reference_area=model.reference_area,
-                           reference_chord=model.reference_chord,
-                           moment_reference=model.reference_point.tolist())
-            (out / "surface.json").write_text(json.dumps(surface), encoding="utf-8")
-            mesh_info = dict(panels=len(model.faces), vertices=len(model.xyz),
-                             wake_groups=len(model.groups),
-                             wake_panels=sum(len(g.wake_faces) for g in model.groups),
-                             mesh_type="design_library")
-        else:
-            _, mesh_info = mesh_surface(job, (job.build or {}).get("params") or
-                                         params_module.normalise({})[0], size, alpha)
+            shutil.copy2(job.run_dir / finest["surface"], out / "surface.json")
+            mesh_info = dict(
+                panels=finest["panels"],
+                vertices=len(json.loads((out / "surface.json").read_text(encoding="utf-8")).get("coordinates") or []),
+                wake_groups=finest["wake_groups"],
+                wake_panels=finest["wake_panels"],
+                mesh_type=finest.get("mesh_type"),
+                multi_meshes=levels_meta,
+            )
+            mesh_options = dict(size=raw_size, sizes=specs, mesh_specs=levels_meta, alpha=alpha)
+
         job.check()
         job.mesh_info = mesh_info
-        job.mesh_options = dict(size=size, alpha=alpha)
+        job.mesh_options = mesh_options
         (job.run_dir / "mesh_info.json").write_text(json.dumps(mesh_info), encoding="utf-8")
         (job.run_dir / "mesh_options.json").write_text(json.dumps(job.mesh_options), encoding="utf-8")
         job.state = "meshed"
@@ -544,21 +739,25 @@ def run_grass(job, options):
 
 
 def run_job(job, options):
-    """Solve using the previously generated mesh."""
+    """Solve using the previously generated mesh (supports single or multi-density mesh convergence)."""
+    from tools.web.benchmarks import parse_size_list
+
     alpha = float(options.get("alpha", 4.0))
     wake = str(options.get("wake", "fixed"))
     device = str(options.get("device", "cpu"))
-    size = float(options.get("size", 0.3))
+    raw_size = options.get("sizes") if "sizes" in options else options.get("size", 0.35)
     iterations = int(options.get("iterations", 12))
     ncpu = int(options.get("ncpu", SOLVE_THREADS))
     try:
+        specs = parse_size_list(raw_size)
+        size = specs[0]
         if wake not in ("fixed", "free", "free_filament"):
             raise ValueError("未知尾迹方法")
         compute_devices.parse_device_id(device)
         surface = job.run_dir / "mesh" / "surface.json"
         if not surface.is_file() or not job.mesh_info or not job.mesh_options:
             raise ValueError("请先生成计算网格")
-        if not mesh_matches(job, size, alpha):
+        if not mesh_matches(job, size, alpha, sizes=specs):
             raise ValueError("网格设置已变化，请重新生成网格")
         mesh_info = job.mesh_info
         job.check()
@@ -571,7 +770,7 @@ def run_job(job, options):
         alphas = options.get("alphas")
         if alphas is not None:
             if (not isinstance(alphas, list) or not 2 <= len(alphas) <= 101
-                    or any(type(a) not in (int,float) or not -90 <= a <= 90 for a in alphas)
+                    or any(type(a) not in (int, float) or not -90 <= a <= 90 for a in alphas)
                     or len(set(alphas)) != len(alphas) or options.get("sensitivity")):
                 raise ValueError("批算需 2–101 个不重复的迎角（±90°），不支持敏感性")
             alphas = sorted(alphas)
@@ -590,27 +789,156 @@ def run_job(job, options):
             validate_mach(mach)
             if wake != "fixed" or amr is not None or options.get("sensitivity"):
                 raise ValueError("马赫数压缩性缩放仅支持固定尾迹主线（不含 AMR/敏感性）")
-        result = solve(job, surface, wake, alpha, iterations, reference, ncpu=ncpu, amr=amr,
-                       alphas=alphas, anderson_m=m, core_radius=radius, diffusion=diffusion,
-                       kutta=kutta, assembly_device=device, sensitivity=options.get("sensitivity", False),
-                       mach=mach)
-        result = _plain(result)
-        if alphas:
-            job.say("扫角完成：有效 %d/%d" % (sum(r["resolved"] for r in result["polar"]), len(alphas)))
-        elif wake in ("free", "free_filament") and (not result.get("converged") or result.get("geometry_stable") is False):
-            history = result.get("history") or []
-            first = history[0]["CL"] if history else None
-            last = result.get("CL")
-            if first is not None and last is not None:
-                result["warning"] = ("自由尾迹未收敛（状态：%s）：CL 从 %+.3f 变化至 %+.3f。"
-                                     "结果仅供诊断，不可作为已验收的气动结论。"
-                                     % (result.get("status","未知"), first, last))
-            else:
-                result["warning"] = "自由尾迹未收敛：数值仅供诊断。"
-            job.say(result["warning"])
+
+        design = (job.build or {}).get("design") or {}
+        refs = design.get("references") or {}
+        mesh_specs = (job.mesh_options or {}).get("mesh_specs") or []
+
+        if len(specs) <= 1 or len(mesh_specs) <= 1:
+            result = solve(job, surface, wake, alpha, iterations, reference, ncpu=ncpu, amr=amr,
+                           alphas=alphas, anderson_m=m, core_radius=radius, diffusion=diffusion,
+                           kutta=kutta, assembly_device=device, sensitivity=options.get("sensitivity", False),
+                           mach=mach)
+            result = _plain(result)
+            if refs:
+                result["references"] = refs
+            if alphas:
+                job.say("扫角完成：有效 %d/%d" % (sum(r["resolved"] for r in result["polar"]), len(alphas)))
+            elif wake in ("free", "free_filament") and (not result.get("converged") or result.get("geometry_stable") is False):
+                history = result.get("history") or []
+                first = history[0]["CL"] if history else None
+                last = result.get("CL")
+                if first is not None and last is not None:
+                    result["warning"] = ("自由尾迹未收敛（状态：%s）：CL 从 %+.3f 变化至 %+.3f。"
+                                         "结果仅供诊断，不可作为已验收的气动结论。"
+                                         % (result.get("status", "未知"), first, last))
+                else:
+                    result["warning"] = "自由尾迹未收敛：数值仅供诊断。"
+                job.say(result["warning"])
+        else:
+            job.say("开始网格收敛性批量计算：共 %d 档网格" % len(mesh_specs))
+            density_rows = []
+            polar_series = []
+            palette = ["#7ea8d8", "#5cc8f2", "#67d996", "#f0c674", "#d68df0", "#ff9d5c"]
+            finest_result = None
+            for idx, mspec in enumerate(mesh_specs):
+                job.check()
+                sub_surf = job.run_dir / mspec["surface"]
+                job.say("  [%d/%d] 求解网格 %s（%d 面）..." % (idx + 1, len(mesh_specs), mspec["tag"], mspec["panels"]))
+                res = solve(job, sub_surf, wake, alpha, iterations, reference, ncpu=ncpu, amr=amr,
+                            alphas=alphas, anderson_m=m, core_radius=radius, diffusion=diffusion,
+                            kutta=kutta, assembly_device=device, sensitivity=False, mach=mach,
+                            solve_subdir=f"solve_m{idx}")
+                res = _plain(res)
+                finest_result = res
+                if alphas:
+                    # Pick reference angle (4 deg if present, else middle angle) for mesh convergence summary.
+                    p_rows = res.get("polar") or []
+                    pick = next((r for r in p_rows if abs(r["alpha"] - 4.0) < 1e-6), None) or p_rows[len(p_rows) // 2]
+                    row_entry = dict(
+                        tag=mspec["tag"],
+                        spec=mspec["spec"],
+                        panels=mspec["panels"],
+                        alpha=pick["alpha"],
+                        CL=pick.get("CL"),
+                        CDi=pick.get("CDi"),
+                        CD_pressure=pick.get("CD_pressure"),
+                        CM_y=pick.get("CM_y"),
+                        resolved=bool(pick.get("resolved")),
+                        seconds=res.get("runner_seconds", res.get("seconds")),
+                        polar=p_rows,
+                        wall=res.get("wall"),
+                    )
+                    polar_series.append(
+                        dict(
+                            label=f"{mspec['tag']} ({mspec['panels']}面)",
+                            color=palette[idx % len(palette)],
+                            dashed=(idx < len(mesh_specs) - 1),
+                            points=[dict(alpha=r["alpha"], CL=r.get("CL"), CDi=r.get("CDi"),
+                                         CD_pressure=r.get("CD_pressure"), CM_y=r.get("CM_y")) for r in p_rows],
+                        )
+                    )
+                else:
+                    row_entry = dict(
+                        tag=mspec["tag"],
+                        spec=mspec["spec"],
+                        panels=mspec["panels"],
+                        alpha=alpha,
+                        CL=res.get("CL"),
+                        CL_gamma=res.get("CL_gamma"),
+                        CDi=res.get("CDi"),
+                        CD_pressure=res.get("CD"),
+                        CM_y=res.get("CM"),
+                        span_efficiency=res.get("span_efficiency"),
+                        resolved=(res.get("nonlinear", {}).get("success", True) if wake == "fixed" else bool(res.get("converged"))),
+                        seconds=res.get("runner_seconds", res.get("seconds")),
+                        field=res.get("field"),
+                    )
+                density_rows.append(row_entry)
+
+            # Relative change vs finest grid
+            finest_pt = density_rows[-1]
+            for pt in density_rows:
+                if finest_pt.get("CL") not in (None, 0) and pt.get("CL") is not None:
+                    pt["CL_vs_finest_pct"] = 100.0 * (pt["CL"] / finest_pt["CL"] - 1.0)
+                if finest_pt.get("CDi") not in (None, 0) and pt.get("CDi") is not None:
+                    pt["CDi_vs_finest_pct"] = 100.0 * (pt["CDi"] / finest_pt["CDi"] - 1.0)
+                if finest_pt.get("CD_pressure") not in (None, 0) and pt.get("CD_pressure") is not None:
+                    pt["CDp_vs_finest_pct"] = 100.0 * (pt["CD_pressure"] / finest_pt["CD_pressure"] - 1.0)
+
+            metrics = ["CL", "CDi", "CD_pressure"]
+            if any(p.get("span_efficiency") is not None for p in density_rows) and "span_efficiency" in refs:
+                metrics = ["span_efficiency", "CL", "CDi"]
+            conv_title = "网格收敛性曲线（%s · α=%g°%s）" % (
+                design.get("name") or "自定义几何",
+                finest_pt["alpha"],
+                f" · M={mach:g}" if mach > 0 else "",
+            )
+            convergence = dict(
+                kind="mesh",
+                title=conv_title,
+                x_key="panels",
+                x_label="壁面面元数",
+                metrics=metrics,
+                series=[
+                    dict(
+                        label="当前求解" + (f" (M={mach:g})" if mach > 0 else ""),
+                        color="#5cc8f2",
+                        points=[{k: v for k, v in p.items() if k not in ("field", "polar", "wall")} for p in density_rows],
+                    )
+                ],
+                references=refs,
+            )
+            result = dict(finest_result or {})
+            result["mode"] = "fixed_polar" if alphas else (finest_result or {}).get("mode", wake)
+            result["convergence"] = convergence
+            result["density_rows"] = density_rows
+            if refs:
+                result["references"] = refs
+            if polar_series:
+                result["reference_polars"] = dict(title="多密度网格极曲线对比", x_key="alpha", series=polar_series)
+            elif refs:
+                ref_pts = [dict(
+                    alpha=alpha,
+                    CL=refs["CL"][0]["value"] if refs.get("CL") else None,
+                    CDi=refs["CDi"][0]["value"] if refs.get("CDi") else None,
+                    CD_pressure=refs["CD_pressure"][0]["value"] if refs.get("CD_pressure") else None,
+                    tag="文献参考",
+                )]
+                traj_pts = [dict(alpha=alpha, CL=p.get("CL"), CDi=p.get("CDi"), CD_pressure=p.get("CD_pressure"), tag=p["tag"]) for p in density_rows]
+                result["reference_polars"] = dict(
+                    title=f"CL - CD 收敛轨迹 vs 文献参考 (α={alpha:g}°)",
+                    x_key="alpha",
+                    series=[
+                        dict(label="当前网格序列", color="#5cc8f2", points=traj_pts),
+                        dict(label="文献参考", color="#ff9d5c", marker_only=True, points=ref_pts),
+                    ],
+                )
+            job.say("网格收敛批算完成：%d 档，最细 %d 面" % (len(density_rows), finest_pt["panels"]))
+
         result["options"] = dict(alpha=alpha, wake=wake, wall_formulation="galerkin",
                                  alphas=alphas, mach=mach, kutta=kutta, anderson_m=m, core_radius=radius, diffusion=diffusion,
-                                 size=size, iterations=iterations, amr=amr,
+                                 size=raw_size, sizes=specs, iterations=iterations, amr=amr,
                                  ncpu=ncpu,
                                  sensitivity=bool(options.get("sensitivity")), device_requested=device,
                                  device_used=result.get("assembly_device", device),
@@ -624,7 +952,7 @@ def run_job(job, options):
         (job.run_dir / "summary.json").write_text(json.dumps(result), encoding="utf-8")
         job.result = result
         job.state = "done"
-        if not alphas:
+        if not alphas and len(specs) <= 1:
             job.say("完成: CL=%s" % ("-" if result.get("CL") is None else "%+.6f" % result["CL"]))
     except Cancelled as exc:
         job.state = "cancelled"
