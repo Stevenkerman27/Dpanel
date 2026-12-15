@@ -240,3 +240,61 @@ def test_polar_solver_reuses_factorization_across_alpha_and_thrust():
     assert abs(r_clean["CL"] - ref_clean["CL"]) < 1e-10
     assert r_hi["CL"] > r_lo["CL"] > r_clean["CL"]
     assert polar.warm_starts >= 1
+
+
+def test_filament_and_sheet_free_wake_with_actuator_disk():
+    from panel.p1_filament_free_wake import solve_filament_free_wake
+    from panel.p1_steady_free_wake import solve_steady_free_wake
+
+    wing = make_wing(
+        chord_panels=4, span_panels=12, span=4.0, chord=1.0, camber=0.0,
+        wake_panels=6, wake_length=4.5,
+    )
+    mesh = candidate_mesh(
+        wing.xyz, mirror_faces(wing.xyz, wing.faces),
+        reference_area=wing.reference_area, reference_chord=wing.chord,
+        wake_chords=4.5, wake_panels=6, symmetry=True,
+    )
+    disk_1w = ActuatorDisk(
+        center=(-0.30, 0.85, 0.0), diameter=0.70, hub_diameter=0.12,
+        CT=0.12, CP=0.12, J=0.85, spin=-1, coupling="one_way",
+    )
+    disk_2w = ActuatorDisk(
+        center=(-0.30, 0.85, 0.0), diameter=0.70, hub_diameter=0.12,
+        CT=0.12, CP=0.12, J=0.85, spin=-1, dCT_dJ=-0.20, coupling="two_way",
+    )
+
+    fil_clean = solve_filament_free_wake(
+        mesh, 5.0, iterations=12, relaxation=0.5, stop_at_engineering=True,
+        intersection_guard=True,
+    )
+    fil_1w = solve_filament_free_wake(
+        mesh, 5.0, iterations=24, relaxation=0.4, stop_at_engineering=True,
+        intersection_guard=True, disks=[disk_1w],
+    )
+    fil_2w = solve_filament_free_wake(
+        mesh, 5.0, iterations=24, relaxation=0.4, stop_at_engineering=True,
+        intersection_guard=True, disks=[disk_2w],
+    )
+    assert fil_clean["converged"]
+    assert fil_1w["converged"]
+    assert fil_2w["converged"]
+    assert fil_1w["state"]["CL"] > fil_clean["state"]["CL"] + 0.02
+    assert fil_2w["state"]["propulsion"]["coupling"] == "two_way"
+    assert fil_2w["state"]["propulsion"]["disks"][0]["CT"] > disk_2w.CT
+    # Wake behind propeller must deform noticeably due to slipstream swirl/axial jet.
+    dz_diff = np.max(np.abs(fil_1w["mesh"].groups[0].wake_xyz[:, 2]
+                            - fil_clean["mesh"].groups[0].wake_xyz[:, 2]))
+    assert dz_diff > 0.02
+
+    # Sheet free-wake (regularized P1) also converges cleanly with actuator disk.
+    sh_1w = solve_steady_free_wake(
+        mesh, 5.0, iterations=20, relaxation=0.4, transport="arclength",
+        core_radius=0.05, stop_at_engineering=True, intersection_guard=True,
+        disks=[disk_1w],
+    )
+    assert sh_1w["converged"]
+    assert sh_1w["state"]["CL"] > fil_clean["state"]["CL"] + 0.02
+    assert abs(sh_1w["state"]["CL"] - fil_1w["state"]["CL"]) < 0.01
+    assert "propulsion" in sh_1w["state"]
+

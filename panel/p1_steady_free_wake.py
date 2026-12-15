@@ -456,7 +456,8 @@ def _safe_probe_scales(centers, normals, heights, steps, triangles, own_faces,
 def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
                        probe_fraction=0.055, step_fraction=0.009,
                        probe_floor_fraction=0.0, block=24,
-                       potential_backend='numpy', device='cpu', extrapolate=False, core_radius=None, diffusion=0.):
+                       potential_backend='numpy', device='cpu', extrapolate=False, core_radius=None, diffusion=0.,
+                       disks=(), disk_inflows=None):
     """PV approximate velocity at EVERY wake-face centroid from both sheet sides.
 
     Evaluate the complete P1 potential on each side of each sheet then take
@@ -494,6 +495,25 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
             all_v = field.velocity(all_centers, chunk=256)
         splits = np.cumsum([len(wm.centers) for wm in wake_meshes])[:-1]
         batched_vavg = dict(zip((g.name for g in mesh.groups), np.split(all_v, splits)))
+    from .actuator_disk import coerce_disks, disk_exterior_velocity
+    disk_tuple = coerce_disks(disks)
+    disk_v_by_group = None
+    if disk_tuple and wake_meshes:
+        import torch
+        theta_d = np.radians(state["alpha_deg"])
+        U_d = torch.tensor([np.cos(theta_d), 0., np.sin(theta_d)], dtype=torch.float64, device=device)
+        all_c = np.concatenate([wm.centers for wm in wake_meshes])
+        def _eval_disk_c(p):
+            return disk_exterior_velocity(
+                mesh, disk_tuple, U_d, p, symmetry=bool(mesh.symmetry),
+                inflows=disk_inflows, device=device,
+            ).detach().cpu().numpy()
+        if mesh.symmetry:
+            all_vd = _symmetric_evaluate(all_c, _eval_disk_c, mesh.reference_chord)
+        else:
+            all_vd = _eval_disk_c(all_c)
+        splits_d = np.cumsum([len(wm.centers) for wm in wake_meshes])[:-1]
+        disk_v_by_group = dict(zip((g.name for g in mesh.groups), np.split(all_vd, splits_d)))
     wake_start=len(wall.triangles)
     for g, wm in zip(mesh.groups, wake_meshes):
         length=np.sqrt(wm.areas)
@@ -508,6 +528,8 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
         requested_h=h.copy()
         if field is not None:
             vavg = batched_vavg[g.name]
+            if disk_v_by_group is not None:
+                vavg = vavg + disk_v_by_group[g.name]
             jump = _triangle_geometry(*parts[len(output)+1])[-1]
             gradients = np.stack((vavg-jump/2, vavg+jump/2), axis=1)
             halvings = np.zeros(len(h), int)
@@ -529,6 +551,8 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
             gradients=(v[:,:,:,1]-v[:,:,:,0])/(2*step[:,None,None])
             if extrapolate:
                 gradients = 2*gradients[:,2:] - gradients[:,:2]
+            if disk_v_by_group is not None:
+                gradients = gradients + disk_v_by_group[g.name][:, None, :]
             vavg=gradients.mean(axis=1)
         slip=np.einsum('fi,fi->f',vavg,wm.normals)
         # Pressure continuity on a vortex sheet is a separate *dynamic*
@@ -838,7 +862,8 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                            load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
                            load_window=4, min_backtrack_factor=0.125,
                            symmetry=None, transport="nodal", extrapolate=False, anderson_m=4, core_radius=None, diffusion=.04, warm_start=False,
-                           initial_alpha=None, bridge_width=None, static_operators=None, solve_device='cpu'):
+                           initial_alpha=None, bridge_width=None, static_operators=None, solve_device='cpu',
+                           disks=()):
     """Return final state, relaxed wake mesh, and complete iteration history.
 
     Iteration 0 is ALWAYS the original fixed-wake solution; downstream wake
@@ -905,6 +930,19 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         from .p1_symmetry import mirror_indices
         mirror = mirror_indices(np.vstack([g.wake_xyz for g in mesh.groups]),
                                 mesh.reference_chord*1e-9)
+    from .actuator_disk import coerce_disks, compute_two_way_inflows, evaluate_disk_field, expand_disks
+    disk_tuple = coerce_disks(disks)
+    use_two_way = bool(disk_tuple) and any(d.coupling == "two_way" for d in disk_tuple)
+    disk_inflows = None
+    coupling_res = 0.0
+    if use_two_way:
+        import torch
+        theta_d = np.deg2rad(float(alpha_deg))
+        U_disk_t = torch.tensor([np.cos(theta_d), 0.0, np.sin(theta_d)], dtype=torch.float64, device=solve_device)
+        disk_inflows = [U_disk_t.clone() for _ in expand_disks(disk_tuple, symmetry=bool(symmetry))]
+        wall_ms = fixed["mesh"]
+        wall_centers_t = torch.as_tensor(wall_ms.centers, dtype=torch.float64, device=solve_device)
+        wall_normals_t = torch.as_tensor(wall_ms.normals, dtype=torch.float64, device=solve_device)
     current=mesh
     history=[]
     state=None
@@ -912,12 +950,32 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
     engineering_stop = None
     for i in range(iterations+1):
         ops=reassemble_wake_only(wall(current),fixed) if i else fixed
-        state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,operators=ops,device=solve_device)
+        state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,operators=ops,device=solve_device,
+                          disks=disk_tuple, disk_inflows=disk_inflows,
+                          coupling_iterations=i if use_two_way else 0,
+                          coupling_residual=coupling_res)
+        if use_two_way:
+            import torch
+            with torch.no_grad():
+                v_w, _ = evaluate_disk_field(
+                    disk_tuple, wall_centers_t, U_disk_t,
+                    symmetry=bool(symmetry), inflows=disk_inflows,
+                )
+                sig_w = (v_w * wall_normals_t).sum(dim=1)
+            prop_in = compute_two_way_inflows(
+                current, disk_tuple, state["mu"], state["gamma"], U_disk_t,
+                symmetry=bool(symmetry), current_inflows=disk_inflows,
+                sigma_disk=sig_w, device=solve_device,
+            )
+            diffs = [float(torch.linalg.vector_norm(n - o).detach()) for n, o in zip(prop_in, disk_inflows)]
+            coupling_res = max(diffs) if diffs else 0.0
+            disk_inflows = [0.3 * o + 0.7 * n for o, n in zip(disk_inflows, prop_in)]
         panel_velocity,slip=mean_wake_velocity(current,state,
                     probe_fraction=probe_fraction,step_fraction=step_fraction,
                     probe_floor_fraction=probe_floor_fraction,
                     block=wake_velocity_block,potential_backend=wake_potential_backend,
-                    device=wake_device, extrapolate=extrapolate, core_radius=core_radius, diffusion=diffusion)
+                    device=wake_device, extrapolate=extrapolate, core_radius=core_radius, diffusion=diffusion,
+                    disks=disk_tuple, disk_inflows=disk_inflows)
         record=dict(iteration=i,CL=state['CL'],CL_gamma=state['CL_gamma'],
                 CD_pressure=state['CD_pressure'],CM_y=state['CM_y'],
                 elapsed_seconds=time.perf_counter()-t0,

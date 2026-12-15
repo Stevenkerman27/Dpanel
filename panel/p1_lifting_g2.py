@@ -466,7 +466,8 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
                 backend=None, device='cpu', galerkin_order=3,
                 pressure_recovery="area", assembly_device="cpu", symmetry=None,
                 mach=0.0, disks=(), disk_inflows=None,
-                coupling_max_iter=12, coupling_tol=1e-5, coupling_relax=0.85):
+                coupling_max_iter=12, coupling_tol=1e-5, coupling_relax=0.85,
+                coupling_iterations=0, coupling_residual=0.0):
     """Solve wall P1 mu and ALL independent wake Gamma simultaneously, on torch.
 
     The NumPy/SciPy implementation of this equation set was retired in S9; it is
@@ -558,7 +559,7 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
     run_two_way = (bool(disk_tuple) and disk_inflows is None
                    and any(d.coupling == "two_way" for d in disk_tuple))
     if not run_two_way:
-        out = _run_once(disk_inflows, 0, 0.0)
+        out = _run_once(disk_inflows, coupling_iterations, coupling_residual)
     else:
         import torch
         created_cache = "_material_wall_cache" not in operators

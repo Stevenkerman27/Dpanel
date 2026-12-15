@@ -1,0 +1,726 @@
+{
+  "schema": "dpanel.prop_wing_benchmark.v1",
+  "wing": {
+    "airfoil": "NACA0012",
+    "span": 4.0,
+    "chord": 1.0,
+    "aspect_ratio": 4.0,
+    "sref": 4.0
+  },
+  "alphas_deg": [
+    0.0,
+    4.0,
+    8.0
+  ],
+  "dpanel_fixed_panels": 800,
+  "dpanel_free_panels": 408,
+  "dpanel_fixed": {
+    "clean": [
+      {
+        "alpha_deg": 0.0,
+        "CL": 7.645551907054058e-05,
+        "CL_gamma": 0.00014219125381825792,
+        "CD_pressure": -0.003910679171153835,
+        "CM_y": 1.0679718581957064e-05,
+        "solve_seconds": 0.5302480999962427
+      },
+      {
+        "alpha_deg": 4.0,
+        "CL": 0.26650355102457707,
+        "CL_gamma": 0.2632337632126647,
+        "CD_pressure": 0.0038690302128481114,
+        "CM_y": 0.005322071690439382,
+        "solve_seconds": 0.009276099997805431
+      },
+      {
+        "alpha_deg": 8.0,
+        "CL": 0.5283754476647847,
+        "CL_gamma": 0.5250430894758581,
+        "CD_pressure": 0.026896010180110612,
+        "CM_y": 0.010530466614999123,
+        "solve_seconds": 0.008859699999447912
+      }
+    ],
+    "tractor_inboard_up_1way": [
+      {
+        "alpha_deg": 0.0,
+        "CL": 0.022825165787598675,
+        "CL_gamma": 0.0201158561077064,
+        "CD_pressure": -0.0037848827280182774,
+        "CM_y": -0.0005510467967362741,
+        "solve_seconds": 0.23574010000447743,
+        "propulsion": {
+          "coupling": "one_way",
+          "coupling_iterations": 0,
+          "coupling_residual": 0.0,
+          "CL_thrust": 0.0,
+          "CD_thrust": -0.1356401384083045,
+          "CL_prop": 0.0,
+          "CD_prop": -0.1356401384083045,
+          "CL_total": 0.022825165787598675,
+          "CD_total": -0.13942502113632277,
+          "disks": [
+            {
+              "name": "tractor_ib",
+              "is_mirror": false,
+              "CT": 0.2,
+              "CP": 0.22,
+              "J": 0.85,
+              "J_eff": 0.85,
+              "u_axial_in": 1.0,
+              "w_axial_mean": 0.15638791454659945
+            }
+          ]
+        }
+      },
+      {
+        "alpha_deg": 4.0,
+        "CL": 0.31209462579409813,
+        "CL_gamma": 0.2831762154734203,
+        "CD_pressure": 0.0054744962935551755,
+        "CM_y": 0.00452712868161228,
+        "solve_seconds": 0.05112290001125075,
+        "propulsion": {
+          "coupling": "one_way",
+          "coupling_iterations": 0,
+          "coupling_residual": 0.0,
+          "CL_thrust": 0.009461777753528414,
+          "CD_thrust": -0.13530972584839138,
+          "CL_prop": 0.01365745706561073,
+          "CD_prop": -0.1350163353701601,
+          "CL_total": 0.32575208285970886,
+          "CD_total": -0.12954183907660494,
+          "disks": [
+            {
+              "name": "tractor_ib",
+              "is_mirror": false,
+              "CT": 0.2,
+              "CP": 0.22,
+              "J": 0.85,
+              "J_eff": 0.85,
+              "u_axial_in": 0.9975640502598242,
+              "w_axial_mean": 0.1566718662401229
+            }
+          ]
+        }
+      },
+      {
+        "alpha_deg": 8.0,
+        "CL": 0.5967228689866759,
+        "CL_gamma": 0.5450155388786003,
+        "CD_pressure": 0.03316211796748001,
+        "CM_y": 0.009499664106411405,
+        "solve_seconds": 0.05298539999057539,
+        "propulsion": {
+          "coupling": "one_way",
+          "coupling_iterations": 0,
+          "coupling_residual": 0.0,
+          "CL_thrust": 0.01887745867693621,
+          "CD_thrust": -0.134320097905431,
+          "CL_prop": 0.02723254934113785,
+          "CD_prop": -0.13314586648946994,
+          "CL_total": 0.6239554183278138,
+          "CD_total": -0.09998374852198993,
+          "disks": [
+            {
+              "name": "tractor_ib",
+              "is_mirror": false,
+              "CT": 0.2,
+              "CP": 0.22,
+              "J": 0.85,
+              "J_eff": 0.85,
+              "u_axial_in": 0.9902680687415704,
+              "w_axial_mean": 0.15752777038241228
+            }
+          ]
+        }
+      }
+    ],
+    "tractor_outboard_up_1way": [
+      {
+        "alpha_deg": 0.0,
+        "CL": -0.022660136970332465,
+        "CL_gamma": -0.01981477710240835,
+        "CD_pressure": -0.0037841982268577057,
+        "CM_y": 0.0005780710056709983,
+        "solve_seconds": 0.05163840000750497,
+        "propulsion": {
+          "coupling": "one_way",
+          "coupling_iterations": 0,
+          "coupling_residual": 0.0,
+          "CL_thrust": 0.0,
+          "CD_thrust": -0.1356401384083045,
+          "CL_prop": 0.0,
+          "CD_prop": -0.1356401384083045,
+          "CL_total": -0.022660136970332465,
+          "CD_total": -0.1394243366351622,
+          "disks": [
+            {
+              "name": "tractor_ob",
+              "is_mirror": false,
+              "CT": 0.2,
+              "CP": 0.22,
+              "J": 0.85,
+              "J_eff": 0.85,
+              "u_axial_in": 1.0,
+              "w_axial_mean": 0.15638791454659945
+            }
+          ]
+        }
+      },
+      {
+        "alpha_deg": 4.0,
+        "CL": 0.2665082386576741,
+        "CL_gamma": 0.24318322875405152,
+        "CD_pressure": 0.0056841212243103345,
+        "CM_y": 0.00565849784111651,
+        "solve_seconds": 0.04975999999442138,
+        "propulsion": {
+          "coupling": "one_way",
+          "coupling_iterations": 0,
+          "coupling_residual": 0.0,
+          "CL_thrust": 0.009461777753528414,
+          "CD_thrust": -0.13530972584839138,
+          "CL_prop": 0.01365745706561073,
+          "CD_prop": -0.1350163353701601,
+          "CL_total": 0.2801656957232848,
+          "CD_total": -0.12933221414584978,
+          "disks": [
+            {
+              "name": "tractor_ob",
+              "is_mirror": false,
+              "CT": 0.2,
+              "CP": 0.22,
+              "J": 0.85,
+              "J_eff": 0.85,
+              "u_axial_in": 0.9975640502598242,
+              "w_axial_mean": 0.1566718662401229
+            }
+          ]
+        }
+      },
+      {
+        "alpha_deg": 8.0,
+        "CL": 0.5508292444410287,
+        "CL_gamma": 0.504835325538441,
+        "CD_pressure": 0.03357217672667415,
+        "CM_y": 0.010636732713424076,
+        "solve_seconds": 0.050824400008423254,
+        "propulsion": {
+          "coupling": "one_way",
+          "coupling_iterations": 0,
+          "coupling_residual": 0.0,
+          "CL_thrust": 0.01887745867693621,
+          "CD_thrust": -0.134320097905431,
+          "CL_prop": 0.02723254934113785,
+          "CD_prop": -0.13314586648946994,
+          "CL_total": 0.5780617937821665,
+          "CD_total": -0.09957368976279579,
+          "disks": [
+            {
+              "name": "tractor_ob",
+              "is_mirror": false,
+              "CT": 0.2,
+              "CP": 0.22,
+              "J": 0.85,
+              "J_eff": 0.85,
+              "u_axial_in": 0.9902680687415704,
+              "w_axial_mean": 0.15752777038241228
+            }
+          ]
+        }
+      }
+    ],
+    "tractor_inboard_up_2way": [
+      {
+        "alpha_deg": 0.0,
+        "CL": 0.023814366837398578,
+        "CL_gamma": 0.020887408862132528,
+        "CD_pressure": -0.00383754093978176,
+        "CM_y": -0.0005997191900032595,
+        "solve_seconds": 0.05419819999951869,
+        "propulsion": {
+          "coupling": "two_way",
+          "coupling_iterations": 6,
+          "coupling_residual": 3.338165684091086e-06,
+          "CL_thrust": 0.0,
+          "CD_thrust": -0.14011923326009015,
+          "CL_prop": 0.00019093130397822576,
+          "CD_prop": -0.14011923326009015,
+          "CL_total": 0.024005298141376804,
+          "CD_total": -0.1439567741998719,
+          "disks": [
+            {
+              "name": "tractor_ib_2w",
+              "is_mirror": false,
+              "CT": 0.20660437965390843,
+              "CP": 0.22480318520284248,
+              "J": 0.85,
+              "J_eff": 0.8199800924822345,
+              "u_axial_in": 0.9646824617438052,
+              "w_axial_mean": 0.16517100417111075
+            }
+          ]
+        }
+      },
+      {
+        "alpha_deg": 4.0,
+        "CL": 0.31438396833345456,
+        "CL_gamma": 0.2839439796834806,
+        "CD_pressure": 0.005514264853642203,
+        "CM_y": 0.0044671987564117825,
+        "solve_seconds": 0.05141610000282526,
+        "propulsion": {
+          "coupling": "two_way",
+          "coupling_iterations": 6,
+          "coupling_residual": 4.368825313081381e-06,
+          "CL_thrust": 0.00977439953449925,
+          "CD_thrust": -0.13978042560263418,
+          "CL_prop": 0.016393099875021463,
+          "CD_prop": -0.13931760098861204,
+          "CL_total": 0.330777068208476,
+          "CD_total": -0.13380333613496984,
+          "disks": [
+            {
+              "name": "tractor_ib_2w",
+              "is_mirror": false,
+              "CT": 0.2066080981632496,
+              "CP": 0.22480588957327244,
+              "J": 0.85,
+              "J_eff": 0.8199631901670473,
+              "u_axial_in": 0.962312707114125,
+              "w_axial_mean": 0.1654689610569445
+            }
+          ]
+        }
+      },
+      {
+        "alpha_deg": 8.0,
+        "CL": 0.6003000857424027,
+        "CL_gamma": 0.545778648241739,
+        "CD_pressure": 0.033474665666892195,
+        "CM_y": 0.0094282922943625,
+        "solve_seconds": 0.05015809999895282,
+        "propulsion": {
+          "coupling": "two_way",
+          "coupling_iterations": 6,
+          "coupling_residual": 6.185029457306939e-06,
+          "CL_thrust": 0.019502259746913005,
+          "CD_thrust": -0.13876578852125712,
+          "CL_prop": 0.032493036138227974,
+          "CD_prop": -0.13694005396378958,
+          "CL_total": 0.6327931218806306,
+          "CD_total": -0.10346538829689739,
+          "disks": [
+            {
+              "name": "tractor_ib_2w",
+              "is_mirror": false,
+              "CT": 0.20661954641956282,
+              "CP": 0.22481421557786385,
+              "J": 0.85,
+              "J_eff": 0.8199111526383509,
+              "u_axial_in": 0.9552139219562996,
+              "w_axial_mean": 0.16636728507108428
+            }
+          ]
+        }
+      }
+    ],
+    "dep_4prop_1way_a4": {
+      "alpha_deg": 4.0,
+      "CL": 0.30519186838063994,
+      "CL_gamma": 0.27243712692891064,
+      "CD_pressure": 0.006713015281149003,
+      "CM_y": 0.0050586901439808474,
+      "solve_seconds": 0.0688485000282526,
+      "propulsion": {
+        "coupling": "one_way",
+        "coupling_iterations": 0,
+        "coupling_residual": 0.0,
+        "CL_thrust": 0.010514159156726988,
+        "CD_thrust": -0.15035948107030436,
+        "CL_prop": 0.015237837410315782,
+        "CD_prop": -0.150029169309384,
+        "CL_total": 0.3204297057909557,
+        "CD_total": -0.143316154028235,
+        "disks": [
+          {
+            "name": "dep_in",
+            "is_mirror": false,
+            "CT": 0.18,
+            "CP": 0.2,
+            "J": 0.85,
+            "J_eff": 0.85,
+            "u_axial_in": 0.9975640502598242,
+            "w_axial_mean": 0.14285970344607596
+          },
+          {
+            "name": "dep_out",
+            "is_mirror": false,
+            "CT": 0.18,
+            "CP": 0.2,
+            "J": 0.85,
+            "J_eff": 0.85,
+            "u_axial_in": 0.9975640502598242,
+            "w_axial_mean": 0.14285970344607596
+          }
+        ]
+      }
+    },
+    "dep_4prop_2way_a4": {
+      "alpha_deg": 4.0,
+      "CL": 0.3080247422223487,
+      "CL_gamma": 0.27314015795478735,
+      "CD_pressure": 0.006863693126223456,
+      "CM_y": 0.004992033850025244,
+      "solve_seconds": 0.07022170000709593,
+      "propulsion": {
+        "coupling": "two_way",
+        "coupling_iterations": 6,
+        "coupling_residual": 5.734116681724835e-06,
+        "CL_thrust": 0.011002787642378106,
+        "CD_thrust": -0.15734719396712354,
+        "CL_prop": 0.018832038593217415,
+        "CD_prop": -0.15679971940822565,
+        "CL_total": 0.32685678081556613,
+        "CD_total": -0.1499360262820022,
+        "disks": [
+          {
+            "name": "dep_in_2w",
+            "is_mirror": false,
+            "CT": 0.18836874941488932,
+            "CP": 0.20608636321082863,
+            "J": 0.85,
+            "J_eff": 0.8119602299323212,
+            "u_axial_in": 0.9529203948484524,
+            "w_axial_mean": 0.1538411005903273
+          },
+          {
+            "name": "dep_out_2w",
+            "is_mirror": false,
+            "CT": 0.18836166641887306,
+            "CP": 0.2060812119409986,
+            "J": 0.85,
+            "J_eff": 0.8119924253687588,
+            "u_axial_in": 0.9529581795660671,
+            "w_axial_mean": 0.15383157033668718
+          }
+        ]
+      }
+    }
+  },
+  "dpanel_free": {
+    "clean": {
+      "alpha_deg": 4.0,
+      "CL": 0.26756736595279856,
+      "CL_gamma": 0.25826018884100754,
+      "CD_pressure": 0.0016544983008739203,
+      "CM_y": 0.006977667133126229,
+      "solve_seconds": 0.011163499992107973,
+      "converged": true,
+      "status": "completed",
+      "iterations": 4,
+      "seconds": 0.5118190000066534
+    },
+    "tractor_inboard_up_1way": {
+      "alpha_deg": 4.0,
+      "CL": 0.32661748227526505,
+      "CL_gamma": 0.28865139150038854,
+      "CD_pressure": 0.004106292568093313,
+      "CM_y": 0.005400832834831351,
+      "solve_seconds": 0.02987790000042878,
+      "propulsion": {
+        "coupling": "one_way",
+        "coupling_iterations": 0,
+        "coupling_residual": 0.0,
+        "CL_thrust": 0.009461777753528414,
+        "CD_thrust": -0.13530972584839138,
+        "CL_prop": 0.01365745706561073,
+        "CD_prop": -0.1350163353701601,
+        "CL_total": 0.34027493934087577,
+        "CD_total": -0.1309100428020668,
+        "disks": [
+          {
+            "name": "tractor_ib",
+            "is_mirror": false,
+            "CT": 0.2,
+            "CP": 0.22,
+            "J": 0.85,
+            "J_eff": 0.85,
+            "u_axial_in": 0.9975640502598242,
+            "w_axial_mean": 0.1566718662401229
+          }
+        ]
+      },
+      "converged": false,
+      "status": "blocked_intersection",
+      "iterations": 13,
+      "seconds": 2.8642845999856945
+    },
+    "tractor_inboard_up_2way": {
+      "alpha_deg": 4.0,
+      "CL": 0.33062608542787025,
+      "CL_gamma": 0.29098122773884705,
+      "CD_pressure": 0.004210491936113291,
+      "CM_y": 0.005422948308276252,
+      "solve_seconds": 0.03819599997950718,
+      "propulsion": {
+        "coupling": "two_way",
+        "coupling_iterations": 12,
+        "coupling_residual": 1.0013318345670344e-07,
+        "CL_thrust": 0.009763637391601765,
+        "CD_thrust": -0.13962651978885024,
+        "CL_prop": 0.016377984466389092,
+        "CD_prop": -0.13916399958482248,
+        "CL_total": 0.34700406989425936,
+        "CD_total": -0.1349535076487092,
+        "disks": [
+          {
+            "name": "tractor_ib_2w",
+            "is_mirror": false,
+            "CT": 0.20638061146512943,
+            "CP": 0.2246404447019123,
+            "J": 0.85,
+            "J_eff": 0.8209972206130481,
+            "u_axial_in": 0.9635262501727184,
+            "w_axial_mean": 0.1651604283785023
+          }
+        ]
+      },
+      "converged": false,
+      "status": "blocked_intersection",
+      "iterations": 12,
+      "seconds": 2.8648755000031088
+    },
+    "dep_4prop_1way": {
+      "alpha_deg": 4.0,
+      "CL": 0.2949405620290844,
+      "CL_gamma": 0.2593992784213761,
+      "CD_pressure": 0.0035706277984765243,
+      "CM_y": 0.00979494038580967,
+      "solve_seconds": 0.04554729998926632,
+      "propulsion": {
+        "coupling": "one_way",
+        "coupling_iterations": 0,
+        "coupling_residual": 0.0,
+        "CL_thrust": 0.010514159156726988,
+        "CD_thrust": -0.15035948107030436,
+        "CL_prop": 0.015237837410315782,
+        "CD_prop": -0.150029169309384,
+        "CL_total": 0.3101783994394002,
+        "CD_total": -0.14645854151090748,
+        "disks": [
+          {
+            "name": "dep_in",
+            "is_mirror": false,
+            "CT": 0.18,
+            "CP": 0.2,
+            "J": 0.85,
+            "J_eff": 0.85,
+            "u_axial_in": 0.9975640502598242,
+            "w_axial_mean": 0.14285970344607596
+          },
+          {
+            "name": "dep_out",
+            "is_mirror": false,
+            "CT": 0.18,
+            "CP": 0.2,
+            "J": 0.85,
+            "J_eff": 0.85,
+            "u_axial_in": 0.9975640502598242,
+            "w_axial_mean": 0.14285970344607596
+          }
+        ]
+      },
+      "converged": false,
+      "status": "completed",
+      "iterations": 20,
+      "seconds": 4.718557000014698
+    }
+  },
+  "vspaero": {
+    "clean_fixed": {
+      "seconds": 2.1674137999943923,
+      "rows": [
+        {
+          "alpha_deg": 0.0,
+          "CLi": 0.000192261363,
+          "CLwtot": 0.000198331064,
+          "CDi": -0.000711715303,
+          "CDiw": 3.146712e-06,
+          "CMiy": -0.000311394671,
+          "T_over_QS": 0.0
+        },
+        {
+          "alpha_deg": 4.0,
+          "CLi": 0.268544936219,
+          "CLwtot": 0.269535167176,
+          "CDi": 0.006467463293,
+          "CDiw": 0.005490533203,
+          "CMiy": 0.006442713368,
+          "T_over_QS": 0.0
+        },
+        {
+          "alpha_deg": 8.0,
+          "CLi": 0.531611529728,
+          "CLwtot": 0.534624077794,
+          "CDi": 0.026424817722,
+          "CDiw": 0.021578142601,
+          "CMiy": 0.014332810299,
+          "T_over_QS": 0.0
+        }
+      ]
+    },
+    "clean_free": {
+      "seconds": 3.2388156999950297,
+      "rows": [
+        {
+          "alpha_deg": 4.0,
+          "CLi": 0.26738156454,
+          "CLwtot": 0.268511034779,
+          "CDi": 0.007136711345,
+          "CDiw": 0.005452802353,
+          "CMiy": 0.007090174646,
+          "T_over_QS": 0.0
+        }
+      ]
+    },
+    "tractor_rpm_neg_fixed": {
+      "seconds": 2.5029070999880787,
+      "rows": [
+        {
+          "alpha_deg": 0.0,
+          "CLi": -0.000282101192,
+          "CLwtot": -0.000630855265,
+          "CDi": -0.005354347046,
+          "CDiw": -0.007742024355,
+          "CMiy": -0.002660087651,
+          "T_over_QS": 0.0
+        },
+        {
+          "alpha_deg": 4.0,
+          "CLi": 0.307050594525,
+          "CLwtot": 0.290003525243,
+          "CDi": 0.003678135567,
+          "CDiw": 0.001522440439,
+          "CMiy": -0.001738488778,
+          "T_over_QS": 0.0
+        },
+        {
+          "alpha_deg": 8.0,
+          "CLi": 0.632354998396,
+          "CLwtot": 0.595753974053,
+          "CDi": 0.041308272273,
+          "CDiw": 0.022683317978,
+          "CMiy": -0.001250416287,
+          "T_over_QS": 0.0
+        }
+      ]
+    },
+    "tractor_rpm_pos_fixed": {
+      "seconds": 2.563319999986561,
+      "rows": [
+        {
+          "alpha_deg": 0.0,
+          "CLi": 0.000178093865,
+          "CLwtot": 0.000609717131,
+          "CDi": -0.005362307358,
+          "CDiw": -0.007716318067,
+          "CMiy": 0.002154118205,
+          "T_over_QS": 0.0
+        },
+        {
+          "alpha_deg": 4.0,
+          "CLi": 0.314275895899,
+          "CLwtot": 0.299803486042,
+          "CDi": 0.007805925283,
+          "CDiw": 0.00159276078,
+          "CMiy": -0.00082927397,
+          "T_over_QS": 0.0
+        },
+        {
+          "alpha_deg": 8.0,
+          "CLi": 0.594705341121,
+          "CLwtot": 0.559811423285,
+          "CDi": 0.025552943044,
+          "CDiw": 0.026527439822,
+          "CMiy": 0.007544367717,
+          "T_over_QS": 0.0
+        }
+      ]
+    },
+    "tractor_rpm_neg_free": {
+      "seconds": 2.855608099984238,
+      "rows": [
+        {
+          "alpha_deg": 4.0,
+          "CLi": 0.290142691083,
+          "CLwtot": 0.27331162265,
+          "CDi": 0.003426664652,
+          "CDiw": 0.001408633756,
+          "CMiy": 0.001566264992,
+          "T_over_QS": 0.0
+        }
+      ]
+    },
+    "dep_4prop_fixed_a4": {
+      "seconds": 0.8622070999990683,
+      "rows": [
+        {
+          "alpha_deg": 4.0,
+          "CLi": 0.352916808623,
+          "CLwtot": 0.322891833322,
+          "CDi": 0.004314235868,
+          "CDiw": 0.00087101824,
+          "CMiy": -0.007327955681,
+          "T_over_QS": 0.0
+        }
+      ]
+    },
+    "dep_4prop_free_a4": {
+      "seconds": 2.6944017999921925,
+      "rows": [
+        {
+          "alpha_deg": 4.0,
+          "CLi": 0.331542005814,
+          "CLwtot": 0.298733940789,
+          "CDi": 0.004146753941,
+          "CDiw": 0.000661210036,
+          "CMiy": -0.003288962611,
+          "T_over_QS": 0.0
+        }
+      ]
+    }
+  },
+  "summary": {
+    "alpha4_CL": {
+      "dpanel_fixed_clean": 0.26650355102457707,
+      "dpanel_fixed_tractor_ib_1way": 0.31209462579409813,
+      "dpanel_fixed_tractor_ob_1way": 0.2665082386576741,
+      "dpanel_fixed_tractor_ib_2way": 0.31438396833345456,
+      "dpanel_fixed_dep_1way": 0.30519186838063994,
+      "dpanel_fixed_dep_2way": 0.3080247422223487,
+      "dpanel_free_clean": 0.26756736595279856,
+      "dpanel_free_tractor_ib_1way": 0.32661748227526505,
+      "dpanel_free_tractor_ib_2way": 0.33062608542787025,
+      "dpanel_free_dep_1way": 0.2949405620290844,
+      "vspaero_fixed_clean": 0.268544936219,
+      "vspaero_fixed_tractor_rpm_neg": 0.307050594525,
+      "vspaero_fixed_tractor_rpm_pos": 0.314275895899,
+      "vspaero_fixed_dep": 0.352916808623,
+      "vspaero_free_clean": 0.26738156454,
+      "vspaero_free_tractor_rpm_neg": 0.290142691083,
+      "vspaero_free_dep": 0.331542005814
+    },
+    "alpha4_dCL": {
+      "dpanel_fixed_tractor_ib": 0.04559107476952107,
+      "dpanel_fixed_tractor_ob": 4.68763309702247e-06,
+      "dpanel_fixed_tractor_mean": 0.022797881201309045,
+      "dpanel_fixed_dep": 0.038688317356062873,
+      "vspaero_fixed_tractor_rpm_neg": 0.038505658306,
+      "vspaero_fixed_tractor_rpm_pos": 0.045730959680000016,
+      "vspaero_fixed_tractor_mean": 0.04211830899300001,
+      "vspaero_fixed_dep": 0.08437187240400001
+    }
+  }
+}

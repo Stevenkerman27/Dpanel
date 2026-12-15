@@ -971,3 +971,58 @@ def compute_two_way_inflows(mesh, disks: Sequence[ActuatorDisk], mu: torch.Tenso
                 inflows_out[phys_idx] = U
     return inflows_out
 
+
+def disk_exterior_velocity(mesh, disks: Sequence[ActuatorDisk], freestream: torch.Tensor,
+                           points: torch.Tensor, *, symmetry: bool = False,
+                           inflows: Sequence[torch.Tensor | None] | None = None,
+                           step_fraction: float = 1e-4, device="cpu") -> torch.Tensor:
+    """Total disk contribution to exterior velocity: v_disk(x) + grad S_S[v_disk . n](x).
+
+    Pure PyTorch FP64; safe for both CPU and CUDA free-wake convection.
+    """
+    disk_tuple = coerce_disks(disks)
+    pts = torch.as_tensor(points, dtype=DTYPE, device=device).reshape(-1, 3)
+    dev = pts.device
+    if not disk_tuple or len(pts) == 0:
+        return pts.new_zeros((len(pts), 3))
+    U = freestream.to(dtype=DTYPE, device=dev)
+    with torch.no_grad():
+        v_direct, _ = evaluate_disk_field(disk_tuple, pts, U, symmetry=symmetry, inflows=inflows)
+
+        xyz = torch.as_tensor(mesh.xyz, dtype=DTYPE, device=dev)
+        faces = torch.as_tensor(mesh.faces, dtype=torch.long, device=dev)
+        tris = xyz[faces]
+        e1 = tris[:, 1] - tris[:, 0]
+        e2 = tris[:, 2] - tris[:, 0]
+        raw = torch.linalg.cross(e1, e2)
+        normals = raw / torch.linalg.vector_norm(raw, dim=1, keepdim=True)
+        centers = tris.mean(dim=1)
+        v_wall, _ = evaluate_disk_field(disk_tuple, centers, U, symmetry=symmetry, inflows=inflows)
+        sigma = (v_wall * normals).sum(dim=1)
+        active = torch.nonzero(sigma.abs() > 1e-15, as_tuple=False).reshape(-1)
+        if active.numel() == 0:
+            return v_direct
+
+        tris_act = tris[active]
+        sig_act = sigma[active]
+        step = float(step_fraction) * float(mesh.reference_chord)
+        eye = torch.eye(3, dtype=DTYPE, device=dev)
+        signs = torch.tensor([-1.0, 1.0], dtype=DTYPE, device=dev)
+        probes = (pts[:, None, None, :] + step * signs[None, None, :, None] * eye[None, :, None, :]).reshape(-1, 3)
+        n_probes = int(probes.shape[0])
+        phi = torch.zeros(n_probes, dtype=DTYPE, device=dev)
+        chunk_s = 128 if dev.type == "cuda" else 64
+        chunk_p = 512 if dev.type == "cuda" else 256
+        for p0 in range(0, n_probes, chunk_p):
+            p1 = min(n_probes, p0 + chunk_p)
+            X = probes[p0:p1]
+            acc = torch.zeros(p1 - p0, dtype=DTYPE, device=dev)
+            for s0 in range(0, len(tris_act), chunk_s):
+                s1 = min(len(tris_act), s0 + chunk_s)
+                acc = acc + _single_layer_block(tris_act[s0:s1], X, None) @ sig_act[s0:s1]
+            phi[p0:p1] = acc
+        phi_3 = phi.reshape(len(pts), 3, 2)
+        v_src = (phi_3[:, :, 1] - phi_3[:, :, 0]) / (2.0 * step)
+        return v_direct + v_src
+
+
