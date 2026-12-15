@@ -302,7 +302,8 @@ class TorchStructuredPressureKutta:
                     # evaluate the cost increment without subtracting two
                     # nearly equal objectives (or two nearby wall fields).
                     dw = self._M @ w
-                    dp2 = self.weight * self.pressure(self.N @ w)
+                    quad_fn = getattr(self.pressure, "quadratic_part", self.pressure)
+                    dp2 = self.weight * quad_fn(self.N @ w)
                     dr = alpha * torch.cat((dw, F @ w + alpha * dp2))
                     reduction = -alpha*slope - alpha**2 * float(self.weight*p @ dp2) - .5*float(dr @ dr)
                 if reduction >= -armijo * alpha * slope:

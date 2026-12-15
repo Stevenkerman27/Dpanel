@@ -1,0 +1,242 @@
+"""Stage 1 verification for the OpenVSP/VSPAERO-style momentum actuator disk."""
+from __future__ import annotations
+
+import ast
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+
+from panel.actuator_disk import ActuatorDisk, evaluate_disk_field, expand_disks
+from panel.automatic_wake import candidate_mesh
+from panel.p1_galerkin_wall import assemble_galerkin_multi
+from panel.p1_lifting_g1 import make_wing
+from panel.p1_lifting_g2 import FixedWakePolarSolver, solve_multi
+from panel.p1_solve_torch import solve_multi_torch
+from panel.p1_symmetry import mirror_faces
+
+
+def _make_symmetric_wing(chord_panels=4, span_panels=8, span=4.0, chord=1.0, camber=0.0):
+    wing = make_wing(
+        chord_panels=chord_panels, span_panels=span_panels,
+        span=span, chord=chord, camber=camber,
+        wake_panels=1, wake_length=12.0,
+    )
+    return candidate_mesh(
+        wing.xyz, mirror_faces(wing.xyz, wing.faces),
+        reference_area=wing.reference_area, reference_chord=wing.chord,
+        wake_chords=12.0, wake_panels=1, symmetry=True,
+    )
+
+
+def test_actuator_disk_route_b_no_numpy_or_scipy():
+    source = Path("panel/actuator_disk.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    banned = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] in ("numpy", "scipy"):
+                    banned.add(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module.split(".")[0] in ("numpy", "scipy"):
+                banned.add(node.module)
+    assert not banned, f"Route B violation in actuator_disk.py: {banned}"
+
+
+def test_zero_thrust_and_torque_exact_identity():
+    mesh = _make_symmetric_wing()
+    base = solve_multi(mesh, 5.0, kutta="pressure", symmetry=True)
+    disk = ActuatorDisk(center=(-0.3, 0.8, 0.0), diameter=0.7, CT=0.0, CP=0.0, J=0.8)
+    with_zero = solve_multi(mesh, 5.0, kutta="pressure", symmetry=True, disks=[disk])
+    assert abs(with_zero["CL"] - base["CL"]) < 1e-14
+    assert abs(with_zero["CD_pressure"] - base["CD_pressure"]) < 1e-14
+    assert abs(with_zero["CM_y"] - base["CM_y"]) < 1e-14
+    assert np.max(np.abs(with_zero["cp"] - base["cp"])) < 1e-14
+    assert np.max(np.abs(with_zero["gamma"] - base["gamma"])) < 1e-14
+    assert with_zero["propulsion"]["n_physical_disks"] == 2
+    assert abs(with_zero["propulsion"]["CL_prop"]) < 1e-15
+    assert abs(with_zero["propulsion"]["CD_prop"]) < 1e-15
+
+
+@pytest.mark.parametrize("symmetry", [False, True])
+@pytest.mark.parametrize("kutta", ["pressure", "potential_jump"])
+def test_constant_velocity_field_exact_algebraic_identity(symmetry, kutta):
+    """Injecting uniform V0 = U(a2) - U(a1) must reproduce freestream U(a2) identically."""
+    mesh = _make_symmetric_wing(chord_panels=4, span_panels=6, span=4.0, chord=1.0)
+    ops = assemble_galerkin_multi(mesh, symmetry=symmetry)
+    a1, a2 = 2.0, 6.0
+    u1 = torch.tensor([math.cos(math.radians(a1)), 0.0, math.sin(math.radians(a1))], dtype=torch.float64)
+    u2 = torch.tensor([math.cos(math.radians(a2)), 0.0, math.sin(math.radians(a2))], dtype=torch.float64)
+    v0 = (u2 - u1)[None, :].expand(len(mesh.faces), 3)
+    dcp0 = torch.zeros(len(mesh.faces), dtype=torch.float64)
+
+    ref = solve_multi_torch(mesh, a2, kutta=kutta, operators=ops)
+    got = solve_multi_torch(mesh, a1, kutta=kutta, operators=ops, disk_field=(v0, dcp0))
+
+    # Cp and wall force vectors (in global axes) must match U(a2) to solver stopping precision.
+    tol = 1e-8 if kutta == "pressure" else 1e-10
+    assert float((got["cp"] - ref["cp"]).abs().max()) < tol
+    assert float((got["gamma"] - ref["gamma"]).abs().max()) < tol
+    assert np.allclose(got["force"], ref["force"], atol=tol, rtol=tol)
+
+
+@pytest.mark.parametrize("loading", ["conway_elliptic", "uniform"])
+@pytest.mark.parametrize("hub_ratio", [0.0, 0.2])
+def test_thrust_and_torque_integral_conservation(loading, hub_ratio):
+    D = 0.8
+    disk = ActuatorDisk(
+        center=(0.0, 0.0, 0.0), axis=(1.0, 0.0, 0.0),
+        diameter=D, hub_diameter=hub_ratio * D,
+        CT=0.28, CP=0.32, J=0.85, spin=1, loading=loading,
+    )
+    U = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float64)
+    # Integrate across a far-downstream cross-section x_a = 4 D.
+    x_eval = 4.0 * D
+    r_max = 1.3 * disk.radius
+    nr, nt = 160, 48
+    r_edges = torch.linspace(0.0, r_max, nr + 1, dtype=torch.float64)
+    r_mid = 0.5 * (r_edges[:-1] + r_edges[1:])
+    dr = r_edges[1:] - r_edges[:-1]
+    theta = torch.linspace(0.0, 2.0 * math.pi, nt + 1, dtype=torch.float64)[:-1]
+    dth = 2.0 * math.pi / nt
+    rr, tt = torch.meshgrid(r_mid, theta, indexing="ij")
+    pts = torch.stack((
+        torch.full_like(rr, x_eval),
+        rr * torch.cos(tt),
+        rr * torch.sin(tt),
+    ), dim=-1).reshape(-1, 3)
+
+    vel, dcp0 = evaluate_disk_field([disk], pts, U, symmetry=False)
+    vel = vel.reshape(nr, nt, 3)
+    dcp0 = dcp0.reshape(nr, nt)
+    dA = (r_mid * dr)[:, None] * dth
+
+    # 1. Thrust conservation from Bernoulli jump integral: int dCp0 dA == Tc * A_disk
+    #    Note: due to contraction R_s < R, int_{plane} dCp0 dA scales by (R_s/R)^2 while
+    #    streamtube momentum flux int rho (1 + v_a) * v_a dA == T* = 0.5 * Tc * A_disk!
+    #    Check BOTH disk-plane Bernoulli integral (x_a = +0.15 D? Actually x_a=0+ has R_s=R!)
+    #    and far-downstream momentum flux int (1 + v_a) * v_a dA == T*!
+    v_a = vel[:, :, 0]
+    thrust_mom = float(((1.0 + v_a) * v_a * dA).sum())
+    thrust_target = 0.5 * disk.Tc * disk.area
+    rel_thrust = abs(thrust_mom - thrust_target) / thrust_target
+    assert rel_thrust < 0.03, f"momentum thrust rel err={rel_thrust:.4f} ({loading}, hub={hub_ratio})"
+
+    # 2. Angular momentum flux conservation: int r * (1 + v_a) * v_theta dA == Q*
+    e_th_y = -torch.sin(tt)
+    e_th_z = torch.cos(tt)
+    v_th = vel[:, :, 1] * e_th_y + vel[:, :, 2] * e_th_z
+    torque_flux = float((rr * (1.0 + v_a) * v_th * dA).sum())
+    torque_target = 0.5 * disk.Qc * disk.area * disk.radius
+    rel_torque = abs(torque_flux - torque_target) / torque_target
+    assert rel_torque < 0.02, f"torque flux rel err={rel_torque:.4f} ({loading}, hub={hub_ratio})"
+
+
+def test_blown_wing_lift_increase_stagnation_cp_and_swirl_sign():
+    mesh = _make_symmetric_wing(chord_panels=6, span_panels=10, span=4.0, chord=1.0)
+    base = solve_multi(mesh, 4.0, kutta="pressure", symmetry=True)
+
+    disk_pos = ActuatorDisk(
+        center=(-0.35, 0.85, 0.0), diameter=0.75, hub_diameter=0.12,
+        CT=0.35, CP=0.40, J=0.80, spin=1, loading="conway_elliptic",
+    )
+    disk_neg = ActuatorDisk(
+        center=(-0.35, 0.85, 0.0), diameter=0.75, hub_diameter=0.12,
+        CT=0.35, CP=0.40, J=0.80, spin=-1, loading="conway_elliptic",
+    )
+    blown_pos = solve_multi(mesh, 4.0, kutta="pressure", symmetry=True, disks=[disk_pos])
+    blown_neg = solve_multi(mesh, 4.0, kutta="pressure", symmetry=True, disks=[disk_neg])
+
+    # Blown wing produces significantly higher airframe lift & stagnation Cp > 1 inside slipstream.
+    assert blown_pos["CL"] > base["CL"] + 0.03
+    assert blown_neg["CL"] > base["CL"] + 0.03
+    assert float(blown_pos["cp"].max()) > 1.05
+
+    # Propulsion breakdown reports forward thrust (CD_prop < 0) and separate totals.
+    prop = blown_pos["propulsion"]
+    assert prop["CD_thrust"] < -0.05
+    assert prop["CL_thrust"] > 0.0
+    assert abs(prop["CL_total"] - (blown_pos["CL"] + prop["CL_prop"])) < 1e-12
+    assert abs(prop["CD_total"] - (blown_pos["CD_pressure"] + prop["CD_prop"])) < 1e-12
+
+    # Swirl sign flips inboard vs outboard upwash on the y > 0 wing:
+    # For axis=(1,0,0), spin=+1 gives e_th = (0, 0, +1) on outboard side (y > y_disk) -> higher Gamma outboard,
+    # while spin=-1 gives upwash on inboard side (y < y_disk) -> higher Gamma inboard!
+    g_pos = np.asarray(blown_pos["group_results"][0]["gamma"])
+    g_neg = np.asarray(blown_neg["group_results"][0]["gamma"])
+    y_st = np.asarray(blown_pos["group_results"][0]["gamma_y"])[1:-1]
+    inboard = (y_st > 0.3) & (y_st < 0.85)
+    outboard = (y_st > 0.85) & (y_st < 1.35)
+    assert g_neg[inboard].mean() > g_pos[inboard].mean()
+    assert g_pos[outboard].mean() > g_neg[outboard].mean()
+
+
+def test_half_mesh_counter_rotating_symmetry_matches_full_mesh():
+    mesh = _make_symmetric_wing(chord_panels=4, span_panels=8, span=4.0, chord=1.0)
+    disk = ActuatorDisk(
+        center=(-0.3, 0.8, 0.02), axis=(1.0, 0.0, -0.03),
+        diameter=0.7, hub_diameter=0.1,
+        CT=0.30, CP=0.35, J=0.85, spin=1, mirror_spin="counter",
+    )
+    sym_res = solve_multi(mesh, 5.0, kutta="pressure", symmetry=True, disks=[disk])
+    explicit_pair = [d for d, _, _ in expand_disks([disk], symmetry=True)]
+    full_res = solve_multi(mesh, 5.0, kutta="pressure", symmetry=False, disks=explicit_pair)
+
+    assert abs(sym_res["CL"] - full_res["CL"]) < 1e-10
+    assert abs(sym_res["CD_pressure"] - full_res["CD_pressure"]) < 1e-10
+    assert abs(sym_res["CM_y"] - full_res["CM_y"]) < 1e-10
+    assert np.max(np.abs(sym_res["cp"] - full_res["cp"])) < 1e-10
+    assert abs(sym_res["propulsion"]["CD_prop"] - full_res["propulsion"]["CD_prop"]) < 1e-12
+
+
+def test_two_way_coupling_senses_wing_blockage_and_upwash():
+    mesh = _make_symmetric_wing(chord_panels=6, span_panels=8, span=4.0, chord=1.0, camber=0.02)
+    base_kwargs = dict(
+        center=(-0.20, 0.80, 0.0), diameter=0.70, hub_diameter=0.10,
+        CT=0.25, CP=0.30, J=0.85, spin=-1, dCT_dJ=-0.22, dCP_dJ=-0.18,
+    )
+    one_way = solve_multi(
+        mesh, 6.0, kutta="pressure", symmetry=True,
+        disks=[ActuatorDisk(coupling="one_way", **base_kwargs)],
+    )
+    two_way = solve_multi(
+        mesh, 6.0, kutta="pressure", symmetry=True,
+        disks=[ActuatorDisk(coupling="two_way", **base_kwargs)],
+    )
+    p1 = one_way["propulsion"]["disks"][0]
+    p2 = two_way["propulsion"]["disks"][0]
+
+    assert two_way["propulsion"]["coupling"] == "two_way"
+    assert two_way["propulsion"]["coupling_iterations"] >= 2
+    assert two_way["propulsion"]["coupling_residual"] < 1e-4
+
+    # Disk right ahead of a lifting wing experiences stagnation blockage (u_axial_in < u_axial_inf)
+    # and lifting upwash (u_inflow[2] > sin(alpha))!
+    assert p2["u_axial_in"] < p1["u_axial_in"] - 1e-3
+    assert p2["u_inflow"][2] > p1["u_inflow"][2] + 1e-3
+    # Lower local J_eff with dCT_dJ < 0 increases effective CT and airframe CL (inboard-up).
+    assert p2["J_eff"] < p1["J_eff"]
+    assert p2["CT"] > p1["CT"]
+    assert two_way["CL"] > one_way["CL"]
+
+
+def test_polar_solver_reuses_factorization_across_alpha_and_thrust():
+    mesh = _make_symmetric_wing(chord_panels=4, span_panels=6, span=4.0, chord=1.0)
+    polar = FixedWakePolarSolver(mesh, symmetry=True, kutta="pressure")
+    d_lo = ActuatorDisk(center=(-0.3, 0.8, 0.0), diameter=0.7, CT=0.15, CP=0.18, J=0.85)
+    d_hi = ActuatorDisk(center=(-0.3, 0.8, 0.0), diameter=0.7, CT=0.35, CP=0.40, J=0.85)
+
+    r_lo = polar.solve(4.0, disks=[d_lo])
+    r_hi = polar.solve(4.0, disks=[d_hi])
+    r_clean = polar.solve(4.0, disks=())
+
+    ref_hi = solve_multi(mesh, 4.0, symmetry=True, kutta="pressure", disks=[d_hi])
+    ref_clean = solve_multi(mesh, 4.0, symmetry=True, kutta="pressure")
+
+    assert abs(r_hi["CL"] - ref_hi["CL"]) < 1e-10
+    assert abs(r_clean["CL"] - ref_clean["CL"]) < 1e-10
+    assert r_hi["CL"] > r_lo["CL"] > r_clean["CL"]
+    assert polar.warm_starts >= 1

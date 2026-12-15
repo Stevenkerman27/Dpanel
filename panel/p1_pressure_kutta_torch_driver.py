@@ -35,9 +35,16 @@ __all__ = ["TorchPressureModel", "TorchPressureSolve", "solve_pressure_kutta_tor
 
 
 class TorchPressureModel:
-    """Squared-speed difference between the two banks at each TE station."""
+    """Squared-speed difference between the two banks at each TE station.
 
-    def __init__(self, velocity_maps, n_unknown, *, device=None, dtype=torch.float64):
+    Optionally includes an external rotational velocity bias ``velocity_bias``
+    ``(v_top, v_bottom)`` of shape ``(stations, 3)`` and total-pressure jump
+    difference ``dcp0_diff = dCp0_top - dCp0_bottom`` of shape ``(stations,)``
+    for actuator-disk slipstream coupling.
+    """
+
+    def __init__(self, velocity_maps, n_unknown, *, device=None, dtype=torch.float64,
+                 velocity_bias=None, dcp0_diff=None):
         top, bottom = (torch.as_tensor(value, dtype=dtype, device=device)
                        for value in velocity_maps)
         if top.ndim != 3 or top.shape[1] != 3 or not top.numel() or bottom.shape != top.shape:
@@ -47,10 +54,36 @@ class TorchPressureModel:
         if self.n_unknown < self.n_wall:
             raise ValueError("n_unknown cannot be smaller than the wall block")
         self.velocity_maps = (top, bottom)
+        self.velocity_bias = None
+        self.dcp0_diff = None
+        self.set_bias(velocity_bias, dcp0_diff)
+
+    def set_bias(self, velocity_bias=None, dcp0_diff=None):
+        """Update optional TE tangential velocity bias and Bernoulli jump difference."""
+        ref = self.velocity_maps[0]
+        if velocity_bias is None:
+            self.velocity_bias = None
+        else:
+            vt, vb = (torch.as_tensor(v, dtype=ref.dtype, device=ref.device) for v in velocity_bias)
+            if vt.shape != (self.n_pressure, 3) or vb.shape != (self.n_pressure, 3):
+                raise ValueError("velocity_bias entries must have shape (stations, 3)")
+            self.velocity_bias = (vt, vb)
+        if dcp0_diff is None:
+            self.dcp0_diff = None
+        else:
+            dd = torch.as_tensor(dcp0_diff, dtype=ref.dtype, device=ref.device).reshape(-1)
+            if dd.shape != (self.n_pressure,):
+                raise ValueError("dcp0_diff must have shape (stations,)")
+            self.dcp0_diff = dd
 
     def paired_velocity(self, state):
         """Upper/lower reconstructed vectors used for branch and scale checks."""
-        return tuple(operator @ state[:self.n_wall] for operator in self.velocity_maps)
+        top = self.velocity_maps[0] @ state[:self.n_wall]
+        bottom = self.velocity_maps[1] @ state[:self.n_wall]
+        if self.velocity_bias is not None:
+            top = top + self.velocity_bias[0]
+            bottom = bottom + self.velocity_bias[1]
+        return top, bottom
 
     def reference_scale(self, state):
         top, bottom = self.paired_velocity(state)
@@ -59,6 +92,15 @@ class TorchPressureModel:
 
     def __call__(self, state):
         top, bottom = self.paired_velocity(state)
+        res = (top ** 2).sum(dim=1) - (bottom ** 2).sum(dim=1)
+        if self.dcp0_diff is not None:
+            res = res - self.dcp0_diff
+        return res
+
+    def quadratic_part(self, delta_state):
+        """Pure homogeneous quadratic term ||T ds||^2 - ||B ds||^2 for Taylor increments."""
+        top = self.velocity_maps[0] @ delta_state[:self.n_wall]
+        bottom = self.velocity_maps[1] @ delta_state[:self.n_wall]
         return (top ** 2).sum(dim=1) - (bottom ** 2).sum(dim=1)
 
     def jacobian(self, state):
@@ -128,6 +170,8 @@ def solve_pressure_kutta_torch(*, wall_operator, wall_rhs, kutta_operator, press
     else:
         reduction = solver.N
         solver.update_rhs(rhs)
+        solver.pressure = pressure_model
+        solver.pressure_jacobian = pressure_model.jacobian
     reduced0 = reduction.mT @ start
     result = solver.solve(reduced0, max_nfev=max_nfev)
     state = reduction @ result.x

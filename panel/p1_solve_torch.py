@@ -90,7 +90,9 @@ def _fast_qr_or_lstsq(BM, rhs, device):
 
 
 def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
-                      max_nfev=80, operators=None, device="cpu", pressure_recovery="area"):
+                      max_nfev=80, operators=None, device="cpu", pressure_recovery="area",
+                      disks=(), disk_inflows=None, disk_field=None,
+                      coupling_iterations=0, coupling_residual=0.0):
     """Solve wall P1 mu and all independent wake Gamma, on torch."""
     if kutta not in ("pressure", "signed_speed", "potential_jump"):
         raise ValueError("kutta=pressure, signed_speed or potential_jump")
@@ -173,7 +175,71 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
     normals = dstatic["normals"]
     if operators.get("wall_formulation") != "galerkin":
         raise ValueError("solve_multi_torch requires Galerkin wall operators")
-    rhs = dstatic["b_xyz"] @ U
+    from .actuator_disk import (
+        coerce_disks,
+        duffy_rule_torch,
+        evaluate_disk_field,
+        summarize_propulsion,
+        weak_source_rhs,
+    )
+    disk_tuple = coerce_disks(disks)
+    has_disk = bool(disk_tuple) or (disk_field is not None)
+    v_disk_tan = None
+    dcp0_face = None
+    if has_disk:
+        if disk_field is not None:
+            v_disk_face, dcp0_face = disk_field
+            v_disk_face = v_disk_face.to(device=device, dtype=DTYPE)
+            dcp0_face = dcp0_face.to(device=device, dtype=DTYPE).reshape(-1)
+        else:
+            v_disk_face, dcp0_face = evaluate_disk_field(
+                disk_tuple, centers, U, symmetry=(symmetry is not None), inflows=disk_inflows,
+            )
+        sigma_disk = (v_disk_face * normals).sum(dim=1)
+        v_disk_tan = v_disk_face - sigma_disk[:, None] * normals
+        disk_quad = dstatic.get("_disk_quad")
+        if disk_quad is None:
+            from .p1_assembly_torch import cuda_assembly_chunks
+            order_q = int(operators.get("order", 3))
+            bary_t, qw_t = duffy_rule_torch(order_q, device)
+            tris_all = _t(ms.triangles, device)
+            dofs_all = dstatic["dof_face"] if dstatic["dof_face"] is not None else _i(mesh.dof_face, device)
+            if symmetry is not None:
+                right = centers[:, 1] > 0.0
+                order_ids = torch.cat((
+                    torch.nonzero(right, as_tuple=False).reshape(-1),
+                    torch.nonzero(~right, as_tuple=False).reshape(-1),
+                ))
+                n_targets = int(right.sum())
+                tris_ord = tris_all[order_ids]
+                target_dofs = mirror_index[dofs_all[order_ids[:n_targets]]]
+                target_areas = 2.0 * areas[order_ids[:n_targets]]
+            else:
+                order_ids = None
+                n_targets = int(tris_all.shape[0])
+                tris_ord = tris_all
+                target_dofs = dofs_all
+                target_areas = areas
+            target_tris = tris_ord[:n_targets]
+            pts_t = torch.einsum("qk,fkj->fqj", bary_t, target_tris)
+            wts_t = (2.0 * target_areas[:, None] * qw_t[None, :])[:, :, None] * bary_t[None, :, :]
+            fc, tc = cuda_assembly_chunks(device, for_grad=False)
+            disk_quad = dict(
+                tris=tris_ord, order_ids=order_ids, points=pts_t, weights=wts_t,
+                target_dofs=target_dofs, face_chunk=fc, target_chunk=tc,
+            )
+            dstatic["_disk_quad"] = disk_quad
+        sigma_ord = (sigma_disk[disk_quad["order_ids"]]
+                     if disk_quad["order_ids"] is not None else sigma_disk)
+        rhs_disk = weak_source_rhs(
+            disk_quad["tris"], sigma_ord, disk_quad["points"], disk_quad["weights"],
+            disk_quad["target_dofs"], nm, self_faces=True, target_face_offset=0,
+            face_chunk=disk_quad["face_chunk"], target_chunk=disk_quad["target_chunk"],
+            device=device, checkpoint_blocks=False,
+        )
+        rhs = dstatic["b_xyz"] @ U - rhs_disk
+    else:
+        rhs = dstatic["b_xyz"] @ U
     cache = operators.get("_material_wall_cache")
     polar = operators.get("_polar")
     direction = U[::2]
@@ -192,7 +258,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
     else:
         L, wall, basis, model, recovery_receipt, cached_reduction, last_x = cached
         B = torch.hstack((wall, torch.linalg.solve_triangular(L, W, upper=False)))
-    if polar is not None:
+    if polar is not None and not has_disk:
         if "rhs" not in polar:
             polar["rhs"] = torch.linalg.solve_triangular(
                 L, dstatic["b_xyz"][:, ::2], upper=False)
@@ -201,7 +267,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         bw = torch.linalg.solve_triangular(L, rhs[:, None], upper=False)[:, 0]
     basis = None if not ng else (basis if cached is not None else null_space(
         torch.vstack((J, K)), rcond=1e-11, device=device))
-    if polar is not None:
+    if polar is not None and not has_disk:
         if "linear" not in polar:
             BM = B @ basis if ng else B
             if kutta == "pressure":
@@ -237,7 +303,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         x = solved.x
         rank = int(solved.rank)
         singular = solved.singular
-    from .p1_te_recovery import matched_te_velocity_maps
+    from .p1_te_recovery import matched_te_face_weights, matched_te_velocity_maps
     if not ng:
         recovery_receipt = []
         model = None
@@ -250,6 +316,24 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         model = TorchPressureModel((top, bottom), nm+ng, device=device)
         if cache is not None and polar is None:
             cache[key] = L, B[:, :nm], basis, model, recovery_receipt, None, None
+    if model is not None:
+        if has_disk:
+            te_w = dstatic.get("_te_face_weights")
+            if te_w is None:
+                te_w = matched_te_face_weights(mesh, device=device)
+                dstatic["_te_face_weights"] = te_w
+            n_st, (r_top, f_top, w_top), (r_bot, f_bot, w_bot) = te_w
+            v_top_bias = torch.zeros((n_st, 3), dtype=DTYPE, device=device).index_add(
+                0, r_top, w_top[:, None] * v_disk_tan[f_top])
+            v_bot_bias = torch.zeros((n_st, 3), dtype=DTYPE, device=device).index_add(
+                0, r_bot, w_bot[:, None] * v_disk_tan[f_bot])
+            dcp0_top = torch.zeros((n_st,), dtype=DTYPE, device=device).index_add(
+                0, r_top, w_top * dcp0_face[f_top])
+            dcp0_bot = torch.zeros((n_st,), dtype=DTYPE, device=device).index_add(
+                0, r_bot, w_bot * dcp0_face[f_bot])
+            model.set_bias((v_top_bias, v_bot_bias), dcp0_top - dcp0_bot)
+        else:
+            model.set_bias(None, None)
     if polar is not None and cached is None:
         cache[key] = L, B, basis, model, recovery_receipt
     nonlinear, pressure_seconds = None, None
@@ -270,10 +354,13 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             return torch.vstack((wall_reduced, kut_weight*model.jacobian(state) @ reduction))
 
         t_pressure = time.perf_counter()
-        if polar is not None and polar.get("previous") is not None:
+        if polar is not None and not has_disk and polar.get("previous") is not None:
             # Translate the previous converged state by the linear predictor.
             old_x, old_linear = polar["previous"]
             initial = old_x + (x-old_linear)
+            polar["warm_starts"] += 1
+        elif polar is not None and has_disk and polar.get("previous_disk") is not None:
+            initial = polar["previous_disk"]
             polar["warm_starts"] += 1
         else:
             initial = x
@@ -285,7 +372,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         reduction = pressure.reduction
         solver = pressure.solver
         wall_reduced = solver._M
-        if polar is not None:
+        if polar is not None and not has_disk:
             if "floor" not in polar:
                 polar["floor"] = solver.wall_response(polar["rhs"])
             floor_state = polar["floor"] @ direction
@@ -297,7 +384,10 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
                                       wall_operator=wall_reduced, wall_rhs=bw, floor_state=floor_state,
                                       pressure_residual=model(x))
         if polar is not None:
-            polar["previous"] = (x, response @ direction) if nonlinear["success"] else None
+            if has_disk:
+                polar["previous_disk"] = x.detach() if nonlinear["success"] else None
+            else:
+                polar["previous"] = (x, response @ direction) if nonlinear["success"] else None
         elif cache is not None:
             cache[key] = (L, B[:, :nm], basis, model, recovery_receipt,
                           reduction, x.detach() if nonlinear["success"] else None)
@@ -309,7 +399,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         from .p1_potential_jump_torch import solve_potential_jump
         t_closure = time.perf_counter()
         affine = None
-        if polar is not None:
+        if polar is not None and not has_disk:
             from .p1_potential_jump_torch import affine_state
             if "affine" not in polar:
                 base, mapping = affine_state(B, polar["rhs"], J, nm, ng)
@@ -319,7 +409,12 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         closure = model
         if symmetry is not None:
             rows = gamma_map.abs().argmax(dim=0)
-            closure = TorchPressureModel(tuple(v[rows] for v in model.velocity_maps), nm+ng, device=device)
+            vb_sym = (None if model.velocity_bias is None
+                      else tuple(v[rows] for v in model.velocity_bias))
+            dd_sym = None if model.dcp0_diff is None else model.dcp0_diff[rows]
+            closure = TorchPressureModel(tuple(v[rows] for v in model.velocity_maps),
+                                         nm+ng, device=device,
+                                         velocity_bias=vb_sym, dcp0_diff=dd_sym)
         x, nonlinear = solve_potential_jump(B, bw, J, closure, x[nm:], nm,
                                             max_nfev=max_nfev, affine=affine)
         pressure_seconds = time.perf_counter()-t_closure
@@ -331,7 +426,11 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         velocity = torch.einsum("fki,fk->fi", dstatic["bg"], mu[dstatic["dof_face"]])
     else:
         velocity = torch.einsum("fij,j->fi", dstatic["grad"], mu)
-    cp = 1.-(velocity*velocity).sum(dim=1)
+    if has_disk:
+        velocity = velocity + v_disk_tan
+        cp = 1.0 - (velocity * velocity).sum(dim=1) + dcp0_face
+    else:
+        cp = 1.0 - (velocity * velocity).sum(dim=1)
     faceforces = -(cp*areas).unsqueeze(-1)*normals
     net = faceforces.sum(dim=0)
     moment = torch.cross(centers - dstatic["ref_point"], faceforces,
@@ -367,11 +466,23 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
     mu_cpu = mu.detach().cpu()
     gamma_cpu = gamma.detach().cpu()
     lift_area = 2. * sum(item["Gamma_integral"] for item in per)
-    return dict(
+    cd_pressure = float(net @ U/reference_area)
+    cm_y = float(moment[1]/(reference_area*float(mesh.reference_chord)))
+    propulsion = None
+    if disk_tuple:
+        propulsion = summarize_propulsion(
+            disk_tuple, U, lift, reference_area, float(mesh.reference_chord),
+            dstatic["ref_point"], symmetry=(symmetry is not None),
+            inflows=disk_inflows,
+            coupling_iterations=coupling_iterations,
+            coupling_residual=coupling_residual,
+            airframe_CL=total_cl, airframe_CD=cd_pressure, airframe_CM_y=cm_y,
+        )
+    out = dict(
         alpha_deg=float(alpha_deg), kutta=kutta, CL=total_cl,
         CL_gamma=lift_area/reference_area, lift_area=lift_area,
-        CD_pressure=float(net @ U/reference_area),
-        CM_y=float(moment[1]/(reference_area*float(mesh.reference_chord))),
+        CD_pressure=cd_pressure,
+        CM_y=cm_y,
         force=net.detach().cpu().tolist(), mu=mu_cpu, cp=cp.detach().cpu(),
         gamma=gamma_cpu, group_results=per,
         jump_rms=float(torch.linalg.vector_norm(J @ x)/math.sqrt(int(J.shape[0]))) if ng else 0.,
@@ -396,3 +507,6 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         pressure_seconds=pressure_seconds,
         pressure_history=(getattr(rr, "history", None) if rr is not None else None),
         backend="torch", device=str(device), solve_seconds=time.perf_counter()-start)
+    if propulsion is not None:
+        out["propulsion"] = propulsion
+    return out

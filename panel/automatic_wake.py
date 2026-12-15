@@ -266,7 +266,7 @@ def freestream_wake(mesh, alpha_deg):
 
 
 def solve_active_wakes(mesh, alpha, *, kutta=None, assembly_device="cpu", solve_device="cpu",
-                       polar_cache=None, mach=0.0):
+                       polar_cache=None, mach=0.0, disks=()):
     """Inference only. Verify loss of small sheets against the all-candidate solution."""
     from .p1_lifting_g2 import solve_multi
 
@@ -278,9 +278,9 @@ def solve_active_wakes(mesh, alpha, *, kutta=None, assembly_device="cpu", solve_
                 polar_cache[key] = FixedWakePolarSolver(model, kutta=kutta,
                                                         assembly_device=assembly_device,
                                                         device=solve_device, mach=mach)
-            return polar_cache[key].solve(alpha)
+            return polar_cache[key].solve(alpha, disks=disks)
         return solve_multi(model, alpha, kutta=kutta, assembly_device=assembly_device,
-                           device=solve_device, mach=mach)
+                           device=solve_device, mach=mach, disks=disks)
 
     pilot = solve(mesh)
     reports = pilot["group_results"]

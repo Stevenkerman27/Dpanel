@@ -140,3 +140,53 @@ def matched_te_velocity_maps(mesh, xyz=None, *, device="cpu", method="area", max
                     support=len(ids), singular_ratio=ratio,
                     chord_extent=float(hu.detach()), span_extent=float(hv.detach())))
     return torch.stack(maps[0]), torch.stack(maps[1]), receipt
+
+
+def matched_te_face_weights(mesh, xyz=None, *, device="cpu"):
+    """Return area weights mapping per-face quantities to matched TE upper/lower stations.
+
+    Uses the exact same bank-specific one-ring incident faces as
+    ``matched_te_velocity_maps(..., method='area')``.
+    Returns ``(n_stations, (rows_top, faces_top, w_top), (rows_bot, faces_bot, w_bot))``.
+    """
+    xyz = torch.as_tensor(mesh.xyz, dtype=torch.float64, device=device) if xyz is None else xyz
+    faces = torch.as_tensor(mesh.faces, dtype=torch.long, device=xyz.device)
+    triangles = xyz[faces]
+    area2 = torch.linalg.vector_norm(
+        torch.cross(triangles[:, 1] - triangles[:, 0],
+                    triangles[:, 2] - triangles[:, 0], dim=1),
+        dim=1,
+    )
+    side_rows = [[], []]
+    side_faces = [[], []]
+    row_count = 0
+    for group in mesh.groups:
+        banks = [group.face_ids[mesh.face_bank[group.face_ids] == side] for side in (1, -1)]
+        if group.material_station is not None:
+            banks = [group.face_ids, group.face_ids]
+        incident_by_bank = [{}, {}]
+        for side, bank_faces in enumerate(banks):
+            for face in bank_faces:
+                for dof in mesh.dof_face[face]:
+                    incident_by_bank[side].setdefault(int(dof), []).append(int(face))
+        for pair in group.te_pairs:
+            upper, lower = map(int, pair)
+            for side, anchor in enumerate((upper, lower)):
+                incident = incident_by_bank[side].get(anchor, [])
+                if not incident:
+                    raise ValueError("TE recovery is missing bank-specific incident faces")
+                side_rows[side].extend([row_count] * len(incident))
+                side_faces[side].extend(incident)
+            row_count += 1
+    out_sides = []
+    for side in range(2):
+        rows_t = torch.tensor(side_rows[side], dtype=torch.long, device=xyz.device)
+        faces_t = torch.tensor(side_faces[side], dtype=torch.long, device=xyz.device)
+        if row_count == 0:
+            weights_t = xyz.new_zeros((0,))
+        else:
+            a_inc = area2[faces_t]
+            denom = xyz.new_zeros((row_count,)).index_add(0, rows_t, a_inc)
+            weights_t = a_inc / denom[rows_t]
+        out_sides.append((rows_t, faces_t, weights_t))
+    return row_count, out_sides[0], out_sides[1]

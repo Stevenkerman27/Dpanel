@@ -419,12 +419,16 @@ PRODUCTION_KUTTA = 'pressure'
 class FixedWakePolarSolver:
     """One immutable wall/wake topology and one ordered sequence of incidences."""
     def __init__(self, mesh, *, symmetry=None, assembly_device="cpu", galerkin_order=3,
-                 warm_start=True, mach=0.0, **settings):
+                 warm_start=True, mach=0.0, disks=(), **settings):
         from time import perf_counter
+        from .actuator_disk import coerce_disks
         from .compressibility import gothert_transform_mesh, validate_mach
         from .p1_galerkin_wall import assemble_galerkin_multi
         start = perf_counter()
         self.mach, self.beta = validate_mach(mach)
+        self.disks = coerce_disks(disks)
+        if self.mach > 0.0 and self.disks:
+            raise ValueError("Actuator disks require incompressible mode (mach=0.0)")
         self.mesh, self.settings = mesh, settings
         self._solve_mesh = gothert_transform_mesh(mesh, self.mach)
         self.warm_start = warm_start
@@ -439,13 +443,15 @@ class FixedWakePolarSolver:
     def warm_starts(self):
         return self.ops["_polar"]["warm_starts"]
 
-    def solve(self, alpha):
+    def solve(self, alpha, *, disks=None):
         from .compressibility import apply_gothert_loads, gothert_alpha_deg
         if not self.warm_start:
             self.ops["_polar"].pop("previous", None)
+            self.ops["_polar"].pop("previous_disk", None)
+        active_disks = self.disks if disks is None else disks
         solve_alpha = gothert_alpha_deg(alpha, self.mach)
         out = solve_multi(self._solve_mesh, solve_alpha, operators=self.ops,
-                          mach=0.0, **self.settings)
+                          mach=0.0, disks=active_disks, **self.settings)
         self.setup_seconds += self.ops["_polar"].pop("factor_seconds", 0.)
         return apply_gothert_loads(self.mesh, out, self.mach, alpha)
 
@@ -459,7 +465,8 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
                 max_nfev=80,operators=None,pressure_solver=None,
                 backend=None, device='cpu', galerkin_order=3,
                 pressure_recovery="area", assembly_device="cpu", symmetry=None,
-                mach=0.0):
+                mach=0.0, disks=(), disk_inflows=None,
+                coupling_max_iter=12, coupling_tol=1e-5, coupling_relax=0.85):
     """Solve wall P1 mu and ALL independent wake Gamma simultaneously, on torch.
 
     The NumPy/SciPy implementation of this equation set was retired in S9; it is
@@ -474,13 +481,22 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
     kutta_requested/kutta_effective/kutta_fallback.  The fallback is never silent, and the
     answer always names the closure that produced it: read kutta_effective.
     """
+    from .actuator_disk import (
+        coerce_disks,
+        compute_two_way_inflows,
+        evaluate_disk_field,
+        expand_disks,
+    )
     from .compressibility import (
         apply_gothert_loads,
         gothert_alpha_deg,
         gothert_transform_mesh,
         validate_mach,
     )
+    disk_tuple = coerce_disks(disks)
     mach_val, _ = validate_mach(mach)
+    if mach_val > 0.0 and disk_tuple:
+        raise ValueError("Actuator disks require incompressible mode (mach=0.0)")
     physical_mesh = mesh
     physical_alpha = float(alpha_deg)
     if mach_val > 0.0:
@@ -515,18 +531,76 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
     from .p1_solve_torch import solve_multi_torch
     requested = kutta
     fallback = None
-    try:
-        out=solve_multi_torch(mesh,alpha_deg,kutta=kutta,kut_weight=kut_weight,
-                              max_nfev=max_nfev,operators=operators,device=device,
-                              pressure_recovery=pressure_recovery)
-    except RuntimeError as error:
-        if (pinned or kutta != 'potential_jump'
-                or not str(error).startswith('potential-jump Kutta')):
-            raise
-        fallback = str(error)
-        out=solve_multi_torch(mesh,alpha_deg,kutta='pressure',kut_weight=kut_weight,
-                              max_nfev=max_nfev,operators=operators,device=device,
-                              pressure_recovery=pressure_recovery)
+
+    def _run_once(inflows_arg, c_iter=0, c_res=0.0):
+        nonlocal fallback
+        try:
+            return solve_multi_torch(
+                mesh, alpha_deg, kutta=kutta, kut_weight=kut_weight,
+                max_nfev=max_nfev, operators=operators, device=device,
+                pressure_recovery=pressure_recovery,
+                disks=disk_tuple, disk_inflows=inflows_arg,
+                coupling_iterations=c_iter, coupling_residual=c_res,
+            )
+        except RuntimeError as error:
+            if (pinned or kutta != 'potential_jump'
+                    or not str(error).startswith('potential-jump Kutta')):
+                raise
+            fallback = str(error)
+            return solve_multi_torch(
+                mesh, alpha_deg, kutta='pressure', kut_weight=kut_weight,
+                max_nfev=max_nfev, operators=operators, device=device,
+                pressure_recovery=pressure_recovery,
+                disks=disk_tuple, disk_inflows=inflows_arg,
+                coupling_iterations=c_iter, coupling_residual=c_res,
+            )
+
+    run_two_way = (bool(disk_tuple) and disk_inflows is None
+                   and any(d.coupling == "two_way" for d in disk_tuple))
+    if not run_two_way:
+        out = _run_once(disk_inflows, 0, 0.0)
+    else:
+        import torch
+        created_cache = "_material_wall_cache" not in operators
+        if created_cache:
+            operators["_material_wall_cache"] = {}
+        try:
+            use_sym = "symmetry" in operators
+            theta = np.deg2rad(float(alpha_deg))
+            U_t = torch.tensor([np.cos(theta), 0.0, np.sin(theta)], dtype=torch.float64, device=device)
+            expanded = expand_disks(disk_tuple, symmetry=use_sym)
+            cur_inflows = [U_t.clone() for _ in expanded]
+            ms = operators["mesh"]
+            centers_t = torch.as_tensor(ms.centers, dtype=torch.float64, device=device)
+            normals_t = torch.as_tensor(ms.normals, dtype=torch.float64, device=device)
+            out = _run_once(cur_inflows, 0, 0.0)
+            c_res = 0.0
+            c_iter = 0
+            for it in range(1, max(int(coupling_max_iter), 1) + 1):
+                c_iter = it
+                with torch.no_grad():
+                    v_d, _ = evaluate_disk_field(
+                        disk_tuple, centers_t, U_t, symmetry=use_sym, inflows=cur_inflows,
+                    )
+                    sigma_d = (v_d * normals_t).sum(dim=1)
+                prop_inflows = compute_two_way_inflows(
+                    mesh, disk_tuple, out["mu"], out["gamma"], U_t,
+                    symmetry=use_sym, current_inflows=cur_inflows,
+                    sigma_disk=sigma_d, device=device,
+                )
+                diffs = [float(torch.linalg.vector_norm(new_u - old_u).detach())
+                         for new_u, old_u in zip(prop_inflows, cur_inflows)]
+                c_res = max(diffs) if diffs else 0.0
+                cur_inflows = [
+                    (1.0 - float(coupling_relax)) * old_u + float(coupling_relax) * new_u
+                    for old_u, new_u in zip(cur_inflows, prop_inflows)
+                ]
+                out = _run_once(cur_inflows, c_iter, c_res)
+                if c_res <= float(coupling_tol):
+                    break
+        finally:
+            if created_cache:
+                operators.pop("_material_wall_cache", None)
     out['kutta_requested']=requested
     out['kutta_effective']=out.get('kutta', requested)
     out['kutta_fallback']=fallback
