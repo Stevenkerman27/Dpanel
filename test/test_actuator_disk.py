@@ -298,3 +298,153 @@ def test_filament_and_sheet_free_wake_with_actuator_disk():
     assert abs(sh_1w["state"]["CL"] - fil_1w["state"]["CL"]) < 0.01
     assert "propulsion" in sh_1w["state"]
 
+
+@pytest.mark.parametrize("kutta", ["pressure", "potential_jump"])
+def test_actuator_disk_implicit_adjoint_matches_central_differences(kutta):
+    from panel.automatic_wake import fixed_candidate_loads
+    from panel.face_sensitivity import face_sensitivity
+
+    mesh = _make_symmetric_wing(chord_panels=4, span_panels=8, span=4.0, chord=1.0)
+    disk = ActuatorDisk(
+        center=(-0.30, 0.85, 0.02), diameter=0.70, hub_diameter=0.12,
+        CT=0.15, CP=0.15, J=0.85, spin=-1,
+    )
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+
+    xyz = torch.tensor(mesh.xyz, dtype=torch.float64, requires_grad=True)
+    center = torch.tensor(disk.center, dtype=torch.float64, requires_grad=True)
+    diameter = torch.tensor(disk.diameter, dtype=torch.float64, requires_grad=True)
+    ct = torch.tensor(disk.CT, dtype=torch.float64, requires_grad=True)
+    cp = torch.tensor(disk.CP, dtype=torch.float64, requires_grad=True)
+
+    loads, info = fixed_candidate_loads(
+        mesh, xyz, 4.0, kutta=kutta,
+        assembly_device=dev, solve_device=dev,
+        disks=[disk],
+        disk_params={"center": center, "diameter": diameter, "CT": ct, "CP": cp},
+    )
+    assert info["stationary_verified"]
+    # Forward parity with production solve_multi.
+    ref = solve_multi(mesh, 4.0, kutta=kutta, symmetry=True, disks=[disk])
+    np.testing.assert_allclose(loads.detach().numpy(), [ref["CL"], ref["CD_pressure"]], atol=1e-7)
+
+    # Differentiate objective J = CL + 3 * CD_pressure w.r.t. wall xyz and all disk params.
+    obj = loads[0] + 3.0 * loads[1]
+    g_xyz, g_center, g_diam, g_ct, g_cp = torch.autograd.grad(
+        obj, (xyz, center, diameter, ct, cp)
+    )
+
+    def eval_obj(xyz_np, c_val, d_val, ct_val, cp_val):
+        with torch.no_grad():
+            res, _ = fixed_candidate_loads(
+                mesh, torch.tensor(xyz_np, dtype=torch.float64), 4.0, kutta=kutta,
+                assembly_device=dev, solve_device=dev,
+                disks=[disk],
+                disk_params={
+                    "center": torch.tensor(c_val, dtype=torch.float64),
+                    "diameter": torch.tensor(d_val, dtype=torch.float64),
+                    "CT": torch.tensor(ct_val, dtype=torch.float64),
+                    "CP": torch.tensor(cp_val, dtype=torch.float64),
+                },
+            )
+            return float((res[0] + 3.0 * res[1]).item())
+
+    # 1. Central-difference check on disk parameters: center[0], center[1], center[2], diameter, CT, CP.
+    eps = 1e-4
+    for axis_i in range(3):
+        c_p = list(disk.center); c_p[axis_i] += eps
+        c_m = list(disk.center); c_m[axis_i] -= eps
+        fd = (eval_obj(mesh.xyz, c_p, disk.diameter, disk.CT, disk.CP)
+              - eval_obj(mesh.xyz, c_m, disk.diameter, disk.CT, disk.CP)) / (2.0 * eps)
+        np.testing.assert_allclose(float(g_center[axis_i]), fd, rtol=1e-4, atol=1e-6)
+
+    for name, ad_val, p_args, m_args in (
+        ("diameter", float(g_diam),
+         (disk.center, disk.diameter + eps, disk.CT, disk.CP),
+         (disk.center, disk.diameter - eps, disk.CT, disk.CP)),
+        ("CT", float(g_ct),
+         (disk.center, disk.diameter, disk.CT + eps, disk.CP),
+         (disk.center, disk.diameter, disk.CT - eps, disk.CP)),
+        ("CP", float(g_cp),
+         (disk.center, disk.diameter, disk.CT, disk.CP + eps),
+         (disk.center, disk.diameter, disk.CT, disk.CP - eps)),
+    ):
+        fd = (eval_obj(mesh.xyz, *p_args) - eval_obj(mesh.xyz, *m_args)) / (2.0 * eps)
+        np.testing.assert_allclose(ad_val, fd, rtol=1e-4, atol=1e-6, err_msg=f"grad mismatch for {name}")
+
+    # 2. Directional derivative check on wall geometry inside the propeller slipstream.
+    rng = np.random.default_rng(7)
+    direction = rng.standard_normal(mesh.xyz.shape)
+    direction /= np.linalg.norm(direction)
+    ad_dir = float((g_xyz.numpy() * direction).sum())
+    fd_dir = (eval_obj(mesh.xyz + eps * direction, disk.center, disk.diameter, disk.CT, disk.CP)
+              - eval_obj(mesh.xyz - eps * direction, disk.center, disk.diameter, disk.CT, disk.CP)) / (2.0 * eps)
+    np.testing.assert_allclose(ad_dir, fd_dir, rtol=1e-4, atol=1e-6)
+
+    # 3. face_sensitivity entry point matches production loads and returns finite fields.
+    fs_loads, fs_fields = face_sensitivity(
+        mesh, 4.0, kutta=kutta, device=dev, solve_device=dev, disks=[disk],
+    )
+    np.testing.assert_allclose(fs_loads, [ref["CL"], ref["CD_pressure"]], atol=1e-7)
+    assert np.isfinite(fs_fields["dCL_dn"]).all()
+    assert np.isfinite(fs_fields["dCD_dn"]).all()
+
+
+def test_web_solve_runner_cli_with_disks_and_sensitivity(tmp_path):
+    import json
+    from tools.web.solve_runner import main as runner_main
+
+    mesh = _make_symmetric_wing(chord_panels=4, span_panels=8, span=4.0, chord=1.0)
+    surf_path = tmp_path / "surface.json"
+    surf_path.write_text(json.dumps(dict(
+        schema="dpanel.full_wall.v1",
+        coordinates=mesh.xyz.tolist(),
+        faces=mesh.faces.tolist(),
+        reference_area=float(mesh.reference_area),
+        reference_chord=float(mesh.reference_chord),
+        moment_reference=mesh.reference_point.tolist(),
+        symmetry=True,
+    )), encoding="utf-8")
+
+    disk_spec = [ActuatorDisk(
+        name="tractor_0", center=(-0.30, 0.85, 0.0), diameter=0.70, hub_diameter=0.14,
+        CT=0.20, CP=0.22, J=0.85, spin=-1, coupling="one_way",
+    ).to_dict()]
+
+    out_dir = tmp_path / "out_fixed"
+    rc = runner_main([
+        "--surface", str(surf_path),
+        "--out", str(out_dir),
+        "--wake", "fixed",
+        "--alpha", "4.0",
+        "--sensitivity",
+        "--disks", json.dumps(disk_spec),
+    ])
+    assert rc == 0
+    res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+    assert "propulsion" in res
+    assert res["propulsion"]["n_disks"] == 1
+    assert res["propulsion"]["n_physical_disks"] == 2
+    assert res["propulsion"]["CD_prop"] < -0.05
+    assert "disks" in res["field"] and len(res["field"]["disks"]) == 2
+    assert "dCL_dn" in res["field"] and len(res["field"]["dCL_dn"]) == len(mesh.faces)
+
+    # Also test polar sweep with two-way disk via solve_runner.
+    disk_2w = [dict(disk_spec[0], coupling="two_way", dCT_dJ=-0.20)]
+    out_polar = tmp_path / "out_polar"
+    rc2 = runner_main([
+        "--surface", str(surf_path),
+        "--out", str(out_polar),
+        "--wake", "fixed",
+        "--alphas", "0.0", "4.0",
+        "--fields",
+        "--disks", json.dumps(disk_2w),
+    ])
+    assert rc2 == 0
+    res_p = json.loads((out_polar / "result.json").read_text(encoding="utf-8"))
+    assert res_p["mode"] == "fixed_polar"
+    assert len(res_p["polar"]) == 2
+    assert res_p["polar"][1]["propulsion"]["coupling"] == "two_way"
+
+
+

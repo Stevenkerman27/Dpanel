@@ -355,7 +355,7 @@ def _spawn(job, command, log_path):
 def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
           ncpu=SOLVE_THREADS, kutta="production", assembly_device="cpu", sensitivity=False,
           alphas=None, anderson_m=4, core_radius=.035, diffusion=.04, amr=None, mach=0.0,
-          solve_subdir="solve"):
+          disks=None, solve_subdir="solve"):
     """Run the solve in a local child process or on a remote SSH GPU server.
 
     Isolation keeps the HTTP server alive when a native dependency crashes.
@@ -371,7 +371,7 @@ def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
             wake=wake, alpha=alpha, iterations=iterations, reference=reference,
             ncpu=ncpu, kutta=kutta, sensitivity=sensitivity, alphas=alphas,
             anderson_m=anderson_m, core_radius=core_radius, diffusion=diffusion,
-            amr=amr, mach=mach, forward_fn=_forward, cancelled_exc=Cancelled,
+            amr=amr, mach=mach, disks=disks, forward_fn=_forward, cancelled_exc=Cancelled,
         )
     last = None
     for attempt in range(attempts):
@@ -393,6 +393,8 @@ def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
             command.extend(["--fields", "--alphas", *map(str, alphas)])
         if float(mach) != 0.0:
             command.extend(["--mach", "%g" % float(mach)])
+        if disks:
+            command.extend(["--disks", json.dumps(disks)])
         if wake != "fixed":
             command.extend(["--anderson-m", str(anderson_m), "--core-radius", str(core_radius),
                             "--diffusion", str(diffusion)])
@@ -847,11 +849,16 @@ def run_job(job, options):
             from .solve_runner import validate_amr
             validate_amr(amr, wake, kutta, options.get("sensitivity"))
         mach = float(options.get("mach", 0.0))
+        raw_disks = options.get("disks") or []
+        disks_cfg = []
+        if raw_disks:
+            from panel.actuator_disk import coerce_disks
+            disks_cfg = [d.to_dict() for d in coerce_disks(raw_disks)]
         if mach != 0.0:
             from panel.compressibility import validate_mach
             validate_mach(mach)
-            if wake != "fixed" or amr is not None or options.get("sensitivity"):
-                raise ValueError("马赫数压缩性缩放仅支持固定尾迹主线（不含 AMR/敏感性）")
+            if wake != "fixed" or amr is not None or options.get("sensitivity") or disks_cfg:
+                raise ValueError("马赫数压缩性缩放仅支持无作动盘的固定尾迹主线（不含 AMR/敏感性）")
 
         design = (job.build or {}).get("design") or {}
         refs = design.get("references") or {}
@@ -861,7 +868,7 @@ def run_job(job, options):
             result = solve(job, surface, wake, alpha, iterations, reference, ncpu=ncpu, amr=amr,
                            alphas=alphas, anderson_m=m, core_radius=radius, diffusion=diffusion,
                            kutta=kutta, assembly_device=device, sensitivity=options.get("sensitivity", False),
-                           mach=mach)
+                           mach=mach, disks=disks_cfg)
             result = _plain(result)
             if refs:
                 result["references"] = refs
@@ -891,7 +898,7 @@ def run_job(job, options):
                 res = solve(job, sub_surf, wake, alpha, iterations, reference, ncpu=ncpu, amr=amr,
                             alphas=alphas, anderson_m=m, core_radius=radius, diffusion=diffusion,
                             kutta=kutta, assembly_device=device, sensitivity=False, mach=mach,
-                            solve_subdir=f"solve_m{idx}")
+                            disks=disks_cfg, solve_subdir=f"solve_m{idx}")
                 res = _plain(res)
                 finest_result = res
                 if alphas:
@@ -1006,7 +1013,7 @@ def run_job(job, options):
             job.say("网格收敛批算完成：%d 档，最细 %d 面" % (len(density_rows), finest_pt["panels"]))
 
         result["options"] = dict(alpha=alpha, wake=wake, wall_formulation="galerkin",
-                                 alphas=alphas, mach=mach, kutta=kutta, anderson_m=m, core_radius=radius, diffusion=diffusion,
+                                 alphas=alphas, mach=mach, disks=disks_cfg, kutta=kutta, anderson_m=m, core_radius=radius, diffusion=diffusion,
                                  size=raw_size, sizes=specs, iterations=iterations, amr=amr,
                                  ncpu=ncpu,
                                  sensitivity=bool(options.get("sensitivity")), device_requested=device,

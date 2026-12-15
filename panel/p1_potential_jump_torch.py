@@ -24,9 +24,12 @@ def _particular(Jc, Jg):
                            device=Jc.device)
     gram = Jc @ Jc.t()
     try:
-        return Jc.t() @ torch.linalg.solve(gram, -Jg)
-    except Exception:  # rank-deficient constraint rows: fall back to least squares
-        return torch.linalg.lstsq(Jc, -Jg).solution
+        sol = Jc.t() @ torch.linalg.solve(gram, -Jg)
+        if bool(torch.isfinite(sol).all()) and float((Jc @ sol + Jg).abs().max().detach()) < 1e-9:
+            return sol
+    except Exception:
+        pass
+    return torch.linalg.pinv(Jc, rcond=1e-12) @ (-Jg)
 
 
 def affine_state(B, rhs, J, nm, ng):

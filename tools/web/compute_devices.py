@@ -371,6 +371,7 @@ def run_remote_solve(
     diffusion: float = 0.04,
     amr=None,
     mach: float = 0.0,
+    disks=None,
     forward_fn=None,
     cancelled_exc=RuntimeError,
 ) -> dict:
@@ -444,6 +445,8 @@ def run_remote_solve(
         runner_args.extend(["--fields", "--alphas", *map(str, alphas)])
     if float(mach) != 0.0:
         runner_args.extend(["--mach", "%g" % float(mach)])
+    if disks:
+        runner_args.extend(["--disks", json.dumps(disks)])
     if wake != "fixed":
         runner_args.extend([
             "--anderson-m", str(anderson_m),

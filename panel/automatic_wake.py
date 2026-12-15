@@ -319,7 +319,8 @@ def solve_active_wakes(mesh, alpha, *, kutta=None, assembly_device="cpu", solve_
 
 
 def fixed_candidate_loads(mesh, wall_xyz, alpha_deg, *, reference_area=None,
-                          kutta="pressure", assembly_device=None, solve_device=None):
+                          kutta="pressure", assembly_device=None, solve_device=None,
+                          disks=(), disk_params=None):
     """Differentiable pressure CL/CD on the unpruned automatic candidate mesh.
 
     Derivatives hold edge selection, incidence and extrusion length fixed.
@@ -376,7 +377,8 @@ def fixed_candidate_loads(mesh, wall_xyz, alpha_deg, *, reference_area=None,
     area = mesh.reference_area if reference_area is None else reference_area
     return fixed_wake_geometry(mesh, wall_xyz, torch.cat(parts), area, alpha_deg, 100,
                                kutta=kutta, assembly_device=assembly_device,
-                               solve_device=solve_device)
+                               solve_device=solve_device, disks=disks,
+                               disk_params=disk_params)
 
 
 def exterior_load_vjp(mesh, alpha_deg, *, mode="fixed", seed=(1., 0.),
