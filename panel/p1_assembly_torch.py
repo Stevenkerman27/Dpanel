@@ -292,16 +292,45 @@ class _CachedWeakDoublet(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, matrix, tri, X, weights, source_dofs, target_dofs,
-                target_faces, face_chunk, target_chunk):
-        ctx.save_for_backward(tri, X, weights, source_dofs, target_dofs, target_faces)
+                target_faces, source_basis, self_faces, target_face_offset,
+                face_chunk, target_chunk):
+        ctx.save_for_backward(
+            tri, X, weights, source_dofs, target_dofs, target_faces, source_basis
+        )
+        ctx.self_faces = bool(self_faces)
+        ctx.target_face_offset = int(target_face_offset)
         ctx.face_chunk = face_chunk
         ctx.target_chunk = target_chunk
         return matrix
 
     @staticmethod
     def backward(ctx, matrix_grad):
-        tri, X, weights, source_dofs, target_dofs, target_faces = ctx.saved_tensors
+        tri, X, weights, source_dofs, target_dofs, target_faces, source_basis = ctx.saved_tensors
         n_face, _, n_quad = weights.shape
+        has_basis = bool(source_basis.numel())
+        if tri.device.type == "cuda" and tri.dtype == torch.float64 and n_quad <= 25:
+            from .p1_triton_kernels import triton_available, triton_weak_doublet_bwd
+            if triton_available(tri.device):
+                with torch.enable_grad():
+                    tri_leaf = tri.detach().requires_grad_(True)
+                    inv = _source_invariants_torch(tri_leaf, check=False)
+                    pts_3d = X.detach().reshape(n_face, n_quad, 3)
+                    wts_3d = weights.detach().transpose(1, 2)
+                    d_t_dir, d_n, d_G, d_ctr, d_ll, d_out, d_pts, d_wts = triton_weak_doublet_bwd(
+                        tuple(t.detach() for t in inv), pts_3d, wts_3d,
+                        source_dofs, target_dofs, matrix_grad.detach(),
+                        source_basis=(source_basis if has_basis else None),
+                        self_faces=ctx.self_faces,
+                        target_face_offset=ctx.target_face_offset,
+                    )
+                    (d_tri_inv,) = torch.autograd.grad(
+                        inv[1:], (tri_leaf,), (d_n, d_G, d_ctr, d_ll, d_out),
+                    )
+                    tri_grad = d_t_dir + d_tri_inv
+                return (
+                    None, tri_grad, d_pts.reshape(-1, 3), d_wts.transpose(1, 2),
+                    None, None, None, None, None, None, None, None,
+                )
         t_chunk = max(1, int(ctx.target_chunk))
         tri_grad = None
         points_chunks = []
@@ -328,7 +357,11 @@ class _CachedWeakDoublet(torch.autograd.Function):
                     rows = _doublet_block(block, pts_slice, mask, check=False).reshape(nf, n_quad, -1)
                     local = torch.bmm(wts_slice, rows).flatten(0, 1)
                     # Gather both DOF axes, the transpose of the forward scatter.
-                    seed = seed_rows.index_select(1, source_dofs[start:stop].reshape(-1))
+                    sd_flat = source_dofs[start:stop].reshape(-1)
+                    if has_basis:
+                        seed = torch.matmul(seed_rows, source_basis.index_select(0, sd_flat).t())
+                    else:
+                        seed = seed_rows.index_select(1, sd_flat)
                     dt, dx, dw = torch.autograd.grad(local, (block, pts_slice, wts_slice), seed)
                     t_parts.append(dt)
                     p_acc = dx if p_acc is None else p_acc + dx
@@ -337,7 +370,10 @@ class _CachedWeakDoublet(torch.autograd.Function):
                 tri_grad = t_chunk_grad if tri_grad is None else tri_grad + t_chunk_grad
                 points_chunks.append(p_acc)
                 weights_chunks.append(w_acc)
-        return None, tri_grad, torch.cat(points_chunks), torch.cat(weights_chunks), None, None, None, None, None
+        return (
+            None, tri_grad, torch.cat(points_chunks), torch.cat(weights_chunks),
+            None, None, None, None, None, None, None, None,
+        )
 
 
 def weak_doublet_matrix(triangles, points, test_weights, source_dofs, target_dofs,
@@ -360,9 +396,12 @@ def weak_doublet_matrix(triangles, points, test_weights, source_dofs, target_dof
     t_chunk = max(1, int(target_chunk)) if tri.device.type == "cuda" else max(n_face, 1)
     target_faces = (torch.arange(n_face, device=tri.device) + target_face_offset).repeat_interleave(n_quad)
     if cached_matrix is not None:
+        basis_t = (source_basis.to(device=tri.device) if source_basis is not None
+                   else tri.new_empty((0, 0)))
         matrix = _CachedWeakDoublet.apply(
             cached_matrix.to(device=tri.device), tri, X, weights, source_dofs, target_dofs,
-            target_faces if self_faces else target_faces[:0], face_chunk, t_chunk)
+            target_faces if self_faces else target_faces[:0], basis_t,
+            bool(self_faces), int(target_face_offset), face_chunk, t_chunk)
         return matrix.to(device=points.device)
     source_faces = torch.arange(len(tri), device=tri.device)
     grad_needed = torch.is_grad_enabled() and any(

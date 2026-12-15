@@ -56,10 +56,11 @@ $$\min_s \|L^{-1}(A_{\mathrm{full}} s - b)\|^2 \quad \text{s.t.} \quad C s = 0, 
 
 ## 7 反传内存与显存架构
 
-固定尾迹可微链（`panel/p1_cst_gradient.py`、`panel/p1_assembly_torch.py`）通过两项机制将反向峰值内存控制在单块量级（典型 1700 面算例约 1.8 GB，而非整矩阵重算的 >15 GB）：
+固定尾迹可微链（`panel/p1_cst_gradient.py`、`panel/p1_assembly_torch.py`、`panel/p1_triton_kernels.py`）通过三项机制兼顾低显存与高 GPU 利用率：
 
-1. **自定义隐式节点 `_FixedWakeImplicit`**：前向在 `no_grad` 下求解并仅缓存状态与因子；反向解伴随方程 $H^T \lambda = \partial J / \partial z$ 后，对一阶标量目标 `coef·grad_coef - λ·residual` 执行单次一阶 VJP，避免二阶计算图。
-2. **逐源块 Checkpoint（`_doublet_block`）**：将 `torch.utils.checkpoint(use_reentrant=False)` 下沉到每个源面分块内，使反向按“单块重算 → 立即反传 → 释放”流水执行；同时复用前向壁面/尾迹弱形式矩阵并按共享自由度分块累计梯度。
+1. **自定义隐式节点 `_FixedWakeImplicit` / `_PotentialJumpImplicit`**：前向在 `no_grad` 下求解并仅缓存状态、因子与弱形式矩阵；反向解伴随方程 $H^T \lambda = \partial J / \partial z$（或闭合转置 LU）后，对一阶标量目标执行单次一阶 VJP，避免二阶计算图。支持 `solve_device="cuda"` 将全流程线性代数（Cholesky/三角解/SVD/QR/Gauss–Newton/伴随回代）、尾迹基直接收缩与稀疏面梯度保留在 GPU 上运行，避免稠密 `(n_face, 3, ndof)` 梯度张量与主机回传。
+2. **融合 FP64 Triton 反向核（CUDA + Triton）**：`_CachedWeakDoublet.backward` 在 CUDA FP64 下自动启用 `triton_weak_doublet_bwd`（同时支持壁面 `A` 自面奇异与尾迹 `W` 直接 `source_basis` 收缩），将 $(F\times S\times Q)$ 内层反传融合为单次核发射并输出 $O(S)$ 源几何余切，再由一次轻量 `_source_invariants_torch` VJP 精确合成顶点梯度（与 PyTorch FP64 相对误差 $\sim 10^{-14}$）。
+3. **逐源块 Checkpoint / 目标分块回退（CPU 或无 Triton CUDA）**：通过 `cuda_assembly_chunks(..., for_grad=True)` 与逐源块 `checkpoint(use_reentrant=False)` 将反向峰值内存控制在单块量级（典型 1700 面约 1.8 GB，6428 面约 1.30 GB）。
 
 ## 8 自由尾迹迭代与双层收敛判据
 

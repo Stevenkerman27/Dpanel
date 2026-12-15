@@ -208,6 +208,30 @@ def test_potential_jump_gradient_matches_central_difference(index):
                                atol=2e-6, rtol=2e-4)
 
 
+@pytest.mark.parametrize("kutta", ["pressure", "potential_jump"])
+def test_fixed_wake_geometry_cuda_solve_device_matches_cpu(kutta):
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    wing, xyz0 = cst_geometry(code(), chord_panels=3, span_panels=3)
+    x_cpu = xyz0.detach().clone().requires_grad_(True)
+    out_cpu, _ = fixed_wake_geometry(
+        wing, x_cpu, None, wing.reference_area, 4.0, 120, kutta=kutta,
+    )
+    g_cpu = torch.autograd.grad(out_cpu[0] + 0.5 * out_cpu[1], x_cpu)[0]
+
+    x_gpu = xyz0.detach().clone().requires_grad_(True)
+    out_gpu, _ = fixed_wake_geometry(
+        wing, x_gpu, None, wing.reference_area, 4.0, 120,
+        kutta=kutta, assembly_device="cuda", solve_device="cuda",
+    )
+    g_gpu = torch.autograd.grad(out_gpu[0] + 0.5 * out_gpu[1], x_gpu)[0]
+
+    assert out_gpu.device == x_gpu.device
+    assert g_gpu.device == x_gpu.device
+    torch.testing.assert_close(out_gpu, out_cpu, rtol=1e-10, atol=1e-11)
+    torch.testing.assert_close(g_gpu, g_cpu, rtol=1e-7, atol=1e-8)
+
+
 def sections(parameters):
     c = code()
     return dict(leading_edge_xyz=torch.stack((torch.zeros(3, dtype=c.dtype), parameters[:3])),

@@ -319,7 +319,7 @@ def solve_active_wakes(mesh, alpha, *, kutta=None, assembly_device="cpu", solve_
 
 
 def fixed_candidate_loads(mesh, wall_xyz, alpha_deg, *, reference_area=None,
-                          kutta="pressure", assembly_device=None):
+                          kutta="pressure", assembly_device=None, solve_device=None):
     """Differentiable pressure CL/CD on the unpruned automatic candidate mesh.
 
     Derivatives hold edge selection, incidence and extrusion length fixed.
@@ -335,28 +335,33 @@ def fixed_candidate_loads(mesh, wall_xyz, alpha_deg, *, reference_area=None,
         wall_xyz = .5*(wall_xyz + wall_xyz[partner]*wall_xyz.new_tensor([1., -1., 1.]))
 
     if not mesh.groups:
-        from .p1_assembly_torch import mesh_kernel, weak_doublet_matrix
+        from .p1_assembly_torch import cuda_assembly_chunks, mesh_kernel, weak_doublet_matrix
         from .p1_galerkin_wall import _duffy_rule
 
-        faces = torch.as_tensor(mesh.faces, dtype=torch.long, device=wall_xyz.device)
-        geometry = mesh_kernel(wall_xyz, faces)
-        bary, weights = (wall_xyz.new_tensor(a) for a in _duffy_rule(3))
+        work_dev = wall_xyz.device if solve_device is None else torch.device(solve_device)
+        asm_dev = work_dev if assembly_device is None else torch.device(assembly_device)
+        wx = wall_xyz.to(device=work_dev)
+        faces = torch.as_tensor(mesh.faces, dtype=torch.long, device=work_dev)
+        geometry = mesh_kernel(wx, faces)
+        bary, weights = (wx.new_tensor(a) for a in _duffy_rule(3))
         points = torch.einsum("qi,fij->fqj", bary, geometry["triangles"])
         tests = 2*geometry["areas"][:, None, None]*weights[None, :, None]*bary
+        face_chunk, target_chunk = cuda_assembly_chunks(asm_dev, for_grad=wx.requires_grad)
         operator = weak_doublet_matrix(geometry["triangles"], points, tests, faces, faces,
-                                       len(wall_xyz), len(wall_xyz), self_faces=True,
-                                       device=assembly_device)
+                                       len(wx), len(wx), self_faces=True,
+                                       face_chunk=face_chunk, target_chunk=target_chunk,
+                                       device=asm_dev)
         angle = np.deg2rad(alpha_deg)
-        flow = wall_xyz.new_tensor([np.cos(angle), 0., np.sin(angle)])
-        lift = wall_xyz.new_tensor([-np.sin(angle), 0., np.cos(angle)])
-        rhs = wall_xyz.new_zeros(len(wall_xyz)).index_add(
+        flow = wx.new_tensor([np.cos(angle), 0., np.sin(angle)])
+        lift = wx.new_tensor([-np.sin(angle), 0., np.cos(angle)])
+        rhs = wx.new_zeros(len(wx)).index_add(
             0, faces.flatten(), -torch.einsum("fqk,fq->fk", tests, points @ flow).flatten())
         mu = torch.linalg.solve(operator, rhs)
         velocity = torch.einsum("fi,fij->fj", mu[faces], geometry["basis_gradients"])
         pressure = 1.-velocity.square().sum(dim=1)
         force = -((pressure*geometry["areas"])[:, None]*geometry["normals"]).sum(dim=0)
-        area = mesh.reference_area if reference_area is None else reference_area
-        return torch.stack((force @ lift, force @ flow))/area, dict(kutta="none")
+        area = mesh.reference_area if reference_area is None else reference_area.to(device=work_dev) if torch.is_tensor(reference_area) else reference_area
+        return (torch.stack((force @ lift, force @ flow))/area).to(device=wall_xyz.device), dict(kutta="none")
     # For symmetric motion the two endpoint jumps coincide: derivatives
     # of the interpolation weights cancel exactly on the contact strip.
     if not mesh.symmetry and any(g.contact_pairs is not None for g in mesh.groups):
@@ -370,10 +375,12 @@ def fixed_candidate_loads(mesh, wall_xyz, alpha_deg, *, reference_area=None,
         parts.append(wall_xyz[ids] + wall_xyz.new_tensor(g.wake_xyz - coords[ids]))
     area = mesh.reference_area if reference_area is None else reference_area
     return fixed_wake_geometry(mesh, wall_xyz, torch.cat(parts), area, alpha_deg, 100,
-                               kutta=kutta, assembly_device=assembly_device)
+                               kutta=kutta, assembly_device=assembly_device,
+                               solve_device=solve_device)
 
 
-def exterior_load_vjp(mesh, alpha_deg, *, mode="fixed", seed=(1., 0.)):
+def exterior_load_vjp(mesh, alpha_deg, *, mode="fixed", seed=(1., 0.),
+                      assembly_device=None, solve_device=None):
     """Pressure [CL, CD], seeded wall coordinate gradient, diagnostics.
 
     Pass an unpruned candidate mesh at the nominal design point. Reference
@@ -392,6 +399,9 @@ def exterior_load_vjp(mesh, alpha_deg, *, mode="fixed", seed=(1., 0.)):
         from .material_adjoint import material_load_vjp
         return material_load_vjp(mesh, alpha_deg, seed)
     xyz = torch.tensor(mesh.xyz, dtype=torch.float64, requires_grad=True)
-    loads, info = fixed_candidate_loads(mesh, xyz, alpha_deg)
+    loads, info = fixed_candidate_loads(
+        mesh, xyz, alpha_deg,
+        assembly_device=assembly_device, solve_device=solve_device,
+    )
     grad, = torch.autograd.grad(loads, xyz, xyz.new_tensor(seed))
     return loads.detach(), grad, info

@@ -132,6 +132,21 @@ def test_cached_weak_doublet_batched_vjp_matches_directional_differences():
     for g_chunk, g_ref in zip(chunked_grads, grads):
         torch.testing.assert_close(g_chunk, g_ref, rtol=1e-13, atol=1e-14)
 
+    # Cached source_basis contraction must match materializing W = wake_matrix @ basis.
+    basis = torch.randn((4, 2), generator=generator, dtype=triangles.dtype)
+    seed_w = torch.randn((4, 2), generator=generator, dtype=triangles.dtype)
+    with torch.no_grad():
+        saved_w = weak_doublet_matrix(*inputs, dofs, dofs, 4, 4, self_faces=True,
+                                      face_chunk=1, checkpoint_blocks=False, source_basis=basis)
+    torch.testing.assert_close(saved_w, saved @ basis, rtol=1e-13, atol=1e-14)
+    w_direct = weak_doublet_matrix(*inputs, dofs, dofs, 4, 4, self_faces=True,
+                                   face_chunk=1, checkpoint_blocks=False,
+                                   cached_matrix=saved_w, source_basis=basis)
+    g_w_direct = torch.autograd.grad(w_direct, inputs, grad_outputs=seed_w)
+    g_w_ref = torch.autograd.grad(assemble(inputs, saved) @ basis, inputs, grad_outputs=seed_w)
+    for g_d, g_r in zip(g_w_direct, g_w_ref):
+        torch.testing.assert_close(g_d, g_r, rtol=1e-13, atol=1e-14)
+
 
 @requires_torch
 def test_gradient_map_is_an_exact_scatter():

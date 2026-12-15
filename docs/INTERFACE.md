@@ -72,7 +72,7 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 
 ### 统一外壁载荷导数（VJP）
 
-- `panel.automatic_wake.exterior_load_vjp(mesh, alpha_deg, mode="fixed", seed=(1., 0.))` 返回压力 `[CL, CD]`、加权目标对外壁顶点坐标的梯度及诊断；将梯度作为 `torch.autograd.grad(xyz, q, grad_outputs=gradient)` 的种子即可映射到任意参数化（CST、GRASS、隐式曲面 `panel.implicit_wall.implicit_wall_xyz`）。
+- `panel.automatic_wake.exterior_load_vjp(mesh, alpha_deg, mode="fixed", seed=(1., 0.), assembly_device=None, solve_device=None)` 返回压力 `[CL, CD]`、加权目标对外壁顶点坐标的梯度及诊断；将梯度作为 `torch.autograd.grad(xyz, q, grad_outputs=gradient)` 的种子即可映射到任意参数化（CST、GRASS、隐式曲面 `panel.implicit_wall.implicit_wall_xyz`）。`fixed_wake_geometry`、`fixed_candidate_loads`、`face_sensitivity`、`frozen_gradient` 与 Web `solve_runner` 均支持透传 `solve_device="cuda"` 以在远程/大显存 GPU（如 RTX PRO 6000）上全 GPU 执行前向与反传。
 - 形状微扰阶段必须冻结截面站位、面连接、对角线、尖脊与尾迹映射；重划网格后须在新设计点重建。
 - `mode="free"` 仅限未裁切强平衡研究算例；工程优化阶段优先使用冻结末次尾迹伴随（`panel/face_sensitivity.py` 即采用此口径）。
 

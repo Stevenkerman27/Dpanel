@@ -33,10 +33,16 @@ def affine_state(B, rhs, J, nm, ng):
     """Build state(gamma) = [mu_base + mapping @ gamma; gamma] with J satisfied exactly."""
     Jc, Jg = J[:, :nm], J[:, nm:]
     particular = _particular(Jc, Jg)
-    basis = null_space(Jc)
+    basis = null_space(Jc, device=B.device)
     eye = torch.eye(ng, dtype=B.dtype, device=B.device)
     targets = torch.cat((rhs.reshape(len(rhs), -1), -B[:, nm:] @ eye - B[:, :nm] @ particular), dim=1)
-    free = torch.linalg.lstsq(B[:, :nm] @ basis, targets).solution
+    BM = B[:, :nm] @ basis
+    Q, R = torch.linalg.qr(BM, mode="reduced")
+    diag = R.diagonal().detach().abs()
+    if diag.numel() and float(diag.min()) > 1e-12 * max(float(diag.max()), 1e-300):
+        free = torch.linalg.solve_triangular(R, Q.mT @ targets, upper=True)
+    else:
+        free = torch.linalg.lstsq(BM, targets).solution
     mu = basis @ free
     return mu[:, :-ng].reshape(nm, *rhs.shape[1:]), particular + mu[:, -ng:]
 

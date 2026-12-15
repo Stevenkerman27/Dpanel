@@ -14,7 +14,7 @@ from .p1_steady_free_wake import solve_steady_free_wake
 from .wake_far_field import wall_extension
 
 
-def frozen_gradient(mesh, alpha, mode, objective, device="cpu"):
+def frozen_gradient(mesh, alpha, mode, objective, device="cpu", solve_device=None):
     weights = ({"CL":(1.,0.), "CD_pressure":(0.,1.)}[objective]
                if isinstance(objective,str) else objective)
     x = torch.tensor(mesh.xyz, requires_grad=True)
@@ -39,7 +39,7 @@ def frozen_gradient(mesh, alpha, mode, objective, device="cpu"):
     if mode=="free_filament":
         model = ribbon_quadrature(model,{g.name:structured_wake(g) for g in model.groups})
     loads,_ = fixed_wake_geometry(model,x,torch.cat(coords),mesh.reference_area,alpha,160,
-                                  kutta="pressure",assembly_device=device)
+                                  kutta="pressure",assembly_device=device,solve_device=solve_device)
     dx,dw = torch.autograd.grad(loads[0]*weights[0]+loads[1]*weights[1],(x,w))
     if str(device).startswith("cuda") and torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -123,7 +123,7 @@ def adaptive_solve(mesh, alpha_deg, *, wake_mode="fixed", rounds=2, wall_growth=
         else:
             score = recovery_indicator(mesh,state["mu"])
         if strategy=="adjoint":
-            grad = frozen_gradient(mesh,alpha_deg,wake_mode,objective,device)
+            grad = frozen_gradient(mesh,alpha_deg,wake_mode,objective,device,solve_device=solve_device)
             score *= np.abs(grad["normal"])+1e-14
         if wall_growth:
             mesh = bisect_wall(mesh,score,wall_growth)

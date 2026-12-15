@@ -118,11 +118,14 @@ def load_p1_model(surface, data, reference):
     return model, wing
 
 
-def _sensitivity(field, model, state, device):
+def _sensitivity(field, model, state, device, solve_device=None):
     import numpy as np
     from panel.face_sensitivity import face_sensitivity
     print("计算面元法向敏感性：CL / CD", flush=True)
-    loads, fields = face_sensitivity(model, state["alpha_deg"], kutta=state["kutta"], device=device)
+    loads, fields = face_sensitivity(
+        model, state["alpha_deg"], kutta=state["kutta"],
+        device=device, solve_device=solve_device,
+    )
     if not np.allclose(loads, [state["CL"], state["CD_pressure"]], atol=2e-6, rtol=2e-5):
         raise ValueError("伴随解与当前载荷不一致，无法显示敏感性")
     field.update({k: v[:len(field["faces"])].tolist() for k,v in fields.items()})
@@ -197,7 +200,7 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
         cp = state["cp"]
         field = _full_field(model, cp, value["refinement"] if amr else None)
         if sensitivity:
-            _sensitivity(field, model, state, assembly_device)
+            _sensitivity(field, model, state, assembly_device, solve_device=solve_device)
         return dict(mode="fixed", wall_formulation="galerkin", kutta=state["kutta"], wake_selection=receipt,
                     CL=state["CL"], CL_gamma=state["CL_gamma"], lift_area=state["lift_area"],
                     CD=state["CD_pressure"], CDi=cdi, CDi_method="sum_of_ideal_planar_sheets",
@@ -271,7 +274,7 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
                          gamma_sum=group["Gamma_integral"], CL_gamma=group["CL_gamma"],
                          CL_pressure=group["CL_pressure"]))
     if sensitivity:
-        _sensitivity(field, model, state, assembly_device)
+        _sensitivity(field, model, state, assembly_device, solve_device=solve_device)
     nonlinear = state.get("nonlinear") or {}
     warning = None
     if not nonlinear.get("success"):
@@ -418,7 +421,7 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
                          CL_pressure=result.get("CL_pressure")))
     field = _full_field(value["mesh"], final["cp"], value.get("refinement"))
     if sensitivity:
-        _sensitivity(field, value["mesh"], final, assembly_device)
+        _sensitivity(field, value["mesh"], final, assembly_device, solve_device=solve_device)
     last = history[-1] if history else {}
     from panel.wake_far_field import EXTENSION
     return dict(mode="free", extension_chords=EXTENSION, wake_method=wake_method, wake_method_requested=requested_method,

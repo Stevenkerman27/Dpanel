@@ -25,6 +25,48 @@ def matched_te_velocity_maps(mesh, xyz=None, *, device="cpu", method="area", max
     dof_to_geo = torch.zeros(mesh.ndof_mu, dtype=torch.long, device=xyz.device)
     dof_to_geo[dofs.reshape(-1)] = faces.reshape(-1)
     dof_xyz = xyz[dof_to_geo]
+    if method == "area":
+        side_rows = [[], []]
+        side_faces = [[], []]
+        receipt = []
+        row_count = 0
+        for group in mesh.groups:
+            banks = [group.face_ids[mesh.face_bank[group.face_ids] == side] for side in (1, -1)]
+            if group.material_station is not None:
+                banks = [group.face_ids, group.face_ids]
+            incident_by_bank = [{}, {}]
+            for side, bank_faces in enumerate(banks):
+                for face in bank_faces:
+                    for dof in mesh.dof_face[face]:
+                        incident_by_bank[side].setdefault(int(dof), []).append(int(face))
+            for station, pair in enumerate(group.te_pairs):
+                upper, lower = map(int, pair)
+                for side, (bank, anchor) in enumerate(((1, upper), (-1, lower))):
+                    incident = incident_by_bank[side].get(anchor, [])
+                    if not incident:
+                        raise ValueError("TE recovery is missing bank-specific incident faces")
+                    side_rows[side].extend([row_count] * len(incident))
+                    side_faces[side].extend(incident)
+                    receipt.append(dict(group=group.name, station=station, bank=bank,
+                                        method=method, faces=len(incident)))
+                row_count += 1
+        if row_count == 0:
+            empty = xyz.new_zeros((0, 3, mesh.ndof_mu))
+            return empty, empty, receipt
+        stacked = []
+        for side in range(2):
+            rows_t = torch.tensor(side_rows[side], dtype=torch.long, device=xyz.device)
+            faces_t = torch.tensor(side_faces[side], dtype=torch.long, device=xyz.device)
+            a_inc = area2[faces_t]
+            denom = xyz.new_zeros((row_count,)).index_add(0, rows_t, a_inc)
+            weights = a_inc / denom[rows_t]
+            contrib = weights[:, None, None] * face_gradient[faces_t]
+            flat_idx = (rows_t[:, None] * mesh.ndof_mu + dofs[faces_t]).reshape(-1)
+            out = xyz.new_zeros((row_count * mesh.ndof_mu, 3)).index_add(
+                0, flat_idx, contrib.reshape(-1, 3)
+            )
+            stacked.append(out.reshape(row_count, mesh.ndof_mu, 3).transpose(1, 2))
+        return stacked[0], stacked[1], receipt
     maps, receipt = [[], []], []
     for group in mesh.groups:
         banks = [group.face_ids[mesh.face_bank[group.face_ids] == side] for side in (1, -1)]
