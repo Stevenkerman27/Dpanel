@@ -48,11 +48,11 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 
 | 函数 | 关键参数 | 位置 |
 |---|---|---|
-| `solve_multi` | `(mesh, alpha_deg=5., *, kutta=None, kut_weight=5., max_nfev=80, operators=None, device='cpu', galerkin_order=3, pressure_recovery='area', symmetry=None, mach=0.0)` | `panel/p1_lifting_g2.py` |
-| `solve_multi_torch` | `(mesh, alpha_deg=5., *, kutta='pressure', kut_weight=5., max_nfev=80, operators=None, device='cpu', pressure_recovery='area')` | `panel/p1_solve_torch.py` |
-| `fixed_wake_geometry` | `(wing, xyz, wake, reference_area, alpha_deg, max_nfev, ..., kutta=None, pressure_recovery='area')` | `panel/p1_cst_gradient.py` |
-| `solve_steady_free_wake` | `(mesh, alpha_deg=5., *, kutta='pressure', iterations=6, relaxation=0.25, transport='nodal', stop_at_engineering=False, intersection_guard=False, ...)` | `panel/p1_steady_free_wake.py` |
-| `solve_filament_free_wake` | `(mesh, alpha_deg=5., *, kutta='pressure', iterations=16, relaxation=0.25, core_radius=0.05, stop_at_engineering=False, ...)` | `panel/p1_filament_free_wake.py` |
+| `solve_multi` | `(mesh, alpha_deg=5., *, kutta=None, kut_weight=5., max_nfev=80, operators=None, device='cpu', galerkin_order=3, pressure_recovery='area', symmetry=None, mach=0.0, disks=())` | `panel/p1_lifting_g2.py` |
+| `solve_multi_torch` | `(mesh, alpha_deg=5., *, kutta='pressure', kut_weight=5., max_nfev=80, operators=None, device='cpu', pressure_recovery='area', disks=(), disk_inflows=None)` | `panel/p1_solve_torch.py` |
+| `fixed_wake_geometry` | `(wing, xyz, wake, reference_area, alpha_deg, max_nfev, ..., kutta=None, pressure_recovery='area', disks=(), disk_params=None)` | `panel/p1_cst_gradient.py` |
+| `solve_steady_free_wake` | `(mesh, alpha_deg=5., *, kutta='pressure', iterations=6, relaxation=0.25, transport='nodal', stop_at_engineering=False, intersection_guard=False, disks=(), ...)` | `panel/p1_steady_free_wake.py` |
+| `solve_filament_free_wake` | `(mesh, alpha_deg=5., *, kutta='pressure', iterations=16, relaxation=0.25, core_radius=0.05, stop_at_engineering=False, disks=(), ...)` | `panel/p1_filament_free_wake.py` |
 
 > `solve` 仅包装 `combine_wings([wing])` 后调用 `solve_multi`；传入旧单翼加权（`wall_weight != 1` 或 `jump_weight != 6`）直接 `ValueError`。
 
@@ -90,7 +90,7 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 |---|---|
 | 配置回显 | `alpha_deg`、`mach`、`beta`、`compressibility`、`kutta`、`wall_formulation="galerkin"`、`pressure_recovery`、`backend`、`device` |
 | 状态解 | `mu`、`gamma`、`cp`、`group_results`（每组 `CL_pressure` / `CL_gamma` / `gamma` / `gamma_y` / `Gamma_integral` / `wall_faces` / `wake_triangles`） |
-| 载荷积分 | `CL`、`CL_gamma`、`lift_area`（$L_\gamma / q$）、`CD_pressure`、`CM_y`、`force`；CLI/Web 固定尾迹附加 `CDi`（Trefftz）、`CDi_method`、`drag_guidance` |
+| 载荷积分 | `CL`、`CL_gamma`、`lift_area`（$L_\gamma / q$）、`CD_pressure`、`CM_y`、`force`（均为纯机体气动力）；有作动盘时额外输出 `propulsion`（含 `CL_thrust`、`CD_thrust`、`CL_prop`、`CD_prop`、`CL_total`、`CD_total`、`CM_y_total`、`coupling`、`coupling_iterations`、`coupling_residual` 与逐盘 `disks` 明细）；CLI/Web 固定尾迹附加 `CDi`（Trefftz）、`CDi_method`、`drag_guidance` |
 | 方程残差 | `jump_rms`、`signed_kutta_rms`、`pressure_kutta_rms`、`wall_rms`、`wall_dual_rms`、`linear_constrained_rank`、`linear_singular_min` |
 | 非线性状态 | `pressure_status`、`pressure_success`、`pressure_message`、`pressure_nfev`、`pressure_seconds`、`nonlinear`、`solve_seconds` |
 | 自由尾迹收敛 | `converged`（= `engineering_converged`）、`engineering_converged`、`physical_equilibrium`、`balance_diagnostics`、`engineering_tolerances`；逐轮 `history[i]` 含 `engineering_checks`、`load_window_span`、`balance_checks` |
@@ -123,3 +123,9 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 首次求解缓存白化矩阵、单位 x/z 来流响应、约束零空间与压力壁面 QR；后续用上一接受状态加上线性响应增量预测。`setup_seconds` 包含装配与首次建立分解的时间。自动尾迹调用 `solve_active_wakes(..., mach=0.0)` 时可在同一次扫角中传入共用的 `polar_cache={}`（缓存键含 `mach`），每角仍复核活性与移除后的载荷偏差。
 
 `python -m tools.web.solve_runner --surface surface.json --out runs/scratch/polar --alphas -5 0 4 12 20 --mach 0.3 --assembly-device cuda` 输出 `result.json`，含 `polar`、`topologies`、`setup_seconds`、`mean_solve_seconds`、`mach`、`beta`、`compressibility` 与 `drag_guidance`。固定尾迹诱导阻力以 Trefftz `CDi`（各片平面 Trefftz 理想项之和，不含片间交叉项）为主口径，压力阻力 `CD_pressure` 仅建议在 `design`/`check` 档位参考；粗网格（`screen` 或 `<800` 面）自动置 `drag_guidance.mesh_coarse_warning=true` 并在 CLI/Web 提示。速度复现：`python -m tools.polar_reuse --case taper10 --out verification/concept_sweep/polar_reuse.json`。
+
+### 推进器作动盘接口（`panel/actuator_disk.py`）
+
+- 数据类 `ActuatorDisk(center, axis=(1,0,0), diameter=..., hub_diameter=0., CT=..., CP=..., J=..., spin=1, profile='conway_elliptic', coupling='one_way', ct_curve=None, cp_curve=None, dCT_dJ=None, dCP_dJ=None, mirror_symmetric=True, ...)`（亦支持 `rpm`/`vinf` 或 `Tc`/`Qc` 参数化及 `ActuatorDisk.from_dict` 反序列化）。
+- `solve_multi`、`FixedWakePolarSolver`（支持跨迎角与推力复用预分解）、`solve_filament_free_wake`、`solve_steady_free_wake`、`fixed_wake_geometry`、`fixed_candidate_loads` 与 `face_sensitivity` 均接收 `disks=()`；可微路径支持传入可求导张量列表 `disk_params` 同时反传壁面 `xyz` 与盘参数梯度（兼容 CPU 与 `solve_device="cuda"`）。
+- CLI 与 Web：`tools.web.solve_runner` 支持 `--disks '<json>'`（或 JSON 文件路径），兼容单点固定/自由尾迹、极曲线扫角、`--sensitivity` 及远程 SSH GPU 透传；Web 3D 侧栏提供作动盘列表配置与实时圆盘/旋向/收缩滑流预览。

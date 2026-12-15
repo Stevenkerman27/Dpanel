@@ -8,7 +8,7 @@
 |---|---|
 | 介质与流动 | 无粘、定常、无旋势流（$\rho = 1, |U| = 1$）；固定尾迹支持 3D Gothert / Prandtl–Glauert 亚声速压缩性（$0 \le M \le 0.7$） |
 | 几何 | 三角面元闭合外壁（升力面 + 非升力机身）+ 尾迹面；P1 线性单元 |
-| 尾迹主线 | 固定尾迹（默认，含隐式梯度与亚声速压缩性）与自由尾迹（材料面片 / 有限核涡线，按 [ROADMAP_P1.md](ROADMAP_P1.md) 推进） |
+| 尾迹主线 | 固定尾迹（默认，含隐式梯度与亚声速压缩性）与自由尾迹（材料面片 / 有限核涡线，按 [ROADMAP_P1.md](ROADMAP_P1.md) 推进）；两条主线均支持单/双向作动盘推进耦合 |
 | 后缘 | 尖锐后缘，Kutta 条件 $\Delta p_{\mathrm{TE}} = 0$ |
 | 当前不覆盖 | 跨声速/超声速激波（$M > 0.7$）、粘性、附面层/失速、非定常、地面效应 |
 | 冻结研究模块 | 全势/P2（`potential/`）、旧升力面（`lifting3d/`）、旧 JAX 原型（`core/`）、2D 钝后缘变分试验（`panel/base_pressure.py`） |
@@ -78,6 +78,18 @@ $$(x', y', z') = (x, \beta y, \beta z), \qquad \tan\alpha' = \beta\tan\alpha, \q
 
 在变换空间求解不可压 P1 Galerkin 方程得到 $(C_p', \Gamma')$ 后，按 $C_p = C_p' / \beta^2$、$\Gamma(y) = \Gamma'(\beta y) / \beta^2$ 映射回物理网格积分。该映射在 $M=0$ 时严格退化为恒等映射，对大展弦比退化为二维 Prandtl–Glauert（$1/\beta$），对有限展弦比自然保持三维 Gothert 升力缩放、Trefftz 诱导阻力 $C_{D,i} = C_{D,i}' / \beta^3$ 与展向效率不变量 $e = e'$。
 
+### 6.2 推进器作动盘模型（`panel/actuator_disk.py`）
+
+总速度场分解为 $\mathbf{u} = \mathbf{U}_\infty + \mathbf{v}_{\mathrm{disk}} + \nabla\varphi$，其中 $\mathbf{v}_{\mathrm{disk}}$ 为多盘叠加的解析无旋/有旋滑流速度场（Conway 轴向诱导 $s(x_a)$、质量守恒滑流收缩 $R_s(x_a)$、连续性径向速度 $v_r$、盘后角动量守恒旋流 $v_\theta$，径向分布支持 `conway_elliptic` 与 `uniform` 并带光滑边界过渡）。
+
+1. **精确 Green 恒等式壁面与外部耦合**：
+   - 壁面不可穿透引入单层源势弱右端项：$A\mu + W\Gamma = b_\infty - S_{\mathrm{weak}}(\mathbf{v}_{\mathrm{disk}}\cdot\mathbf{n})$；
+   - 壁面总切向速度叠加盘诱导切向分量：$\mathbf{v}_t = G\mu + \mathbf{v}_{\mathrm{disk},t}$；
+   - 滑流内表面压力计入 Bernoulli 总压跃升：$C_p = 1 - |\mathbf{v}_t|^2 + \Delta C_{p0}(\mathbf{x})$（同源加入 `pressure` / `potential_jump` Kutta 压差模型）；
+   - 自由尾迹与盘面采样使用的外部扰动势为 $\varphi(\mathbf{x}) = D_S[\mu] + D_{S_w}[\Gamma] + S_S[\mathbf{v}_{\mathrm{disk}}\cdot\mathbf{n}]$。
+2. **对称与载荷口径**：半模对称默认对 $|y| > 10^{-9} R$ 的盘做**异向对称对转镜像**（$y \mapsto -y$、旋向与轴向/力矩分量镜像；中线盘不镜像）。顶层 `CL`、`CD_pressure`、`CM_y` 保持**纯机体气动力**口径，推进器直接推力、法向力、扭矩、功率、效率与系统总和单独输出至 `propulsion`。
+3. **单向与双向耦合**：`coupling="one_way"` 使用名义来流（类 VSPAERO）；`coupling="two_way"` 在盘面采样机翼、尾迹与其余作动盘的诱导来流更新有效进距比 $J_{\mathrm{eff}}$ 与推力/功率系数（支持 $C_T(J)/C_P(J)$ 曲线或斜率 `dCT_dJ`/`dCP_dJ`），捕捉翼面阻塞、上洗及多桨互扰。
+
 ## 7 尾迹模型三轴架构（固定 / 自由尾迹）
 
 为避免把**物理表示**、**求积器**和**几何更新策略**混为一谈，DPanel 将尾迹建模显式划分为三个独立维度（注册表与守卫以 `panel/wake_velocity_methods.py` 为唯一事实来源）：
@@ -104,7 +116,7 @@ $$(x', y', z') = (x, \beta y, \beta z), \qquad \tan\alpha' = \beta\tan\alpha, \q
 
 | 项 | 定义 |
 |---|---|
-| 设计变量 | 固定拓扑下的外壁顶点坐标 $X$、参考面积，以及到外壁的可微映射（CST、GRASS 连续参数、隐式曲面 `panel/implicit_wall.py`） |
+| 设计变量 | 固定拓扑下的外壁顶点坐标 $X$、参考面积、作动盘几何/载荷参数（中心、直径、$C_T$、$C_P$），以及到外壁的可微映射（CST、GRASS 连续参数、隐式曲面 `panel/implicit_wall.py`） |
 | 固定尾迹隐式伴随 | 设平稳性条件 $F(s, \theta) = 0$，由隐式函数定理得 $ds/d\theta = -(\partial F/\partial s)^{-1}\partial F/\partial \theta$。`pressure` 复用精确 Hessian 的 Cholesky，`potential_jump` 复用闭合 Jacobian 转置 LU；多载荷批量 VJP 共享装配与因子（`panel/p1_cst_gradient.py`、`panel/automatic_wake.py`） |
 | 外壁定义域原则 | 形状导数只取决于流体可见外壁；内埋截面若通过样条影响外露外壁，则经样条传递，不按截面中心位置屏蔽变量。多活动隐式曲面 $\phi_i(X,q)=0$ 解法向/交线一阶运动 $\nabla\phi_i \cdot \delta X = -\partial_q \phi_i \delta q$ |
 | 自由尾迹优化口径 | 工程优化阶段默认**冻结末次收敛尾迹**复用固定尾迹伴随（快且稳）；精确平衡隐式伴随（`panel/material_adjoint.py`，解 $(I - T_y)^T \lambda = J_y$）仅限未裁切强平衡研究算例，P1 阶段不投入扩展 |

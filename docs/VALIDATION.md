@@ -101,3 +101,22 @@ python -m tools.fixed_wake_envelope --vsp-root D:/3D/Projects/OpenVSP-3.57.1-win
 CRM 采用约束材料线：共壁势跃连接段沿轴向延拓，按离开连接段的展向距离和越过末端的轴向距离，在 1.5c 尺度内连续释放至流速方向。L1 检验该约束映射，direction_error 保留未约束方向差；不能将其当作无约束卷起验证。
 
 同迎角趋势对照见 [工程极曲线](../verification/concept_sweep/engineering.json) 和 [OpenVSP](../verification/concept_sweep/free_vsp.json)。接入涡线异组有限核平滑穿越与近壁切向滑移排斥后，六构型工程基准 −5°~20° 全量达成 **48/48 (100%)** L1 收敛：串列翼 12°/16°/20° DPanel/VSPAERO 的 CL 分别为 1.183/1.254（−5.7%）、1.535/1.630（−5.9%）、1.847/2.033（−9.1%），后翼 CL 分别为 .408/.427、.516/.532、.602/.651，CM_y 分别为 −.917/−1.016、−1.181/−1.304、−1.411/−1.631。后掠翼 20° CL 为 1.172/1.229（−4.67%），CM_y 为 −.858/−.869。全迎角升力上升、后翼受扰减升及俯仰力矩变化趋势与 VSPAERO 一致。
+
+### 推进器作动盘对照与公开风洞验证（P2-Prop）
+
+复现命令：
+
+```powershell
+# 1) OpenVSP / VSPAERO 3.57.1 厚面元作动盘对照（结果写入 verification/concept_sweep/prop_wing.json）
+python -m tools.prop_wing_benchmark --vsp-root D:/3D/Projects/OpenVSP-3.57.1-win64 --device cuda --out verification/concept_sweep/prop_wing.json
+
+# 2) TU Delft TUD-PROWIM-CAMB 公开风洞实验对照（结果写入 verification/concept_sweep/prowim_validation.json）
+python -m tools.prowim_validation --device cuda --out verification/concept_sweep/prowim_validation.json
+```
+
+| 基准对照 | 构型与工况 | 定量指标（DPanel vs 参考） | 关键说明 |
+|---|---|---|---|
+| **OpenVSP / VSPAERO 3.57.1** 厚面元作动盘（[prop_wing.json](../verification/concept_sweep/prop_wing.json)） | NACA 0012 AR=4，$\alpha=4^\circ$，干净 / 牵引桨（内/外旋向上）/ 4 桨 DEP | 干净翼固定 `0.2665 vs 0.2685`（**0.7%**）、自由 `0.2676 vs 0.2674`（**0.07%**）；内旋向上牵引桨 `0.3121 vs 0.3143`（**0.7%**）；双向耦合感知翼面阻塞与上洗使牵引桨/DEP `CL` 升至 `0.3144 / 0.3080` | 物理趋势一致；DPanel 沿桨轴施加轴向加速（贴合风洞桨轴固连物理），VSPAERO 沿来流对齐滑流筒 |
+| **TU Delft `TUD-PROWIM-CAMB`** 尾流耙（[prowim_validation.json](../verification/concept_sweep/prowim_validation.json)） | Model II ($Re_D=640{,}000$), $J=0.7, C_T=0.123$（`DOI:10.4121/0b897fed-e6b2-4922-b2c1-58828be84da5`） | 峰值总压跃升 $\max \Delta C_{p,t}$：DPanel `0.951` vs 实验 `1.053`（**−9.6%**） | 无粘 Conway 椭圆分布对比真实 4 桨叶尾流总压峰值 |
+| **TU Delft `TUD-PROWIM-CAMB`** 常规内翼布局 | $y_p/s=0.444$，$J\in\{0.9,0.8,0.7\}$，$\alpha\in[0^\circ,8^\circ]$ | 推进增量 MAE：$\Delta C_{L,\mathrm{sys}}$ `0.0105`（单向）/ `0.0142`（双向），$\Delta C_{D,\mathrm{sys}}$ **`0.00238`**；$J=0.7,4^\circ$ 双向 $\Delta C_{D,\mathrm{sys}}=-0.1603$ vs 实验 `-0.1596`（**0.45%**） | $J=0.8,4^\circ$ 自由尾迹单/双向均 `converged=True`（$\Delta C_{L,\mathrm{sys}}=+0.0446/+0.0469$ vs 实验 `+0.0525`） |
+| **TU Delft `TUD-PROWIM-CAMB`** 翼尖布局（内旋向上） | $y_p=0.695\text{ m}$，$J\in\{0.9,0.8,0.7\}$，$\alpha\in[0^\circ,8^\circ]$ | 推进增量 MAE：$\Delta C_{L,\mathrm{sys}}$ `0.0098`（单向）/ `0.0103`（双向），$\Delta C_{D,\mathrm{sys}}$ **`0.00516`**；$J=0.7,8^\circ$ 相对常规布局减阻：实验 `-0.0159` vs DPanel `-0.0108`（机体 `-0.0070`） | 准确复现 Sinnige et al. (2019) 翼尖内旋向上削弱翼尖涡减阻效应；$J=0.8,4^\circ$ 自由尾迹单/双向均 `converged=True` |
