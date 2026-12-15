@@ -10,6 +10,12 @@ const state = {
   readOnly: false, sections: null, sectionIndex: 0, densityIndex: 0,
 };
 const SECTION_FIELDS = ['leading_edge_xyz', 'chord', 'twist_radians', 'cst'];
+const READONLY_LOCK_IDS = [
+  'device', 'refreshDevices', 'kutta', 'ncpu', 'alpha', 'size', 'presetSizes',
+  'wake', 'mach', 'iterations', 'anderson_m', 'core_radius', 'diffusion',
+  'amr', 'objective', 'rounds', 'wall_growth', 'wake_insert_rows', 'sensitivity',
+  'mesh', 'solve', 'build', 'addWing', 'addBody', 'delPart',
+];
 function deepClone(value) { return JSON.parse(JSON.stringify(value)); }
 function cloneSections(source) {
   const copy = {};
@@ -1755,13 +1761,6 @@ function renderResult() {
   if (result.warning) setResultRow('', result.warning, true);
   if (result.device_note) setResultRow('', result.device_note, true);
 }
-
-const READONLY_LOCK_IDS = [
-  'device', 'refreshDevices', 'kutta', 'ncpu', 'alpha', 'size', 'presetSizes',
-  'wake', 'mach', 'iterations', 'anderson_m', 'core_radius', 'diffusion',
-  'amr', 'objective', 'rounds', 'wall_growth', 'wake_insert_rows', 'sensitivity',
-  'mesh', 'solve', 'build', 'addWing', 'addBody', 'delPart',
-];
 
 function applyReadOnly() {
   const locked = Boolean(state.readOnly);
