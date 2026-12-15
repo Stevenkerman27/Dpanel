@@ -234,7 +234,7 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
     span_m = float(data.get("span_m") or (model.xyz[:, 1].max() - model.xyz[:, 1].min()))
     span_eff = (
         float(state["CL_gamma"] ** 2 * model.reference_area / (3.141592653589793 * span_m * span_m * cdi))
-        if (span_m > 0 and cdi > 0) else None
+        if (span_m > 0 and cdi is not None and cdi > 0) else None
     )
     guidance = fixed_wake_drag_guidance(panels=len(model.faces), tier=tier)
     print(f"阻力口径提示: {guidance['summary']}", flush=True)
@@ -473,9 +473,18 @@ def _drag(state, area, heights=None):
     if heights and len(heights) == len(state["group_results"]) > 1:
         from tools.euler_span_efficiency import ideal_parallel_drag
         return ideal_parallel_drag(state["group_results"], heights, area)
+    import numpy as np
     from panel.trefftz_energy_exact import exact_trefftz_piecewise_linear
-    return sum(exact_trefftz_piecewise_linear(g["gamma_y"], [0.,*g["gamma"],0.],
-               U=1., density=1., reference_area=area)["CDi_ideal"] for g in state["group_results"])
+    if not state.get("group_results"):
+        return None
+    total = 0.0
+    for g in state["group_results"]:
+        y = np.asarray(g["gamma_y"], float)
+        if y.ndim != 1 or len(y) < 3 or not np.all(np.diff(y) > 1e-12):
+            return None
+        total += float(exact_trefftz_piecewise_linear(
+            y, [0., *g["gamma"], 0.], U=1., density=1., reference_area=area)["CDi_ideal"])
+    return total
 
 
 def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *, fields=False,

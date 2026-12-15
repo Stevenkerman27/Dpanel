@@ -10,7 +10,6 @@
 <header>
   <div class="brand">DPanel <span>可微气动工作台</span></div>
   <div class="header-actions">
-    <a href="/review/wake" target="_blank" rel="noopener">气动检查</a>
     <select id="runHistory" aria-label="读取运行记录"><option value="">历史记录</option></select>
     <button id="newWorkbench" type="button">新建</button>
     <div id="server" class="status">连接中…</div>
@@ -49,6 +48,7 @@
       <div class="resultbar-head">
         <span>结果</span>
         <span id="resultMode" class="badge"></span>
+        <span id="readonlyBadge" class="badge readonly" hidden>只读对照</span>
         <span id="resultTime" class="muted"></span>
         <button id="csv" hidden>导出 CSV</button>
       </div>
@@ -61,22 +61,14 @@
   </section>
   <aside class="right">
     <section class="card">
-      <div class="card-head">设计案例 <span id="designStatus" class="muted"></span></div>
-      <div class="row">
-        <select id="designName" aria-label="设计构型">
-          <option value="crm">类 CRM 客机</option>
-          <option value="bwb">翼身融合</option>
-          <option value="joined_wing">联翼</option>
-          <option value="box_wing">箱翼</option>
-          <option value="twin_tail">双垂尾</option>
-          <option value="downstream_body">下游钝体</option>
-        </select>
-        <button id="loadDesign" class="primary" disabled>加载</button>
-        <button id="editParts" type="button" hidden>返回几何编辑</button>
-      </div>
+      <div class="card-head">设计案例与基准对照 <span id="designStatus" class="muted"></span></div>
       <div class="row bench-row">
-        <select id="benchmarkName" aria-label="公开基准与对照结果"><option value="">加载公开对照 / Euler 标模…</option></select>
-        <button id="loadBenchmark" class="primary" disabled>加载对照</button>
+        <select id="benchmarkName" aria-label="设计案例与基准对照"><option value="">加载设计案例 / 基准对照…</option></select>
+        <button id="loadBenchmark" class="primary" disabled>加载</button>
+      </div>
+      <div class="row" id="caseActions" hidden>
+        <button id="unlockCase" type="button" hidden>基于此几何新建计算</button>
+        <button id="editParts" type="button" hidden>返回几何编辑</button>
       </div>
     </section>
     <section class="card grow">
@@ -113,7 +105,8 @@
         <label class="wide">迎角 α（°，逗号分隔）<input id="alpha" value="4" placeholder="-5, 0, 4, 8, 12"></label>
         <label id="sizeSetting">
           <span class="size-head">网格尺寸 / 密度（逗号分隔）<button id="presetSizes" type="button" class="mini" title="一键填入三档网格收敛序列">3档</button></span>
-          <input id="size" type="text" value="0.35" placeholder="0.55, 0.35, 0.22 或 screen, design, check">
+          <input id="size" type="text" value="0.35" placeholder="screen, design, check 或 0.55, 0.35, 0.22">
+          <span class="size-legend muted">screen 粗(6×10 / 0.55m) · design 中(9×16 / 0.35m) · check 细(12×22 / 0.22m)</span>
         </label>
         <label>尾迹
           <select id="wake"><option value="fixed">固定</option><option value="free_filament">自由（涡线，推荐）</option><option value="free">自由（面元）</option></select>

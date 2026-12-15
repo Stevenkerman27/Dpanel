@@ -100,4 +100,5 @@ test/_tmp/*/
 !verification/issue92/fixtures/*.npz
 !verification/wake_grid_length/**/step_*.npz
 !verification/wake_filament/*.npz
+!verification/concept_sweep/benchmark_fields.npz
 

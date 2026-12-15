@@ -22,9 +22,19 @@ EULER_EFF_FREE = ROOT / "verification" / "euler_span_efficiency" / "free.json"
 ENGINEERING_RES = ROOT / "verification" / "concept_sweep" / "engineering.json"
 FREE_VSP_RES = ROOT / "verification" / "concept_sweep" / "free_vsp.json"
 AMR_RES = ROOT / "verification" / "concept_sweep" / "amr.json"
+DESIGN_CONV_RES = ROOT / "verification" / "concept_sweep" / "design_convergence.json"
+BENCH_FIELDS_NPZ = ROOT / "verification" / "concept_sweep" / "benchmark_fields.npz"
 B3_CASES = ROOT / "verification" / "issue92" / "b3_cases.json"
 
 PRESET_SIZES = {"screen": 0.55, "design": 0.35, "check": 0.22}
+DESIGN_LABELS = {
+    "crm": "类 CRM 客机",
+    "bwb": "翼身融合",
+    "joined_wing": "联翼",
+    "box_wing": "箱翼",
+    "twin_tail": "双垂尾",
+    "downstream_body": "下游钝体",
+}
 
 
 def _arr_to_list(val: Any):
@@ -198,29 +208,35 @@ def parse_size_list(raw: Any) -> list[Any]:
 
 
 BENCHMARKS: list[dict[str, str]] = [
+    # 设计库构型（网格收敛 + 极曲线 + 壁面 Cp）
+    dict(id="design_crm", group="设计库构型 · 网格收敛与 Cp", label="类 CRM 客机 · screen/design/check 收敛与 Cp"),
+    dict(id="design_bwb", group="设计库构型 · 网格收敛与 Cp", label="翼身融合 (BWB) · screen/design/check 收敛与 Cp"),
+    dict(id="design_joined_wing", group="设计库构型 · 网格收敛与 Cp", label="联翼 · screen/design/check 收敛与 Cp"),
+    dict(id="design_box_wing", group="设计库构型 · 网格收敛与 Cp", label="箱翼 · screen/design/check 收敛与 Cp"),
+    dict(id="design_twin_tail", group="设计库构型 · 网格收敛与 Cp", label="双垂尾 · screen/design/check 收敛与 Cp"),
+    dict(id="design_downstream_body", group="设计库构型 · 网格收敛与 Cp", label="下游钝体 · screen/design/check 收敛与 Cp"),
     # Euler 公开文献
-    dict(id="euler_tapered", group="Euler 公开文献", label="Chao & van Dam (2006) 梯形翼 · M=0.25 α=4°"),
-    dict(id="euler_ellipse", group="Euler 公开文献", label="Schirra & Watmuff (2013) 椭圆单翼 · M=0.20 α=4°"),
-    dict(id="euler_crescent", group="Euler 公开文献", label="Schirra & Watmuff (2013) 新月单翼 · M=0.20 α=4°"),
-    dict(id="euler_ellipse_double", group="Euler 公开文献", label="Schirra & Watmuff (2013) 椭圆双翼 · M=0.20 α=4°"),
-    dict(id="euler_crescent_double", group="Euler 公开文献", label="Schirra & Watmuff (2013) 新月双翼 · M=0.20 α=4°"),
+    dict(id="euler_tapered", group="Euler 公开文献", label="Chao & van Dam (2006) 梯形翼 · M=0.25 α=4° (3档收敛 + Cp)"),
+    dict(id="euler_ellipse", group="Euler 公开文献", label="Schirra & Watmuff (2013) 椭圆单翼 · M=0.20 α=4° (3档收敛 + Cp)"),
+    dict(id="euler_crescent", group="Euler 公开文献", label="Schirra & Watmuff (2013) 新月单翼 · M=0.20 α=4° (3档收敛 + Cp)"),
+    dict(id="euler_ellipse_double", group="Euler 公开文献", label="Schirra & Watmuff (2013) 椭圆双翼 · M=0.20 α=4° (3档收敛 + Cp)"),
+    dict(id="euler_crescent_double", group="Euler 公开文献", label="Schirra & Watmuff (2013) 新月双翼 · M=0.20 α=4° (3档收敛 + Cp)"),
     # VSPAERO 亚声速对照
-    dict(id="vspaero_rect", group="VSPAERO 亚声速对照", label="矩翼 NACA 0012 · M=0/0.3/0.5 (P2-1)"),
-    dict(id="vspaero_elliptic", group="VSPAERO 亚声速对照", label="椭圆翼 NACA 0012 · M=0/0.3/0.5 (P2-1)"),
-    dict(id="vspaero_swept30", group="VSPAERO 亚声速对照", label="30°后掠翼 NACA 0012 · M=0/0.3/0.5 (P2-1)"),
+    dict(id="vspaero_rect", group="VSPAERO 亚声速对照", label="矩翼 NACA 0012 · M=0/0.3/0.5 (极曲线 + Cp)"),
+    dict(id="vspaero_elliptic", group="VSPAERO 亚声速对照", label="椭圆翼 NACA 0012 · M=0/0.3/0.5 (极曲线 + Cp)"),
+    dict(id="vspaero_swept30", group="VSPAERO 亚声速对照", label="30°后掠翼 NACA 0012 · M=0/0.3/0.5 (极曲线 + Cp)"),
     # P1-4 自由尾迹大迎角对照
-    dict(id="eng_tandem", group="P1-4 大迎角对照 (-5°~20°)", label="串列翼：自由尾迹 vs 固定尾迹 vs VSPAERO"),
-    dict(id="eng_swept30", group="P1-4 大迎角对照 (-5°~20°)", label="30°后掠翼：自由尾迹 vs 固定尾迹 vs VSPAERO"),
-    dict(id="eng_canard", group="P1-4 大迎角对照 (-5°~20°)", label="鸭式布局：自由尾迹 vs 固定尾迹"),
-    dict(id="eng_crm_design", group="P1-4 大迎角对照 (-5°~20°)", label="类 CRM 客机 (design 档)：自由尾迹 vs 固定尾迹"),
-    dict(id="eng_taper10", group="P1-4 大迎角对照 (-5°~20°)", label="10:1 梯形翼：自由尾迹 vs 固定尾迹"),
+    dict(id="eng_tandem", group="P1-4 大迎角对照 (-5°~20°)", label="串列翼：自由尾迹 vs 固定尾迹 vs VSPAERO (8角 + Cp/尾迹)"),
+    dict(id="eng_swept30", group="P1-4 大迎角对照 (-5°~20°)", label="30°后掠翼：自由尾迹 vs 固定尾迹 vs VSPAERO (8角 + Cp/尾迹)"),
+    dict(id="eng_canard", group="P1-4 大迎角对照 (-5°~20°)", label="鸭式布局：自由尾迹 vs 固定尾迹 (8角 + Cp/尾迹)"),
+    dict(id="eng_crm_design", group="P1-4 大迎角对照 (-5°~20°)", label="类 CRM 客机 (design 档)：自由尾迹 vs 固定尾迹 (8角 + Cp/尾迹)"),
+    dict(id="eng_taper10", group="P1-4 大迎角对照 (-5°~20°)", label="10:1 梯形翼：自由尾迹 vs 固定尾迹 (8角 + Cp/尾迹)"),
     # 网格档位与 AMR 收敛
-    dict(id="tier_taper10", group="网格收敛与 AMR", label="10:1 梯形翼 screen/design/check 阻力收敛 (P2-1)"),
-    dict(id="tier_crm", group="网格收敛与 AMR", label="类 CRM 客机 screen/design/check 阻力收敛 (P2-1)"),
-    dict(id="amr_taper10", group="网格收敛与 AMR", label="10:1 梯形翼 AMR 收敛（均匀 vs 恢复 vs 伴随）"),
-    dict(id="amr_tandem", group="网格收敛与 AMR", label="串列翼自由尾迹 AMR 收敛（均匀 vs 恢复 vs 伴随）"),
+    dict(id="tier_taper10", group="网格收敛与 AMR", label="10:1 梯形翼 screen/design/check 阻力收敛与 Cp"),
+    dict(id="amr_taper10", group="网格收敛与 AMR", label="10:1 梯形翼 AMR 收敛与 Cp（均匀 vs 恢复 vs 伴随）"),
+    dict(id="amr_tandem", group="网格收敛与 AMR", label="串列翼自由尾迹 AMR 收敛与 Cp（均匀 vs 恢复 vs 伴随）"),
 ]
-BENCHMARK_IDS = {item["id"] for item in BENCHMARKS}
+BENCHMARK_IDS = {item["id"] for item in BENCHMARKS} | {"tier_crm"}
 
 
 def list_benchmarks() -> list[dict[str, str]]:
@@ -272,6 +288,66 @@ def _vspaero_rect_mesh(nc: int = 12, ns: int = 24) -> MultiLiftingMesh:
     return combine_wings([wing], reference_area=4.0, reference_chord=1.0, reference_point=(0.25, 0.0, 0.0))
 
 
+def _edge_median(mesh: MultiLiftingMesh) -> float:
+    tri = np.asarray(mesh.xyz, float)[np.asarray(mesh.faces, int)]
+    e = np.linalg.norm(tri - np.roll(tri, 1, axis=1), axis=2).ravel()
+    return float(np.median(e))
+
+
+def _load_field_store() -> Any | None:
+    if not BENCH_FIELDS_NPZ.is_file():
+        return None
+    return np.load(BENCH_FIELDS_NPZ, allow_pickle=False)
+
+
+def _extract_full_field(
+    store: Any | None,
+    prefix: str,
+    wall_mesh: MultiLiftingMesh | None,
+    *,
+    chord: float,
+    refined: bool = False,
+) -> dict | None:
+    if store is None or f"{prefix}__cp" not in store.files:
+        return None
+    cp = np.asarray(store[f"{prefix}__cp"], float).tolist()
+    if f"{prefix}__wall_xyz" in store.files:
+        w_xyz = np.asarray(store[f"{prefix}__wall_xyz"], float).tolist()
+        w_faces = np.asarray(store[f"{prefix}__wall_faces"], int).tolist()
+    elif wall_mesh is not None:
+        w_xyz = np.asarray(wall_mesh.xyz, float).tolist()
+        w_faces = np.asarray(wall_mesh.faces, int).tolist()
+    else:
+        return None
+    wake_xyz = np.asarray(store[f"{prefix}__wake_xyz"], float).tolist() if f"{prefix}__wake_xyz" in store.files else []
+    wake_faces = np.asarray(store[f"{prefix}__wake_faces"], int).tolist() if f"{prefix}__wake_faces" in store.files else []
+    field = dict(
+        vertices=w_xyz + wake_xyz,
+        faces=w_faces,
+        cp=cp,
+        wake_faces=wake_faces,
+        mirror=False,
+        chord=float(chord),
+    )
+    if refined and f"{prefix}__refined" in store.files:
+        field["refined"] = np.asarray(store[f"{prefix}__refined"], bool).tolist()
+    if refined and f"{prefix}__refined_wake" in store.files:
+        field["refined_wake"] = np.asarray(store[f"{prefix}__refined_wake"], bool).tolist()
+    return field
+
+
+def _extract_polar_field(store: Any | None, prefix: str, *, chord: float) -> dict | None:
+    if store is None or f"{prefix}__cp" not in store.files:
+        return None
+    return dict(
+        cp=np.asarray(store[f"{prefix}__cp"], float).tolist(),
+        wake_vertices=np.asarray(store[f"{prefix}__wake_xyz"], float).tolist() if f"{prefix}__wake_xyz" in store.files else [],
+        wake_faces=np.asarray(store[f"{prefix}__wake_faces"], int).tolist() if f"{prefix}__wake_faces" in store.files else [],
+        mirror=False,
+        chord=float(chord),
+    )
+
+
 def _mesh_config_for_spec(spec: Any) -> MeshConfig | str:
     kind, val, _ = parse_size_spec(spec)
     if kind == "preset":
@@ -282,23 +358,51 @@ def _mesh_config_for_spec(spec: Any) -> MeshConfig | str:
     return MeshConfig(max(4, round(1.0 / size)), max(4, round(2.0 / size)), max(6, round(1.0 / size)))
 
 
+def _canonical_bench_id(bench_id: str) -> str:
+    return "design_crm" if bench_id == "tier_crm" else bench_id
+
+
 def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingMesh, dict]:
     """Construct the exact 3D mesh and reference metadata for a benchmark geometry."""
     if bench_id not in BENCHMARK_IDS:
         raise ValueError(f"未知基准算例：{bench_id}")
+    canon_id = _canonical_bench_id(bench_id)
 
-    if bench_id == "euler_tapered":
+    if canon_id.startswith("design_"):
+        from tools.design_library import design_mesh
+
+        design_name = canon_id[len("design_"):]
+        cfg = _mesh_config_for_spec("check" if spec is None else spec)
+        mesh = design_mesh(design_name, config=cfg, wake_panels=1)
+        mcfg = PRESETS[cfg] if isinstance(cfg, str) else cfg
+        tag = cfg if isinstance(cfg, str) else f"{cfg.chord}x{cfg.span}"
+        h_med = _edge_median(mesh)
+        return mesh, dict(
+            tag=tag,
+            size_label=f"{mcfg.chord}×{mcfg.span} · h̄={h_med:.3f}m",
+            edge_median=h_med,
+            automatic=True,
+            design_name=design_name,
+            default_size="screen, design, check",
+            default_alpha="4",
+            default_mach=0.0,
+        )
+
+    if canon_id == "euler_tapered":
         from tools.euler_tapered_wing import baseline_mesh
 
         ref = json.loads(EULER_TAPER_REF.read_text(encoding="utf-8"))
-        nc, ns = _euler_grid_for_spec(bench_id, "check" if spec is None else spec)
+        nc, ns = _euler_grid_for_spec(canon_id, "check" if spec is None else spec)
         mesh = baseline_mesh(ref, nc, ns)
+        h_med = _edge_median(mesh)
         meta = dict(
             trefftz_heights=[0.0],
             tag=f"{nc}x{ns}",
+            size_label=f"{nc}×{ns} · h̄={h_med:.3f}m",
+            edge_median=h_med,
             nc=nc,
             ns=ns,
-            default_size="12x40",
+            default_size="4x12, 8x24, 12x40",
             default_alpha=str(ref["alpha_deg"]),
             default_mach=float(ref["mach"]),
             references=dict(
@@ -312,7 +416,7 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
         )
         return mesh, meta
 
-    if bench_id.startswith("euler_"):
+    if canon_id.startswith("euler_"):
         from tools.euler_span_efficiency import planform
 
         case_map = {
@@ -321,18 +425,21 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
             "euler_ellipse_double": "ellipse-double",
             "euler_crescent_double": "crescent-double",
         }
-        case = case_map[bench_id]
+        case = case_map[canon_id]
         ref = json.loads(EULER_EFF_REF.read_text(encoding="utf-8"))
-        nc, ns = _euler_grid_for_spec(bench_id, "check" if spec is None else spec)
+        nc, ns = _euler_grid_for_spec(canon_id, "check" if spec is None else spec)
         mesh, heights, _ = planform(ref, case, nc, ns)
         ref_e = float(ref["e_farfield"][case])
+        h_med = _edge_median(mesh)
         meta = dict(
             trefftz_heights=[float(h) for h in heights],
             span_m=float(ref["span_m"]),
             tag=f"{nc}x{ns}",
+            size_label=f"{nc}×{ns} · h̄={h_med:.3f}m",
+            edge_median=h_med,
             nc=nc,
             ns=ns,
-            default_size="8x32",
+            default_size="4x12, 6x20, 8x32",
             default_alpha=str(ref["alpha_deg"]),
             default_mach=float(ref["mach"]),
             references=dict(
@@ -341,8 +448,8 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
         )
         return mesh, meta
 
-    if bench_id == "vspaero_rect":
-        kind, val, label = parse_size_spec("design" if spec is None else spec)
+    if canon_id == "vspaero_rect":
+        kind, val, label = parse_size_spec("check" if spec is None else spec)
         if kind == "grid":
             nc_s, ns_s = str(val).split("x")
             nc, ns = int(nc_s), int(ns_s)
@@ -350,10 +457,13 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
             nc, ns = {"screen": (6, 12), "design": (8, 16), "check": (12, 24)}[val]
         else:
             nc, ns = max(4, round(4.0 / val)), max(8, round(8.0 / val))
-        return _vspaero_rect_mesh(nc, ns), dict(tag=f"{nc}x{ns}", default_size="design", default_alpha="0, 2, 4, 6", default_mach=0.3)
+        mesh = _vspaero_rect_mesh(nc, ns)
+        h_med = _edge_median(mesh)
+        return mesh, dict(tag=f"{nc}x{ns}", size_label=f"{nc}×{ns} · h̄={h_med:.3f}m", edge_median=h_med,
+                          default_size="check", default_alpha="0, 2, 4, 6", default_mach=0.5)
 
-    if bench_id == "vspaero_swept30":
-        kind, val, label = parse_size_spec("design" if spec is None else spec)
+    if canon_id == "vspaero_swept30":
+        kind, val, label = parse_size_spec("check" if spec is None else spec)
         if kind == "grid":
             nc_s, ns_s = str(val).split("x")
             nc, ns = int(nc_s), int(ns_s)
@@ -361,9 +471,12 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
             nc, ns = {"screen": (6, 12), "design": (8, 16), "check": (12, 24)}[val]
         else:
             nc, ns = max(4, round(4.0 / val)), max(8, round(8.0 / val))
-        return _swept30_sym_mesh(nc, ns), dict(tag=f"{nc}x{ns}", default_size="design", default_alpha="0, 2, 4, 6", default_mach=0.3)
+        mesh = _swept30_sym_mesh(nc, ns)
+        h_med = _edge_median(mesh)
+        return mesh, dict(tag=f"{nc}x{ns}", size_label=f"{nc}×{ns} · h̄={h_med:.3f}m", edge_median=h_med,
+                          default_size="check", default_alpha="0, 2, 4, 6", default_mach=0.5)
 
-    if bench_id == "vspaero_elliptic":
+    if canon_id == "vspaero_elliptic":
         from tools.issue92 import b3_dpanel
 
         manifest = json.loads(B3_CASES.read_text(encoding="utf-8"))
@@ -372,29 +485,48 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
         wing = b3_dpanel._wing(b3_spec)
         mesh = combine_wings([wing], reference_area=float(b3_spec["sref"]), reference_chord=float(b3_spec["cref"]),
                              reference_point=tuple(float(v) for v in b3_spec["moment_reference"]))
-        return mesh, dict(tag="CAD", default_size="0.35", default_alpha="0, 2, 4, 6", default_mach=0.3)
+        h_med = _edge_median(mesh)
+        return mesh, dict(tag="CAD", size_label=f"CAD · h̄={h_med:.3f}m", edge_median=h_med,
+                          default_size="0.35", default_alpha="0, 2, 4, 6", default_mach=0.5)
 
-    if bench_id in ("eng_tandem", "eng_canard", "eng_swept30", "amr_tandem"):
+    if canon_id in ("eng_tandem", "eng_canard", "eng_swept30", "amr_tandem"):
         from tools.concept_sweep import configuration_meshes
 
-        key = {"eng_tandem": "tandem", "eng_canard": "canard", "eng_swept30": "swept30", "amr_tandem": "tandem"}[bench_id]
+        key = {"eng_tandem": "tandem", "eng_canard": "canard", "eng_swept30": "swept30", "amr_tandem": "tandem"}[canon_id]
         mesh = dict(configuration_meshes(engineering=True))[key]
-        return mesh, dict(tag="design", automatic=True, default_size="0.35", default_alpha="-5, 0, 2, 4, 8, 12, 16, 20", default_mach=0.0)
+        h_med = _edge_median(mesh)
+        return mesh, dict(tag="design", size_label=f"5×8 · h̄={h_med:.3f}m", edge_median=h_med, automatic=True,
+                          default_size="0.35", default_alpha="-5, 0, 2, 4, 8, 12, 16, 20", default_mach=0.0)
 
-    if bench_id in ("eng_crm_design", "tier_crm"):
+    if canon_id == "eng_crm_design":
         from tools.design_library import design_mesh
 
         cfg = _mesh_config_for_spec("design" if spec is None else spec)
-        mesh = design_mesh("crm", config=cfg, wake_panels=1)
-        tag = cfg if isinstance(cfg, str) else f"{cfg.chord_panels}c"
-        return mesh, dict(tag=tag, automatic=True, design_name="crm", default_size="design", default_alpha="4", default_mach=0.0)
+        mesh = design_mesh("crm", config=cfg, wake_panels=4, wake_chords=4.0)
+        mcfg = PRESETS[cfg] if isinstance(cfg, str) else cfg
+        tag = cfg if isinstance(cfg, str) else f"{cfg.chord}x{cfg.span}"
+        h_med = _edge_median(mesh)
+        return mesh, dict(tag=tag, size_label=f"{mcfg.chord}×{mcfg.span} · h̄={h_med:.3f}m", edge_median=h_med,
+                          automatic=True, design_name="crm", default_size="design",
+                          default_alpha="-5, 0, 2, 4, 8, 12, 16, 20", default_mach=0.0)
 
     from tools.concept_sweep import tapered_wing
 
-    cfg = _mesh_config_for_spec("design" if spec is None else spec)
-    mesh = tapered_wing(PRESETS[cfg] if isinstance(cfg, str) else cfg)
-    tag = cfg if isinstance(cfg, str) else f"{cfg.chord_panels}c"
-    return mesh, dict(tag=tag, automatic=True, default_size="design", default_alpha="4", default_mach=0.0)
+    spec_use = ("screen" if canon_id == "amr_taper10" else "design") if spec is None else spec
+    cfg = _mesh_config_for_spec(spec_use)
+    mcfg = PRESETS[cfg] if isinstance(cfg, str) else cfg
+    mesh = tapered_wing(mcfg)
+    tag = cfg if isinstance(cfg, str) else f"{cfg.chord}x{cfg.span}"
+    h_med = _edge_median(mesh)
+    return mesh, dict(
+        tag=tag,
+        size_label=f"{mcfg.chord}×{mcfg.span} · h̄={h_med:.3f}m",
+        edge_median=h_med,
+        automatic=True,
+        default_size="-5, 0, 2, 4, 8, 12, 16, 20" if canon_id == "eng_taper10" else "screen, design, check",
+        default_alpha="-5, 0, 2, 4, 8, 12, 16, 20" if canon_id == "eng_taper10" else "4",
+        default_mach=0.0,
+    )
 
 
 def mesh_to_surface_dict(mesh: MultiLiftingMesh, bench_id: str | None = None, meta: dict | None = None) -> dict:
@@ -424,26 +556,163 @@ def mesh_to_surface_dict(mesh: MultiLiftingMesh, bench_id: str | None = None, me
     )
 
 
-def _load_euler_tapered_result(meta: dict) -> tuple[dict, list[str]]:
+def _load_design_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: Any | None, design_doc: dict | None) -> tuple[dict, list[str]]:
+    design_name = _canonical_bench_id(bench_id)[len("design_"):]
+    label_cn = DESIGN_LABELS.get(design_name, design_name)
+    cases = (design_doc or {}).get("cases") or {}
+    c_doc = cases.get(design_name)
+    if c_doc is None:
+        raise ValueError(f"设计收敛结果缺失：{design_name}（请运行 python -m tools.build_web_benchmarks 生成）")
+
+    density_rows = []
+    for r in c_doc["tiers"]:
+        tier = r["tier"]
+        tier_mesh, _ = build_benchmark_mesh(bench_id, tier)
+        field = _extract_full_field(store, f"design_{design_name}__{tier}", tier_mesh, chord=tier_mesh.reference_chord)
+        density_rows.append(
+            dict(
+                tag=tier,
+                size_label=r.get("size_label") or r.get("grid_label") or tier,
+                grid_label=r.get("grid_label") or tier,
+                panels=int(r["panels"]),
+                wake_panels=int(r.get("wake_panels", 0)),
+                CL=r["CL"],
+                CL_gamma=r["CL_gamma"],
+                CDi=r.get("CDi"),
+                CD_pressure=r["CD_pressure"],
+                CM_y=r["CM_y"],
+                span_efficiency=r.get("span_efficiency"),
+                residual=r.get("residual"),
+                unknowns=r.get("unknowns"),
+                drag_guidance=r.get("drag_guidance"),
+                group_rows=r.get("group_rows"),
+                seconds=r.get("seconds"),
+                CDi_vs_check_pct=None if r.get("CDi_rel_vs_check") is None else 100.0 * r["CDi_rel_vs_check"],
+                CDp_vs_check_pct=None if r.get("CDp_rel_vs_check") is None else 100.0 * r["CDp_rel_vs_check"],
+                resolved=bool(r.get("success", True)),
+                field=field,
+            )
+        )
+    finest = density_rows[-1]
+    has_cdi = any(p.get("CDi") is not None for p in density_rows)
+    metrics = ["CL", "CDi", "CD_pressure"] if has_cdi else ["CL", "CD_pressure", "CM_y"]
+    tier_colors = {"screen": "#8498b0", "design": "#5cc8f2", "check": "#67d996"}
+    polar_series = []
+    for tier in ("screen", "design", "check"):
+        p_rows = (c_doc.get("polars") or {}).get(tier)
+        if not p_rows:
+            continue
+        tr = next((x for x in density_rows if x["tag"] == tier), None)
+        lbl = f"{tier} ({tr['size_label']}, {tr['panels']}面)" if tr else tier
+        polar_series.append(
+            dict(
+                label=lbl,
+                color=tier_colors.get(tier, "#5cc8f2"),
+                dashed=(tier == "screen"),
+                points=[dict(alpha=p["alpha"], CL=p["CL"], CDi=p.get("CDi"), CD_pressure=p["CD_pressure"], CM_y=p["CM_y"]) for p in p_rows],
+            )
+        )
+    cdi_note = (
+        f"Trefftz CDi 仅偏差 {density_rows[0]['CDi_vs_check_pct']:+.2f}%"
+        if density_rows[0].get("CDi_vs_check_pct") is not None
+        else "非平面折转尾缘不适用平面 Trefftz 假定"
+    )
+    cdp_note = (
+        f"screen 档 CD_pressure 相对 check 档偏差 {density_rows[0]['CDp_vs_check_pct']:+.1f}%，"
+        if density_rows[0].get("CDp_vs_check_pct") is not None
+        else ""
+    )
+    result = dict(
+        mode="fixed",
+        benchmark_id=bench_id,
+        benchmark_title=f"设计构型 · {label_cn} ({design_name})",
+        alpha=4.0,
+        mach=0.0,
+        CL=finest["CL"],
+        CL_gamma=finest["CL_gamma"],
+        CD=finest["CD_pressure"],
+        CDi=finest.get("CDi"),
+        CM=finest["CM_y"],
+        span_efficiency=finest.get("span_efficiency"),
+        panels=finest["panels"],
+        wake_panels=finest["wake_panels"],
+        residual=finest.get("residual"),
+        unknowns=finest.get("unknowns"),
+        drag_guidance=finest.get("drag_guidance"),
+        group_rows=finest.get("group_rows"),
+        wall_formulation="galerkin",
+        kutta="pressure",
+        density_rows=density_rows,
+        field=finest.get("field"),
+        convergence=dict(
+            kind="mesh",
+            title=f"{label_cn} ({design_name}) 三档网格收敛性 (α=4°)",
+            x_key="panels",
+            x_label="壁面面元数",
+            metrics=metrics,
+            series=[
+                dict(
+                    label=f"{label_cn} (screen→design→check)",
+                    color="#5cc8f2",
+                    points=[{k: v for k, v in p.items() if k not in ("field", "group_rows", "drag_guidance")} for p in density_rows],
+                )
+            ],
+            references={},
+        ),
+        reference_polars=dict(
+            title=f"{label_cn} 多密度固定尾迹极曲线 (-5°~20°)",
+            x_key="alpha",
+            series=polar_series,
+        ),
+        note=f"{label_cn} screen→design→check 网格收敛：{cdp_note}{cdi_note}。切换上方「网格」下拉可查看各档位壁面 Cp 与尾迹。",
+    )
+    logs = [
+        f"[设计库网格收敛] {label_cn} ({design_name}) · α=4° · pressure Kutta",
+        *[
+            (
+                f"  [{r['tag']} | {r['size_label']} | {r['panels']}面/{r['wake_panels']}尾迹] "
+                f"CL={r['CL']:.4f}, CDi={('-' if r['CDi'] is None else format(r['CDi'], '.5f'))}, "
+                f"CDp={r['CD_pressure']:.5f}, t={r['seconds']:.2f}s"
+            )
+            for r in density_rows
+        ],
+    ]
+    return result, logs
+
+
+def _load_euler_tapered_result(meta: dict, store: Any | None, design_doc: dict | None) -> tuple[dict, list[str]]:
     env = json.loads(ENVELOPE_FILE.read_text(encoding="utf-8"))["euler_tapered_wing"]
     ref = env["reference"]
     rows = env["rows"]
+    euler_meta = {r["tag"]: r for r in ((design_doc or {}).get("euler_meta") or {}).get("euler_tapered", [])}
     m0_pts = []
     m25_pts = []
     for r in rows:
+        tag = f"{r['nc']}x{r['ns']}"
+        em = euler_meta.get(tag, {})
         pt = dict(
-            tag=f"{r['nc']}x{r['ns']}",
+            tag=tag,
+            size_label=em.get("size_label") or f"{r['nc']}×{r['ns']}",
             panels=r["faces"],
+            wake_panels=em.get("wake_panels"),
             CL=r["surface_CL"],
             CL_gamma=r["CL_gamma"],
             CDi=r["circulation_CDi"],
             CD_pressure=r["surface_CD"],
+            residual=em.get("residual"),
+            unknowns=em.get("unknowns"),
+            seconds=r.get("seconds"),
             CL_err_pct=100.0 * r["relative_error"]["surface_CL"],
             CDi_err_pct=100.0 * r["relative_error"]["circulation_CDi"],
             CDp_err_pct=100.0 * r["relative_error"]["surface_CD"],
             resolved=r["success"],
         )
-        (m25_pts if r["mach"] > 0 else m0_pts).append(pt)
+        if r["mach"] > 0:
+            tier_mesh, _ = build_benchmark_mesh("euler_tapered", tag)
+            pt["field"] = _extract_full_field(store, f"euler_tapered__{tag}", tier_mesh, chord=tier_mesh.reference_chord)
+            m25_pts.append(pt)
+        else:
+            m0_pts.append(pt)
     finest = m25_pts[-1]
     convergence = dict(
         kind="mesh",
@@ -452,7 +721,7 @@ def _load_euler_tapered_result(meta: dict) -> tuple[dict, list[str]]:
         x_label="壁面面元数",
         metrics=["CL", "CDi", "CD_pressure"],
         series=[
-            dict(label="DPanel M=0.25 (3D Gothert)", color="#5cc8f2", points=m25_pts),
+            dict(label="DPanel M=0.25 (3D Gothert)", color="#5cc8f2", points=[{k: v for k, v in p.items() if k != "field"} for p in m25_pts]),
             dict(label="DPanel M=0 (不可压)", color="#8498b0", dashed=True, points=m0_pts),
         ],
         references=meta["references"],
@@ -479,8 +748,13 @@ def _load_euler_tapered_result(meta: dict) -> tuple[dict, list[str]]:
         CD=finest["CD_pressure"],
         CDi=finest["CDi"],
         panels=finest["panels"],
+        wake_panels=finest.get("wake_panels"),
+        residual=finest.get("residual"),
+        unknowns=finest.get("unknowns"),
         wall_formulation="galerkin",
         kutta="pressure",
+        density_rows=m25_pts,
+        field=finest.get("field"),
         convergence=convergence,
         reference_polars=polar_compare,
         note="Euler 翼含圆形端盖伸出名义展长，DPanel 为平端盖；接入 3D Gothert 后 12x40 网格 CL 误差由 -3.30% 降至 -1.26%，CDi 由 -5.57% 降至 -1.71%。",
@@ -493,7 +767,7 @@ def _load_euler_tapered_result(meta: dict) -> tuple[dict, list[str]]:
     return result, logs
 
 
-def _load_euler_eff_result(bench_id: str, meta: dict) -> tuple[dict, list[str]]:
+def _load_euler_eff_result(bench_id: str, meta: dict, store: Any | None, design_doc: dict | None) -> tuple[dict, list[str]]:
     case = {
         "euler_ellipse": "ellipse",
         "euler_crescent": "crescent",
@@ -503,12 +777,15 @@ def _load_euler_eff_result(bench_id: str, meta: dict) -> tuple[dict, list[str]]:
     ref = json.loads(EULER_EFF_REF.read_text(encoding="utf-8"))
     res_all = json.loads(EULER_EFF_RES.read_text(encoding="utf-8"))
     env = json.loads(ENVELOPE_FILE.read_text(encoding="utf-8"))["euler_span_efficiency"]
+    comp_meta = ((design_doc or {}).get("euler_meta") or {}).get(bench_id) or []
     pts_incomp = []
     for r in res_all["rows"]:
         if r["case"] == case and r["kutta"] == "pressure":
+            tag = f"{r['chord_panels']}x{r['span_panels']}"
             pts_incomp.append(
                 dict(
-                    tag=f"{r['chord_panels']}x{r['span_panels']}",
+                    tag=tag,
+                    size_label=f"{r['chord_panels']}×{r['span_panels']}",
                     panels=r["faces"],
                     CL=r["CL_pressure"],
                     CL_gamma=r["CL_gamma"],
@@ -520,23 +797,52 @@ def _load_euler_eff_result(bench_id: str, meta: dict) -> tuple[dict, list[str]]:
             )
     env_row = next(r for r in env["rows"] if r["case"] == case)
     c_row = env_row["compressible"]
-    pts_comp = [
-        dict(
-            tag="8x32 M=0.20",
-            panels=env_row["faces"],
-            CL=c_row["CL"],
-            CL_gamma=c_row["CL_gamma"],
-            CDi=c_row["CDi"],
-            CD_pressure=c_row["CD_pressure"],
-            span_efficiency=c_row["e"],
-            e_err_pct=100.0 * c_row["e_relative_error"],
-            resolved=c_row["success"],
+    density_rows = []
+    if comp_meta:
+        for r in comp_meta:
+            tier_mesh, _ = build_benchmark_mesh(bench_id, r["tag"])
+            field = _extract_full_field(store, f"{bench_id}__{r['tag']}", tier_mesh, chord=tier_mesh.reference_chord)
+            density_rows.append(
+                dict(
+                    tag=r["tag"],
+                    size_label=r["size_label"],
+                    panels=r["panels"],
+                    wake_panels=r.get("wake_panels"),
+                    CL=r["CL"],
+                    CL_gamma=r["CL_gamma"],
+                    CDi=r["CDi"],
+                    CD_pressure=r["CD_pressure"],
+                    CM_y=r.get("CM_y"),
+                    span_efficiency=r["span_efficiency"],
+                    e_err_pct=r["e_err_pct"],
+                    residual=r.get("residual"),
+                    unknowns=r.get("unknowns"),
+                    seconds=r.get("seconds"),
+                    resolved=True,
+                    field=field,
+                )
+            )
+    else:
+        fin_mesh, _ = build_benchmark_mesh(bench_id, "8x32")
+        density_rows.append(
+            dict(
+                tag="8x32",
+                size_label="8×32",
+                panels=env_row["faces"],
+                CL=c_row["CL"],
+                CL_gamma=c_row["CL_gamma"],
+                CDi=c_row["CDi"],
+                CD_pressure=c_row["CD_pressure"],
+                span_efficiency=c_row["e"],
+                e_err_pct=100.0 * c_row["e_relative_error"],
+                resolved=c_row["success"],
+                field=_extract_full_field(store, f"{bench_id}__8x32", fin_mesh, chord=fin_mesh.reference_chord),
+            )
         )
-    ]
     ref_e = float(ref["e_farfield"][case])
     series = [
-        dict(label="DPanel M=0 (4x12→8x32)", color="#5cc8f2", points=pts_incomp),
-        dict(label="DPanel M=0.20 Gothert (8x32)", color="#67d996", marker_only=True, points=pts_comp),
+        dict(label="DPanel M=0.20 Gothert (4x12→8x32)", color="#67d996", points=[{k: v for k, v in p.items() if k != "field"} for p in density_rows]),
+        dict(label="DPanel M=0 (不可压 4x12→8x32)", color="#5cc8f2", dashed=True, points=pts_incomp),
     ]
     logs = [
         f"[文献] {ref['source']}",
@@ -548,10 +854,7 @@ def _load_euler_eff_result(bench_id: str, meta: dict) -> tuple[dict, list[str]]:
         readings = ref["spanload_figure_readings"]
         finest = [r for r in res_all["rows"] if r["case"] == case and r["kutta"] == "pressure"][-1]
         eta = readings["eta"]
-        spanload_compare = dict(
-            eta=eta,
-            groups={},
-        )
+        spanload_compare = dict(eta=eta, groups={})
         for name in ("bottom", "top"):
             if name in finest.get("section_circulation_comparison", {}):
                 spanload_compare["groups"][name] = dict(
@@ -562,6 +865,7 @@ def _load_euler_eff_result(bench_id: str, meta: dict) -> tuple[dict, list[str]]:
         free_doc = json.loads(EULER_EFF_FREE.read_text(encoding="utf-8"))
         for row in free_doc.get("rows", []):
             logs.append(f"[自由尾迹对照 {row['method']}] CL={row['CL_pressure']:.4f}, 滑移={row['group_probes']['bottom']['area_normal_slip_rms']:.4f}")
+    finest_d = density_rows[-1]
     result = dict(
         mode="fixed",
         benchmark_id=bench_id,
@@ -570,14 +874,20 @@ def _load_euler_eff_result(bench_id: str, meta: dict) -> tuple[dict, list[str]]:
         mach=0.20,
         beta=float(np.sqrt(1.0 - 0.20 ** 2)),
         compressibility="gothert_prandtl_glauert",
-        CL=c_row["CL"],
-        CL_gamma=c_row["CL_gamma"],
-        CD=c_row["CD_pressure"],
-        CDi=c_row["CDi"],
-        span_efficiency=c_row["e"],
-        panels=env_row["faces"],
+        CL=finest_d["CL"],
+        CL_gamma=finest_d["CL_gamma"],
+        CD=finest_d["CD_pressure"],
+        CDi=finest_d["CDi"],
+        CM=finest_d.get("CM_y"),
+        span_efficiency=finest_d["span_efficiency"],
+        panels=finest_d["panels"],
+        wake_panels=finest_d.get("wake_panels"),
+        residual=finest_d.get("residual"),
+        unknowns=finest_d.get("unknowns"),
         wall_formulation="galerkin",
         kutta="pressure",
+        density_rows=density_rows,
+        field=finest_d.get("field"),
         convergence=dict(
             kind="mesh",
             title=f"Euler Schirra & Watmuff {case} 网格收敛 (α=4°)",
@@ -593,11 +903,10 @@ def _load_euler_eff_result(bench_id: str, meta: dict) -> tuple[dict, list[str]]:
     return result, logs
 
 
-def _load_vspaero_subsonic_result(bench_id: str) -> tuple[dict, list[str]]:
+def _load_vspaero_subsonic_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: Any | None) -> tuple[dict, list[str]]:
     case = {"vspaero_rect": "rect", "vspaero_elliptic": "elliptic", "vspaero_swept30": "swept30_sym"}[bench_id]
     vsp_doc = json.loads(ENVELOPE_FILE.read_text(encoding="utf-8"))["vspaero_subsonic"]
     c_doc = vsp_doc["cases"][case]
-    # Compare M=0.0 and M=0.5 (and include M=0.3 as optional)
     colors = {0.0: "#7ea8d8", 0.3: "#5cc8f2", 0.5: "#67d996"}
     vsp_colors = {0.0: "#e09f5a", 0.3: "#ff9d5c", 0.5: "#ff6b6b"}
     series = []
@@ -621,7 +930,22 @@ def _load_vspaero_subsonic_result(bench_id: str) -> tuple[dict, list[str]]:
     m5 = c_doc["mach_rows"][-1]
     dp4 = m5["alpha4_dpanel"]
     vsp4 = m5["alpha4_vspaero"]
-    polar_rows = [dict(alpha=p["alpha_deg"], CL=p["CL"], CDi=p["CDi"], CD_pressure=p["CD_pressure"], CM_y=p["CM_y"], resolved=True) for p in m5["dpanel_polar"]]
+    polar_rows = []
+    for p in m5["dpanel_polar"]:
+        fld = _extract_polar_field(store, f"{bench_id}__a{int(round(p['alpha_deg']))}", chord=mesh.reference_chord)
+        polar_rows.append(
+            dict(
+                alpha=p["alpha_deg"],
+                CL=p["CL"],
+                CDi=p["CDi"],
+                CD_pressure=p["CD_pressure"],
+                CM_y=p["CM_y"],
+                resolved=True,
+                field=fld,
+            )
+        )
+    wall = dict(vertices=np.asarray(mesh.xyz, float).tolist(), faces=np.asarray(mesh.faces, int).tolist())
+    a4_full = _extract_full_field(store, f"{bench_id}__a4", mesh, chord=mesh.reference_chord)
     result = dict(
         mode="fixed_polar",
         benchmark_id=bench_id,
@@ -635,7 +959,13 @@ def _load_vspaero_subsonic_result(bench_id: str) -> tuple[dict, list[str]]:
         CD=dp4["CD_pressure"],
         CDi=dp4["CDi"],
         CM=dp4["CM_y"],
-        panels=c_doc["dpanel_faces"],
+        panels=len(mesh.faces),
+        wake_panels=sum(len(g.wake_faces) for g in mesh.groups),
+        size_label=meta.get("size_label"),
+        wall_formulation="galerkin",
+        kutta="pressure",
+        wall=wall,
+        field=a4_full,
         polar=polar_rows,
         reference_polars=dict(
             title=f"DPanel vs VSPAERO 3.57.1 ({case}, M=0 / 0.3 / 0.5)",
@@ -654,7 +984,7 @@ def _load_vspaero_subsonic_result(bench_id: str) -> tuple[dict, list[str]]:
     return result, logs
 
 
-def _load_engineering_result(bench_id: str) -> tuple[dict, list[str]]:
+def _load_engineering_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: Any | None) -> tuple[dict, list[str]]:
     key = {"eng_tandem": "tandem", "eng_swept30": "swept30", "eng_canard": "canard", "eng_crm_design": "crm_design", "eng_taper10": "taper10"}[bench_id]
     eng = json.loads(ENGINEERING_RES.read_text(encoding="utf-8"))["results"][key]
     vsp = json.loads(FREE_VSP_RES.read_text(encoding="utf-8"))["cases"].get(key) if FREE_VSP_RES.is_file() else None
@@ -673,12 +1003,24 @@ def _load_engineering_result(bench_id: str) -> tuple[dict, list[str]]:
                 points=[dict(alpha=p["AoA"], CL=p["CLwtot"], CDi=p["CDiw"], CM_y=p["CMiy"], aft_CL=p.get("aft_CL")) for p in vsp],
             )
         )
-    polar_rows = [
-        dict(alpha=r["alpha"], CL=r["CL"], CD_pressure=r["CD_pressure"], CM_y=r["CM_y"], resolved=bool(r["L1"]), status=r["status"])
-        for r in eng
-    ]
+    polar_rows = []
+    for r in eng:
+        fld = _extract_polar_field(store, f"{bench_id}__a{int(round(r['alpha']))}", chord=mesh.reference_chord)
+        polar_rows.append(
+            dict(
+                alpha=r["alpha"],
+                CL=r["CL"],
+                CD_pressure=r["CD_pressure"],
+                CM_y=r["CM_y"],
+                resolved=bool(r["L1"]),
+                status=r["status"],
+                field=fld,
+            )
+        )
     last = eng[-1]
     conv_ok = sum(1 for r in eng if r["L1"])
+    wall = dict(vertices=np.asarray(mesh.xyz, float).tolist(), faces=np.asarray(mesh.faces, int).tolist())
+    last_full = _extract_full_field(store, f"{bench_id}__a{int(round(last['alpha']))}", mesh, chord=mesh.reference_chord)
     result = dict(
         mode="free",
         wake_method="filament",
@@ -688,16 +1030,21 @@ def _load_engineering_result(bench_id: str) -> tuple[dict, list[str]]:
         CL=last["CL"],
         CD=last["CD_pressure"],
         CM=last["CM_y"],
+        panels=len(mesh.faces),
+        wake_panels=len(last_full["wake_faces"]) if last_full else sum(len(g.wake_faces) for g in mesh.groups),
+        size_label=meta.get("size_label"),
         converged=all(r["L1"] for r in eng),
         engineering_converged=all(r["L1"] for r in eng),
         iterations=last["steps"],
+        wall=wall,
+        field=last_full,
         polar=polar_rows,
         reference_polars=dict(
             title=f"{key} 大迎角极曲线：自由尾迹 vs 固定尾迹" + (" vs VSPAERO" if vsp else ""),
             x_key="alpha",
             series=series,
         ),
-        note=f"-5°~20° 全 {len(eng)} 个迎角 L1 工程收敛率 {conv_ok}/{len(eng)}。",
+        note=f"-5°~20° 全 {len(eng)} 个迎角 L1 工程收敛率 {conv_ok}/{len(eng)}。点上方迎角切换自由尾迹形态与壁面 Cp。",
     )
     logs = [
         f"[P1-4 工程基准] 模型={key}，L1 收敛 {conv_ok}/{len(eng)}",
@@ -706,25 +1053,36 @@ def _load_engineering_result(bench_id: str) -> tuple[dict, list[str]]:
     return result, logs
 
 
-def _load_tier_or_amr_result(bench_id: str) -> tuple[dict, list[str]]:
+def _load_tier_or_amr_result(bench_id: str, store: Any | None, design_doc: dict | None) -> tuple[dict, list[str]]:
     if bench_id.startswith("tier_"):
         key = "taper10" if bench_id == "tier_taper10" else "crm"
         doc = json.loads(ENVELOPE_FILE.read_text(encoding="utf-8"))["mesh_tier_drag"]["configs"][key]
-        pts = [
-            dict(
-                tag=r["tier"],
-                panels=r["panels"],
-                CL=r["CL"],
-                CL_gamma=r["CL_gamma"],
-                CDi=r["CDi"],
-                CD_pressure=r["CD_pressure"],
-                CM_y=r["CM_y"],
-                CDi_vs_check_pct=100.0 * r["CDi_rel_vs_check"],
-                CDp_vs_check_pct=100.0 * r["CD_pressure_rel_vs_check"],
-                resolved=r["success"],
+        t_meta = {r["tier"]: r for r in ((design_doc or {}).get("tier_taper10_meta") or [])}
+        pts = []
+        for r in doc:
+            tm = t_meta.get(r["tier"], {})
+            tier_mesh, _ = build_benchmark_mesh(bench_id, r["tier"])
+            fld = _extract_full_field(store, f"{bench_id}__{r['tier']}", tier_mesh, chord=tier_mesh.reference_chord)
+            pts.append(
+                dict(
+                    tag=r["tier"],
+                    size_label=tm.get("size_label") or r["tier"],
+                    panels=r["panels"],
+                    wake_panels=tm.get("wake_panels"),
+                    CL=r["CL"],
+                    CL_gamma=r["CL_gamma"],
+                    CDi=r["CDi"],
+                    CD_pressure=r["CD_pressure"],
+                    CM_y=r["CM_y"],
+                    residual=tm.get("residual"),
+                    unknowns=tm.get("unknowns"),
+                    seconds=r.get("seconds"),
+                    CDi_vs_check_pct=100.0 * r["CDi_rel_vs_check"],
+                    CDp_vs_check_pct=100.0 * r["CD_pressure_rel_vs_check"],
+                    resolved=r["success"],
+                    field=fld,
+                )
             )
-            for r in doc
-        ]
         finest = pts[-1]
         result = dict(
             mode="fixed",
@@ -737,32 +1095,41 @@ def _load_tier_or_amr_result(bench_id: str) -> tuple[dict, list[str]]:
             CDi=finest["CDi"],
             CM=finest["CM_y"],
             panels=finest["panels"],
+            wake_panels=finest.get("wake_panels"),
+            residual=finest.get("residual"),
+            unknowns=finest.get("unknowns"),
+            wall_formulation="galerkin",
+            kutta="pressure",
+            density_rows=pts,
+            field=finest.get("field"),
             convergence=dict(
                 kind="mesh",
                 title=f"{key} 三档网格阻力收敛（α=4°）",
                 x_key="panels",
                 x_label="壁面面元数",
                 metrics=["CL", "CDi", "CD_pressure"],
-                series=[dict(label=f"{key} (screen→design→check)", color="#5cc8f2", points=pts)],
+                series=[dict(label=f"{key} (screen→design→check)", color="#5cc8f2", points=[{k: v for k, v in p.items() if k != "field"} for p in pts])],
                 references={},
             ),
             note=f"screen 档 CD_pressure 相对 check 档偏差 {pts[0]['CDp_vs_check_pct']:+.1f}%，而 Trefftz CDi 仅 {pts[0]['CDi_vs_check_pct']:+.1f}%；诱导阻力请看 Trefftz CDi。",
         )
-        logs = [f"[{r['tag']} ({r['panels']}面)] CL={r['CL']:.4f}, CDi={r['CDi']:.5f} ({r['CDi_vs_check_pct']:+.2f}%), CDp={r['CD_pressure']:.5f} ({r['CDp_vs_check_pct']:+.2f}%)" for r in pts]
+        logs = [f"[{r['tag']} | {r['size_label']} | {r['panels']}面] CL={r['CL']:.4f}, CDi={r['CDi']:.5f} ({r['CDi_vs_check_pct']:+.2f}%), CDp={r['CD_pressure']:.5f} ({r['CDp_vs_check_pct']:+.2f}%)" for r in pts]
         return result, logs
 
-    key = "taper10_fixed" if bench_id == "amr_taper10" else "tandem_free"
+    key = "taper10_fixed" if bench_id == "amr_taper10" else "tandem_free_filament"
     amr_doc = json.loads(AMR_RES.read_text(encoding="utf-8"))["results"][key]
     colors = {"uniform": "#8498b0", "recovery": "#f0c674", "adjoint": "#5cc8f2"}
     labels = {"uniform": "均匀加密", "recovery": "梯度恢复 AMR", "adjoint": "伴随目标导向 AMR"}
     series = []
     for strat in ("uniform", "recovery", "adjoint"):
         pts = []
-        for r in amr_doc[strat]:
+        for idx_lvl, r in enumerate(amr_doc[strat]):
             pts.append(
                 dict(
-                    tag=f"{r['faces']}面",
+                    tag=f"第 {idx_lvl} 级 ({r['faces']}面)",
+                    size_label=f"壁面 {r['faces']} / 尾迹 {r['wake_faces']}",
                     panels=r["faces"],
+                    wake_panels=r["wake_faces"],
                     CL=r["CL"],
                     CD_pressure=r["CD_pressure"],
                     error_CL=r["error_CL"],
@@ -772,14 +1139,20 @@ def _load_tier_or_amr_result(bench_id: str) -> tuple[dict, list[str]]:
             )
         series.append(dict(label=labels[strat], color=colors[strat], dashed=(strat == "uniform"), points=pts))
     finest = amr_doc["adjoint"][-1]
+    fld = _extract_full_field(store, bench_id, None, chord=1.0, refined=True)
     result = dict(
         mode="free" if "free" in key else "fixed",
+        wake_method="filament" if "free" in key else None,
         benchmark_id=bench_id,
         benchmark_title=f"{key} AMR 收敛对比 (α=8°)",
         alpha=8.0,
         CL=finest["CL"],
         CD=finest["CD_pressure"],
         panels=finest["faces"],
+        wake_panels=finest["wake_faces"],
+        wall_formulation="galerkin",
+        kutta="pressure",
+        field=fld,
         convergence=dict(
             kind="amr",
             title=f"{key} 网格收敛：误差相对高密参考 (α=8°)",
@@ -789,7 +1162,7 @@ def _load_tier_or_amr_result(bench_id: str) -> tuple[dict, list[str]]:
             series=series,
             references={},
         ),
-        note="对比同起点下均匀加密、梯度恢复与伴随目标导向 AMR 随面数增加逼近高密参考解的收敛过程。",
+        note="对比同起点下均匀加密、梯度恢复与伴随目标导向 AMR 随面数增加逼近高密参考解的收敛过程；壁面 Cp 视图中洋红边标出伴随加密区。",
     )
     logs = [f"[{s['label']}] " + " -> ".join(f"{p['panels']}面(ΔCL={p['error_CL']:.4f})" for p in s["points"]) for s in series]
     return result, logs
@@ -797,16 +1170,27 @@ def _load_tier_or_amr_result(bench_id: str) -> tuple[dict, list[str]]:
 
 def load_benchmark_record(bench_id: str) -> tuple[MultiLiftingMesh, dict, dict, dict, list[str]]:
     """Return (mesh, meta, surface_dict, result_dict, logs) for a preset benchmark."""
-    mesh, meta = build_benchmark_mesh(bench_id, None)
+    canon_id = _canonical_bench_id(bench_id)
+    mesh, meta = build_benchmark_mesh(canon_id, None)
     surface = mesh_to_surface_dict(mesh, bench_id=bench_id, meta=meta)
-    if bench_id == "euler_tapered":
-        result, logs = _load_euler_tapered_result(meta)
-    elif bench_id.startswith("euler_"):
-        result, logs = _load_euler_eff_result(bench_id, meta)
-    elif bench_id.startswith("vspaero_"):
-        result, logs = _load_vspaero_subsonic_result(bench_id)
-    elif bench_id.startswith("eng_"):
-        result, logs = _load_engineering_result(bench_id)
-    else:
-        result, logs = _load_tier_or_amr_result(bench_id)
+    store = _load_field_store()
+    design_doc = json.loads(DESIGN_CONV_RES.read_text(encoding="utf-8")) if DESIGN_CONV_RES.is_file() else None
+    try:
+        if canon_id.startswith("design_"):
+            result, logs = _load_design_result(bench_id, mesh, meta, store, design_doc)
+        elif canon_id == "euler_tapered":
+            result, logs = _load_euler_tapered_result(meta, store, design_doc)
+        elif canon_id.startswith("euler_"):
+            result, logs = _load_euler_eff_result(canon_id, meta, store, design_doc)
+        elif canon_id.startswith("vspaero_"):
+            result, logs = _load_vspaero_subsonic_result(canon_id, mesh, meta, store)
+        elif canon_id.startswith("eng_"):
+            result, logs = _load_engineering_result(canon_id, mesh, meta, store)
+        else:
+            result, logs = _load_tier_or_amr_result(canon_id, store, design_doc)
+    finally:
+        if store is not None and hasattr(store, "close"):
+            store.close()
+    result["benchmark_id"] = bench_id
+    result["readonly"] = True
     return mesh, meta, surface, result, logs

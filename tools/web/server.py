@@ -115,6 +115,7 @@ class Handler(BaseHTTPRequestHandler):
                 job.mesh_options = record["mesh_options"]
                 job.result = record["result"]
                 job.log = record["log"]
+                job.readonly = bool(record.get("readonly"))
                 job.state = "done" if job.result else ("meshed" if record["mesh"] else "built")
                 with LOCK:
                     JOBS[run_id] = job
@@ -128,7 +129,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, {"error": "unknown job"})
                 return
             self._send(200, dict(id=job.run_dir.name, state=job.state, error=job.error,
-                                 log=job.log, result=job.result,
+                                 log=job.log, result=job.result, readonly=bool(getattr(job, "readonly", False)),
                                  build=job.build, mesh_info=job.mesh_info,
                                  mesh_options=job.mesh_options,
                                  elapsed=time.time() - job.started))
@@ -152,6 +153,7 @@ class Handler(BaseHTTPRequestHandler):
                                  alpha=(job.mesh_options or {}).get("alpha"),
                                  preset=(job.mesh_options or {}).get("preset"),
                                  multi_meshes=(job.mesh_info or {}).get("multi_meshes"),
+                                 size_label=(job.mesh_info or {}).get("size_label"),
                                  wake_groups=(job.mesh_info or {}).get("wake_groups")))
             return
         self._send(404, {"error": "not found: " + path})
@@ -179,6 +181,19 @@ class Handler(BaseHTTPRequestHandler):
                     JOBS[job.run_dir.name] = job
                 self._send(200, record)
                 return
+            if path == "/api/unlock":
+                source_job = _job(str(body.get("job", "")))
+                if source_job is None:
+                    self._send(404, {"error": "unknown job"})
+                    return
+                if source_job.state in ("meshing", "solving"):
+                    self._send(409, {"error": "job already running"})
+                    return
+                fresh, record = pipeline.unlock_job(source_job)
+                with LOCK:
+                    JOBS[fresh.run_dir.name] = fresh
+                self._send(200, record)
+                return
             if path == "/api/build":
                 job = pipeline.new_job()
                 payload = pipeline.build(job, body)
@@ -190,6 +205,9 @@ class Handler(BaseHTTPRequestHandler):
                 job = _job(str(body.get("job", "")))
                 if job is None:
                     self._send(404, {"error": "unknown job"})
+                    return
+                if getattr(job, "readonly", False):
+                    self._send(409, {"error": "当前为只读对照结果，请先点击「基于此几何新建计算」"})
                     return
                 if job.state in ("meshing", "solving"):
                     self._send(409, {"error": "job already running"})
@@ -205,6 +223,9 @@ class Handler(BaseHTTPRequestHandler):
                 job = _job(str(body.get("job", "")))
                 if job is None:
                     self._send(404, {"error": "unknown job"})
+                    return
+                if getattr(job, "readonly", False):
+                    self._send(409, {"error": "当前为只读对照结果，请先点击「基于此几何新建计算」"})
                     return
                 if job.state in ("meshing", "solving"):
                     self._send(409, {"error": "job already running"})

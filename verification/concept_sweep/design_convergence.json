@@ -1,0 +1,2621 @@
+{
+  "schema": "dpanel.design_convergence.v1",
+  "device": "cuda",
+  "cases": {
+    "crm": {
+      "name": "crm",
+      "alpha_deg": 4.0,
+      "tiers": [
+        {
+          "tier": "screen",
+          "grid_label": "6x10 (body 7)",
+          "size_label": "6\u00d710 \u00b7 h\u0304=0.201m",
+          "panels": 1392,
+          "wake_panels": 152,
+          "sheets": 2,
+          "vertices": 698,
+          "edge_min": 0.00801020302326838,
+          "edge_median": 0.20099571521907672,
+          "edge_p95": 0.3330073214839136,
+          "alpha": 4.0,
+          "CL": 0.24402937593718532,
+          "CL_gamma": 0.23690719434555907,
+          "CDi": 0.0029074567659043344,
+          "CD_pressure": 0.0014249800487134007,
+          "CM_y": -0.7280786955385445,
+          "span_efficiency": 0.6827329313435265,
+          "residual": 9.302090535184211e-06,
+          "unknowns": 804,
+          "seconds": 1.111826000007568,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": true,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u5f53\u524d\u7f51\u683c\u504f\u7c97\uff08screen / <800 \u9762\uff09\uff0c\u8868\u9762\u538b\u529b\u79ef\u5206\u963b\u529b CD_pressure \u542b\u660e\u663e\u79bb\u6563\u8bef\u5dee\uff0c\u8bf7\u4ee5 Trefftz CDi \u8bc4\u4f30\u8bf1\u5bfc\u963b\u529b\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": null,
+              "CL_gamma": 0.21560706328289936,
+              "wake_activity": "resolved"
+            },
+            {
+              "group": "ridge_1",
+              "CL_pressure": null,
+              "CL_gamma": 0.021300131062659697,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": -0.014729490478671226,
+          "CDi_rel_vs_check": -0.0683669593999573,
+          "CDp_rel_vs_check": -0.5283932860259357
+        },
+        {
+          "tier": "design",
+          "grid_label": "9x16 (body 10)",
+          "size_label": "9\u00d716 \u00b7 h\u0304=0.132m",
+          "panels": 3236,
+          "wake_panels": 236,
+          "sheets": 2,
+          "vertices": 1620,
+          "edge_min": 0.00801020302326838,
+          "edge_median": 0.13217899798264024,
+          "edge_p95": 0.21133945724158992,
+          "alpha": 4.0,
+          "CL": 0.24700989010416596,
+          "CL_gamma": 0.24386412773246186,
+          "CDi": 0.003038465242671883,
+          "CD_pressure": 0.002648192240678632,
+          "CM_y": -0.7366024868330576,
+          "span_efficiency": 0.6922280383611004,
+          "residual": 3.5771481519055797e-06,
+          "unknowns": 1786,
+          "seconds": 1.0800034000130836,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": null,
+              "CL_gamma": 0.22264714878502118,
+              "wake_activity": "resolved"
+            },
+            {
+              "group": "ridge_1",
+              "CL_pressure": null,
+              "CL_gamma": 0.02121697894744068,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": -0.0026956412723672107,
+          "CDi_rel_vs_check": -0.026388063277879126,
+          "CDp_rel_vs_check": -0.12356299884641397
+        },
+        {
+          "tier": "check",
+          "grid_label": "12x22 (body 14)",
+          "size_label": "12\u00d722 \u00b7 h\u0304=0.095m",
+          "panels": 6664,
+          "wake_panels": 320,
+          "sheets": 2,
+          "vertices": 3334,
+          "edge_min": 0.005373112134454555,
+          "edge_median": 0.09511417196318699,
+          "edge_p95": 0.15429141019538903,
+          "alpha": 4.0,
+          "CL": 0.2476775399029668,
+          "CL_gamma": 0.2472434345653114,
+          "CDi": 0.003120817574301262,
+          "CD_pressure": 0.0030215431767406237,
+          "CM_y": -0.7393727009540314,
+          "span_efficiency": 0.6927695186244323,
+          "residual": 1.4444031297846633e-06,
+          "unknowns": 3560,
+          "seconds": 4.180903700005729,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": null,
+              "CL_gamma": 0.22587511413678843,
+              "wake_activity": "resolved"
+            },
+            {
+              "group": "ridge_1",
+              "CL_pressure": null,
+              "CL_gamma": 0.021368320428522956,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": 0.0,
+          "CDi_rel_vs_check": 0.0,
+          "CDp_rel_vs_check": 0.0
+        }
+      ],
+      "polars": {
+        "screen": [
+          {
+            "alpha": -5.0,
+            "CL": -0.6013459134182159,
+            "CL_gamma": -0.5744932481114621,
+            "CDi": 0.01182215573474134,
+            "CD_pressure": 0.042037244982962206,
+            "CM_y": 1.9882554235482042,
+            "resolved": true
+          },
+          {
+            "alpha": -2.0,
+            "CL": -0.32354921740716863,
+            "CL_gamma": -0.30476710553952113,
+            "CDi": 0.0040093865575995934,
+            "CD_pressure": 0.010761160853567592,
+            "CM_y": 1.0928914280554263,
+            "resolved": true
+          },
+          {
+            "alpha": 0.0,
+            "CL": -0.135248862968722,
+            "CL_gamma": -0.12435480335482758,
+            "CDi": 0.0014786721020682333,
+            "CD_pressure": -0.00036491924181786956,
+            "CM_y": 0.4879239169928114,
+            "resolved": true
+          },
+          {
+            "alpha": 2.0,
+            "CL": 0.054301354619146515,
+            "CL_gamma": 0.05627666550321302,
+            "CDi": 0.0011097284803275166,
+            "CD_pressure": -0.003500723891656665,
+            "CM_y": -0.12005393148583132,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.24402937593679433,
+            "CL_gamma": 0.23690719434469948,
+            "CDi": 0.002907456765795354,
+            "CD_pressure": 0.0014249800486768691,
+            "CM_y": -0.7280786955394796,
+            "resolved": true
+          },
+          {
+            "alpha": 6.0,
+            "CL": 0.4328605667368406,
+            "CL_gamma": 0.41731692580126006,
+            "CDi": 0.006866218267564412,
+            "CD_pressure": 0.014385309899610763,
+            "CM_y": -1.3331867307556982,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.619728270389467,
+            "CL_gamma": 0.5972865225183828,
+            "CDi": 0.012969877125581064,
+            "CD_pressure": 0.035255528879302875,
+            "CM_y": -1.932428601952807,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 0.983409097209985,
+            "CL_gamma": 0.9550322059128351,
+            "CDi": 0.031495474602706325,
+            "CD_pressure": 0.0997465600662227,
+            "CM_y": -3.1016731937732565,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 1.3270901967322735,
+            "CL_gamma": 1.3084104036303121,
+            "CDi": 0.058150083733624694,
+            "CD_pressure": 0.19202074260240856,
+            "CM_y": -4.213042914308636,
+            "resolved": true
+          },
+          {
+            "alpha": 20.0,
+            "CL": 1.6435575580678468,
+            "CL_gamma": 1.6557133701827487,
+            "CDi": 0.09244292454469423,
+            "CD_pressure": 0.3078296161273858,
+            "CM_y": -5.244894205920675,
+            "resolved": true
+          }
+        ],
+        "design": [
+          {
+            "alpha": -5.0,
+            "CL": -0.6169549165634464,
+            "CL_gamma": -0.6002238412004594,
+            "CDi": 0.012789598911601837,
+            "CD_pressure": 0.0353899587263137,
+            "CM_y": 2.0406050121402433,
+            "resolved": true
+          },
+          {
+            "alpha": -2.0,
+            "CL": -0.3322977357202919,
+            "CL_gamma": -0.31959605835458604,
+            "CDi": 0.004355331863749721,
+            "CD_pressure": 0.009911042517646884,
+            "CM_y": 1.1243758687543628,
+            "resolved": true
+          },
+          {
+            "alpha": 0.0,
+            "CL": -0.1399120229923118,
+            "CL_gamma": -0.13191183812488955,
+            "CDi": 0.0016002199170579469,
+            "CD_pressure": 0.0009134629285257406,
+            "CM_y": 0.5057615446228576,
+            "resolved": true
+          },
+          {
+            "alpha": 2.0,
+            "CL": 0.05349923720554365,
+            "CL_gamma": 0.055984559639117304,
+            "CDi": 0.0011596690009308137,
+            "CD_pressure": -0.0015255461028436787,
+            "CM_y": -0.11557422842435763,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.24700989008950575,
+            "CL_gamma": 0.24386412771296406,
+            "CDi": 0.0030384652413696558,
+            "CD_pressure": 0.0026481922400248357,
+            "CM_y": -0.7366024868091132,
+            "resolved": true
+          },
+          {
+            "alpha": 6.0,
+            "CL": 0.43969216829662056,
+            "CL_gamma": 0.43149806703501525,
+            "CDi": 0.007230108204885518,
+            "CD_pressure": 0.013408333168625039,
+            "CM_y": -1.354295761264748,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.6306254054376538,
+            "CL_gamma": 0.6186580668779509,
+            "CDi": 0.013716855011366358,
+            "CD_pressure": 0.03064827502762181,
+            "CM_y": -1.9656428174634313,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 1.0036492699084705,
+            "CL_gamma": 0.9906471407167196,
+            "CDi": 0.033449126914002904,
+            "CD_pressure": 0.08374766909336377,
+            "CM_y": -3.157422328944243,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 1.359181613129522,
+            "CL_gamma": 1.3580253888447404,
+            "CDi": 0.06187362915602614,
+            "CD_pressure": 0.1595539852081858,
+            "CM_y": -4.28872863464729,
+            "resolved": true
+          },
+          {
+            "alpha": 20.0,
+            "CL": 1.6909639766011149,
+            "CL_gamma": 1.7190128815757202,
+            "CDi": 0.09846083736179076,
+            "CD_pressure": 0.25455336030942355,
+            "CM_y": -5.337525546466658,
+            "resolved": true
+          }
+        ],
+        "check": [
+          {
+            "alpha": 0.0,
+            "CL": -0.14152772575873138,
+            "CL_gamma": -0.13493893818403802,
+            "CDi": 0.0016625086151376722,
+            "CD_pressure": 0.001319320588093398,
+            "CM_y": 0.5110759969013262,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.24767753990034896,
+            "CL_gamma": 0.24724343456109737,
+            "CDi": 0.003120817573955482,
+            "CD_pressure": 0.0030215431766185703,
+            "CM_y": -0.7393727009507751,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.6340114623091727,
+            "CL_gamma": 0.6283943848012656,
+            "CDi": 0.014084329955533343,
+            "CD_pressure": 0.026958034123860317,
+            "CM_y": -1.976146576076057,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 1.0110031081975959,
+            "CL_gamma": 1.0066593364699974,
+            "CDi": 0.0343582682736215,
+            "CD_pressure": 0.07216223553565765,
+            "CM_y": -3.1751565734578957,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 1.372505322361552,
+            "CL_gamma": 1.3802004339921254,
+            "CDi": 0.06356724890953305,
+            "CD_pressure": 0.13662802097242244,
+            "CM_y": -4.313048044611781,
+            "resolved": true
+          }
+        ]
+      },
+      "total_seconds": 12.711560399999144
+    },
+    "bwb": {
+      "name": "bwb",
+      "alpha_deg": 4.0,
+      "tiers": [
+        {
+          "tier": "screen",
+          "grid_label": "6x10 (body 7)",
+          "size_label": "6\u00d710 \u00b7 h\u0304=0.211m",
+          "panels": 460,
+          "wake_panels": 40,
+          "sheets": 1,
+          "vertices": 232,
+          "edge_min": 0.016863757598152673,
+          "edge_median": 0.2108377142441148,
+          "edge_p95": 0.29172397816113715,
+          "alpha": 4.0,
+          "CL": 0.250303856185756,
+          "CL_gamma": 0.2423658209497394,
+          "CDi": 0.004907978643857507,
+          "CD_pressure": 0.006155452162312523,
+          "CM_y": -0.1632878857274998,
+          "span_efficiency": 0.952423758878731,
+          "residual": 3.0783159492578495e-06,
+          "unknowns": 270,
+          "seconds": 0.030982900003436953,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": true,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u5f53\u524d\u7f51\u683c\u504f\u7c97\uff08screen / <800 \u9762\uff09\uff0c\u8868\u9762\u538b\u529b\u79ef\u5206\u963b\u529b CD_pressure \u542b\u660e\u663e\u79bb\u6563\u8bef\u5dee\uff0c\u8bf7\u4ee5 Trefftz CDi \u8bc4\u4f30\u8bf1\u5bfc\u963b\u529b\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": 0.250303856185756,
+              "CL_gamma": 0.2423658209497394,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": -0.008362221274940684,
+          "CDi_rel_vs_check": -0.046732458830408996,
+          "CDp_rel_vs_check": 0.03294828549120443
+        },
+        {
+          "tier": "design",
+          "grid_label": "9x16 (body 10)",
+          "size_label": "9\u00d716 \u00b7 h\u0304=0.134m",
+          "panels": 1092,
+          "wake_panels": 64,
+          "sheets": 1,
+          "vertices": 548,
+          "edge_min": 0.00999073307636933,
+          "edge_median": 0.13432095368787225,
+          "edge_p95": 0.18608051445945809,
+          "alpha": 4.0,
+          "CL": 0.25187485421330813,
+          "CL_gamma": 0.2479447324076925,
+          "CDi": 0.00507190855556826,
+          "CD_pressure": 0.006292757716298614,
+          "CM_y": -0.16511304548018413,
+          "span_efficiency": 0.9645583243520557,
+          "residual": 9.203784039352902e-07,
+          "unknowns": 610,
+          "seconds": 0.12237329999334179,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": 0.25187485421330813,
+              "CL_gamma": 0.2479447324076925,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": -0.0021383419541718407,
+          "CDi_rel_vs_check": -0.014892657722832103,
+          "CDp_rel_vs_check": 0.055989571953752204
+        },
+        {
+          "tier": "check",
+          "grid_label": "12x22 (body 14)",
+          "size_label": "12\u00d722 \u00b7 h\u0304=0.099m",
+          "panels": 2000,
+          "wake_panels": 88,
+          "sheets": 1,
+          "vertices": 1002,
+          "edge_min": 0.006915272422599039,
+          "edge_median": 0.09876718261538282,
+          "edge_p95": 0.1390197688872802,
+          "alpha": 4.0,
+          "CL": 0.2524146029486388,
+          "CL_gamma": 0.2506205571813061,
+          "CDi": 0.0051485846647372135,
+          "CD_pressure": 0.005959109714176429,
+          "CM_y": -0.16572150003136732,
+          "span_efficiency": 0.9708131704931537,
+          "residual": 3.991820829189472e-07,
+          "unknowns": 1088,
+          "seconds": 0.38003949998528697,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": 0.2524146029486388,
+              "CL_gamma": 0.2506205571813061,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": 0.0,
+          "CDi_rel_vs_check": 0.0,
+          "CDp_rel_vs_check": 0.0
+        }
+      ],
+      "polars": {
+        "screen": [
+          {
+            "alpha": -5.0,
+            "CL": -0.29924921285707295,
+            "CL_gamma": -0.2893072932619487,
+            "CDi": 0.006981422227405418,
+            "CD_pressure": 0.011971194233725922,
+            "CM_y": 0.19232560968156498,
+            "resolved": true
+          },
+          {
+            "alpha": -2.0,
+            "CL": -0.11699102689195419,
+            "CL_gamma": -0.11246766177338663,
+            "CDi": 0.0010552258142694604,
+            "CD_pressure": -0.0011697938893722873,
+            "CM_y": 0.07438177443861473,
+            "resolved": true
+          },
+          {
+            "alpha": 0.0,
+            "CL": 0.005588698660304171,
+            "CL_gamma": 0.005759312964486053,
+            "CDi": 3.3064817479588802e-06,
+            "CD_pressure": -0.0037316461199986754,
+            "CM_y": -0.0048990980704504295,
+            "resolved": true
+          },
+          {
+            "alpha": 2.0,
+            "CL": 0.1282446255633482,
+            "CL_gamma": 0.12408512523877784,
+            "CDi": 0.0012870663101006638,
+            "CD_pressure": -0.0012820418329475142,
+            "CM_y": -0.0842511346422913,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.2503038561855882,
+            "CL_gamma": 0.24236582094958253,
+            "CDi": 0.004907978643850808,
+            "CD_pressure": 0.006155452162303673,
+            "CM_y": -0.16328788572732558,
+            "resolved": true
+          },
+          {
+            "alpha": 6.0,
+            "CL": 0.37109930387687523,
+            "CL_gamma": 0.3604578894674837,
+            "CDi": 0.010856225888918151,
+            "CD_pressure": 0.018496606518697948,
+            "CM_y": -0.24162443808199152,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.4899761851003208,
+            "CL_gamma": 0.4782184462862116,
+            "CDi": 0.01911078729601167,
+            "CD_pressure": 0.035597456176549865,
+            "CM_y": -0.3188792907038874,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 0.7194545939581561,
+            "CL_gamma": 0.7121777460220637,
+            "CDi": 0.042399678748728624,
+            "CD_pressure": 0.08321388070307682,
+            "CM_y": -0.46864608422816556,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 0.9339830548038711,
+            "CL_gamma": 0.9431204058919198,
+            "CDi": 0.07438934414366895,
+            "CD_pressure": 0.14673458372217488,
+            "CM_y": -0.6096744447159996,
+            "resolved": true
+          },
+          {
+            "alpha": 20.0,
+            "CL": 1.1293829509841933,
+            "CL_gamma": 1.1699456455597583,
+            "CDi": 0.11453039274919286,
+            "CD_pressure": 0.22309995922865014,
+            "CM_y": -0.7392206968693682,
+            "resolved": true
+          }
+        ],
+        "design": [
+          {
+            "alpha": -5.0,
+            "CL": -0.30275095324571255,
+            "CL_gamma": -0.29781698934606615,
+            "CDi": 0.007303684899517325,
+            "CD_pressure": 0.01124390949886961,
+            "CM_y": 0.1961325510246138,
+            "resolved": true
+          },
+          {
+            "alpha": -2.0,
+            "CL": -0.1187324844232399,
+            "CL_gamma": -0.11624255963151531,
+            "CDi": 0.0011122681289073052,
+            "CD_pressure": 8.495502486377104e-05,
+            "CM_y": 0.07641002209260296,
+            "resolved": true
+          },
+          {
+            "alpha": 0.0,
+            "CL": 0.0049176466245418535,
+            "CL_gamma": 0.005122695819032616,
+            "CDi": 2.4217540961042958e-06,
+            "CD_pressure": -0.0020941938030418486,
+            "CM_y": -0.004116549387673074,
+            "resolved": true
+          },
+          {
+            "alpha": 2.0,
+            "CL": 0.12865188697088362,
+            "CL_gamma": 0.126567735927906,
+            "CDi": 0.001322292963661142,
+            "CD_pressure": -1.8801589262221197e-05,
+            "CM_y": -0.08475514853259997,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.25187485421343986,
+            "CL_gamma": 0.24794473240781717,
+            "CDi": 0.005071908555573686,
+            "CD_pressure": 0.00629275771630439,
+            "CM_y": -0.16511304548032224,
+            "resolved": true
+          },
+          {
+            "alpha": 6.0,
+            "CL": 0.373995948255914,
+            "CL_gamma": 0.3691062525344728,
+            "CDi": 0.011239534653473854,
+            "CD_pressure": 0.01677057494068748,
+            "CM_y": -0.24479887579174242,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.4944348967742731,
+            "CL_gamma": 0.48990544434681793,
+            "CDi": 0.0198017667827027,
+            "CD_pressure": 0.031293972772297916,
+            "CM_y": -0.3234245475910154,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 0.7280293552712307,
+            "CL_gamma": 0.7298334751012772,
+            "CDi": 0.043959029007435375,
+            "CD_pressure": 0.0717494868637567,
+            "CM_y": -0.47597073270166945,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 0.9484245310469357,
+            "CL_gamma": 0.9665728874123884,
+            "CDi": 0.07713015873960515,
+            "CD_pressure": 0.12574258059294272,
+            "CM_y": -0.619783478500722,
+            "resolved": true
+          },
+          {
+            "alpha": 20.0,
+            "CL": 1.151877556116231,
+            "CL_gamma": 1.1989895053408812,
+            "CDi": 0.1187304586471351,
+            "CD_pressure": 0.19068430274141207,
+            "CM_y": -0.7520646444022798,
+            "resolved": true
+          }
+        ],
+        "check": [
+          {
+            "alpha": 0.0,
+            "CL": 0.004949474717520349,
+            "CL_gamma": 0.005162670681462864,
+            "CDi": 2.4285005965913884e-06,
+            "CD_pressure": -0.0014628278704585343,
+            "CM_y": -0.00406006606231899,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.2524146029486616,
+            "CL_gamma": 0.25062055718132853,
+            "CDi": 0.005148584664738007,
+            "CD_pressure": 0.005959109714177959,
+            "CM_y": -0.16572150003139058,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.49592458982268817,
+            "CL_gamma": 0.49515720965758986,
+            "CDi": 0.020098903955706352,
+            "CD_pressure": 0.02807783395204022,
+            "CM_y": -0.3248244807295144,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 0.7312956829794661,
+            "CL_gamma": 0.7375877042133454,
+            "CDi": 0.044608981110159054,
+            "CD_pressure": 0.06388157453065392,
+            "CM_y": -0.4782734345783797,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 0.9546384423430408,
+            "CL_gamma": 0.9767421276311785,
+            "CDi": 0.07825082513194623,
+            "CD_pressure": 0.11168838893172173,
+            "CM_y": -0.6230828188480975,
+            "resolved": true
+          }
+        ]
+      },
+      "total_seconds": 1.228973200020846
+    },
+    "joined_wing": {
+      "name": "joined_wing",
+      "alpha_deg": 4.0,
+      "tiers": [
+        {
+          "tier": "screen",
+          "grid_label": "6x10 (body 7)",
+          "size_label": "6\u00d710 \u00b7 h\u0304=0.193m",
+          "panels": 884,
+          "wake_panels": 88,
+          "sheets": 2,
+          "vertices": 442,
+          "edge_min": 0.07766379538821819,
+          "edge_median": 0.19257804918803653,
+          "edge_p95": 0.21910465468243734,
+          "alpha": 4.0,
+          "CL": 0.29116272696160234,
+          "CL_gamma": 0.27397536980588,
+          "CDi": 0.003652581111838456,
+          "CD_pressure": 0.0019226700429979225,
+          "CM_y": -0.27846922339666524,
+          "span_efficiency": 1.5414834318475543,
+          "residual": 1.0755631001173205e-06,
+          "unknowns": 526,
+          "seconds": 0.09000599998398684,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": true,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u5f53\u524d\u7f51\u683c\u504f\u7c97\uff08screen / <800 \u9762\uff09\uff0c\u8868\u9762\u538b\u529b\u79ef\u5206\u963b\u529b CD_pressure \u542b\u660e\u663e\u79bb\u6563\u8bef\u5dee\uff0c\u8bf7\u4ee5 Trefftz CDi \u8bc4\u4f30\u8bf1\u5bfc\u963b\u529b\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": null,
+              "CL_gamma": 0.18752769828004462,
+              "wake_activity": "resolved"
+            },
+            {
+              "group": "ridge_1",
+              "CL_pressure": null,
+              "CL_gamma": 0.08644767152583538,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": -0.0019147802455946605,
+          "CDi_rel_vs_check": -0.05595939916853154,
+          "CDp_rel_vs_check": -0.547949284210181
+        },
+        {
+          "tier": "design",
+          "grid_label": "9x16 (body 10)",
+          "size_label": "9\u00d716 \u00b7 h\u0304=0.123m",
+          "panels": 2020,
+          "wake_panels": 136,
+          "sheets": 2,
+          "vertices": 1010,
+          "edge_min": 0.04470798810708,
+          "edge_median": 0.12333271667471485,
+          "edge_p95": 0.14136678244322196,
+          "alpha": 4.0,
+          "CL": 0.2926096044287496,
+          "CL_gamma": 0.28120616606325854,
+          "CDi": 0.003840970580539655,
+          "CD_pressure": 0.0031419983280000507,
+          "CM_y": -0.2787429766716946,
+          "span_efficiency": 1.5442740884958241,
+          "residual": 3.7720319002561734e-07,
+          "unknowns": 1142,
+          "seconds": 0.4004296000057366,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": null,
+              "CL_gamma": 0.19292543944391174,
+              "wake_activity": "resolved"
+            },
+            {
+              "group": "ridge_1",
+              "CL_pressure": null,
+              "CL_gamma": 0.0882807266193468,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": 0.0030450133029313875,
+          "CDi_rel_vs_check": -0.007268541449704569,
+          "CDp_rel_vs_check": -0.2612655518530008
+        },
+        {
+          "tier": "check",
+          "grid_label": "12x22 (body 14)",
+          "size_label": "12\u00d722 \u00b7 h\u0304=0.090m",
+          "panels": 3668,
+          "wake_panels": 184,
+          "sheets": 2,
+          "vertices": 1834,
+          "edge_min": 0.03112877109727217,
+          "edge_median": 0.0898512078209833,
+          "edge_p95": 0.10501547807034645,
+          "alpha": 4.0,
+          "CL": 0.291721309161604,
+          "CL_gamma": 0.28389135632095397,
+          "CDi": 0.003869093245164908,
+          "CD_pressure": 0.004253217561305374,
+          "CM_y": -0.2773063739155314,
+          "span_efficiency": 1.5624669136852694,
+          "residual": 3.21890690795192e-07,
+          "unknowns": 2014,
+          "seconds": 1.2612223999749403,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": null,
+              "CL_gamma": 0.19455351501092105,
+              "wake_activity": "resolved"
+            },
+            {
+              "group": "ridge_1",
+              "CL_pressure": null,
+              "CL_gamma": 0.08933784131003294,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": 0.0,
+          "CDi_rel_vs_check": 0.0,
+          "CDp_rel_vs_check": 0.0
+        }
+      ],
+      "polars": {
+        "screen": [
+          {
+            "alpha": -5.0,
+            "CL": -0.4229708067092108,
+            "CL_gamma": -0.39786733367007465,
+            "CDi": 0.007118395774114246,
+            "CD_pressure": 0.020201891088346368,
+            "CM_y": 0.39756725737663634,
+            "resolved": true
+          },
+          {
+            "alpha": -2.0,
+            "CL": -0.18567915903965782,
+            "CL_gamma": -0.17382058131620906,
+            "CDi": 0.0013890386241390026,
+            "CD_pressure": -0.003569673579196078,
+            "CM_y": 0.17463122571387904,
+            "resolved": true
+          },
+          {
+            "alpha": 0.0,
+            "CL": -0.0262191804007297,
+            "CL_gamma": -0.024356789557993627,
+            "CDi": 0.00010289139316181525,
+            "CD_pressure": -0.009614309518035666,
+            "CM_y": 0.024052006381146376,
+            "resolved": true
+          },
+          {
+            "alpha": 2.0,
+            "CL": 0.1330667733333907,
+            "CL_gamma": 0.12497039669492788,
+            "CDi": 0.0008569840637454717,
+            "CD_pressure": -0.007762997117845809,
+            "CM_y": -0.1272292254065487,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.2911627269616028,
+            "CL_gamma": 0.2739753698058799,
+            "CDi": 0.003652581111837791,
+            "CD_pressure": 0.0019226700429984186,
+            "CM_y": -0.2784692233966828,
+            "resolved": true
+          },
+          {
+            "alpha": 6.0,
+            "CL": 0.4470648067907344,
+            "CL_gamma": 0.42247234257963334,
+            "CDi": 0.008481832594143705,
+            "CD_pressure": 0.01928632969287019,
+            "CM_y": -0.42892491423673035,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.5997913004071408,
+            "CL_gamma": 0.5702755271302375,
+            "CDi": 0.015327878389424513,
+            "CD_pressure": 0.04407866004419297,
+            "CM_y": -0.5778570006914638,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 0.8919600100988435,
+            "CL_gamma": 0.8630583910209091,
+            "CDi": 0.03495888786666446,
+            "CD_pressure": 0.11450530551167457,
+            "CM_y": -0.868233525147522,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 1.160621602564031,
+            "CL_gamma": 1.1508438746905583,
+            "CDi": 0.062238116449296305,
+            "CD_pressure": 0.20948157746438084,
+            "CM_y": -1.1438951300079723,
+            "resolved": true
+          },
+          {
+            "alpha": 20.0,
+            "CL": 1.3996657024044852,
+            "CL_gamma": 1.432161630423778,
+            "CDi": 0.09673036157915546,
+            "CD_pressure": 0.32408120143366004,
+            "CM_y": -1.3994227596590956,
+            "resolved": true
+          }
+        ],
+        "design": [
+          {
+            "alpha": -5.0,
+            "CL": -0.4258828860604979,
+            "CL_gamma": -0.40867218654455073,
+            "CDi": 0.00749049475072076,
+            "CD_pressure": 0.019276812188320818,
+            "CM_y": 0.3988165782794525,
+            "resolved": true
+          },
+          {
+            "alpha": -2.0,
+            "CL": -0.18730954523843363,
+            "CL_gamma": -0.17869363346040115,
+            "CDi": 0.0014616980204278458,
+            "CD_pressure": -0.0009679035449728507,
+            "CM_y": 0.17653984144309323,
+            "resolved": true
+          },
+          {
+            "alpha": 0.0,
+            "CL": -0.027007336140773667,
+            "CL_gamma": -0.02522681498324147,
+            "CDi": 0.00010866101774127866,
+            "CD_pressure": -0.006231722303305397,
+            "CM_y": 0.025749626224444044,
+            "resolved": true
+          },
+          {
+            "alpha": 2.0,
+            "CL": 0.1332619257549416,
+            "CL_gamma": 0.12813658450606677,
+            "CDi": 0.0009017142997169987,
+            "CD_pressure": -0.004848890108019676,
+            "CM_y": -0.1262607074013293,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.292609604428746,
+            "CL_gamma": 0.2812061660632543,
+            "CDi": 0.0038409705805390834,
+            "CD_pressure": 0.003141998328000401,
+            "CM_y": -0.2787429766716754,
+            "resolved": true
+          },
+          {
+            "alpha": 6.0,
+            "CL": 0.4501556876537827,
+            "CL_gamma": 0.4337913715259255,
+            "CDi": 0.008916652939512403,
+            "CD_pressure": 0.017622364570519206,
+            "CM_y": -0.43094656173969537,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.6050373182977072,
+            "CL_gamma": 0.5857016684109302,
+            "CDi": 0.0161091903415235,
+            "CD_pressure": 0.03839500573215884,
+            "CM_y": -0.582122034172418,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 0.9034913213453419,
+            "CL_gamma": 0.8867365850060254,
+            "CDi": 0.03671854658147719,
+            "CD_pressure": 0.09764942450391455,
+            "CM_y": -0.8784185842804921,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 1.1817209717033876,
+            "CL_gamma": 1.1827936224353885,
+            "CDi": 0.06532380962282942,
+            "CD_pressure": 0.1778609398208933,
+            "CM_y": -1.16179784005793,
+            "resolved": true
+          },
+          {
+            "alpha": 20.0,
+            "CL": 1.4342467876322949,
+            "CL_gamma": 1.472366009809944,
+            "CDi": 0.10143877392297448,
+            "CD_pressure": 0.27495515449650665,
+            "CM_y": -1.4266715925943907,
+            "resolved": true
+          }
+        ],
+        "check": [
+          {
+            "alpha": 0.0,
+            "CL": -0.02686695417409296,
+            "CL_gamma": -0.025445260663748616,
+            "CDi": 9.680450744907338e-05,
+            "CD_pressure": -0.00402460648649688,
+            "CM_y": 0.026321480988965026,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.2917213091615813,
+            "CL_gamma": 0.2838913563209328,
+            "CDi": 0.003869093245165657,
+            "CD_pressure": 0.004253217561304222,
+            "CM_y": -0.2773063739155033,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.6039095392017703,
+            "CL_gamma": 0.5913603979199638,
+            "CDi": 0.0163059133404899,
+            "CD_pressure": 0.03524114787478214,
+            "CM_y": -0.5809999981465446,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 0.9035546060794213,
+            "CL_gamma": 0.895429828991497,
+            "CDi": 0.03719876378806858,
+            "CD_pressure": 0.08731544401848973,
+            "CM_y": -0.8787856828193295,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 1.1849772459852432,
+            "CL_gamma": 1.194574436571669,
+            "CDi": 0.06618351517589627,
+            "CD_pressure": 0.1578278128620258,
+            "CM_y": -1.1648002024257622,
+            "resolved": true
+          }
+        ]
+      },
+      "total_seconds": 3.861093899991829
+    },
+    "box_wing": {
+      "name": "box_wing",
+      "alpha_deg": 4.0,
+      "tiers": [
+        {
+          "tier": "screen",
+          "grid_label": "6x10 (body 7)",
+          "size_label": "6\u00d710 \u00b7 h\u0304=0.186m",
+          "panels": 956,
+          "wake_panels": 88,
+          "sheets": 2,
+          "vertices": 478,
+          "edge_min": 0.0775169868835516,
+          "edge_median": 0.18632498490540655,
+          "edge_p95": 0.2477309041477458,
+          "alpha": 4.0,
+          "CL": 0.3411451334491045,
+          "CL_gamma": 0.32008380858580887,
+          "CDi": 0.004681634348912372,
+          "CD_pressure": 0.003815546964826024,
+          "CM_y": -0.15840448997313678,
+          "span_efficiency": 1.630103033903789,
+          "residual": 9.384034080532094e-07,
+          "unknowns": 562,
+          "seconds": 0.09963020001305267,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": true,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u5f53\u524d\u7f51\u683c\u504f\u7c97\uff08screen / <800 \u9762\uff09\uff0c\u8868\u9762\u538b\u529b\u79ef\u5206\u963b\u529b CD_pressure \u542b\u660e\u663e\u79bb\u6563\u8bef\u5dee\uff0c\u8bf7\u4ee5 Trefftz CDi \u8bc4\u4f30\u8bf1\u5bfc\u963b\u529b\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": null,
+              "CL_gamma": 0.19873354925494066,
+              "wake_activity": "resolved"
+            },
+            {
+              "group": "ridge_1",
+              "CL_pressure": null,
+              "CL_gamma": 0.12135025933086824,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": 0.0020116924240800582,
+          "CDi_rel_vs_check": -0.03764092940378849,
+          "CDp_rel_vs_check": -0.4147576214034011
+        },
+        {
+          "tier": "design",
+          "grid_label": "9x16 (body 10)",
+          "size_label": "9\u00d716 \u00b7 h\u0304=0.116m",
+          "panels": 2308,
+          "wake_panels": 136,
+          "sheets": 2,
+          "vertices": 1154,
+          "edge_min": 0.04796979031853211,
+          "edge_median": 0.11638630535921092,
+          "edge_p95": 0.1654550622101714,
+          "alpha": 4.0,
+          "CL": 0.34176073333446005,
+          "CL_gamma": 0.32662301783700065,
+          "CDi": 0.004806614470156528,
+          "CD_pressure": 0.005693502498838383,
+          "CM_y": -0.15766990163556174,
+          "span_efficiency": 1.6552602438956514,
+          "residual": 4.774327899887347e-07,
+          "unknowns": 1286,
+          "seconds": 0.5289309000072535,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": null,
+              "CL_gamma": 0.20340993524218953,
+              "wake_activity": "resolved"
+            },
+            {
+              "group": "ridge_1",
+              "CL_pressure": null,
+              "CL_gamma": 0.12321308259481115,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": 0.0038198327799006115,
+          "CDi_rel_vs_check": -0.011949953911123079,
+          "CDp_rel_vs_check": -0.12671001675960603
+        },
+        {
+          "tier": "check",
+          "grid_label": "12x22 (body 14)",
+          "size_label": "12\u00d722 \u00b7 h\u0304=0.085m",
+          "panels": 4116,
+          "wake_panels": 184,
+          "sheets": 2,
+          "vertices": 2058,
+          "edge_min": 0.03379102807169993,
+          "edge_median": 0.08468573867057251,
+          "edge_p95": 0.12073324407959632,
+          "alpha": 4.0,
+          "CL": 0.34046023217932886,
+          "CL_gamma": 0.32953215123762986,
+          "CDi": 0.004864747984358845,
+          "CD_pressure": 0.006519601287206234,
+          "CM_y": -0.15684882621427124,
+          "span_efficiency": 1.663946650453594,
+          "residual": 3.2393917381356857e-07,
+          "unknowns": 2238,
+          "seconds": 1.6546546000172384,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": null,
+              "CL_gamma": 0.2050149642759868,
+              "wake_activity": "resolved"
+            },
+            {
+              "group": "ridge_1",
+              "CL_pressure": null,
+              "CL_gamma": 0.12451718696164306,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": 0.0,
+          "CDi_rel_vs_check": 0.0,
+          "CDp_rel_vs_check": 0.0
+        }
+      ],
+      "polars": {
+        "screen": [
+          {
+            "alpha": -5.0,
+            "CL": -0.466455480343509,
+            "CL_gamma": -0.44025551351645376,
+            "CDi": 0.008396454432706273,
+            "CD_pressure": 0.0188653896817124,
+            "CM_y": 0.19799583110965974,
+            "resolved": true
+          },
+          {
+            "alpha": -2.0,
+            "CL": -0.19883309531861595,
+            "CL_gamma": -0.18713239762015482,
+            "CDi": 0.0016080506699940851,
+            "CD_pressure": -0.006321296840949735,
+            "CM_y": 0.08304377725987357,
+            "resolved": true
+          },
+          {
+            "alpha": 0.0,
+            "CL": -0.01858046329630084,
+            "CL_gamma": -0.01803533956628229,
+            "CDi": 0.0001561164670277588,
+            "CD_pressure": -0.011951523813507737,
+            "CM_y": 0.003946171434805433,
+            "resolved": true
+          },
+          {
+            "alpha": 2.0,
+            "CL": 0.16179746287666766,
+            "CL_gamma": 0.15110420080173242,
+            "CDi": 0.0011797989814964927,
+            "CD_pressure": -0.008558799990449433,
+            "CM_y": -0.07666884939488369,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.34114513344911274,
+            "CL_gamma": 0.32008380858581614,
+            "CDi": 0.004681634348913204,
+            "CD_pressure": 0.0038155469648256737,
+            "CM_y": -0.1584044899731321,
+            "resolved": true
+          },
+          {
+            "alpha": 6.0,
+            "CL": 0.5183172631853433,
+            "CL_gamma": 0.4887013495817921,
+            "CDi": 0.010653758882482794,
+            "CD_pressure": 0.025022071243521894,
+            "CM_y": -0.24085843437740062,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.6921903116369671,
+            "CL_gamma": 0.6567552103871575,
+            "CDi": 0.019078027589444126,
+            "CD_pressure": 0.054804881782230606,
+            "CM_y": -0.32362479702572,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 1.0257208026892937,
+            "CL_gamma": 0.9903694566663293,
+            "CDi": 0.043160156186453094,
+            "CD_pressure": 0.1385618206394193,
+            "CM_y": -0.4884652024922903,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 1.3336002716916058,
+            "CL_gamma": 1.3193329150885242,
+            "CDi": 0.07658562233654792,
+            "CD_pressure": 0.25104693724416827,
+            "CM_y": -0.6496821298011255,
+            "resolved": true
+          },
+          {
+            "alpha": 20.0,
+            "CL": 1.608711679449745,
+            "CL_gamma": 1.6420747917028542,
+            "CDi": 0.11886534118876929,
+            "CD_pressure": 0.3868149205019328,
+            "CM_y": -0.8041008045387157,
+            "resolved": true
+          }
+        ],
+        "design": [
+          {
+            "alpha": -5.0,
+            "CL": -0.4672372341063644,
+            "CL_gamma": -0.4485073260464674,
+            "CDi": 0.008614779125093747,
+            "CD_pressure": 0.018531392329839348,
+            "CM_y": 0.1977303993972227,
+            "resolved": true
+          },
+          {
+            "alpha": -2.0,
+            "CL": -0.19897280457118802,
+            "CL_gamma": -0.19043792226101902,
+            "CDi": 0.0016227600120909957,
+            "CD_pressure": -0.002915510719189645,
+            "CM_y": 0.0840820920824469,
+            "resolved": true
+          },
+          {
+            "alpha": 0.0,
+            "CL": -0.018504283631891445,
+            "CL_gamma": -0.01804587222307774,
+            "CDi": 0.00013240818621235967,
+            "CD_pressure": -0.007715229748686625,
+            "CM_y": 0.00531526678327969,
+            "resolved": true
+          },
+          {
+            "alpha": 2.0,
+            "CL": 0.16207968868259887,
+            "CL_gamma": 0.15437781370657064,
+            "CDi": 0.00119380737754508,
+            "CD_pressure": -0.0048342995801567415,
+            "CM_y": -0.07540131386249885,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.3417607333344519,
+            "CL_gamma": 0.32662301783699427,
+            "CDi": 0.00480661447015609,
+            "CD_pressure": 0.005693502498839112,
+            "CM_y": -0.15766990163556066,
+            "resolved": true
+          },
+          {
+            "alpha": 6.0,
+            "CL": 0.5195290225070869,
+            "CL_gamma": 0.4984797829194727,
+            "CDi": 0.010958800428489028,
+            "CD_pressure": 0.023742155937588206,
+            "CM_y": -0.24108514297243294,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.694393112240706,
+            "CL_gamma": 0.6697385603707207,
+            "CDi": 0.019626724637812808,
+            "CD_pressure": 0.049094785733629666,
+            "CM_y": -0.32523604791622024,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 1.0315923363602935,
+            "CL_gamma": 1.0096274859733594,
+            "CDi": 0.0443580075302604,
+            "CD_pressure": 0.12040552069919089,
+            "CM_y": -0.4940847045086191,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 1.346152247637787,
+            "CL_gamma": 1.3446309666733653,
+            "CDi": 0.0785854548852159,
+            "CD_pressure": 0.21618853610171745,
+            "CM_y": -0.6608914642165116,
+            "resolved": true
+          },
+          {
+            "alpha": 20.0,
+            "CL": 1.6317372788802866,
+            "CL_gamma": 1.6731124740326369,
+            "CDi": 0.12172231059979144,
+            "CD_pressure": 0.33180374762591025,
+            "CM_y": -0.822370511973515,
+            "resolved": true
+          }
+        ],
+        "check": [
+          {
+            "alpha": 0.0,
+            "CL": -0.018516204203301655,
+            "CL_gamma": -0.018177900108220117,
+            "CDi": 0.00012309909367607628,
+            "CD_pressure": -0.005194907620137962,
+            "CM_y": 0.006339422015931537,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.34046023217932914,
+            "CL_gamma": 0.3295321512376299,
+            "CDi": 0.0048647479843592235,
+            "CD_pressure": 0.006519601287206148,
+            "CM_y": -0.1568488262142686,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.6925778097391687,
+            "CL_gamma": 0.6756889801997543,
+            "CDi": 0.019905895418232872,
+            "CD_pressure": 0.04448371665120538,
+            "CM_y": -0.3258926217926277,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 1.0308004874359467,
+            "CL_gamma": 1.0186114440374403,
+            "CDi": 0.045006356100031786,
+            "CD_pressure": 0.1068853997862757,
+            "CM_y": -0.49745996205576587,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 1.3486102953420707,
+            "CL_gamma": 1.3566323494862478,
+            "CDi": 0.07974285241573931,
+            "CD_pressure": 0.1907286184122613,
+            "CM_y": -0.6681682972826566,
+            "resolved": true
+          }
+        ]
+      },
+      "total_seconds": 5.0143714000005275
+    },
+    "twin_tail": {
+      "name": "twin_tail",
+      "alpha_deg": 4.0,
+      "tiers": [
+        {
+          "tier": "screen",
+          "grid_label": "6x10 (body 7)",
+          "size_label": "6\u00d710 \u00b7 h\u0304=0.164m",
+          "panels": 836,
+          "wake_panels": 88,
+          "sheets": 2,
+          "vertices": 422,
+          "edge_min": 0.00923482052807878,
+          "edge_median": 0.16351079537802551,
+          "edge_p95": 0.2619097412679464,
+          "alpha": 4.0,
+          "CL": 0.28538023430211795,
+          "CL_gamma": 0.2702992035191558,
+          "CDi": null,
+          "CD_pressure": 0.0045360790163915185,
+          "CM_y": -0.20110197464662796,
+          "span_efficiency": null,
+          "residual": 1.0134013223799547e-06,
+          "unknowns": 506,
+          "seconds": 0.07923730000038631,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": true,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u5f53\u524d\u7f51\u683c\u504f\u7c97\uff08screen / <800 \u9762\uff09\uff0c\u8868\u9762\u538b\u529b\u79ef\u5206\u963b\u529b CD_pressure \u542b\u660e\u663e\u79bb\u6563\u8bef\u5dee\uff0c\u8bf7\u4ee5 Trefftz CDi \u8bc4\u4f30\u8bf1\u5bfc\u963b\u529b\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": 0.24725108066123172,
+              "CL_gamma": 0.2350559559464795,
+              "wake_activity": "resolved"
+            },
+            {
+              "group": "ridge_1",
+              "CL_pressure": 0.03812915364088622,
+              "CL_gamma": 0.03524324757267632,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": -0.011923216979506823,
+          "CDi_rel_vs_check": null,
+          "CDp_rel_vs_check": -0.26951378698737205
+        },
+        {
+          "tier": "design",
+          "grid_label": "9x16 (body 10)",
+          "size_label": "9\u00d716 \u00b7 h\u0304=0.108m",
+          "panels": 1876,
+          "wake_panels": 136,
+          "sheets": 2,
+          "vertices": 942,
+          "edge_min": 0.00923482052807878,
+          "edge_median": 0.1075743614998513,
+          "edge_p95": 0.1666464974248899,
+          "alpha": 4.0,
+          "CL": 0.28886814144619827,
+          "CL_gamma": 0.27891396177041416,
+          "CDi": null,
+          "CD_pressure": 0.005702428668246341,
+          "CM_y": -0.20530899906522937,
+          "span_efficiency": null,
+          "residual": 2.736807545302168e-07,
+          "unknowns": 1074,
+          "seconds": 0.3458039999823086,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": 0.24972024001086365,
+              "CL_gamma": 0.24200761006105365,
+              "wake_activity": "resolved"
+            },
+            {
+              "group": "ridge_1",
+              "CL_pressure": 0.039147901435334594,
+              "CL_gamma": 0.036906351709360505,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": 0.00015302256393900926,
+          "CDi_rel_vs_check": null,
+          "CDp_rel_vs_check": -0.08168585516492333
+        },
+        {
+          "tier": "check",
+          "grid_label": "12x22 (body 14)",
+          "size_label": "12\u00d722 \u00b7 h\u0304=0.080m",
+          "panels": 3376,
+          "wake_panels": 184,
+          "sheets": 2,
+          "vertices": 1692,
+          "edge_min": 0.005471059837477643,
+          "edge_median": 0.08036238360491593,
+          "edge_p95": 0.12497452794996314,
+          "alpha": 4.0,
+          "CL": 0.28882394486562796,
+          "CL_gamma": 0.282134776746335,
+          "CDi": null,
+          "CD_pressure": 0.006209670950097867,
+          "CM_y": -0.2059807094074004,
+          "span_efficiency": null,
+          "residual": 9.584728218859169e-08,
+          "unknowns": 1872,
+          "seconds": 1.0707664999936242,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": 0.2494889269358892,
+              "CL_gamma": 0.24457443427208314,
+              "wake_activity": "resolved"
+            },
+            {
+              "group": "ridge_1",
+              "CL_pressure": 0.03933501792973877,
+              "CL_gamma": 0.037560342474251884,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": 0.0,
+          "CDi_rel_vs_check": null,
+          "CDp_rel_vs_check": 0.0
+        }
+      ],
+      "polars": {
+        "screen": [
+          {
+            "alpha": -5.0,
+            "CL": -0.3505517289007055,
+            "CL_gamma": -0.33384789660245456,
+            "CDi": null,
+            "CD_pressure": 0.01227825865717349,
+            "CM_y": 0.23049154807581637,
+            "resolved": true
+          },
+          {
+            "alpha": -2.0,
+            "CL": -0.13996806876729387,
+            "CL_gamma": -0.13268328251160905,
+            "CDi": null,
+            "CD_pressure": -0.005381973693543666,
+            "CM_y": 0.08821214692435297,
+            "resolved": true
+          },
+          {
+            "alpha": 0.0,
+            "CL": 0.0019236969397385534,
+            "CL_gamma": 0.0016840144788010931,
+            "CDi": null,
+            "CD_pressure": -0.008819217206070358,
+            "CM_y": -0.007908196760638002,
+            "resolved": true
+          },
+          {
+            "alpha": 2.0,
+            "CL": 0.1439987184612869,
+            "CL_gamma": 0.13606613636946968,
+            "CDi": null,
+            "CD_pressure": -0.0055058638393564495,
+            "CM_y": -0.104501702778242,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.2853802343020634,
+            "CL_gamma": 0.27029920351910475,
+            "CDi": null,
+            "CD_pressure": 0.004536079016388908,
+            "CM_y": -0.20110197464654633,
+            "resolved": true
+          },
+          {
+            "alpha": 6.0,
+            "CL": 0.42519807202237053,
+            "CL_gamma": 0.4042195733915741,
+            "CDi": null,
+            "CD_pressure": 0.02120303219845631,
+            "CM_y": -0.297242571155537,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.5625973514101925,
+            "CL_gamma": 0.5376640387802318,
+            "CDi": null,
+            "CD_pressure": 0.04431097298895724,
+            "CM_y": -0.392459296554987,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 0.8268481458452865,
+            "CL_gamma": 0.8024757936175554,
+            "CDi": null,
+            "CD_pressure": 0.1087245028959022,
+            "CM_y": -0.5782892324424782,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 1.0719167065527633,
+            "CL_gamma": 1.0634450465909353,
+            "CDi": null,
+            "CD_pressure": 0.19479389613940257,
+            "CM_y": -0.7550091099637851,
+            "resolved": true
+          },
+          {
+            "alpha": 20.0,
+            "CL": 1.2923436862675846,
+            "CL_gamma": 1.3193019949842286,
+            "CDi": null,
+            "CD_pressure": 0.2984659641861568,
+            "CM_y": -0.9192148606657107,
+            "resolved": true
+          }
+        ],
+        "design": [
+          {
+            "alpha": -5.0,
+            "CL": -0.3544414062999494,
+            "CL_gamma": -0.34394405366009667,
+            "CDi": null,
+            "CD_pressure": 0.012181203537485207,
+            "CM_y": 0.23410257243349092,
+            "resolved": true
+          },
+          {
+            "alpha": -2.0,
+            "CL": -0.14129742199555154,
+            "CL_gamma": -0.13654579392057078,
+            "CDi": null,
+            "CD_pressure": -0.002806732003974217,
+            "CM_y": 0.08934196601960194,
+            "resolved": true
+          },
+          {
+            "alpha": 0.0,
+            "CL": 0.002159503638820741,
+            "CL_gamma": 0.0019833816380656405,
+            "CDi": null,
+            "CD_pressure": -0.005709709042996208,
+            "CM_y": -0.008509054862370443,
+            "resolved": true
+          },
+          {
+            "alpha": 2.0,
+            "CL": 0.14580604446617054,
+            "CL_gamma": 0.14052630114184095,
+            "CDi": null,
+            "CD_pressure": -0.0028681898999937793,
+            "CM_y": -0.10688446759880915,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.28886814144625483,
+            "CL_gamma": 0.27891396177046796,
+            "CDi": null,
+            "CD_pressure": 0.0057024286682488875,
+            "CM_y": -0.20530899906531552,
+            "resolved": true
+          },
+          {
+            "alpha": 6.0,
+            "CL": 0.430576986620449,
+            "CL_gamma": 0.4169776005328475,
+            "CDi": null,
+            "CD_pressure": 0.01991729979695801,
+            "CM_y": -0.30330710690838836,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.5701764681950731,
+            "CL_gamma": 0.5545488978099773,
+            "CDi": null,
+            "CD_pressure": 0.03962304558078169,
+            "CM_y": -0.4004053111732305,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 0.8401300108429721,
+            "CL_gamma": 0.8275446269630948,
+            "CDi": null,
+            "CD_pressure": 0.09456181227884981,
+            "CM_y": -0.5900323066632295,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 1.0932055327041061,
+            "CL_gamma": 1.0965711821236954,
+            "CDi": null,
+            "CD_pressure": 0.16800322762319148,
+            "CM_y": -0.7705309703964304,
+            "resolved": true
+          },
+          {
+            "alpha": 20.0,
+            "CL": 1.3245216806679578,
+            "CL_gamma": 1.3603186545920047,
+            "CDi": null,
+            "CD_pressure": 0.25651728048722533,
+            "CM_y": -0.9384206262149545,
+            "resolved": true
+          }
+        ],
+        "check": [
+          {
+            "alpha": 0.0,
+            "CL": 0.0022833799819374292,
+            "CL_gamma": 0.002142324281356163,
+            "CDi": null,
+            "CD_pressure": -0.003853216370748576,
+            "CM_y": -0.008658173565491499,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.28882394486572993,
+            "CL_gamma": 0.2821347767464336,
+            "CDi": null,
+            "CD_pressure": 0.006209670950102617,
+            "CM_y": -0.20598070940752672,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.5705456226033854,
+            "CL_gamma": 0.5608097999246509,
+            "CDi": null,
+            "CD_pressure": 0.03608231112323252,
+            "CM_y": -0.401708376582238,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 0.8420383434492751,
+            "CL_gamma": 0.8368094652122535,
+            "CDi": null,
+            "CD_pressure": 0.08447287759526959,
+            "CM_y": -0.5920598819699032,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 1.0982688540589864,
+            "CL_gamma": 1.1087896239821258,
+            "CDi": null,
+            "CD_pressure": 0.14918603855187704,
+            "CM_y": -0.77335903284928,
+            "resolved": true
+          }
+        ]
+      },
+      "total_seconds": 3.31036539998604
+    },
+    "downstream_body": {
+      "name": "downstream_body",
+      "alpha_deg": 4.0,
+      "tiers": [
+        {
+          "tier": "screen",
+          "grid_label": "6x10 (body 7)",
+          "size_label": "6\u00d710 \u00b7 h\u0304=0.177m",
+          "panels": 700,
+          "wake_panels": 40,
+          "sheets": 1,
+          "vertices": 354,
+          "edge_min": 0.01846964105615767,
+          "edge_median": 0.17688189117389524,
+          "edge_p95": 0.2672135078029342,
+          "alpha": 4.0,
+          "CL": 0.23657376566644017,
+          "CL_gamma": 0.22474956012366176,
+          "CDi": 0.004100133559631466,
+          "CD_pressure": 0.004677405407790302,
+          "CM_y": -0.10988108070014642,
+          "span_efficiency": 0.98036959338086,
+          "residual": 7.829005800655169e-07,
+          "unknowns": 392,
+          "seconds": 0.0572534000093583,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": true,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u5f53\u524d\u7f51\u683c\u504f\u7c97\uff08screen / <800 \u9762\uff09\uff0c\u8868\u9762\u538b\u529b\u79ef\u5206\u963b\u529b CD_pressure \u542b\u660e\u663e\u79bb\u6563\u8bef\u5dee\uff0c\u8bf7\u4ee5 Trefftz CDi \u8bc4\u4f30\u8bf1\u5bfc\u963b\u529b\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": 0.23585843924294977,
+              "CL_gamma": 0.22474956012366176,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": -0.00022257681071635727,
+          "CDi_rel_vs_check": -0.05203959767962674,
+          "CDp_rel_vs_check": -0.10849056492934295
+        },
+        {
+          "tier": "design",
+          "grid_label": "9x16 (body 10)",
+          "size_label": "9\u00d716 \u00b7 h\u0304=0.116m",
+          "panels": 1580,
+          "wake_panels": 64,
+          "sheets": 1,
+          "vertices": 794,
+          "edge_min": 0.010942119674955317,
+          "edge_median": 0.11625959836882517,
+          "edge_p95": 0.17259620483789076,
+          "alpha": 4.0,
+          "CL": 0.2374005483282934,
+          "CL_gamma": 0.2299700599993901,
+          "CDi": 0.004265999656647279,
+          "CD_pressure": 0.005155291240889976,
+          "CM_y": -0.11081331274639437,
+          "span_efficiency": 0.986533680743494,
+          "residual": 1.9924985989753247e-07,
+          "unknowns": 856,
+          "seconds": 0.2391664999886416,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": 0.2366353248270896,
+              "CL_gamma": 0.2299700599993901,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": 0.003271465045009414,
+          "CDi_rel_vs_check": -0.01369097079427406,
+          "CDp_rel_vs_check": -0.017405937459296528
+        },
+        {
+          "tier": "check",
+          "grid_label": "12x22 (body 14)",
+          "size_label": "12\u00d722 \u00b7 h\u0304=0.086m",
+          "panels": 2908,
+          "wake_panels": 88,
+          "sheets": 1,
+          "vertices": 1458,
+          "edge_min": 0.007573792418893758,
+          "edge_median": 0.08607258932604304,
+          "edge_p95": 0.12717037474091908,
+          "alpha": 4.0,
+          "CL": 0.2366264332232782,
+          "CL_gamma": 0.23192636186161064,
+          "CDi": 0.00432521606345091,
+          "CD_pressure": 0.005246613466765601,
+          "CM_y": -0.11074207382250362,
+          "span_efficiency": 0.9896521206121172,
+          "residual": 5.695911317771743e-08,
+          "unknowns": 1544,
+          "seconds": 0.772790500021074,
+          "drag_guidance": {
+            "primary_induced_drag": "CDi",
+            "cd_pressure_recommended_tiers": [
+              "design",
+              "check"
+            ],
+            "mesh_coarse_warning": false,
+            "summary": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
+            "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
+          },
+          "success": true,
+          "group_rows": [
+            {
+              "group": "ridge_0",
+              "CL_pressure": 0.23584591897555093,
+              "CL_gamma": 0.23192636186161064,
+              "wake_activity": "resolved"
+            }
+          ],
+          "CL_rel_vs_check": 0.0,
+          "CDi_rel_vs_check": 0.0,
+          "CDp_rel_vs_check": 0.0
+        }
+      ],
+      "polars": {
+        "screen": [
+          {
+            "alpha": -5.0,
+            "CL": -0.31357721242173386,
+            "CL_gamma": -0.29932945411936474,
+            "CDi": 0.007281507321513079,
+            "CD_pressure": 0.01219011793935341,
+            "CM_y": 0.1467879067446047,
+            "resolved": true
+          },
+          {
+            "alpha": -2.0,
+            "CL": -0.13113909819633124,
+            "CL_gamma": -0.12482036476358528,
+            "CDi": 0.0012715292663222613,
+            "CD_pressure": -0.00293887525283591,
+            "CM_y": 0.06168885967539486,
+            "resolved": true
+          },
+          {
+            "alpha": 0.0,
+            "CL": -0.008373229087390497,
+            "CL_gamma": -0.008260463055018704,
+            "CDi": 1.0582320861208408e-05,
+            "CD_pressure": -0.0060364078321278195,
+            "CM_y": 0.00446987483117161,
+            "resolved": true
+          },
+          {
+            "alpha": 2.0,
+            "CL": 0.1144441524727357,
+            "CL_gamma": 0.108310186806144,
+            "CDi": 0.0009549721272730946,
+            "CD_pressure": -0.003487748779160126,
+            "CM_y": -0.05281313237474282,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.23657376566644284,
+            "CL_gamma": 0.22474956012366476,
+            "CDi": 0.004100133559631153,
+            "CD_pressure": 0.004677405407790313,
+            "CM_y": -0.1098810807001466,
+            "resolved": true
+          },
+          {
+            "alpha": 6.0,
+            "CL": 0.3572831779903409,
+            "CL_gamma": 0.3409157946415753,
+            "CDi": 0.009430779515920543,
+            "CD_pressure": 0.018361026107065574,
+            "CM_y": -0.16645593662993297,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.4758540920705242,
+            "CL_gamma": 0.4566673633972133,
+            "CDi": 0.01692097557019394,
+            "CD_pressure": 0.037397837033835875,
+            "CM_y": -0.22226206890638134,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 0.7038204834858127,
+            "CL_gamma": 0.6863631065309603,
+            "CDi": 0.03822385407451014,
+            "CD_pressure": 0.0905453881254246,
+            "CM_y": -0.3304856874682698,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 0.9152739902002265,
+            "CL_gamma": 0.9127178176629467,
+            "CDi": 0.06759442961598586,
+            "CD_pressure": 0.16154030898507626,
+            "CM_y": -0.43244545119829875,
+            "resolved": true
+          },
+          {
+            "alpha": 20.0,
+            "CL": 1.1056679900058082,
+            "CL_gamma": 1.1346288494968644,
+            "CDi": 0.10446134858246417,
+            "CD_pressure": 0.24691659805275326,
+            "CM_y": -0.5261567915719313,
+            "resolved": true
+          }
+        ],
+        "design": [
+          {
+            "alpha": -5.0,
+            "CL": -0.31816980767754016,
+            "CL_gamma": -0.30944162615034887,
+            "CDi": 0.007728496932547777,
+            "CD_pressure": 0.01166047381540683,
+            "CM_y": 0.15040803564142796,
+            "resolved": true
+          },
+          {
+            "alpha": -2.0,
+            "CL": -0.13381689266807284,
+            "CL_gamma": -0.12983075528504442,
+            "CDi": 0.0013675520918562647,
+            "CD_pressure": -0.0010585836483460427,
+            "CM_y": 0.0637966067515548,
+            "resolved": true
+          },
+          {
+            "alpha": 0.0,
+            "CL": -0.009913960625824555,
+            "CL_gamma": -0.009861143802986017,
+            "CDi": 1.52343702889935e-05,
+            "CD_pressure": -0.0036980352097871964,
+            "CM_y": 0.005562430507293079,
+            "resolved": true
+          },
+          {
+            "alpha": 2.0,
+            "CL": 0.11403985812085936,
+            "CL_gamma": 0.110121188271425,
+            "CDi": 0.0009829423532379477,
+            "CD_pressure": -0.0016186346525544461,
+            "CM_y": -0.052735551135367355,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.2374005483282923,
+            "CL_gamma": 0.22997005999938913,
+            "CDi": 0.004265999656647249,
+            "CD_pressure": 0.005155291240890293,
+            "CM_y": -0.11081331274639303,
+            "resolved": true
+          },
+          {
+            "alpha": 6.0,
+            "CL": 0.35952979695087767,
+            "CL_gamma": 0.3495394556316104,
+            "CDi": 0.009848449736078176,
+            "CD_pressure": 0.016542283265828763,
+            "CM_y": -0.16838790177274154,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.479801117666537,
+            "CL_gamma": 0.46868370252836294,
+            "CDi": 0.017703133812747383,
+            "CD_pressure": 0.03240465110195711,
+            "CM_y": -0.2251788170373094,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 0.7123589535287556,
+            "CL_gamma": 0.705116839732,
+            "CDi": 0.04006540663949389,
+            "CD_pressure": 0.07673334953741608,
+            "CM_y": -0.3353080591836821,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 0.9305212838790204,
+            "CL_gamma": 0.9381176824798427,
+            "CDi": 0.07091787934882968,
+            "CD_pressure": 0.13598812958254552,
+            "CM_y": -0.4390574689447392,
+            "resolved": true
+          },
+          {
+            "alpha": 20.0,
+            "CL": 1.1302830029685755,
+            "CL_gamma": 1.1665512130456226,
+            "CDi": 0.10966037704971257,
+            "CD_pressure": 0.20727433130075246,
+            "CM_y": -0.5344076505048471,
+            "resolved": true
+          }
+        ],
+        "check": [
+          {
+            "alpha": 0.0,
+            "CL": -0.010383816521083694,
+            "CL_gamma": -0.010383409823440652,
+            "CDi": 1.7159290517219134e-05,
+            "CD_pressure": -0.002386584240069141,
+            "CM_y": 0.005901767963675347,
+            "resolved": true
+          },
+          {
+            "alpha": 4.0,
+            "CL": 0.23662643322330865,
+            "CL_gamma": 0.23192636186163962,
+            "CDi": 0.004325216063452073,
+            "CD_pressure": 0.005246613466767124,
+            "CM_y": -0.11074207382252682,
+            "resolved": true
+          },
+          {
+            "alpha": 8.0,
+            "CL": 0.4792342946996693,
+            "CL_gamma": 0.47310866829681253,
+            "CDi": 0.017979472696274586,
+            "CD_pressure": 0.028849810364545522,
+            "CM_y": -0.22536910669991647,
+            "resolved": true
+          },
+          {
+            "alpha": 12.0,
+            "CL": 0.7130031869673521,
+            "CL_gamma": 0.7119885526950036,
+            "CDi": 0.04071444940328452,
+            "CD_pressure": 0.0672826578884789,
+            "CM_y": -0.33574822568667123,
+            "resolved": true
+          },
+          {
+            "alpha": 16.0,
+            "CL": 0.9338239117342358,
+            "CL_gamma": 0.9474023159994963,
+            "CDi": 0.07208793284047345,
+            "CD_pressure": 0.11867828674636627,
+            "CM_y": -0.43973100579237756,
+            "resolved": true
+          }
+        ]
+      },
+      "total_seconds": 2.35080640000524
+    }
+  },
+  "euler_meta": {
+    "euler_tapered": [
+      {
+        "tag": "4x12",
+        "size_label": "4\u00d712 \u00b7 h\u0304=0.438m",
+        "panels": 208,
+        "wake_panels": 96,
+        "residual": 2.7958269271754162e-06,
+        "unknowns": 128,
+        "edge_min": 0.0479435563808017,
+        "edge_median": 0.4381363017269394,
+        "edge_p95": 0.5324415954432845
+      },
+      {
+        "tag": "8x24",
+        "size_label": "8\u00d724 \u00b7 h\u0304=0.220m",
+        "panels": 800,
+        "wake_panels": 192,
+        "residual": 1.6636913772683666e-07,
+        "unknowns": 448,
+        "edge_min": 0.019220615669771072,
+        "edge_median": 0.21974482196976242,
+        "edge_p95": 0.26814196619872405
+      },
+      {
+        "tag": "12x40",
+        "size_label": "12\u00d740 \u00b7 h\u0304=0.132m",
+        "panels": 1968,
+        "wake_panels": 320,
+        "residual": 1.980711832890906e-08,
+        "unknowns": 1064,
+        "edge_min": 0.008606119330972661,
+        "edge_median": 0.13179016976780727,
+        "edge_p95": 0.1676132876585842
+      }
+    ],
+    "euler_ellipse": [
+      {
+        "tag": "4x12",
+        "size_label": "4\u00d712 \u00b7 h\u0304=0.311m",
+        "panels": 208,
+        "wake_panels": 96,
+        "CL": 0.345068249571794,
+        "CL_gamma": 0.3225096704511048,
+        "CDi": 0.004812750429010838,
+        "CD_pressure": 0.0006172559313757744,
+        "CM_y": -0.0846210497052459,
+        "span_efficiency": 0.9851945925560777,
+        "e_err_pct": -0.98546808481631,
+        "residual": 8.151656682545766e-07,
+        "unknowns": 128,
+        "seconds": 0.01812900000368245,
+        "edge_min": 0.004890242750841795,
+        "edge_median": 0.31052662373976714,
+        "edge_p95": 0.7085148438655492
+      },
+      {
+        "tag": "6x20",
+        "size_label": "6\u00d720 \u00b7 h\u0304=0.205m",
+        "panels": 504,
+        "wake_panels": 160,
+        "CL": 0.3471734264038611,
+        "CL_gamma": 0.3353591998774505,
+        "CDi": 0.005179491213387231,
+        "CD_pressure": 0.0033271361620262575,
+        "CM_y": -0.08548836803498748,
+        "span_efficiency": 0.9898359587952272,
+        "e_err_pct": -0.5189991160575613,
+        "residual": 1.017158326782085e-07,
+        "unknowns": 292,
+        "seconds": 0.06446879997383803,
+        "edge_min": 0.0034493404859433953,
+        "edge_median": 0.2052812604806634,
+        "edge_p95": 0.43956068491428424
+      },
+      {
+        "tag": "8x32",
+        "size_label": "8\u00d732 \u00b7 h\u0304=0.145m",
+        "panels": 1056,
+        "wake_panels": 256,
+        "CL": 0.34468948285445156,
+        "CL_gamma": 0.3396986479482488,
+        "CDi": 0.005305869953096971,
+        "CD_pressure": 0.004628577737628107,
+        "CM_y": -0.08560695709762185,
+        "span_efficiency": 0.9914273908776832,
+        "e_err_pct": -0.359056193197671,
+        "residual": 2.2936677046234604e-08,
+        "unknowns": 592,
+        "seconds": 0.27195900000515394,
+        "edge_min": 0.001960502798316678,
+        "edge_median": 0.14452010402497423,
+        "edge_p95": 0.2835713908581338
+      }
+    ],
+    "euler_crescent": [
+      {
+        "tag": "4x12",
+        "size_label": "4\u00d712 \u00b7 h\u0304=0.312m",
+        "panels": 208,
+        "wake_panels": 96,
+        "CL": 0.3471284642932324,
+        "CL_gamma": 0.3242077649735879,
+        "CDi": 0.004844733396835293,
+        "CD_pressure": 0.0012887008685954033,
+        "CM_y": -0.12724933711842565,
+        "span_efficiency": 0.9890239746862302,
+        "e_err_pct": -1.1964061252517255,
+        "residual": 9.777278447615353e-07,
+        "unknowns": 128,
+        "seconds": 0.017609400005312636,
+        "edge_min": 0.004890242750841749,
+        "edge_median": 0.3122225974756777,
+        "edge_p95": 0.7091142733754006
+      },
+      {
+        "tag": "6x20",
+        "size_label": "6\u00d720 \u00b7 h\u0304=0.212m",
+        "panels": 504,
+        "wake_panels": 160,
+        "CL": 0.35039386784337734,
+        "CL_gamma": 0.338373272867595,
+        "CDi": 0.005244593195795878,
+        "CD_pressure": 0.0038034909411341095,
+        "CM_y": -0.12834549576807697,
+        "span_efficiency": 0.9951995587851603,
+        "e_err_pct": -0.5794646568271333,
+        "residual": 1.1695370974141696e-07,
+        "unknowns": 292,
+        "seconds": 0.06375289999414235,
+        "edge_min": 0.00344934048594334,
+        "edge_median": 0.21228743669453107,
+        "edge_p95": 0.44170670550198265
+      },
+      {
+        "tag": "8x32",
+        "size_label": "8\u00d732 \u00b7 h\u0304=0.149m",
+        "panels": 1056,
+        "wake_panels": 256,
+        "CL": 0.34849019013975674,
+        "CL_gamma": 0.3431413655361045,
+        "CDi": 0.005380563967494367,
+        "CD_pressure": 0.004954058865011206,
+        "CM_y": -0.12825208988381154,
+        "span_efficiency": 0.9975811388425252,
+        "e_err_pct": -0.3415445711762888,
+        "residual": 2.119755873252168e-08,
+        "unknowns": 592,
+        "seconds": 0.26928419998148456,
+        "edge_min": 0.0019605027983166236,
+        "edge_median": 0.14893436074007038,
+        "edge_p95": 0.2849330342921396
+      }
+    ],
+    "euler_ellipse_double": [
+      {
+        "tag": "4x12",
+        "size_label": "4\u00d712 \u00b7 h\u0304=0.311m",
+        "panels": 416,
+        "wake_panels": 192,
+        "CL": 0.2896018785278503,
+        "CL_gamma": 0.2696200627276524,
+        "CDi": 0.00497122343977827,
+        "CD_pressure": -0.0016145110825202705,
+        "CM_y": -0.08044060024305962,
+        "span_efficiency": 1.3332174848270648,
+        "e_err_pct": -0.6544348116941379,
+        "residual": 5.820467498613078e-07,
+        "unknowns": 256,
+        "seconds": 0.04911670001456514,
+        "edge_min": 0.004890242750841795,
+        "edge_median": 0.31052662373976714,
+        "edge_p95": 0.708805814102887
+      },
+      {
+        "tag": "6x20",
+        "size_label": "6\u00d720 \u00b7 h\u0304=0.205m",
+        "panels": 1008,
+        "wake_panels": 320,
+        "CL": 0.2881661029016226,
+        "CL_gamma": 0.27797287548860394,
+        "CDi": 0.005262312841406945,
+        "CD_pressure": 0.0019715937540830653,
+        "CM_y": -0.07791271071057915,
+        "span_efficiency": 1.3387147540425761,
+        "e_err_pct": -0.24480223229687015,
+        "residual": 6.719658006622108e-08,
+        "unknowns": 584,
+        "seconds": 0.23494220001157373,
+        "edge_min": 0.0034493404859433953,
+        "edge_median": 0.2052812604806634,
+        "edge_p95": 0.4410526602671315
+      },
+      {
+        "tag": "8x32",
+        "size_label": "8\u00d732 \u00b7 h\u0304=0.145m",
+        "panels": 2112,
+        "wake_panels": 512,
+        "CL": 0.2848038110093205,
+        "CL_gamma": 0.28072737673052983,
+        "CDi": 0.0053597273859047,
+        "CD_pressure": 0.003886838690416938,
+        "CM_y": -0.07637015038735745,
+        "span_efficiency": 1.3405613925944855,
+        "e_err_pct": -0.10719876345116619,
+        "residual": 1.5993294778697787e-08,
+        "unknowns": 1184,
+        "seconds": 1.035255099995993,
+        "edge_min": 0.0019605027983166778,
+        "edge_median": 0.14452010402497423,
+        "edge_p95": 0.2835713908581338
+      }
+    ],
+    "euler_crescent_double": [
+      {
+        "tag": "4x12",
+        "size_label": "4\u00d712 \u00b7 h\u0304=0.312m",
+        "panels": 416,
+        "wake_panels": 192,
+        "CL": 0.29121935035126606,
+        "CL_gamma": 0.2709613579009959,
+        "CDi": 0.004998585413856053,
+        "CD_pressure": -0.0008737345945302493,
+        "CM_y": -0.11710136254377966,
+        "span_efficiency": 1.339144605379658,
+        "e_err_pct": -0.9508427973625722,
+        "residual": 7.27659899058735e-07,
+        "unknowns": 256,
+        "seconds": 0.04934940001112409,
+        "edge_min": 0.004890242750841749,
+        "edge_median": 0.3122225974756777,
+        "edge_p95": 0.7099163272110984
+      },
+      {
+        "tag": "6x20",
+        "size_label": "6\u00d720 \u00b7 h\u0304=0.212m",
+        "panels": 1008,
+        "wake_panels": 320,
+        "CL": 0.2906400992076171,
+        "CL_gamma": 0.2803071347026822,
+        "CDi": 0.005320060976611772,
+        "CD_pressure": 0.002508129648154754,
+        "CM_y": -0.1145501153331003,
+        "span_efficiency": 1.3465161529973921,
+        "e_err_pct": -0.4056099854000017,
+        "residual": 8.147099194383229e-08,
+        "unknowns": 584,
+        "seconds": 0.24273890000768006,
+        "edge_min": 0.00344934048594334,
+        "edge_median": 0.21228743669453107,
+        "edge_p95": 0.4419818829445638
+      },
+      {
+        "tag": "8x32",
+        "size_label": "8\u00d732 \u00b7 h\u0304=0.149m",
+        "panels": 2112,
+        "wake_panels": 512,
+        "CL": 0.28774945660582113,
+        "CL_gamma": 0.2833868514509615,
+        "CDi": 0.005426385557794635,
+        "CD_pressure": 0.004253552791488069,
+        "CM_y": -0.11280209746691483,
+        "span_efficiency": 1.349300301574088,
+        "e_err_pct": -0.1996818362360986,
+        "residual": 1.40348734098304e-08,
+        "unknowns": 1184,
+        "seconds": 1.0294605999952182,
+        "edge_min": 0.0019605027983166227,
+        "edge_median": 0.14893436074007038,
+        "edge_p95": 0.2849330342921396
+      }
+    ]
+  },
+  "tier_taper10_meta": [
+    {
+      "tier": "screen",
+      "size_label": "6\u00d710 \u00b7 h\u0304=0.208m",
+      "panels": 444,
+      "wake_panels": 320,
+      "residual": 1.1702239135851364e-06,
+      "unknowns": 262,
+      "span_efficiency": null,
+      "edge_min": 0.008672701017674032,
+      "edge_median": 0.20803801429462002,
+      "edge_p95": 0.328153497133118
+    },
+    {
+      "tier": "design",
+      "size_label": "9\u00d716 \u00b7 h\u0304=0.140m",
+      "panels": 1020,
+      "wake_panels": 512,
+      "residual": 2.8323648279506063e-07,
+      "unknowns": 574,
+      "span_efficiency": null,
+      "edge_min": 0.008672701017674032,
+      "edge_median": 0.13955462061481827,
+      "edge_p95": 0.20380663894630904
+    },
+    {
+      "tier": "check",
+      "size_label": "12\u00d722 \u00b7 h\u0304=0.102m",
+      "panels": 1908,
+      "wake_panels": 704,
+      "residual": 1.0005214696001241e-07,
+      "unknowns": 1042,
+      "span_efficiency": null,
+      "edge_min": 0.006504317575144434,
+      "edge_median": 0.10170942699340342,
+      "edge_p95": 0.14959333972756622
+    }
+  ]
+}

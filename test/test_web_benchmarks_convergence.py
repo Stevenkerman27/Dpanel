@@ -22,6 +22,12 @@ def test_parse_size_list_and_benchmark_catalog():
     items = benchmarks.list_benchmarks()
     ids = {item["id"] for item in items}
     for req in (
+        "design_crm",
+        "design_bwb",
+        "design_joined_wing",
+        "design_box_wing",
+        "design_twin_tail",
+        "design_downstream_body",
         "euler_tapered",
         "euler_ellipse",
         "euler_crescent",
@@ -31,34 +37,36 @@ def test_parse_size_list_and_benchmark_catalog():
         "eng_tandem",
         "tier_taper10",
         "amr_taper10",
+        "amr_tandem",
     ):
         assert req in ids
 
 
 @pytest.mark.parametrize(
     "bench_id",
-    [
-        "euler_tapered",
-        "euler_ellipse",
-        "euler_crescent",
-        "euler_ellipse_double",
-        "euler_crescent_double",
-        "vspaero_rect",
-        "eng_tandem",
-        "tier_crm",
-        "amr_taper10",
-    ],
+    [item["id"] for item in benchmarks.list_benchmarks()],
 )
-def test_load_benchmark_job_populates_geometry_mesh_and_charts(tmp_path, monkeypatch, bench_id):
+def test_load_benchmark_job_populates_geometry_mesh_cp_and_readonly(tmp_path, monkeypatch, bench_id):
     monkeypatch.setattr(pipeline, "RUNS", tmp_path)
     job = pipeline.new_job()
     record = pipeline.load_benchmark(job, {"id": bench_id})
+    assert record["readonly"] is True
+    assert job.readonly is True
     assert record["build"]["design"]["name"] == bench_id
     assert len(record["mesh"]["faces"]) > 0
     assert (tmp_path / job.run_dir.name / "mesh" / "surface.json").is_file()
     res = record["result"]
     assert res["benchmark_id"] == bench_id
+    assert res["readonly"] is True
     assert ("convergence" in res) or ("reference_polars" in res)
+    assert res["field"] is not None
+    assert len(res["field"]["cp"]) == len(res["field"]["faces"]) > 0
+    for row in res.get("density_rows") or []:
+        assert row.get("size_label")
+        assert int(row["panels"]) > 0
+        assert row["field"] is not None and len(row["field"]["cp"]) == row["panels"]
+    for row in res.get("polar") or []:
+        assert row["field"] is not None and len(row["field"]["cp"]) > 0
 
 
 def test_multi_lifting_serialization_and_solve_runner_euler(tmp_path):
@@ -81,13 +89,19 @@ def test_multi_lifting_serialization_and_solve_runner_euler(tmp_path):
 
 def test_pipeline_multi_density_mesh_convergence_on_euler_tapered(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "RUNS", tmp_path)
-    job = pipeline.new_job()
-    pipeline.load_benchmark(job, {"id": "euler_tapered"})
+    ro_job = pipeline.new_job()
+    pipeline.load_benchmark(ro_job, {"id": "euler_tapered"})
+    assert ro_job.readonly is True
+    job, unlocked = pipeline.unlock_job(ro_job)
+    assert job.readonly is False
+    assert unlocked["readonly"] is False
+    assert unlocked["result"] is None
 
     pipeline.run_mesh(job, {"alpha": 4.0, "sizes": ["4x12", "8x24"]})
     assert job.state == "meshed", job.error
     assert len(job.mesh_info["multi_meshes"]) == 2
     assert [m["panels"] for m in job.mesh_info["multi_meshes"]] == [208, 800]
+    assert all(m.get("size_label") for m in job.mesh_info["multi_meshes"])
 
     pipeline.run_job(
         job,
@@ -104,14 +118,16 @@ def test_pipeline_multi_density_mesh_convergence_on_euler_tapered(tmp_path, monk
     res = job.result
     assert len(res["density_rows"]) == 2
     assert [r["panels"] for r in res["density_rows"]] == [208, 800]
+    assert all(r.get("size_label") for r in res["density_rows"])
     assert res["convergence"]["kind"] == "mesh"
     assert "CL" in res["convergence"]["references"]
     assert res["reference_polars"] is not None
     assert res["density_rows"][1]["field"] is not None
 
 
-def test_http_endpoints_benchmark_and_multi_alpha_euler_double(tmp_path, monkeypatch):
+def test_http_endpoints_benchmark_readonly_unlock_and_static_ui(tmp_path, monkeypatch):
     import threading
+    import urllib.error
     import urllib.request
     from http.server import ThreadingHTTPServer
     from tools.web import server
@@ -122,9 +138,17 @@ def test_http_endpoints_benchmark_and_multi_alpha_euler_double(tmp_path, monkeyp
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as resp:
+            html = resp.read().decode("utf-8")
+        assert "/review/wake" not in html
+        assert 'id="designName"' not in html
+        assert 'id="benchmarkName"' in html
+        assert 'id="unlockCase"' in html
+
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/benchmarks", timeout=5) as resp:
             bench_data = json.loads(resp.read().decode("utf-8"))
         assert any(item["id"] == "euler_ellipse_double" for item in bench_data["benchmarks"])
+        assert any(item["id"] == "design_crm" for item in bench_data["benchmarks"])
 
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/benchmark",
@@ -134,8 +158,37 @@ def test_http_endpoints_benchmark_and_multi_alpha_euler_double(tmp_path, monkeyp
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
             loaded = json.loads(resp.read().decode("utf-8"))
+        assert loaded["readonly"] is True
         assert loaded["result"]["benchmark_id"] == "euler_ellipse_double"
         assert loaded["result"]["convergence"]["references"]["span_efficiency"][0]["value"] == pytest.approx(1.342)
+
+        # Read-only benchmark job rejects mesh/solve mutations with 409
+        for endpoint, payload in (
+            ("/api/mesh", {"job": loaded["id"], "size": "4x12", "alpha": 4.0}),
+            ("/api/solve", {"job": loaded["id"], "size": "8x32", "alpha": 4.0}),
+        ):
+            bad_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}{endpoint}",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with pytest.raises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(bad_req, timeout=5)
+            assert err.value.code == 409
+
+        # Unlocking creates a fresh editable job while leaving loaded benchmark intact
+        unlock_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/unlock",
+            data=json.dumps({"job": loaded["id"]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(unlock_req, timeout=5) as resp:
+            unlocked = json.loads(resp.read().decode("utf-8"))
+        assert unlocked["id"] != loaded["id"]
+        assert unlocked["readonly"] is False
+        assert unlocked["result"] is None
     finally:
         srv.shutdown()
         srv.server_close()

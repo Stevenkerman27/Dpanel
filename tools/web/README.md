@@ -10,9 +10,9 @@ python -m tools.web.server --port 8811   # 浏览器访问 http://127.0.0.1:8811
 
 ## 工作流与界面
 
-- **设计库与自定义几何**：右侧可加载 6 种默认对称设计案例（`crm`、`bwb`、`joined`、`box`、`twin_tail`、`blunt_aft`，按网格尺寸 `screen/design/check` 划分，网格与迎角无关），也可「返回几何编辑」编辑多升力面（GRASS 2–5 截面 + `origin`）和任意个椭球机身。
-- **视口标签**：**几何**（参数化预览） / **网格**（实际求解三角网格与面板统计） / **结果**（逐面 $C_p$ 着色、半透明尾迹片、可选 `CL`/`CD` 面元法向敏感性云图、展向 $\Gamma$ 与升阻力分布曲线）。
-- **求解器配置**：固定尾迹、稳态自由尾迹（面片）或稳态自由尾迹（涡线），统一采用 P1 Galerkin 弱壁面、`pressure`（默认）或 `potential_jump` 闭合、`area` 后缘恢复；支持 CPU / CUDA 装配与独立 CPU 线程数（默认 `min(4, 逻辑核数)`）。
+- **设计案例与基准对照（统一入口，只读归档 + 解锁重算）**：右侧下拉整合 6 种对称设计构型（`crm`、`bwb`、`joined_wing`、`box_wing`、`twin_tail`、`downstream_body` 的 `screen`/`design`/`check` 网格收敛 + 极曲线 + 壁面 $C_p$）与 Euler 文献、VSPAERO 亚声速、P1-4 大迎角及 AMR 对照算例（全量含壁面 $C_p$ 与尾迹）。加载后进入**只读对照模式**（可切换网格挡位、迎角、收敛曲线、对照曲线与 3D $C_p$，锁定参数与重算按钮），点「基于此几何新建计算」即复制为可编辑新作业，或点「返回几何编辑」编辑多升力面（GRASS 2–5 截面 + `origin`）和任意个椭球机身。
+- **视口与网格挡位展示**：**几何** / **网格** / **结果** 标签；多档网格与收敛表同时展示**挡位名、网格大小（`chord×span` 与中位边长 $\bar{h}$）和壁面/尾迹面数**。
+- **求解器配置**：固定尾迹、稳态自由尾迹（面片）或稳态自由尾迹（涡线），统一采用 P1 Galerkin 弱壁面、`pressure`（默认）或 `potential_jump` 闭合、`area` 后缘恢复；支持本机 CPU / CUDA 与远程 GPU 设备选择与刷新。
 - **双层自由尾迹状态**：结果表分栏显示**工程收敛**（L1：载荷滑窗稳定 + 映射收口 + 当前步几何有效，开启 `stop_at_engineering=True`）与**物理平衡（诊断）**（L2：面积加权滑移与跨片压差，不阻塞收敛与 3D 结果展示）。
 - **面元法向敏感性**：勾选后输出全机 `CL` 和压力 `CD` 对逐面外法向位移的一阶导数云图；自由模式冻结末次尾迹。
 - **运行历史**：顶栏下拉框自动列出 `runs/web/<时间戳>-<hex6>/` 完整记录，点击即恢复几何、网格、结果与日志。
@@ -39,7 +39,9 @@ python -m tools.web.server --port 8811   # 浏览器访问 http://127.0.0.1:8811
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/api/schema` | 升力面/机身参数表、默认值与参考量 |
+| `GET` | `/api/schema` | 升力面/机身参数表、默认值与基准列表 |
+| `GET` / `POST` | `/api/benchmarks` / `/api/benchmark` | 列出或加载只读设计/文献对照记录（含 Cp 与收敛） |
+| `POST` | `/api/unlock` | `{"job"}`，将只读对照复制为可编辑计算会话 |
 | `POST` | `/api/build` | `{"parts": [{"kind": "wing"\|"body", "params": {...}}]}`，返回 job ID 与预览网格 |
 | `POST` | `/api/mesh` | `{"job", "alpha", "size"}`，生成并缓存计算网格 |
 | `POST` | `/api/solve` | `{"job", "alpha", "wake": "fixed"\|"free"\|"free_filament", "size", "iterations", "ncpu", "sensitivity"}` |

@@ -67,6 +67,8 @@ def load_run(run_id):
                                 wake_panels=len(data["mesh"].get("wake_faces") or []),
                                 mirror=data["mesh"].get("mirror", True),
                                 size=(data["mesh_options"] or {}).get("size"),
+                                sizes=(data["mesh_options"] or {}).get("sizes"),
+                                multi_meshes=(data["mesh_info"] or {}).get("multi_meshes"),
                                 alpha=(data["mesh_options"] or {}).get("alpha"))
         if data["mesh_info"] is None and data["mesh"]:
             data["mesh_info"] = dict(panels=len(data["mesh"]["faces"]),
@@ -79,6 +81,7 @@ def load_run(run_id):
                 data["mesh_options"] = dict(size=options["size"], alpha=options["alpha"])
             elif "mesh_size" in result and "alpha" in result:
                 data["mesh_options"] = dict(size=result["mesh_size"], alpha=result["alpha"])
+        data["readonly"] = bool((data.get("result") or {}).get("readonly"))
         return data
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError("运行记录文件无法读取：%s" % exc) from exc
@@ -98,6 +101,7 @@ class Job:
         self.mesh_options = None
         self.error = None
         self.build = None
+        self.readonly = False
         self.cancel = threading.Event()
         self.proc = None
         self.started = time.time()
@@ -448,6 +452,7 @@ def load_benchmark(job, options):
     design = dict(
         name=bench_id,
         kind="benchmark",
+        readonly=True,
         design_name=meta.get("design_name"),
         references=meta.get("references"),
         trefftz_heights=meta.get("trefftz_heights"),
@@ -466,19 +471,32 @@ def load_benchmark(job, options):
     mesh_dir.mkdir(parents=True, exist_ok=True)
     (mesh_dir / "surface.json").write_text(json.dumps(surface_dict), encoding="utf-8")
 
+    density_rows = result_dict.get("density_rows") or []
+    multi_meshes = [
+        dict(
+            tag=r.get("tag"),
+            size_label=r.get("size_label"),
+            panels=int(r["panels"]),
+            wake_panels=int(r.get("wake_panels") or 0),
+        )
+        for r in density_rows
+    ] if len(density_rows) > 1 else None
     mesh_info = dict(
-        panels=len(mesh.faces),
+        panels=int(result_dict.get("panels") or len(mesh.faces)),
         vertices=len(mesh.xyz),
         wake_groups=len(mesh.groups),
-        wake_panels=sum(len(g.wake_faces) for g in mesh.groups),
+        wake_panels=int(result_dict.get("wake_panels") or sum(len(g.wake_faces) for g in mesh.groups)),
         mesh_type="benchmark",
         tag=meta.get("tag"),
+        size_label=meta.get("size_label"),
+        multi_meshes=multi_meshes,
     )
     default_size = meta.get("default_size", "0.35")
     default_alpha = float(result_dict.get("alpha", 4.0))
     mesh_options = dict(size=default_size, sizes=[default_size], alpha=default_alpha)
 
     res = dict(result_dict)
+    res["readonly"] = True
     res_opts = dict(
         alpha=default_alpha,
         wake=res.get("mode", "fixed") if res.get("mode") in ("fixed", "free") else "fixed",
@@ -495,6 +513,7 @@ def load_benchmark(job, options):
     res["options"] = res_opts
     res["mesh_info"] = mesh_info
 
+    job.readonly = True
     job.mesh_info = mesh_info
     job.mesh_options = mesh_options
     job.result = res
@@ -512,7 +531,45 @@ def load_benchmark(job, options):
     (job.run_dir / "solve.log").write_text("\n".join(logs) + "\n", encoding="utf-8")
     record = load_run(job.run_dir.name)
     record["log"] = list(job.log)
+    record["readonly"] = True
     return record
+
+
+def unlock_job(source_job):
+    """Clone a read-only benchmark job's geometry/mesh into a fresh editable job."""
+    fresh = new_job()
+    build = json.loads(json.dumps(source_job.build or {}))
+    if isinstance(build.get("design"), dict):
+        build["design"]["readonly"] = False
+    fresh.build = build
+    fresh.readonly = False
+
+    src_params = source_job.run_dir / "params.json"
+    src_bodies = source_job.run_dir / "bodies.json"
+    (fresh.run_dir / "params.json").write_text(
+        src_params.read_text(encoding="utf-8") if src_params.is_file() else "{}", encoding="utf-8"
+    )
+    (fresh.run_dir / "bodies.json").write_text(
+        src_bodies.read_text(encoding="utf-8") if src_bodies.is_file() else "[]", encoding="utf-8"
+    )
+    (fresh.run_dir / "build.json").write_text(json.dumps(build), encoding="utf-8")
+
+    src_mesh_dir = source_job.run_dir / "mesh"
+    if (src_mesh_dir / "surface.json").is_file():
+        shutil.copytree(src_mesh_dir, fresh.run_dir / "mesh", dirs_exist_ok=True)
+    if (source_job.run_dir / "meshes").is_dir():
+        shutil.copytree(source_job.run_dir / "meshes", fresh.run_dir / "meshes", dirs_exist_ok=True)
+
+    fresh.mesh_info = json.loads(json.dumps(source_job.mesh_info)) if source_job.mesh_info else None
+    fresh.mesh_options = json.loads(json.dumps(source_job.mesh_options)) if source_job.mesh_options else None
+    (fresh.run_dir / "mesh_info.json").write_text(json.dumps(fresh.mesh_info), encoding="utf-8")
+    (fresh.run_dir / "mesh_options.json").write_text(json.dumps(fresh.mesh_options), encoding="utf-8")
+    fresh.state = "meshed" if fresh.mesh_info else "built"
+    fresh.say("已基于当前对照几何创建可编辑计算会话；可修改网格密度、迎角或求解设置后点击「生成网格」/「求解」。")
+    record = load_run(fresh.run_dir.name)
+    record["log"] = list(fresh.log)
+    record["readonly"] = False
+    return fresh, record
 
 
 def mesh_matches(job, size, alpha, sizes=None):
@@ -549,12 +606,14 @@ def _build_one_mesh(job, design, spec, alpha, target_dir):
             wake_panels=sum(len(g.wake_faces) for g in model.groups),
             mesh_type="benchmark",
             tag=meta.get("tag", label),
+            size_label=meta.get("size_label", label),
         )
         return surf_path, info, str(meta.get("tag", label))
 
     if design:
         from tools.design_library import design_mesh
-        from panel.loft_mesh import PRESETS
+        from tools.web.benchmarks import _edge_median
+        from panel.loft_mesh import MeshConfig, PRESETS
 
         if kind == "preset":
             cfg = PRESETS[str(val)]
@@ -568,6 +627,8 @@ def _build_one_mesh(job, design, spec, alpha, target_dir):
         else:
             raise ValueError("设计库构型请使用数值尺寸 (m) 或 screen/design/check")
         model = design_mesh(design["name"], config=cfg)
+        h_med = _edge_median(model)
+        size_label = f"{cfg.chord}×{cfg.span} · h̄={h_med:.3f}m"
         surface = dict(
             schema="dpanel.full_wall.v1",
             design=dict(design, config=tag if tag in PRESETS else None),
@@ -588,6 +649,7 @@ def _build_one_mesh(job, design, spec, alpha, target_dir):
             wake_panels=sum(len(g.wake_faces) for g in model.groups),
             mesh_type="design_library",
             tag=tag,
+            size_label=size_label,
         )
         return surf_path, info, tag
 
@@ -606,7 +668,7 @@ def _build_one_mesh(job, design, spec, alpha, target_dir):
     surf_dst = target_dir / "surface.json"
     if surf_src.resolve() != surf_dst.resolve():
         shutil.copy2(surf_src, surf_dst)
-    info = dict(info, tag=tag)
+    info = dict(info, tag=tag, size_label=f"{size:g} m")
     return surf_dst, info, tag
 
 
@@ -647,6 +709,7 @@ def run_mesh(job, options):
                         index=idx,
                         spec=spec,
                         tag=tag,
+                        size_label=info.get("size_label", tag),
                         panels=int(info["panels"]),
                         wake_panels=int(info.get("wake_panels", 0)),
                         wake_groups=int(info.get("wake_groups", 0)),
@@ -837,8 +900,10 @@ def run_job(job, options):
                     pick = next((r for r in p_rows if abs(r["alpha"] - 4.0) < 1e-6), None) or p_rows[len(p_rows) // 2]
                     row_entry = dict(
                         tag=mspec["tag"],
+                        size_label=mspec.get("size_label", mspec["tag"]),
                         spec=mspec["spec"],
                         panels=mspec["panels"],
+                        wake_panels=mspec.get("wake_panels", 0),
                         alpha=pick["alpha"],
                         CL=pick.get("CL"),
                         CDi=pick.get("CDi"),
@@ -851,7 +916,7 @@ def run_job(job, options):
                     )
                     polar_series.append(
                         dict(
-                            label=f"{mspec['tag']} ({mspec['panels']}面)",
+                            label=f"{mspec['tag']} [{mspec.get('size_label', '')}] ({mspec['panels']}面)",
                             color=palette[idx % len(palette)],
                             dashed=(idx < len(mesh_specs) - 1),
                             points=[dict(alpha=r["alpha"], CL=r.get("CL"), CDi=r.get("CDi"),
@@ -861,8 +926,10 @@ def run_job(job, options):
                 else:
                     row_entry = dict(
                         tag=mspec["tag"],
+                        size_label=mspec.get("size_label", mspec["tag"]),
                         spec=mspec["spec"],
                         panels=mspec["panels"],
+                        wake_panels=mspec.get("wake_panels", 0),
                         alpha=alpha,
                         CL=res.get("CL"),
                         CL_gamma=res.get("CL_gamma"),
@@ -870,6 +937,8 @@ def run_job(job, options):
                         CD_pressure=res.get("CD"),
                         CM_y=res.get("CM"),
                         span_efficiency=res.get("span_efficiency"),
+                        residual=res.get("residual"),
+                        unknowns=res.get("unknowns"),
                         resolved=(res.get("nonlinear", {}).get("success", True) if wake == "fixed" else bool(res.get("converged"))),
                         seconds=res.get("runner_seconds", res.get("seconds")),
                         field=res.get("field"),
