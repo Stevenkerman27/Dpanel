@@ -186,12 +186,102 @@ class TorchStructuredPressureKutta:
         out = torch.linalg.solve_triangular(self._R, forward, upper=True)
         return out.squeeze(-1) if vector else out
 
+    @staticmethod
+    def _orthogonal_split(U, vec):
+        """Project vec onto col(U) and its complement with one CGS2 refinement."""
+        proj = U.mT @ vec
+        perp = vec - U @ proj
+        corr = U.mT @ perp
+        return proj + corr, perp - U @ corr
+
+    def _svd_factor(self, F):
+        """Return (Y, U, s, Vh) for Y = R^-T F^T via scaled thin SVD.
+
+        Avoids squaring Y into S = I + Y^T Y (which loses positive definiteness
+        and can trigger singular-matrix errors in float64 once ||Y|| > ~1e8,
+        such as fine cosine-spaced meshes with mirrored TE stations).  For tall
+        Y (n_free > 2 * n_pressure), reduce first via QR (Chan's R-SVD) so SVD
+        only runs on the small p x p triangular factor.
+        """
+        Y = torch.linalg.solve_triangular(self._R.mT, F.mT, upper=False)
+        n_rows, n_cols = int(Y.shape[0]), int(Y.shape[1])
+        k = min(n_rows, n_cols)
+        if Y.numel() == 0:
+            return Y, Y.new_empty((n_rows, k)), Y.new_empty((k,)), Y.new_empty((k, n_cols))
+        scale = Y.abs().max()
+        finite_y, pos_scale = torch.stack((
+            torch.isfinite(Y).all(),
+            scale > 0,
+        )).detach().cpu().tolist()
+        if not finite_y:
+            return None, None, None, None
+        if not pos_scale:
+            return (
+                Y,
+                torch.eye(n_rows, k, dtype=self.dtype, device=self.device),
+                Y.new_zeros((k,)),
+                torch.eye(k, n_cols, dtype=self.dtype, device=self.device),
+            )
+        Ys = Y / scale
+        if n_rows > 2 * n_cols:
+            Qy, Ry = torch.linalg.qr(Ys, mode="reduced")
+            Ur, s_scaled, Vh = torch.linalg.svd(Ry, full_matrices=False)
+            U = Qy @ Ur
+        else:
+            U, s_scaled, Vh = torch.linalg.svd(Ys, full_matrices=False)
+        s = s_scaled * scale
+        if not bool(torch.isfinite(s).all()):
+            return None, None, None, None
+        # Zero pure roundoff modes (e.g. mirrored duplicate TE stations under
+        # symmetry=True) so spurious directions cannot pollute the step.
+        tol = max(n_rows, n_cols) * torch.finfo(self.dtype).eps * s[0]
+        s = torch.where(s > tol, s, torch.zeros_like(s))
+        return Y, U, s, Vh
+
+    def _step_from_split(self, wall, p, F):
+        """Compute the Gauss-Newton step and exact directional derivative g^T w.
+
+        Solves min_w ||[M; F] w + [wall; weight * p]||_2 directly in whitened
+        coordinates v = R w from (Q^T wall, weight * p), avoiding both the
+        O(||Y||^2) cancellation in I + Y^T Y and the O(||Y||) mixing of wall
+        and pressure residuals inside R^-T g.
+        """
+        c_w = self._Q.mT @ wall
+        if self.n_pressure == 0:
+            w = torch.linalg.solve_triangular(self._R, (-c_w).unsqueeze(-1), upper=True).squeeze(-1)
+            return w, -(c_w @ c_w)
+        Y, U, s, Vh = self._svd_factor(F)
+        if Y is None:
+            return c_w.new_full((self.n_free,), float("nan")), c_w.new_tensor(float("nan"))
+        r_p = self.weight * p
+        Ut_cw, c_perp = self._orthogonal_split(U, c_w)
+        V_rp = Vh @ r_p
+        inv_h = 1.0 / torch.hypot(torch.ones_like(s), s)
+        s_over_h = s * inv_h
+        scaled_rhs = Ut_cw * inv_h + s_over_h * V_rp
+        v = -c_perp + U @ (-scaled_rhs * inv_h)
+        w = torch.linalg.solve_triangular(self._R, v.unsqueeze(-1), upper=True).squeeze(-1)
+        slope = -(c_perp @ c_perp + torch.sum(scaled_rhs * scaled_rhs))
+        return w, slope
+
     def step_from_gradient(self, g, F):
-        Ginv_b = self._apply_inverse_gram(-g)
-        Ginv_Ft = self._apply_inverse_gram(F.transpose(0, 1))
-        S = torch.eye(self.n_pressure, dtype=self.dtype, device=self.device) + F @ Ginv_Ft
-        y = torch.linalg.solve(S, F @ Ginv_b)
-        w = Ginv_b - Ginv_Ft @ y
+        """Solve (M^T M + F^T F) w = -g via scaled thin SVD of Y = R^-T F^T."""
+        u = torch.linalg.solve_triangular(
+            self._R.mT, (-g).unsqueeze(-1), upper=False).squeeze(-1)
+        if self.n_pressure == 0:
+            w = torch.linalg.solve_triangular(self._R, u.unsqueeze(-1), upper=True).squeeze(-1)
+            return w, u.new_empty((0, 0))
+        Y, U, s, _ = self._svd_factor(F)
+        if Y is None:
+            return (
+                u.new_full((self.n_free,), float("nan")),
+                u.new_full((self.n_pressure, self.n_pressure), float("nan")),
+            )
+        Ut_u, u_perp = self._orthogonal_split(U, u)
+        inv_h = 1.0 / torch.hypot(torch.ones_like(s), s)
+        v = u_perp + U @ ((Ut_u * inv_h) * inv_h)
+        w = torch.linalg.solve_triangular(self._R, v.unsqueeze(-1), upper=True).squeeze(-1)
+        S = torch.eye(self.n_pressure, dtype=self.dtype, device=self.device) + Y.mT @ Y
         return w, S
 
     def step(self, z):
@@ -218,7 +308,12 @@ class TorchStructuredPressureKutta:
         g_inf, f_frob2, r_norm, wall_norm, p_norm = vals
         jac_frob = (self._M_frobenius * self._M_frobenius + f_frob2) ** 0.5
         relative = g_inf / max(jac_frob * r_norm, 1e-300)
-        return g_inf, relative, wall_norm / (wall.numel() ** 0.5), p_norm / (p.numel() ** 0.5)
+        return (
+            g_inf,
+            relative,
+            wall_norm / (wall.numel() ** 0.5) if wall.numel() else 0.0,
+            p_norm / (p.numel() ** 0.5) if p.numel() else 0.0,
+        )
 
     # -- driver -----------------------------------------------------------
     def solve(self, x0, *, max_nfev=100, ftol=1e-11, xtol=1e-11, gtol=1e-11,
@@ -270,8 +365,7 @@ class TorchStructuredPressureKutta:
                 status = 0
                 message = "maximum number of function evaluations exceeded"
                 break
-            w, S = self.step_from_gradient(g, F)
-            slope_t = g @ w
+            w, slope_t = self._step_from_split(wall, p, F)
             step_scalars = torch.stack((
                 slope_t,
                 torch.linalg.vector_norm(z),
@@ -280,11 +374,11 @@ class TorchStructuredPressureKutta:
             )).detach().cpu().tolist()
             slope, z_norm, w_norm, w_finite = step_scalars
             if w_finite < 0.5 or not (slope == slope and abs(slope) != float("inf")):
-                status = 2
+                status = -2
                 message = "structured step is not finite"
                 break
             if slope >= 0:
-                status = 3
+                status = -3
                 message = "structured step is not a descent direction"
                 break
             alpha = 1.0

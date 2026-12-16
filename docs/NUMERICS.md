@@ -27,7 +27,7 @@ $$\min_s \|L^{-1}(A_{\mathrm{full}} s - b)\|^2 \quad \text{s.t.} \quad C s = 0, 
 
 ## 3 `pressure` 闭合求解器（默认）
 
-外层仅对 $\Gamma$ 相关自由度做结构化 Gauss–Newton，内层预分解 $B$ 的 QR/Cholesky 并用 Woodbury 恒等式更新：
+外层仅对 $\Gamma$ 相关自由度做结构化 Gauss–Newton，内层预分解 $M = B N = Q R$ 并在白化坐标 $v = R w$ 下直接对 $Y = R^{-T} F^T$ 做缩放薄 SVD（高瘦时先 QR 再 SVD，即 Chan R-SVD）求解，避免显式构造 Schur 补 $S = I + Y^T Y$ 导致 $\|Y\| > 10^8$ 密网格/对称重复后缘行下双精度有效位被吞没或触发奇异矩阵错误：
 
 - 残差：$r(s) = [B s - b_w;\; w \cdot p(s)]$，默认权重 $w = 5$。
 - 接受判据（`pressure_kutta_acceptance`，相对量比较）：相对梯度 $\le 10^{-6}$、`wall_rms` $\le 1.05 \times$ 该算例下界、`pressure_rms` $\le 10^{-4}$。
