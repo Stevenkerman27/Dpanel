@@ -124,23 +124,7 @@ def new_job():
     return Job(run_dir)
 
 
-def _plain(value):
-    """Convert numpy scalars / arrays and nested containers to JSON-safe values."""
-    if isinstance(value, dict):
-        return {str(k): _plain(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_plain(v) for v in value]
-    if hasattr(value, "tolist"):
-        return _plain(value.tolist())
-    if isinstance(value, (str, bool)) or value is None:
-        return value
-    if isinstance(value, int):
-        return int(value)
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return str(value)
-    return number if number == number and abs(number) != float("inf") else None
+from .params import plain as _plain
 
 
 def split_parts(payload):

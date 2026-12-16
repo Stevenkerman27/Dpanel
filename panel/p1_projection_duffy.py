@@ -171,13 +171,7 @@ def _sub_area2(subs):
     return np.linalg.norm(np.cross(subs[:, 1] - subs[:, 0], subs[:, 2] - subs[:, 0]), axis=1)
 
 
-def torch_available():
-    """True when a torch build can be imported (no device is touched)."""
-    try:
-        import torch  # noqa: F401
-    except Exception:
-        return False
-    return True
+from .p1_backend import torch_available
 
 
 def _require_torch():

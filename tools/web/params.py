@@ -195,3 +195,22 @@ def reference(p):
     return dict(area=float(mean_chord * p["span"]),
                 chord=float(p["root_chord"]),
                 point=[float(p.get("origin_x", 0.0) + 0.25 * p["root_chord"]), 0.0, 0.0])
+
+
+def plain(value):
+    """Convert numpy scalars/arrays and nested containers to JSON-safe values."""
+    if isinstance(value, dict):
+        return {str(k): plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [plain(v) for v in value]
+    if hasattr(value, "tolist"):
+        return plain(value.tolist())
+    if isinstance(value, (str, bool)) or value is None:
+        return value
+    if isinstance(value, int):
+        return int(value)
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return number if number == number and abs(number) != float("inf") else None

@@ -18,60 +18,7 @@ import time
 from pathlib import Path
 
 
-def _plain(value):
-    """numpy scalars/arrays and nested containers to JSON-safe values."""
-    if isinstance(value, dict):
-        return {str(k): _plain(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_plain(v) for v in value]
-    if hasattr(value, "tolist"):
-        return _plain(value.tolist())
-    if isinstance(value, (str, bool)) or value is None:
-        return value
-    if isinstance(value, int):
-        return int(value)
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return str(value)
-    return number if number == number and abs(number) != float("inf") else None
-
-
-def solve_fixed_p0(surface):
-    """Server-side dense reference solve: one half domain, fixed flat wake."""
-    from panel.run_half_groups import run as run_half
-
-    print("稠密参考解（半域, 固定尾迹）", flush=True)
-    report = run_half(surface, gradient=False, v1_check=False, max_panels=20000,
-                      progress=print)
-    solve = report["solve"]
-    rows = []
-    for row in report["group_rows"]:
-        gamma = [float(v) for v in row["gamma"]]
-        n = len(gamma)
-        rows.append(dict(group=row["group_id"],
-                         gamma=[[i / max(n - 1, 1), g] for i, g in enumerate(gamma)],
-                         gamma_sum=row["gamma_sum"],
-                         kutta_residual_rms=row["kutta_residual_rms"]))
-    field = None
-    cp_faces = solve.get("Cp_faces") or []
-    try:
-        data = json.loads(Path(surface).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    faces = data.get("faces") or []
-    if cp_faces and len(cp_faces) == len(faces):
-        field = dict(vertices=data["coordinates"], faces=faces, cp=cp_faces,
-                     wake_faces=data.get("wake_faces") or [],
-                     chord=data.get("reference_chord"))
-    return dict(mode="fixed", CL=solve["CL"], CD=solve["CD_pressure"], CM=solve["CM"],
-                reference_area=data.get("reference_area"),
-                cp=[solve["Cp_min"], solve["Cp_max"]],
-                residual=solve["linear_residual_relative"],
-                seconds=solve["hot_seconds"], unknowns=solve["unknowns"],
-                timings=report["timings"],
-                panels=solve["wall_panels"], group_rows=rows, history=None,
-                field=field)
+from tools.web.params import plain as _plain
 
 
 def _automatic_wall(data, reference, *, wake_panels, wake_chords=12.):
@@ -586,8 +533,8 @@ def main(argv=None):
     parser.add_argument("--surface", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--wake", default="fixed", choices=["fixed", "free", "free_filament"])
-    parser.add_argument("--wall-formulation", default="galerkin", choices=["galerkin", "p0"],
-                        help="P1 uses the Galerkin weak wall form; P0 is a separate fixed-wake solver")
+    parser.add_argument("--wall-formulation", default="galerkin", choices=["galerkin"],
+                        help="P1 Galerkin weak wall form (sole supported formulation)")
     parser.add_argument("--alpha", type=float, default=4.0)
     parser.add_argument("--alphas", type=float, nargs="+")
     parser.add_argument("--mach", type=float, default=0.0,
@@ -615,8 +562,6 @@ def main(argv=None):
     import torch
     torch.set_num_threads(args.ncpu)
     if args.assembly_device == "cuda" or args.solve_device == "cuda":
-        if args.wall_formulation != "galerkin":
-            parser.error("CUDA execution requires the P1 Galerkin wall form")
         if not torch.cuda.is_available():
             parser.error("CUDA requested but no CUDA device is available")
     from panel.actuator_disk import coerce_disks
@@ -630,18 +575,16 @@ def main(argv=None):
             validate_mach(args.mach)
         except ValueError as exc:
             parser.error(str(exc))
-        if args.wake != "fixed" or args.wall_formulation != "galerkin" or args.amr is not None or args.sensitivity or disk_tuple:
+        if args.wake != "fixed" or args.amr is not None or args.sensitivity or disk_tuple:
             parser.error("马赫数 Prandtl-Glauert/Gothert 压缩性缩放当前仅支持无作动盘的固定尾迹 P1 求解（不含 AMR/敏感性）")
     kutta = None if args.kutta == "production" else args.kutta
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     started = time.time()
-    if args.alphas and (args.wall_formulation != "galerkin" or args.sensitivity):
+    if args.alphas and args.sensitivity:
         parser.error("--alphas requires P1 without sensitivity")
     if args.amr is not None:
         validate_amr(args.amr, args.wake, kutta, args.sensitivity)
-        if args.wall_formulation != "galerkin":
-            parser.error("AMR requires P1")
         kutta = "pressure"
     if args.alphas and args.wake == "fixed" and not args.amr:
         result = solve_polar(args.surface, args.alphas, json.loads(args.reference),
@@ -649,8 +592,6 @@ def main(argv=None):
                              solve_device=args.solve_device, fields=args.fields,
                              mach=args.mach, disks=disk_tuple)
     elif args.amr or args.wake in ("free", "free_filament"):
-        if args.wall_formulation == "p0":
-            parser.error("p0 is only available for a fixed wake")
         free_static_cache = {} if (args.alphas and not args.amr and args.wake != "fixed") else None
         def solve_at(alpha):
             if args.wake == "fixed":
@@ -682,8 +623,6 @@ def main(argv=None):
                 return row
 
             result["polar"] = _sweep(args.alphas, polar_row)
-    elif args.wall_formulation == "p0":
-        result = solve_fixed_p0(Path(args.surface))
     else:
         extra = dict(solve_device=args.solve_device) if args.solve_device != "cpu" else {}
         if args.mach != 0.0:
