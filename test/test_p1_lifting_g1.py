@@ -72,3 +72,87 @@ def test_half_surface_adapter_runs_full_mirrored_g1(tmp_path):
     assert full.ndof_mu==w.ndof_mu
     assert result['CL']>.15 and result['CL_gamma']>.15
     assert result['jump_rms']<1e-10
+
+
+@pytest.mark.parametrize('nc,ns,camber', [
+    (3, 3, 0.0),
+    (4, 5, 0.04),
+    (6, 6, 0.0),
+    (8, 6, 0.08),
+    (20, 4, 0.02),
+])
+def test_make_wing_strip_caps_and_symmetric_diagonals(nc, ns, camber):
+    from panel.p1_filament_free_wake import structured_wake
+    from panel.p1_lifting_g2 import combine_wings
+    from panel.p1_symmetry import mirror_faces, mirror_indices, symmetry_maps
+
+    wing = make_wing(chord_panels=nc, span_panels=ns, camber=camber, wake_panels=2)
+    # Perimeter rings plus two interior camber-line midrows (one per tip cap).
+    assert len(wing.xyz) == 2 * nc * (ns + 1) + 2 * (nc - 1)
+    assert len(wing.faces) == 4 * nc * ns + 8 * (nc - 1)
+    cap_mask = wing.face_bank == 0
+    assert int(cap_mask.sum()) == 8 * (nc - 1)
+
+    # Watertight oriented closed manifold: every directed half-edge has a unique opposite.
+    edges = np.concatenate((wing.faces[:, [0, 1]], wing.faces[:, [1, 2]], wing.faces[:, [2, 0]]))
+    edge_set = {(int(u), int(v)) for u, v in edges}
+    assert len(edge_set) == len(edges)
+    assert all((v, u) in edge_set for u, v in edge_set)
+
+    # Strictly positive areas and outward normals on wing banks and both tip caps.
+    tri = wing.xyz[wing.faces]
+    normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    assert np.all(np.linalg.norm(normals, axis=1) > 0.)
+    assert np.all(normals[wing.face_bank == 1, 2] > 0.)
+    assert np.all(normals[wing.face_bank == -1, 2] < 0.)
+    cap_y = tri[cap_mask, :, 1].mean(axis=1)
+    assert np.all(normals[cap_mask][cap_y > 0, 1] > 0.)
+    assert np.all(normals[cap_mask][cap_y < 0, 1] < 0.)
+    assert np.allclose(normals[cap_mask][:, [0, 2]], 0., atol=1e-14)
+
+    # Wake matches structured_wake contract; full y=0 mirror symmetry when ns is even.
+    model = combine_wings([wing])
+    structured_wake(model.groups[0])
+
+    if ns % 2 == 0:
+        w_partner = mirror_indices(wing.wake_xyz, 1e-12)
+        w_set = {frozenset(int(v) for v in f) for f in wing.wake_faces}
+        assert {frozenset(int(w_partner[v]) for v in f) for f in wing.wake_faces} == w_set
+        # Native y=0 mirror symmetry without calling mirror_faces first.
+        symmetry_maps(model)
+        mirrored = mirror_faces(wing.xyz, wing.faces)
+        orig_set = {frozenset(int(v) for v in f) for f in wing.faces}
+        mir_set = {frozenset(int(v) for v in f) for f in mirrored}
+        assert orig_set == mir_set
+
+    if camber == 0.0:
+        # Exact z=0 mirror symmetry across wing banks and both two-row tip caps,
+        # preserving vertex index 1 (the Duffy quadrature pole) on reversed twins.
+        from scipy.spatial import cKDTree
+        z_dist, z_partner = cKDTree(wing.xyz).query(wing.xyz * [1., 1., -1.])
+        assert float(z_dist.max()) < 1e-14
+        face_tuples = {tuple(int(v) for v in f) for f in wing.faces}
+        assert all((int(z_partner[c]), int(z_partner[b]), int(z_partner[a])) in face_tuples
+                   for a, b, c in wing.faces)
+        if nc == 6 and ns == 6:
+            assert abs(solve(wing, 0., kutta='pressure')['CL']) < 1e-12
+
+    if nc == 20:
+        # Strip cap avoids the skinny tip-cap triangles of the legacy 0.42c centroid fan.
+        def min_quality(pts_tri):
+            u = pts_tri[:, 1] - pts_tri[:, 0]
+            v = pts_tri[:, 2] - pts_tri[:, 0]
+            return float(np.min(np.linalg.norm(np.cross(u, v), axis=1) /
+                                (u * u + v * v + (u - v) ** 2).sum(axis=1)))
+        right_cap = tri[cap_mask & (tri[:, :, 1].mean(axis=1) > 0)]
+        # Build legacy 0.42c centroid fan on the same right-tip perimeter for comparison.
+        from panel.p1_lifting_g1 import _airfoil
+        x = .5 * (1 - np.cos(np.linspace(0, np.pi, nc + 1)))
+        t, zc = _airfoil(x, thickness=.12, camber=camber)
+        perim = np.vstack([
+            np.column_stack((x, np.full_like(x, 2.), zc + t)),
+            np.column_stack((x[-2:0:-1], np.full(nc - 1, 2.), zc[-2:0:-1] - t[-2:0:-1])),
+        ])
+        ctr = np.array([.42, 2., float(np.interp(.42, x, zc))])
+        fan = np.stack([perim, np.roll(perim, -1, axis=0), np.broadcast_to(ctr, perim.shape)], axis=1)
+        assert min_quality(right_cap) > min_quality(fan)

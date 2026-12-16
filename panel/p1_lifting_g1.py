@@ -77,13 +77,33 @@ def _airfoil(x, *, thickness=.12, camber=.0):
     return t, 4*camber*x*(1-x)
 
 
+def _quad_flip_bd(pts, a, b, c, d, *, tie_bd=False, tol=1e-12):
+    """Choose diagonal (b, d) over (a, c) when it improves worst-triangle quality."""
+    def quality(i, j, k):
+        u = pts[j] - pts[i]
+        v = pts[k] - pts[i]
+        denom = (u * u + v * v + (u - v) ** 2).sum(axis=-1)
+        return np.where(
+            denom > 0.,
+            np.linalg.norm(np.cross(u, v), axis=-1) / np.maximum(denom, 1e-300),
+            0.,
+        )
+    ac = np.minimum(quality(a, b, c), quality(a, c, d))
+    bd = np.minimum(quality(a, b, d), quality(b, c, d))
+    return np.where(np.abs(bd - ac) <= tol, tie_bd, bd > ac)
+
+
 def make_wing(*, chord_panels=6, span_panels=6, thickness=.12,
               camber=0.0, span=4.0, chord=1.0, wake_length=10.,
               wake_panels=3):
     """Closed full-span thick wing: identical geometric TE nodes, split potential traces.
 
-    The two end caps enforce a closed physical wall. Gamma=0 at the tips;
-    the interior span TE nodes have duplicated *potential*, not geometry.
+    The two end caps use a two-row midline-symmetric chordwise strip mesh (camber-line
+    interior nodes plus LE/TE triangles) to enforce a closed, convex physical wall even
+    at strong camber while keeping exact z=0 symmetry when camber=0. Quad diagonals are
+    chosen by worst-triangle quality with exact y=0 mirror symmetry, and reversed face
+    windings keep vertex index 1 fixed so mirrored pairs share the Duffy quadrature pole.
+    Gamma=0 at the tips; interior span TE nodes have duplicated *potential*, not geometry.
     """
     if chord_panels<3 or span_panels<3 or wake_panels<1 or not (0<thickness<.3):
         raise ValueError('Need small positive thickness and sufficient wing resolution')
@@ -95,30 +115,61 @@ def make_wing(*, chord_panels=6, span_panels=6, thickness=.12,
         tag=(i,j,0) if i in (0,chord_panels) else (i,j,bank)
         if tag not in ids:
             ids[tag]=len(vertices)
-            vertices.append([chord*x[i],y[j],chord*(zcam[i]+(t[i] if bank==1 else -t[i]))])
+            offset=t[i] if bank==1 else (-t[i] if bank==-1 else 0.)
+            vertices.append([chord*x[i],y[j],chord*(zcam[i]+offset)])
         return ids[tag]
     up=np.array([[index(i,j,1) for j in range(len(y))] for i in range(len(x))],int)
     lo=np.array([[index(i,j,-1) for j in range(len(y))] for i in range(len(x))],int)
+    mid={(i,j):index(i,j,0) for j in (0,span_panels) for i in range(1,chord_panels)}
+    vertices=np.asarray(vertices,float)
+    # Decide diagonals on the +y half (and center strip if odd), then mirror onto -y.
+    # On planar rectangular panels both diagonals tie; (a, c) on +y and (b, d) on -y
+    # forms a mirror-symmetric chevron matching mirror_faces on the +y half.
+    half=span_panels//2
+    tie_right=np.zeros((chord_panels,span_panels-half),dtype=bool)
+    flip_right=_quad_flip_bd(
+        vertices,
+        up[:-1,half:-1],up[1:,half:-1],up[1:,half+1:],up[:-1,half+1:],
+        tie_bd=tie_right,
+    )
+    flip_wing=np.empty((chord_panels,span_panels),dtype=bool)
+    flip_wing[:,half:]=flip_right
+    flip_wing[:,:half]=~flip_right[:,::-1][:,:half]
     faces=[];bank=[]
+    # Emit upper/lower banks in chord, span, triangle order, then both tip caps.
+    # Reversing via (t2, t1, t0) keeps vertex 1 fixed (the Duffy quadrature pole).
     for side,grid in ((1,up),(-1,lo)):
         for i in range(chord_panels):
             for j in range(span_panels):
-                a,b,c,d=grid[i,j],grid[i+1,j],grid[i+1,j+1],grid[i,j+1]
-                pair=((a,b,c),(a,c,d)) if side==1 else ((a,c,b),(a,d,c))
-                for f in pair:faces.append(f);bank.append(side)
-    # End caps: fan from an interior centroid; orient exactly +/-y.
+                a,b,c,d=int(grid[i,j]),int(grid[i+1,j]),int(grid[i+1,j+1]),int(grid[i,j+1])
+                pair=((a,b,d),(b,c,d)) if flip_wing[i,j] else ((a,b,c),(a,c,d))
+                if side==-1:
+                    pair=tuple((p[2],p[1],p[0]) for p in pair)
+                faces.extend(pair);bank.extend((side,side))
+    # End caps: two-row paired chordwise strips split along the camber line + LE/TE
+    # triangles; orient exactly +/-y. Evaluate diagonal quality on the +y upper row,
+    # mirror across the camber line (exact z=0 symmetry when camber=0), then mirror to -y.
+    r=span_panels
+    ci=np.arange(1,chord_panels-1)
+    mr=np.array([mid[(i,r)] for i in range(1,chord_panels)],int)
+    cap_flip=_quad_flip_bd(vertices,mr[:-1],up[ci,r],up[ci+1,r],mr[1:],tie_bd=False)
     for j,desired in ((0,-1),(span_panels,+1)):
-        perimeter=[int(up[i,j]) for i in range(chord_panels+1)] + [int(lo[i,j]) for i in range(chord_panels-1,0,-1)]
-        center=np.array([.42*chord,y[j],chord*np.interp(.42,x,zcam)])
-        centerid=len(vertices);vertices.append(center.tolist())
-        for k in range(len(perimeter)):
-            a,b=perimeter[k],perimeter[(k+1)%len(perimeter)]
-            trial=np.array([vertices[a],vertices[b],vertices[centerid]])
-            norm=np.cross(trial[1]-trial[0],trial[2]-trial[0])
-            if norm[1]*desired<0:faces.append((b,a,centerid))
-            else:faces.append((a,b,centerid))
+        mj={i:mid[(i,j)] for i in range(1,chord_panels)}
+        up_tris=[(int(up[0,j]),int(up[1,j]),mj[1])]
+        lo_tris=[(mj[1],int(lo[1,j]),int(lo[0,j]))]
+        for idx,i in enumerate(ci):
+            if cap_flip[idx]:
+                up_tris.extend(((mj[i],int(up[i,j]),mj[i+1]),(int(up[i,j]),int(up[i+1,j]),mj[i+1])))
+                lo_tris.extend(((mj[i+1],int(lo[i,j]),mj[i]),(mj[i+1],int(lo[i+1,j]),int(lo[i,j]))))
+            else:
+                up_tris.extend(((mj[i],int(up[i,j]),int(up[i+1,j])),(mj[i],int(up[i+1,j]),mj[i+1])))
+                lo_tris.extend(((int(lo[i+1,j]),int(lo[i,j]),mj[i]),(mj[i+1],int(lo[i+1,j]),mj[i])))
+        up_tris.append((mj[chord_panels-1],int(up[chord_panels-1,j]),int(up[chord_panels,j])))
+        lo_tris.append((int(lo[chord_panels,j]),int(lo[chord_panels-1,j]),mj[chord_panels-1]))
+        for tri in up_tris+lo_tris:
+            faces.append(tri if desired>0 else (tri[2],tri[1],tri[0]))
             bank.append(0)
-    vertices=np.asarray(vertices,float);faces=np.asarray(faces,int);bank=np.asarray(bank,int)
+    faces=np.asarray(faces,int);bank=np.asarray(bank,int)
     # New unknown for the lower-face trace at interior TE stations only.
     geom_te=up[-1].copy(); dface=faces.copy();down=np.copy(geom_te);up_d=np.copy(geom_te)
     extra={int(geom_te[j]):len(vertices)+j-1 for j in range(1,span_panels)}
@@ -137,7 +188,10 @@ def make_wing(*, chord_panels=6, span_panels=6, thickness=.12,
     for k in range(wake_panels):
         for j in range(span_panels):
             a,b,c,d=k*stride+j,(k+1)*stride+j,(k+1)*stride+j+1,k*stride+j+1
-            wake_faces.extend([(a,b,c),(a,c,d)])
+            if flip_wing[0,j]:
+                wake_faces.extend([(a,b,d),(b,c,d)])
+            else:
+                wake_faces.extend([(a,b,c),(a,c,d)])
     gamma_hat=np.zeros((len(wake_verts),span_panels-1))
     for k in range(wake_panels+1):
         for j in range(1,span_panels):gamma_hat[k*stride+j,j-1]=1.

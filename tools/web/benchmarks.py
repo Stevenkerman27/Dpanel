@@ -755,7 +755,7 @@ def _load_euler_tapered_result(meta: dict, store: Any | None, design_doc: dict |
         pt = dict(
             tag=tag,
             size_label=em.get("size_label") or f"{r['nc']}×{r['ns']}",
-            panels=r["faces"],
+            panels=(em.get("panels") if r["mach"] > 0 else None) or r["faces"],
             wake_panels=em.get("wake_panels"),
             CL=r["surface_CL"],
             CL_gamma=r["CL_gamma"],

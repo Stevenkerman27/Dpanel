@@ -83,11 +83,11 @@ def test_multi_lifting_serialization_and_solve_runner_euler(tmp_path):
         ["--surface", str(surf_path), "--out", str(out_dir), "--wake", "fixed", "--alpha", "4", "--mach", "0.25"]
     )
     res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
-    assert res["panels"] == 208
+    assert res["panels"] == 216
     assert res["mach"] == pytest.approx(0.25)
     assert res["CDi"] > 0.0
     assert res["span_efficiency"] is not None
-    assert len(res["field"]["cp"]) == 208
+    assert len(res["field"]["cp"]) == 216
 
 
 def test_pipeline_multi_density_mesh_convergence_on_euler_tapered(tmp_path, monkeypatch):
@@ -103,7 +103,7 @@ def test_pipeline_multi_density_mesh_convergence_on_euler_tapered(tmp_path, monk
     pipeline.run_mesh(job, {"alpha": 4.0, "sizes": ["4x12", "8x24"]})
     assert job.state == "meshed", job.error
     assert len(job.mesh_info["multi_meshes"]) == 2
-    assert [m["panels"] for m in job.mesh_info["multi_meshes"]] == [208, 800]
+    assert [m["panels"] for m in job.mesh_info["multi_meshes"]] == [216, 824]
     assert all(m.get("size_label") for m in job.mesh_info["multi_meshes"])
 
     pipeline.run_job(
@@ -120,7 +120,7 @@ def test_pipeline_multi_density_mesh_convergence_on_euler_tapered(tmp_path, monk
     assert job.state == "done", job.error
     res = job.result
     assert len(res["density_rows"]) == 2
-    assert [r["panels"] for r in res["density_rows"]] == [208, 800]
+    assert [r["panels"] for r in res["density_rows"]] == [216, 824]
     assert all(r.get("size_label") for r in res["density_rows"])
     assert res["convergence"]["kind"] == "mesh"
     assert "CL" in res["convergence"]["references"]

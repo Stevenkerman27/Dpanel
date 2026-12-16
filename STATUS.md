@@ -10,7 +10,7 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
 
 面片自由尾迹局部限步失败时全局减半重试，耗尽则返回最后有效状态并标记几何受阻。Web 扫角按角隔离异常，失败原因随 CSV 导出。BWB 远场与收敛复核见 P1-5。
 
-- **固定尾迹主线（基本成熟）**：PyTorch P1 Galerkin 弱壁面 + `pressure` Kutta（默认，白化坐标缩放薄 SVD / R-SVD 无平方 Woodbury 步，修复密网格下显式 $S = I + Y^T Y$ 奇异崩溃与非有限/非下降步 `status=2/3` 误报 `success=True`）+ `area` 同节点后缘恢复，支持无标签闭合外壁自动尖脊识别、镜像对称装配、连续翼根势跃传递、六构型参数化放样库（`screen`/`design`/`check`）、精确 Trefftz 诱导阻力 `CDi`、固定拓扑外壁隐式伴随（逐源块 checkpoint 降显存）及本地浏览器工作台（`tools/web`）。
+- **固定尾迹主线（基本成熟）**：PyTorch P1 Galerkin 弱壁面 + `pressure` Kutta（默认，白化坐标缩放薄 SVD / R-SVD 无平方 Woodbury 步，修复密网格下显式 $S = I + Y^T Y$ 奇异崩溃与非有限/非下降步 `status=2/3` 误报 `success=True`）+ `area` 同节点后缘恢复，支持无标签闭合外壁自动尖脊识别、镜像对称装配、连续翼根势跃传递、六构型参数化放样库（`screen`/`design`/`check`）、`make_wing` 两排中弧线对称条带翼尖封盖与 Duffy 极点保对称对角线切分（对称翼 $\alpha=0^\circ$ 升力达机器精度 `~8e-15`，`nc=30` 翼尖最差三角形质量提升 80×）、精确 Trefftz 诱导阻力 `CDi`、固定拓扑外壁隐式伴随（逐源块 checkpoint 降显存）及本地浏览器工作台（`tools/web`）。
 - **自由尾迹主线（有限核涡带与正则化材料面片）**：
   - 全仓活跃代码、测试、Web 与文档已彻底移除一刀切的 `physical_accuracy_accepted=False` 字段。
   - [p1_steady_free_wake.py](panel/p1_steady_free_wake.py) 与 [p1_filament_free_wake.py](panel/p1_filament_free_wake.py) 已完成 **L1 工程收敛**（`engineering_converged` / `converged`，含 `stop_at_engineering=True`）与 **L2 物理平衡诊断**（`balance_diagnostics` / `physical_equilibrium`）解耦，并修复 `contacts` 因早期瞬态接触永久污染后续收敛步的缺陷。

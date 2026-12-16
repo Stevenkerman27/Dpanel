@@ -37,16 +37,12 @@ def cst_geometry(code, chord_panels=4, span_panels=4, span=4., wake_panels=2):
     upper, lower = cst_surfaces_at_x(code, x)
     upper, lower = upper[0], lower[0]
     z = torch.zeros(len(wing.xyz), dtype=code.dtype)
+    camber = .5 * (upper + lower)
     for i in range(1, chord_panels):
         at_x = np.isclose(wing.xyz[:, 0], float(x[i]), atol=1e-12)
         z = torch.where(torch.as_tensor(at_x & (wing.xyz[:, 2] > 0)), upper[i], z)
         z = torch.where(torch.as_tensor(at_x & (wing.xyz[:, 2] < 0)), lower[i], z)
-    # make_wing's two cap centres lie on the interpolated section camber line.
-    k = int(np.searchsorted(x.numpy(), .42) - 1)
-    fraction = (.42 - x[k]) / (x[k + 1] - x[k])
-    camber = (upper + lower) / 2
-    center_z = camber[k] * (1 - fraction) + camber[k + 1] * fraction
-    z = torch.where(torch.as_tensor(np.isclose(wing.xyz[:, 0], .42)), center_z, z)
+        z = torch.where(torch.as_tensor(at_x & (wing.xyz[:, 2] == 0)), camber[i], z)
     return wing, torch.stack((xyz[:, 0], xyz[:, 1], z), dim=1)
 
 
@@ -87,16 +83,17 @@ def grass_section_geometry(geometry, chord_panels=4, span_panels_per_segment=2,
         rows.append(((1 - fraction) * up[segment] + fraction * up[segment + 1],
                      (1 - fraction) * lo[segment] + fraction * lo[segment + 1]))
     nodes = []
-    for point in wing.xyz[:-2]:
+    for point in wing.xyz:
         j = int(round((point[1] + 1) * half_panels))
         i = int(np.argmin(np.abs(xi.numpy() - point[0])))
-        pos = rows[abs(j - half_panels)][0 if point[2] >= 0 else 1][i]
+        up_row, lo_row = rows[abs(j - half_panels)]
+        if point[2] > 0:
+            pos = up_row[i]
+        elif point[2] < 0:
+            pos = lo_row[i]
+        else:
+            pos = .5 * (up_row[i] + lo_row[i])
         nodes.append(pos * torch.tensor([1., -1. if j < half_panels else 1., 1.]))
-    k = int(np.searchsorted(xi.numpy(), .42) - 1)
-    fraction = (.42 - xi[k]) / (xi[k + 1] - xi[k])
-    camber = (rows[-1][0] + rows[-1][1]) / 2
-    cap = camber[k] * (1 - fraction) + camber[k + 1] * fraction
-    nodes.extend((cap * torch.tensor([1., -1., 1.]), cap))
     xyz = torch.stack(nodes)
     te = xyz[wing.te_geo]
     wake = torch.cat([te + torch.stack((chord[0] * (wake_length * k / wake_panels),

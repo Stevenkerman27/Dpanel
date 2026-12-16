@@ -84,7 +84,7 @@ def test_defaults_and_zero_incidence_quadrature_sensitivity():
     fine=solve_multi(mesh,0.,galerkin_order=5)
     assert default["wall_formulation"]=="galerkin"
     assert abs(default["CL"]) < .001
-    assert abs(fine["CL"]) < abs(default["CL"])/5
+    assert abs(fine["CL"]) < max(1e-13, abs(default["CL"])/5)
     with pytest.raises(TypeError,match="wall_formulation"):
         solve_multi(mesh,5.,wall_formulation="collocation")
     with pytest.raises(ValueError,match="requires Galerkin"):
