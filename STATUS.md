@@ -20,7 +20,8 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
   - 移除 Web `solve_runner.py` 死 `p0` 分支，清理 `panel/` 与 `test/` 中 42 个零引用旧 P0/验证脚本，将 `cad_half.py` 依赖的 3 个纯几何辅助模块（`cad_components`/`cad_contact`/`cad_te`）独立迁入 `panel/`；
   - 将主线唯一用到的几何门禁（`GeometryGates`/`geometry_audit`/`clip_step_update`/`wake_wall_attachments`）从 `p1_coupled_material_wake.py` 迁入 `panel/p1_geometry_contact.py`，并将 `tools/issue84/`、`tools/issue92/` 退役（保留的 VSPAERO/Trefftz 基准辅助迁至功能目录 `tools/vspaero_bench/`，单测夹具迁至 `test/fixtures_s1_problem.py` / `test/fixtures_s2_loads.py`）；
   - 主线 DRY 收拢：新增 `panel/p1_free_wake_common.py` 统一 `p1_steady_free_wake` 与 `p1_filament_free_wake` 的 `Anderson`、L1/L2 收敛与诊断、静态算子复用及双向作动盘外循环；收拢 `p1_cst_gradient.py` 中 `_FixedWakeImplicit` 与 `_PotentialJumpImplicit` 的白化装配/线性初值/梯度解包；统一 `pressure_kutta_acceptance`、`torch_available` 与 Web `plain()`；`pytest.ini` 增设 `testpaths = test`。
-  - 重构后验收：全量非宏观测试 **816/816** 通过（8 跳过、23 宏观排除）；全部 8 组对比算例（`calibration`、`euler_span_efficiency`、`euler_tapered_wing`、`polar_reuse`、`fixed_wake_envelope`、`prop_wing_benchmark`、`prowim_validation`、`concept_sweep --case engineering`）**8/8** 全通过。
+  - **测试梳理与无引用遗留模块清理（方案 C）**：移除 15 个遗留/冻结范围测试文件与 13 个零引用遗留 `panel/`/`tools/` 模块（含 `p1_coupled_material_wake.py`、`base_pressure.py`、`gamma_refinement.py`、`torch_bridge.py` 等）；将 8 处重复的 Torch AST 边界检查收拢至 `test/test_torch_boundary_contract.py`，精简 `test_p1_lifting_g2_pressure_floor.py`/`test_backend_dispatch.py` 中过度防御与退场后端墓碑断言；补齐 `test/test_p1_free_wake_common.py`、`test/test_p1_triton_kernels.py` 与 `test/test_half_surface_mesh.py` 三项核心单测。
+  - 重构后验收：全量非宏观测试 **634/634** 通过（7 跳过、23 宏观排除，零失败）；全部 8 组对比算例（`calibration`、`euler_span_efficiency`、`euler_tapered_wing`、`polar_reuse`、`fixed_wake_envelope`、`prop_wing_benchmark`、`prowim_validation`、`concept_sweep --case engineering`）**8/8** 全通过。
 
 ## 层面 A 验收
 
