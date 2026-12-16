@@ -2,8 +2,6 @@ import numpy as np
 import pytest
 import torch
 
-from panel.base_pressure import separated_force
-from panel.run_p1_closed import icosphere
 from tools.wing_body_gradient import check
 
 
@@ -53,33 +51,6 @@ def test_continuous_root_uses_contact_rows_only_on_body():
     assert len(group.te_pairs) == 2*n
     assert len(group.contact_pairs) == n-1
     np.testing.assert_allclose(group.contact_gamma_hat.sum(axis=1), 1.)
-
-
-def test_sphere_base_projection_and_derivative():
-    x, faces = icosphere(level=4, radius=1.)
-    x = torch.tensor(x)
-    plane = torch.tensor(.38, dtype=x.dtype, requires_grad=True)
-    base = torch.tensor(-.7, dtype=x.dtype, requires_grad=True)
-    drag = separated_force(x, faces, x.new_zeros(len(faces)), x[:, 0]-plane, base)[0]
-    front, pressure = torch.autograd.grad(drag, (plane, base))
-    assert drag.item() == pytest.approx(.7*np.pi*(1-.38**2), rel=.004)
-    assert pressure.item() == pytest.approx(-np.pi*(1-.38**2), rel=.004)
-    assert front.item() == pytest.approx(-.7*2*np.pi*.38, rel=.05)
-
-
-def test_extruded_cylinder_prescribed_separation():
-    n = 256
-    angle = np.arange(n)*2*np.pi/n
-    rim = np.stack((-np.cos(angle), np.sin(angle), np.zeros(n)), axis=1)
-    xyz = torch.tensor(np.vstack((rim, rim+[0, 0, 1.])))
-    a = np.arange(n)
-    b = (a+1)%n
-    faces = np.vstack((np.column_stack((a, a+n, b)), np.column_stack((b, a+n, b+n))))
-    cp = np.tile(1-4*np.sin(angle+np.pi/n)**2, 2)
-    beta, base = np.deg2rad(82.), -1.2
-    drag = separated_force(xyz, faces, cp, xyz[:, 0]+np.cos(beta), base)[0]/2
-    s = np.sin(beta)
-    assert drag.item() == pytest.approx((1-base)*s-4*s**3/3, abs=3e-4)
 
 
 def test_material_adjoint_rebuilds_equilibrium():

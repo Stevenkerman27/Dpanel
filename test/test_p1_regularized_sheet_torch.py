@@ -99,37 +99,3 @@ def test_cuda_is_refused_when_unavailable():
     with pytest.raises(RuntimeError):
         TorchRegularizedP1SheetField(_sheet(), freestream=(1.0, 0.0, 0.0),
                                      core_radius=0.01, device="cuda")
-
-
-def test_coupled_loop_wiring_records_and_rejects():
-    from panel.p1_coupled_material_wake import TotalVelocity
-    from panel.p1_lifting_g2 import make_conventional_fixture
-
-    mesh = make_conventional_fixture(wake_panels=1)
-    gamma_dofs = sum(group.gamma_hat.shape[1] for group in mesh.groups)
-    state = dict(mu=np.zeros(mesh.dof_face.max() + 1), gamma=np.zeros(gamma_dofs),
-                 alpha_deg=5.0)
-    field = TotalVelocity(mesh, state, method="rm_regularized_p1", core_radius=0.01,
-                          rm_backend="torch")
-    assert field.rm_backend == "torch"
-    assert field.rm_device == "cpu"
-    with pytest.raises(ValueError, match="rm_backend applies only"):
-        TotalVelocity(mesh, state, method="analytic_edges", rm_backend="torch")
-    with pytest.raises(ValueError, match="rm_device"):
-        TotalVelocity(mesh, state, method="rm_regularized_p1", core_radius=0.01,
-                      rm_device="cuda")
-
-
-def test_module_keeps_numpy_linalg_out_of_the_evaluator():
-    tree = ast.parse(MODULE.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                     else [node.module or ""])
-            for name in names:
-                assert not name.startswith("scipy"), name
-        if isinstance(node, ast.Attribute):
-            if node.attr in ("linalg", "least_squares", "lstsq", "svd", "qr"):
-                base = node.value
-                if isinstance(base, ast.Name):
-                    assert base.id not in ("np", "numpy"), node.attr

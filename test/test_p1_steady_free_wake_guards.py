@@ -4,7 +4,7 @@ import pytest
 
 
 def test_synchronous_triangle_motion_distinguishes_swept_false_positive():
-    from panel.p1_coupled_material_wake import convex_overlap, synchronous_overlap
+    from panel.p1_geometry_contact import convex_overlap, synchronous_overlap
     tri = np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]])
     motion = np.vstack((tri, tri + [0, 0, 2]))
     ahead = motion + [0, 0, 1]

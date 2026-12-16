@@ -281,7 +281,7 @@ def test_inter_group_core_scale_only_smooths_cross_group_and_keeps_symmetry():
 
 
 def test_geometry_audit_inter_group_crossing_keeps_same_group_and_wall_strict():
-    from panel.p1_coupled_material_wake import GeometryGates, geometry_audit, wake_wall_attachments
+    from panel.p1_geometry_contact import GeometryGates, geometry_audit, wake_wall_attachments
     from panel.p1_steady_free_wake import prepare_wake_material
 
     w1 = make_wing(chord_panels=3, span_panels=4, wake_panels=2, wake_length=2.)

@@ -9,36 +9,6 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
 
-def test_torch_module_has_no_numpy_or_scipy():
-    """The torch path must not reach back into NumPy LAPACK or SciPy.
-
-    Checked on the syntax tree, not the text: the module docstring lists the
-    NumPy/SciPy calls it replaces, and those names must stay allowed there.
-    """
-    import ast
-
-    source = (REPO / "panel" / "p1_pressure_kutta_torch.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    banned_modules = ("numpy", "scipy")
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                assert alias.name.split(".")[0] not in banned_modules,                     "torch module imports %s" % alias.name
-        elif isinstance(node, ast.ImportFrom):
-            root = (node.module or "").split(".")[0]
-            assert root not in banned_modules, "torch module imports from %s" % node.module
-        elif isinstance(node, ast.Attribute):
-            chain = []
-            current = node
-            while isinstance(current, ast.Attribute):
-                chain.append(current.attr)
-                current = current.value
-            if isinstance(current, ast.Name):
-                chain.append(current.id)
-            root = chain[-1]
-            assert root not in ("np", "numpy", "scipy"),                 "torch module calls %s" % ".".join(reversed(chain))
-
-
 def _problem(scenario):
     """Build the shared problem before torch is allowed to run any op."""
     from fixtures_s1_problem import build

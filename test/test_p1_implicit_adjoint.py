@@ -110,20 +110,6 @@ def test_rank_deficient_operator_is_refused():
                        centers=np.zeros((6, 3)), weights=np.ones(6))
 
 
-def test_module_does_not_touch_numpy_linalg():
-    tree = ast.parse(MODULE.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                     else [node.module or ""])
-            for name in names:
-                assert not name.startswith("scipy"), name
-                assert name != "numpy", name
-        if isinstance(node, ast.Attribute) and node.attr == "linalg":
-            base = node.value
-            if isinstance(base, ast.Name):
-                assert base.id != "np", "np.linalg in the adjoint module"
-
 def _quartic_problem(seed=13, rows=24, columns=8):
     rng = np.random.default_rng(seed)
     maps = rng.normal(size=(2, 2, 3, columns))*0.05

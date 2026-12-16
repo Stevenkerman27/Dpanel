@@ -19,29 +19,11 @@ def _mesh():
     return g2.combine_wings([wing], origins=[(0., 0., 0.)], names=["main_wing"])
 
 
-def test_the_numpy_backend_is_retired():
-    message = "was retired with the NumPy solve chain"
-    with pytest.raises(ValueError, match=message):
-        backend_module.resolve_backend("numpy")
-    with pytest.raises(ValueError, match=message):
-        g1.solve(_wing(), 3., kutta="signed_speed", backend="numpy")
-    with pytest.raises(ValueError, match=message):
-        g2.solve_multi(_mesh(), 3., kutta="signed_speed", backend="numpy")
-
-
 def test_unknown_backend_is_rejected():
     with pytest.raises(ValueError, match="backend must be"):
         g1.solve(_wing(), 3., kutta="signed_speed", backend="quantum")
     with pytest.raises(ValueError, match="backend must be"):
         g2.solve_multi(_mesh(), 3., kutta="signed_speed", backend="quantum")
-
-
-def test_the_scipy_reference_solver_is_retired():
-    message = "was retired with the NumPy chain"
-    with pytest.raises(ValueError, match=message):
-        g1.solve(_wing(), 3., kutta="pressure", pressure_solver="reference")
-    with pytest.raises(ValueError, match=message):
-        g2.solve_multi(_mesh(), 3., kutta="pressure", pressure_solver="reference")
 
 
 def test_resolve_backend_reports_where_the_choice_came_from(monkeypatch):

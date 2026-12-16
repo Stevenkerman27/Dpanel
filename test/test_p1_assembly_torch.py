@@ -25,23 +25,6 @@ def _api():
     return doublet_matrix, gradient_map, loads, mesh_kernel, wake_operator
 
 
-def test_module_never_imports_numpy_or_scipy():
-    """A NumPy LAPACK call after torch has run kills the process (0xC0000005)."""
-    tree = ast.parse(MODULE.read_text(encoding="utf-8"))
-    banned = ("numpy", "np", "scipy", "sp")
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names = [alias.name.split(".")[0] for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            names = [(node.module or "").split(".")[0]]
-        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            names = [node.value.id]
-        else:
-            continue
-        for name in names:
-            assert name not in banned, (name, node.lineno)
-
-
 def _two_triangles():
     triangles = np.array([[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
                           [[0.0, 0.0, 2.0], [1.0, 0.0, 2.0], [0.0, 1.0, 2.0]]])

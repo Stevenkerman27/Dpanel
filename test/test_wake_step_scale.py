@@ -40,7 +40,7 @@ def _long_row_sheet(link=15.):
 
 
 def test_the_step_scale_is_the_shortest_incident_edge_while_the_link_is_reported():
-    from panel.p1_coupled_material_wake import node_step_scale, wake_step_scale
+    from panel.p1_geometry_contact import node_step_scale, wake_step_scale
     reference, faces, predecessor = _long_row_sheet()
     material = _material(reference, predecessor, [0, 1], faces)
     out = wake_step_scale(reference, faces, material)
@@ -56,7 +56,7 @@ def test_the_step_scale_is_the_shortest_incident_edge_while_the_link_is_reported
 
 
 def test_truncation_is_relative_so_a_uniformly_coarse_sheet_is_not_flagged():
-    from panel.p1_coupled_material_wake import wake_step_scale
+    from panel.p1_geometry_contact import wake_step_scale
     reference = np.array([[0., 0., 0.], [0., 1., 0.], [10., 0., 0.], [10., 1., 0.]])
     faces = np.array([[0, 1, 2], [1, 3, 2]])
     predecessor = np.array([-1, -1, 0, 1])
@@ -67,7 +67,7 @@ def test_truncation_is_relative_so_a_uniformly_coarse_sheet_is_not_flagged():
 
 
 def test_a_root_keeps_a_finite_scale():
-    from panel.p1_coupled_material_wake import wake_step_scale
+    from panel.p1_geometry_contact import wake_step_scale
     reference, faces, predecessor = _long_row_sheet()
     material = _material(reference, predecessor, [0, 1], faces)
     out = wake_step_scale(reference, faces, material)
@@ -76,7 +76,7 @@ def test_a_root_keeps_a_finite_scale():
 
 
 def test_the_cap_is_in_geometric_units():
-    from panel.p1_coupled_material_wake import clip_step_update, wake_step_scale
+    from panel.p1_geometry_contact import clip_step_update, wake_step_scale
     reference, faces, predecessor = _long_row_sheet()
     material = _material(reference, predecessor, [0, 1], faces)
     out = wake_step_scale(reference, faces, material)
@@ -98,7 +98,7 @@ def test_the_cap_is_in_geometric_units():
 
 
 def test_roots_stay_pinned_under_clipping():
-    from panel.p1_coupled_material_wake import clip_step_update, wake_step_scale
+    from panel.p1_geometry_contact import clip_step_update, wake_step_scale
     reference, faces, predecessor = _long_row_sheet()
     material = _material(reference, predecessor, [0, 1], faces)
     out = wake_step_scale(reference, faces, material)
@@ -107,56 +107,3 @@ def test_roots_stay_pinned_under_clipping():
     new, _ledger = clip_step_update(reference, target, .25*out['scale'],
                                     roots=material.roots, reference=reference)
     assert np.array_equal(new[material.roots], reference[material.roots])
-
-
-def _target(policy, scale):
-    from panel.p1_coupled_material_wake import streamline_target
-    reference, faces, predecessor = _long_row_sheet()
-    material = _material(reference, predecessor, [0, 1], faces)
-    velocity = np.tile([1., 0.35, 0.], (len(reference), 1))   # 19 deg off the reference
-    eligible = np.ones(len(reference), bool)
-    return streamline_target(reference, material, velocity, eligible,
-                             step_scale=scale, truncation_policy=policy)
-
-
-def test_freezing_a_truncation_row_holds_it_and_still_advances_the_resolved_sheet():
-    from panel.p1_coupled_material_wake import wake_step_scale
-    reference, faces, predecessor = _long_row_sheet()
-    material = _material(reference, predecessor, [0, 1], faces)
-    scale = wake_step_scale(reference, faces, material)
-    advance, freeze = _target('advance', scale), _target('freeze', scale)
-    # The 15-chord link asks for link*sin(19 deg) ~ 4.9 chord.
-    assert np.linalg.norm(advance-reference, axis=1)[8] > 4.
-    assert np.array_equal(freeze[scale['truncation']], reference[scale['truncation']])
-    resolved = ~scale['truncation']
-    assert np.allclose(freeze[resolved], advance[resolved])
-
-
-def test_an_unknown_truncation_policy_is_rejected():
-    from panel.p1_coupled_material_wake import streamline_target
-    reference, faces, predecessor = _long_row_sheet()
-    material = _material(reference, predecessor, [0, 1], faces)
-    velocity = np.tile([1., 0., 0.], (len(reference), 1))
-    eligible = np.ones(len(reference), bool)
-    with pytest.raises(ValueError, match="truncation_policy must be"):
-        streamline_target(reference, material, velocity, eligible, truncation_policy='sometimes')
-    with pytest.raises(ValueError, match="requires the per-node step_scale"):
-        streamline_target(reference, material, velocity, eligible, truncation_policy='freeze')
-
-
-def test_the_solver_reports_the_policy_and_is_unchanged_without_truncation_rows():
-    from panel.p1_coupled_material_wake import solve_coupled_material_wake
-    from panel.p1_lifting_g1 import make_wing
-    from panel.p1_lifting_g2 import combine_wings
-    mesh = combine_wings([make_wing(chord_panels=4, span_panels=4, wake_panels=2)])
-    advanced = solve_coupled_material_wake(mesh, 5., kutta='signed_speed', iterations=1,
-                                           gate_mode='audit')
-    frozen = solve_coupled_material_wake(mesh, 5., kutta='signed_speed', iterations=1,
-                                         gate_mode='audit', truncation_policy='freeze')
-    for row_adv, row_frz in zip(advanced['history'], frozen['history']):
-        for name, counts in row_frz['wakes'].items():
-            assert counts['eligibility']['truncation_policy'] == 'freeze'
-            assert counts['eligibility']['truncation_nodes'] == 0
-        assert row_adv['CL'] == row_frz['CL']
-    with pytest.raises(ValueError, match="truncation_policy must be"):
-        solve_coupled_material_wake(mesh, 5., iterations=1, truncation_policy='maybe')

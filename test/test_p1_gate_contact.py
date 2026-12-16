@@ -2,8 +2,14 @@
 import numpy as np
 import pytest
 
-from panel.p1_geometry_contact import classify_new_triangle, classify_swept_wall, declared_contact_pairs
-from panel.p1_coupled_material_wake import clip_step_update
+from panel.p1_geometry_contact import (
+    GeometryGates,
+    classify_new_triangle,
+    classify_swept_wall,
+    clip_step_update,
+    declared_contact_pairs,
+    triangle_data,
+)
 
 TOL = 1e-6
 WALL = np.array([[-.5, 0., 0.], [1.5, 0., 0.], [.5, .8, 0.]])
@@ -99,43 +105,8 @@ def test_clip_keeps_the_accepted_step_strictly_inside_the_gate_threshold():
     assert np.all(step > 0.99*gates_max)
 
 
-def _exploding_limits(field, points, normals, scales, **kw):
-    n = len(points)
-    mean = np.tile([1., 0., 0.], (n, 1))
-    return dict(mean=mean, plus=mean+[0., 0., .01], minus=mean-[0., 0., .01],
-                epsilon_error=np.full(n, .9), quadrature_error=np.zeros(n),
-                eps=np.full(n, .02), normal_jump=np.zeros(n), tangent_jump=np.zeros(n))
-
-
-@pytest.mark.parametrize("gate_mode", ["audit", "safe"])
-def test_audit_advances_rejected_nodes_while_safe_freezes_them(monkeypatch, gate_mode):
-    from panel import p1_coupled_material_wake as m
-    from panel.p1_lifting_g1 import make_wing
-    from panel.p1_lifting_g2 import combine_wings
-    monkeypatch.setattr(m, 'limits', _exploding_limits)
-    mesh = combine_wings([make_wing(chord_panels=3, span_panels=3, wake_panels=2)])
-    result = m.solve_coupled_material_wake(mesh, 5., kutta='signed_speed', iterations=1,
-                                           gate_mode=gate_mode)
-    rows = [row for name, row in result['history'][0]['wakes'].items()
-            if name.startswith('lifting')]
-    assert rows
-    for row in rows:
-        block = row['eligibility']
-        assert block['convergence'] > 0
-        assert block['gate_mode'] == gate_mode
-        if gate_mode == 'audit':
-            # Every sampling-rejected node is advanced, and that is reported.
-            assert block['advanced_despite_audit'] > 0
-            assert block['rejected'] == 0
-            assert block['production_safety'] == 'sampling_not_gated'
-        else:
-            assert block['advanced_despite_audit'] == 0
-            assert block['rejected'] == block['convergence']
-            assert block['production_safety'] == 'sampling_converged'
-
 def _audit_fixture():
     from types import SimpleNamespace as NS
-    from panel.p1_coupled_material_wake import GeometryGates, triangle_data
     xyz = np.array([[0., 0., 0.], [1., 0., 0.], [2., 0., 0.],
                     [0., 1., 0.], [1., 1., 0.], [2., 1., 0.]])
     faces = np.array([[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]])
@@ -168,7 +139,7 @@ def test_an_inherited_crossing_is_attributed_not_silently_excused(monkeypatch):
 
 
 def test_a_deeper_or_new_crossing_still_blocks(monkeypatch):
-    from panel import p1_coupled_material_wake as m
+    from panel import p1_geometry_contact as gc
     from panel.p1_geometry_contact import ContactClass
 
     def deep(*a, **kw):
@@ -178,9 +149,9 @@ def test_a_deeper_or_new_crossing_still_blocks(monkeypatch):
         return ContactClass('disjoint', 0., 0., kw.get('declared'), False)
 
     mesh, mats, coordinates, gates = _audit_fixture()
-    monkeypatch.setattr(m, 'classify_swept_wall', deep)
-    monkeypatch.setattr(m, 'classify_new_triangle', clean)
-    audit = m.geometry_audit(mesh, coordinates, mats, gates)
+    monkeypatch.setattr(gc, 'classify_swept_wall', deep)
+    monkeypatch.setattr(gc, 'classify_new_triangle', clean)
+    audit = gc.geometry_audit(mesh, coordinates, mats, gates)
     assert audit['reason'] == 'wall'
     assert audit['detail']['contacts']['violations_count'] > 0
     assert audit['detail']['contacts']['pre_existing'] == 0
@@ -188,13 +159,11 @@ def test_a_deeper_or_new_crossing_still_blocks(monkeypatch):
     def mild(*a, **kw):
         return ContactClass('transverse', 1e-3, 0., kw.get('declared'), True)
 
-    monkeypatch.setattr(m, 'classify_swept_wall', deep)
-    monkeypatch.setattr(m, 'classify_new_triangle', mild)
+    monkeypatch.setattr(gc, 'classify_new_triangle', mild)
     # Inherited but now DEEPER than the old crossing: still blocking.
-    from panel.p1_geometry_contact import ContactClass as C
-    monkeypatch.setattr(m, 'classify_swept_wall',
-                        lambda *a, **kw: C('transverse', 1e-2, 0., kw.get('declared'), True))
-    audit = m.geometry_audit(mesh, coordinates, mats, gates)
+    monkeypatch.setattr(gc, 'classify_swept_wall',
+                        lambda *a, **kw: ContactClass('transverse', 1e-2, 0., kw.get('declared'), True))
+    audit = gc.geometry_audit(mesh, coordinates, mats, gates)
     assert audit['reason'] == 'wall'
 
 def test_depth_is_judged_per_point_not_over_the_whole_hull():

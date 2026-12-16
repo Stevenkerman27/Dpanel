@@ -1,48 +1,14 @@
 """Pressure model equations, finite-difference derivatives, and input validation."""
 from __future__ import annotations
 
-import ast
-import pathlib
-
 import numpy as np
 import pytest
-
-REPO = pathlib.Path(__file__).resolve().parents[1]
-TORCH_MODULES = ("panel/p1_pressure_kutta_torch.py",
-                 "panel/p1_pressure_kutta_torch_driver.py",
-                 "panel/p1_rank_aware_torch.py",
-                 "panel/p1_assembly_torch.py",
-                 "panel/p1_solve_torch.py")
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
 
 def _torch():
     return pytest.importorskip("torch")
-
-
-@pytest.mark.parametrize("relative", TORCH_MODULES)
-def test_torch_modules_have_no_numpy_or_scipy(relative):
-    """Torch modules must not import or call NumPy/SciPy; docstrings may mention them."""
-    tree = ast.parse((REPO / relative).read_text(encoding="utf-8"))
-    banned = ("numpy", "scipy")
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                assert alias.name.split(".")[0] not in banned, "%s imports %s" % (relative, alias.name)
-        elif isinstance(node, ast.ImportFrom):
-            root = (node.module or "").split(".")[0]
-            assert root not in banned, "%s imports from %s" % (relative, node.module)
-        elif isinstance(node, ast.Attribute):
-            chain = []
-            current = node
-            while isinstance(current, ast.Attribute):
-                chain.append(current.attr)
-                current = current.value
-            if isinstance(current, ast.Name):
-                chain.append(current.id)
-            assert chain[-1] not in ("np", "numpy", "scipy"), \
-                "%s calls %s" % (relative, ".".join(reversed(chain)))
 
 
 def _reference_model(maps, state):

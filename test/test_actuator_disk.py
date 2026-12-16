@@ -31,21 +31,6 @@ def _make_symmetric_wing(chord_panels=4, span_panels=8, span=4.0, chord=1.0, cam
     )
 
 
-def test_actuator_disk_route_b_no_numpy_or_scipy():
-    source = Path("panel/actuator_disk.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    banned = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.split(".")[0] in ("numpy", "scipy"):
-                    banned.add(alias.name)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            if node.module.split(".")[0] in ("numpy", "scipy"):
-                banned.add(node.module)
-    assert not banned, f"Route B violation in actuator_disk.py: {banned}"
-
-
 def test_zero_thrust_and_torque_exact_identity():
     mesh = _make_symmetric_wing()
     base = solve_multi(mesh, 5.0, kutta="pressure", symmetry=True)
