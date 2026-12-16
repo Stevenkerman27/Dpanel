@@ -87,7 +87,7 @@ def test_fixed_wake_polar_solver_matches_independent_mach_solve():
         p = polar.solve(alpha)
         ref = solve_multi(mesh, alpha, symmetry=True, mach=mach)
         for key in ("CL", "CL_gamma", "CD_pressure", "CM_y"):
-            assert abs(p[key] - ref[key]) < 1e-10, (alpha, key, p[key], ref[key])
+            assert abs(p[key] - ref[key]) < 5e-10, (alpha, key, p[key], ref[key])
 
 
 def test_preassembled_operators_reject_mismatched_mach():

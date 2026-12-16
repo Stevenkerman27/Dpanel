@@ -151,16 +151,16 @@ def _audit_fixture():
 
 
 def test_an_inherited_crossing_is_attributed_not_silently_excused(monkeypatch):
-    from panel import p1_coupled_material_wake as m
+    from panel import p1_geometry_contact as gc
     from panel.p1_geometry_contact import ContactClass
 
     def fake_classify(*a, **kw):
         return ContactClass('transverse', 1e-3, 0., kw.get('declared'), True)
 
     mesh, mats, coordinates, gates = _audit_fixture()
-    monkeypatch.setattr(m, 'classify_swept_wall', fake_classify)
-    monkeypatch.setattr(m, 'classify_new_triangle', fake_classify)
-    audit = m.geometry_audit(mesh, coordinates, mats, gates)
+    monkeypatch.setattr(gc, 'classify_swept_wall', fake_classify)
+    monkeypatch.setattr(gc, 'classify_new_triangle', fake_classify)
+    audit = gc.geometry_audit(mesh, coordinates, mats, gates)
     assert audit['reason'] is None, audit['reason']
     contacts = audit['detail']['contacts']
     assert contacts['pre_existing'] > 0 and contacts['violations_count'] == 0

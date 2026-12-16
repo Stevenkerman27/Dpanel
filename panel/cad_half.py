@@ -24,15 +24,9 @@ from pathlib import Path
 
 import numpy as np
 
-PROJECT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT / "lifting3d"))
-sys.path.insert(0, str(PROJECT / "audit" / "runtime" / "python"))
-
-import cad_components
-import cad_contact
-import cad_te
 import gmsh
 
+from . import cad_components, cad_contact, cad_te
 from .half_surface_mesh import build_half_surface
 
 
