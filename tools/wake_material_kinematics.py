@@ -9,7 +9,7 @@ import numpy as np
 
 from panel.p1_lifting_g2 import combine_wings
 from panel.p1_steady_free_wake import _one_wake_target, prepare_wake_material
-from tools.issue92.b3_dpanel import _wing
+from tools.vspaero_bench.b3_dpanel import _wing
 from tools.wake_sensitivity_geometry import attachment_rows
 
 parser = argparse.ArgumentParser(description=__doc__)

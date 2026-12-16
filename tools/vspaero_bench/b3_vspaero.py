@@ -5,7 +5,7 @@ chord, leading-edge offset and thickness ratio.  Levels change only the
 tessellation (SectTess_U / Tess_W), never the geometry.
 
 Usage (OpenVSP 3.55 python, vsppytools interpreter):
-  python -m tools.issue92.b3_vspaero --cases verification/issue92/b3_cases.json \
+  python -m tools.vspaero_bench.b3_vspaero --cases verification/issue92/b3_cases.json \
       --out runs/benchmarks/b3_vspaero/b3/vspaero.json --levels coarse fine --modes panel vlm
 """
 from __future__ import annotations

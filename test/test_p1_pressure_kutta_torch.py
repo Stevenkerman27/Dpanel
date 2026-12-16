@@ -41,7 +41,7 @@ def test_torch_module_has_no_numpy_or_scipy():
 
 def _problem(scenario):
     """Build the shared problem before torch is allowed to run any op."""
-    from tools.issue92.s1_problem import build
+    from fixtures_s1_problem import build
 
     return build(scenario=scenario)
 

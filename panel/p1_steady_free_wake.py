@@ -815,7 +815,7 @@ def _load_window_span(history: list[dict], window: int) -> dict:
 
 def _limit_wake_step(old, target, faces, reference_area, *, cap, max_step_fold_deg=45.):
     """Limit displacements, then shorten only incident moves on unsafe faces."""
-    from .p1_coupled_material_wake import clip_step_update
+    from .p1_geometry_contact import clip_step_update
     trial, info = clip_step_update(old, target, np.full(len(old), cap), unit="chord")
     tri = old[faces]
     cross = np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])
@@ -908,7 +908,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                 lengths = np.linalg.norm(np.diff(g.wake_xyz[grid], axis=0), axis=2)
                 release[g.name] = (grid, bridge_release(g, grid, lengths, bridge_width*mesh.reference_chord))
     if intersection_guard:
-        from .p1_coupled_material_wake import GeometryGates, geometry_audit, wake_wall_attachments
+        from .p1_geometry_contact import GeometryGates, geometry_audit, wake_wall_attachments
         gates = GeometryGates(max_step_fraction=float('inf'), max_fold_deg=max_step_fold_deg,
                               max_area_ratio=float('inf'))
         declared = wake_wall_attachments(mesh, gates.tolerance_fraction*mesh.reference_chord)

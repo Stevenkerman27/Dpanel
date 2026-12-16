@@ -26,7 +26,7 @@ ROOT = Path(os.environ.get("PANEL_ROOT", Path.cwd()))
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from panel.p1_lifting_g1 import make_wing, solve, from_dpanel_half_surface  # noqa: E402
-from tools.issue92.trefftz_full import trefftz_cd_full  # noqa: E402
+from tools.vspaero_bench.trefftz_full import trefftz_cd_full  # noqa: E402
 
 
 def _wing(spec):

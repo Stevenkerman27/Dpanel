@@ -237,7 +237,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             wake_attachment_nodes=np.searchsorted(wake_nodes, chain)))
     mesh = MultiLiftingMesh(x, f, bank, owner, trace["dof_face"], trace["ndof_mu"],
                             tuple(groups), reference_area, reference_chord, point, symmetry)
-    from .p1_coupled_material_wake import GeometryGates, geometry_audit, wake_wall_attachments
+    from .p1_geometry_contact import GeometryGates, geometry_audit, wake_wall_attachments
     from .p1_steady_free_wake import prepare_wake_material
     gates = GeometryGates()
     audit = geometry_audit(mesh, {g.name: g.wake_xyz for g in groups},

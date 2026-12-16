@@ -7,7 +7,7 @@ import numpy as np
 
 from panel.p1_geometry_contact import _clip_polygon
 from panel.shed_groups import _segment_triangle_t
-from tools.issue92.b3_dpanel import _wing
+from tools.vspaero_bench.b3_dpanel import _wing
 from panel.p1_lifting_g2 import combine_wings
 from tools.wake_mesh_interventions import refine_wake
 

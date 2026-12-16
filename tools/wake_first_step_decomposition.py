@@ -11,7 +11,7 @@ import torch
 
 from panel.p1_lifting_g2 import assemble_multi, combine_wings, solve_multi
 from panel.p1_steady_free_wake import reassemble_wake_only, with_wake_xyz
-from tools.issue92.b3_dpanel import _wing
+from tools.vspaero_bench.b3_dpanel import _wing
 from tools.wake_sensitivity_geometry import audit_geometry, geometry_context
 
 parser = argparse.ArgumentParser(description=__doc__)

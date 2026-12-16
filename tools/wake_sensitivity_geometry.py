@@ -7,7 +7,49 @@ from scipy.spatial import cKDTree
 from panel.p1_geometry_contact import coplanar_overlap_area
 from panel.p1_steady_free_wake import prepare_wake_material
 from panel.shed_groups import _segment_triangle_t
-from tools.issue84.wake_node_rejection import point_triangle_distance
+
+def point_triangle_distance(points, tri):
+    """Exact unsigned distance from each point to each triangle (Ericson, RTCD 5.1.5).
+
+    points (P,3), tri (F,3,3) -> (P,F).  Vectorised over both axes; used to
+    measure how far a wake node sits from the wall surface, which is what the
+    geometry gates would test, not from the nearest wall *vertex*.
+    """
+    a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
+    ab, ac = b-a, c-a
+    ap = points[:, None, :]-a[None, :, :]
+    d1 = np.einsum("pfi,fi->pf", ap, ab)
+    d2 = np.einsum("pfi,fi->pf", ap, ac)
+    bp = points[:, None, :]-b[None, :, :]
+    d3 = np.einsum("pfi,fi->pf", bp, ab)
+    d4 = np.einsum("pfi,fi->pf", bp, ac)
+    cp = points[:, None, :]-c[None, :, :]
+    d5 = np.einsum("pfi,fi->pf", cp, ab)
+    d6 = np.einsum("pfi,fi->pf", cp, ac)
+    va = d3*d6-d5*d4
+    vb = d5*d2-d1*d6
+    vc = d1*d4-d3*d2
+    denom = va+vb+vc
+    denom = np.where(np.abs(denom) < 1e-300, 1e-300, denom)
+    v = vb/denom
+    w = vc/denom
+    u = 1.0-v-w
+
+    def seg(p, x, y):
+        d = y-x
+        dd = np.einsum("fi,fi->f", d, d)
+        t = np.clip(np.einsum("pfi,fi->pf", p[:, None, :]-x[None], d) /
+                    np.maximum(dd, 1e-300), 0., 1.)
+        q = x[None]+t[..., None]*d[None]
+        return np.linalg.norm(p[:, None, :]-q, axis=2)
+
+    inside = (u >= 0) & (v >= 0) & (w >= 0)
+    plane = np.abs(np.einsum("pfi,fi->pf",
+                             points[:, None, :]-a[None, :, :],
+                             np.cross(ab, ac)) / np.linalg.norm(np.cross(ab, ac), axis=1)[None])
+    edge = np.minimum(np.minimum(seg(points, a, b), seg(points, b, c)), seg(points, c, a))
+    return np.where(inside, plane, edge)
+
 
 
 def attachment_rows(mesh):

@@ -723,7 +723,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 mesh, g, max(1e-6 * mesh.reference_chord, 0.25 * c_g)
             )
     if intersection_guard:
-        from .p1_coupled_material_wake import GeometryGates, geometry_audit, wake_wall_attachments
+        from .p1_geometry_contact import GeometryGates, geometry_audit, wake_wall_attachments
         materials = {g.name:prepare_wake_material(g) for g in mesh.groups}
         gates = GeometryGates(max_step_fraction=float('inf'))
         declared = wake_wall_attachments(mesh, gates.tolerance_fraction*mesh.reference_chord)

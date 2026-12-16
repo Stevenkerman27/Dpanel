@@ -202,7 +202,7 @@ def test_wake_operator_nodal_matches_the_g2_contraction():
 @requires_torch
 def test_loads_match_the_shared_numpy_map_on_a_small_wing():
     import panel.p1_lifting_g1 as g1
-    from tools.issue92.s2_loads import loads_single
+    from fixtures_s2_loads import loads_single
 
     wing = g1.make_wing(chord_panels=3, span_panels=4, thickness=0.12, camber=0.02)
     ops = g1.assemble(wing)

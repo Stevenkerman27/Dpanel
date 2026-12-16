@@ -11,8 +11,8 @@ import pathlib
 import numpy as np
 import pytest
 
-from tools.issue92.b3_judge import _fit, _gamma_shape, _interp
-from tools.issue92.trefftz_full import elliptic_self_test, trefftz_cd_full
+from tools.vspaero_bench.b3_judge import _fit, _gamma_shape, _interp
+from tools.vspaero_bench.trefftz_full import elliptic_self_test, trefftz_cd_full
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 

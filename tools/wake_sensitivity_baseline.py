@@ -20,7 +20,7 @@ from threadpoolctl import threadpool_info
 
 from panel.p1_lifting_g2 import combine_wings
 from panel.p1_steady_free_wake import prepare_wake_material, solve_steady_free_wake
-from tools.issue92.b3_dpanel import _wing
+from tools.vspaero_bench.b3_dpanel import _wing
 
 
 root = Path(__file__).resolve().parents[1]

@@ -15,7 +15,7 @@ from panel.p1_galerkin_wall import assemble_galerkin_multi
 from panel.p1_lifting_g1 import make_wing
 from panel.p1_lifting_g2 import combine_wings, solve_multi
 from panel.p1_steady_free_wake import mean_wake_velocity, reassemble_wake_only, solve_steady_free_wake
-from tools.issue92.trefftz_full import trefftz_cd_full
+from tools.vspaero_bench.trefftz_full import trefftz_cd_full
 
 
 parser=argparse.ArgumentParser(description=__doc__)

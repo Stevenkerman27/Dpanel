@@ -16,7 +16,7 @@ from panel.p1_lifting_g2 import combine_wings
 from panel.p1_galerkin_wall import assemble_galerkin_multi
 from panel.p1_galerkin_solver import solve_galerkin_multi
 from panel.p1_rank_aware_torch import null_space
-from tools.issue92.trefftz_full import trefftz_cd_full
+from tools.vspaero_bench.trefftz_full import trefftz_cd_full
 
 
 parser = argparse.ArgumentParser(description=__doc__)

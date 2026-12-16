@@ -10,7 +10,7 @@ import numpy as np
 
 from panel.p1_galerkin_wall import assemble_galerkin_multi
 from panel.p1_lifting_g2 import combine_wings, solve_multi
-from tools.issue92 import b3_dpanel, b3_vspaero
+from tools.vspaero_bench import b3_dpanel, b3_vspaero
 from vspapi.results import read_lod
 
 ROOT = Path(__file__).resolve().parents[1]

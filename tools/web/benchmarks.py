@@ -483,7 +483,7 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
                           default_size="check", default_alpha="0, 2, 4, 6", default_mach=0.5)
 
     if canon_id == "vspaero_elliptic":
-        from tools.issue92 import b3_dpanel
+        from tools.vspaero_bench import b3_dpanel
 
         manifest = json.loads(B3_CASES.read_text(encoding="utf-8"))
         b3_spec = dict(manifest["cases"]["elliptic"])

@@ -15,7 +15,7 @@ import torch
 
 from panel.p1_lifting_g2 import combine_wings
 import panel.p1_steady_free_wake as wake
-from tools.issue92.b3_dpanel import _wing
+from tools.vspaero_bench.b3_dpanel import _wing
 from tools.wake_sensitivity_geometry import audit_geometry, geometry_context
 
 

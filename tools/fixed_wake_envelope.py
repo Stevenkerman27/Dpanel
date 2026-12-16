@@ -193,7 +193,7 @@ def _swept30_sym_spec() -> dict:
 
 
 def _dpanel_vsp_mesh(name: str, spec: dict):
-    from tools.issue92 import b3_dpanel
+    from tools.vspaero_bench import b3_dpanel
 
     if name == "rect":
         wing = make_wing(
@@ -243,7 +243,7 @@ def _dpanel_vsp_mesh(name: str, spec: dict):
 
 def _run_vspaero_mach(vsp, exe: Path, name: str, spec: dict, alphas: list[float], machs: list[float], workdir: Path) -> dict:
     """Build fine thick-panel geometry once in OpenVSP and run VSPAERO across Machs."""
-    from tools.issue92 import b3_vspaero
+    from tools.vspaero_bench import b3_vspaero
     from vspapi.config import SweepConfig
     from vspapi.mesh import measure, read_vspgeom
     from vspapi.results import read_polar
