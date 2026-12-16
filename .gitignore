@@ -59,7 +59,7 @@ verification/**/*.png
 **/audit/
 papers/
 upgrade/
-OpenVSP-3.52.1-win64/
+OpenVSP/
 WBCAERO/
 
 # Build products and downloaded archives
