@@ -22,7 +22,7 @@
 | `verification/` | 冻结参考数据（`json`/`npz`/对照图） | **数据目录** |
 | `docs/` | 核心技术规格与 P1 路线图 | **文档** |
 | `runs/` | 运行产物（gitignore），按 `cases/`、`benchmarks/`、`studies/`、`verification/`、`scratch/` 分层 | **临时/运行产物** |
-| `lifting3d/`、`potential/`、`volume/`、`airfoil2d/`、`core/`、`torch_panel/` | 历史原型与冻结研究子包（不再接入主线） | **冻结/对照** |
+| `tools/vspaero_bench/` | VSPAERO / Trefftz 基准对照辅助模块 | **外部对照** |
 
 ## 2 生产调用链
 

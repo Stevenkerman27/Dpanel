@@ -15,7 +15,12 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
   - 全仓活跃代码、测试、Web 与文档已彻底移除一刀切的 `physical_accuracy_accepted=False` 字段。
   - [p1_steady_free_wake.py](panel/p1_steady_free_wake.py) 与 [p1_filament_free_wake.py](panel/p1_filament_free_wake.py) 已完成 **L1 工程收敛**（`engineering_converged` / `converged`，含 `stop_at_engineering=True`）与 **L2 物理平衡诊断**（`balance_diagnostics` / `physical_equilibrium`）解耦，并修复 `contacts` 因早期瞬态接触永久污染后续收敛步的缺陷。
   - [Web 求解与界面](tools/web/solve_runner.py) 已启用 `stop_at_engineering=True`，分栏展示工程收敛状态与物理平衡诊断，并正常渲染 3D Cp/尾迹结果及面元法向敏感性云图。
-- **文档与仓库清理**：移除 `docs/archive/`、`docs/reference/`、`docs/DEFECTS.md`、`docs/RETIRED_RESEARCH.md` 与历史子包协议/结果流水账文档，将现役技术文档收敛为 `docs/` 下 6 篇面向未来的核心文档；清理 `test/_tmp`、`runs/scratch*`、`runs/wt-dih` 等临时产物，`.gitignore` 忽略 `papers/` 与 `test/_tmp/*/`。
+- **文档与仓库清理（2026-12-16 全仓瘦身与 DRY 重构）**：
+  - 移除顶层冻结研究包（`lifting3d/`、`airfoil2d/`、`volume/`、`potential/`、`core/`、`torch_panel/`）、根目录失效脚本（`aero.py`、`rerun_audit.py`）与本地未追踪冗余目录（`audit/`、`.conda_env/`、`upgrade/`）；
+  - 移除 Web `solve_runner.py` 死 `p0` 分支，清理 `panel/` 与 `test/` 中 42 个零引用旧 P0/验证脚本，将 `cad_half.py` 依赖的 3 个纯几何辅助模块（`cad_components`/`cad_contact`/`cad_te`）独立迁入 `panel/`；
+  - 将主线唯一用到的几何门禁（`GeometryGates`/`geometry_audit`/`clip_step_update`/`wake_wall_attachments`）从 `p1_coupled_material_wake.py` 迁入 `panel/p1_geometry_contact.py`，并将 `tools/issue84/`、`tools/issue92/` 退役（保留的 VSPAERO/Trefftz 基准辅助迁至功能目录 `tools/vspaero_bench/`，单测夹具迁至 `test/fixtures_s1_problem.py` / `test/fixtures_s2_loads.py`）；
+  - 主线 DRY 收拢：新增 `panel/p1_free_wake_common.py` 统一 `p1_steady_free_wake` 与 `p1_filament_free_wake` 的 `Anderson`、L1/L2 收敛与诊断、静态算子复用及双向作动盘外循环；收拢 `p1_cst_gradient.py` 中 `_FixedWakeImplicit` 与 `_PotentialJumpImplicit` 的白化装配/线性初值/梯度解包；统一 `pressure_kutta_acceptance`、`torch_available` 与 Web `plain()`；`pytest.ini` 增设 `testpaths = test`。
+  - 重构后验收：全量非宏观测试 **816/816** 通过（8 跳过、23 宏观排除）；全部 8 组对比算例（`calibration`、`euler_span_efficiency`、`euler_tapered_wing`、`polar_reuse`、`fixed_wake_envelope`、`prop_wing_benchmark`、`prowim_validation`、`concept_sweep --case engineering`）**8/8** 全通过。
 
 ## 层面 A 验收
 
