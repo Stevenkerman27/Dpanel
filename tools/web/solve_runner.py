@@ -505,7 +505,7 @@ def _drag(state, area, heights=None):
     import numpy as np
     from panel.trefftz_energy_exact import exact_trefftz_piecewise_linear
     if not state.get("group_results"):
-        return None
+        return 0.0
     total = 0.0
     for g in state["group_results"]:
         y = np.asarray(g["gamma_y"], float)
