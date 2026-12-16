@@ -731,21 +731,101 @@ solveControls();
 function defaultDiskSpec(idx) {
   const ref = state.build?.reference || {};
   const c = Number(ref.chord) || 1.0;
+  const diam = +(0.70 * c).toFixed(4);
+  const vinf = 30.0;
+  const rpm = Math.round((60.0 * vinf) / (0.85 * diam));
   return {
     name: 'prop_' + idx,
-    center: [-0.30 * c, 0.85 * c, 0.0],
+    center: [+( -0.30 * c).toFixed(4), +(0.85 * c).toFixed(4), 0.0],
     axis: [1.0, 0.0, 0.0],
-    diameter: +(0.70 * c).toFixed(4),
+    diameter: diam,
     hub_diameter: +(0.14 * c).toFixed(4),
+    swirl: true,
+    input_mode: 'rpm',
+    rpm,
+    vinf,
+    J: +(60.0 * vinf / (rpm * diam)).toFixed(4),
     CT: 0.20,
     CP: 0.22,
-    J: 0.85,
+    Tc: 0.70,
     spin: -1,
     mirror_spin: 'counter',
     loading: 'conway_elliptic',
-    coupling: 'one_way',
+    coupling: 'two_way',
     dCT_dJ: -0.22,
   };
+}
+
+function diskEffectiveJ(disk) {
+  if (disk.input_mode === 'rpm' && Number(disk.rpm) > 0 && Number(disk.vinf) > 0 && Number(disk.diameter) > 0) {
+    return (60.0 * Number(disk.vinf)) / (Math.abs(Number(disk.rpm)) * Number(disk.diameter));
+  }
+  return Number(disk.J) > 0 ? Number(disk.J) : 0.85;
+}
+
+function hydrateDiskForUi(raw, idx) {
+  const d = deepClone(raw || {});
+  d.name = d.name || ('prop_' + idx);
+  d.center = Array.isArray(d.center) ? d.center.map(Number) : [-0.3, 0.85, 0.0];
+  d.axis = Array.isArray(d.axis) ? d.axis.map(Number) : [1.0, 0.0, 0.0];
+  d.diameter = Number(d.diameter) || 0.7;
+  d.hub_diameter = Number(d.hub_diameter || 0);
+  d.swirl = d.swirl !== false;
+  d.spin = Number(d.spin ?? -1);
+  d.mirror_spin = d.mirror_spin || 'counter';
+  d.loading = d.loading || 'conway_elliptic';
+  d.coupling = d.coupling || 'two_way';
+  if (!d.input_mode) {
+    if (d.CT == null && d.Tc != null) d.input_mode = 'Tc';
+    else if (d.rpm != null && d.vinf != null) d.input_mode = 'rpm';
+    else d.input_mode = 'J';
+  }
+  const jVal = diskEffectiveJ(d);
+  if (!(Number(d.J) > 0)) d.J = +jVal.toFixed(4);
+  if (!(Number(d.vinf) > 0)) d.vinf = 30.0;
+  if (!(Number(d.rpm) > 0)) d.rpm = Math.round((60.0 * d.vinf) / (jVal * d.diameter));
+  if (d.CT == null) d.CT = +(Number(d.Tc ?? 0.7) * Math.PI * jVal * jVal / 8.0).toFixed(4);
+  if (d.CP == null) d.CP = 0.22;
+  if (d.Tc == null) d.Tc = +((8.0 / Math.PI) * Number(d.CT) / (jVal * jVal)).toFixed(4);
+  if (d.dCT_dJ == null) d.dCT_dJ = -0.22;
+  return d;
+}
+
+function serializeDiskForApi(disk) {
+  const swirl = disk.swirl !== false;
+  const mode = disk.input_mode || (swirl ? 'rpm' : 'Tc');
+  const out = {
+    name: disk.name || 'prop_0',
+    center: disk.center.map(Number),
+    axis: (disk.axis || [1, 0, 0]).map(Number),
+    diameter: Number(disk.diameter),
+    hub_diameter: Number(disk.hub_diameter || 0),
+    swirl,
+    spin: Number(disk.spin ?? -1),
+    mirror_spin: disk.mirror_spin || 'counter',
+    loading: disk.loading || 'conway_elliptic',
+    coupling: disk.coupling || 'two_way',
+  };
+  if (mode === 'Tc') {
+    out.Tc = Number(disk.Tc ?? 0.7);
+    out.Qc = 0.0;
+  } else {
+    out.CT = Number(disk.CT ?? 0.2);
+    if (swirl) out.CP = Number(disk.CP ?? 0.22);
+    if (mode === 'rpm') {
+      out.rpm = Number(disk.rpm || 3000);
+      out.vinf = Number(disk.vinf || 30);
+    } else {
+      out.J = Number(disk.J || 0.85);
+    }
+    if (out.coupling === 'two_way') {
+      if (Array.isArray(disk.ct_curve) && disk.ct_curve.length >= 2) out.ct_curve = deepClone(disk.ct_curve);
+      else if (disk.dCT_dJ != null && Number.isFinite(Number(disk.dCT_dJ))) out.dCT_dJ = Number(disk.dCT_dJ);
+      if (swirl && Array.isArray(disk.cp_curve) && disk.cp_curve.length >= 2) out.cp_curve = deepClone(disk.cp_curve);
+      else if (swirl && disk.dCP_dJ != null && Number.isFinite(Number(disk.dCP_dJ))) out.dCP_dJ = Number(disk.dCP_dJ);
+    }
+  }
+  return out;
 }
 
 function renderDisks() {
@@ -760,6 +840,8 @@ function renderDisks() {
     return;
   }
   state.disks.forEach((disk, idx) => {
+    const swirl = disk.swirl !== false;
+    const mode = disk.input_mode || (swirl ? 'rpm' : 'Tc');
     const card = document.createElement('div');
     card.className = 'disk-card';
     const head = document.createElement('div');
@@ -790,7 +872,7 @@ function renderDisks() {
       inp.disabled = state.readOnly;
       inp.onchange = () => {
         const v = Number(inp.value);
-        if (Number.isFinite(v)) { setVal(v); draw(); }
+        if (Number.isFinite(v)) { setVal(v); renderDisks(); draw(); }
       };
       lbl.append(inp);
       grid.append(lbl);
@@ -806,23 +888,75 @@ function renderDisks() {
       lbl.append(sel);
       grid.append(lbl);
     };
+    selField('推进类型', [['prop', '螺旋桨（有旋流）'], ['jet', '涵道/喷气（无旋流）']],
+      () => (swirl ? 'prop' : 'jet'),
+      (v) => {
+        const nextSwirl = (v === 'prop');
+        const jVal = diskEffectiveJ(disk);
+        if (!nextSwirl && disk.swirl !== false) {
+          disk.Tc = +((8.0 / Math.PI) * Number(disk.CT ?? 0.2) / (jVal * jVal)).toFixed(4);
+          disk.input_mode = 'Tc';
+        } else if (nextSwirl && disk.swirl === false) {
+          disk.input_mode = 'rpm';
+          disk.CT = +(Number(disk.Tc ?? 0.7) * Math.PI * jVal * jVal / 8.0).toFixed(4);
+        }
+        disk.swirl = nextSwirl;
+      });
+    selField('载荷输入', swirl
+      ? [['rpm', '转速 RPM + V∞'], ['J', '前进比 J']]
+      : [['Tc', '直推加载 Tc'], ['rpm', '转速 RPM + V∞'], ['J', '前进比 J']],
+      () => mode,
+      (v) => {
+        const jVal = diskEffectiveJ(disk);
+        if (v === 'J') disk.J = +jVal.toFixed(4);
+        else if (v === 'rpm') {
+          disk.vinf = Number(disk.vinf) > 0 ? Number(disk.vinf) : 30.0;
+          disk.rpm = Math.round((60.0 * disk.vinf) / (jVal * Number(disk.diameter || 0.7)));
+        } else if (v === 'Tc') {
+          disk.Tc = +((8.0 / Math.PI) * Number(disk.CT ?? 0.2) / (jVal * jVal)).toFixed(4);
+        }
+        disk.input_mode = v;
+      });
     numField('X 中心', () => disk.center[0], (v) => { disk.center[0] = v; }, '0.05');
     numField('Y 展向', () => disk.center[1], (v) => { disk.center[1] = v; }, '0.05');
     numField('Z 垂向', () => disk.center[2], (v) => { disk.center[2] = v; }, '0.05');
     numField('直径 D', () => disk.diameter, (v) => { if (v > 0) disk.diameter = v; }, '0.05');
     numField('毂径 Dh', () => disk.hub_diameter ?? 0, (v) => { if (v >= 0) disk.hub_diameter = v; }, '0.02');
-    numField('前进比 J', () => disk.J ?? 0.85, (v) => { if (v > 0) disk.J = v; }, '0.05');
-    numField('推力 CT', () => disk.CT ?? 0.2, (v) => { disk.CT = v; }, '0.02');
-    numField('功率 CP', () => disk.CP ?? 0.22, (v) => { disk.CP = v; }, '0.02');
-    selField('转向 spin', [[-1, '-1 内上'], [1, '+1 外上']], () => disk.spin ?? -1, (v) => { disk.spin = Number(v); });
-    selField('耦合模式', [['one_way', '单向 (VSPAERO)'], ['two_way', '双向 (Wing↔Prop)']],
-      () => disk.coupling || 'one_way', (v) => { disk.coupling = v; });
+    if (mode === 'Tc') {
+      numField('推力加载 Tc', () => disk.Tc ?? 0.7, (v) => { disk.Tc = v; }, '0.05');
+    } else if (mode === 'rpm') {
+      numField('转速 RPM', () => disk.rpm ?? 3000, (v) => { if (v > 0) disk.rpm = v; }, '100');
+      numField('来流 V∞ (m/s)', () => disk.vinf ?? 30, (v) => { if (v > 0) disk.vinf = v; }, '1');
+      numField('推力 CT', () => disk.CT ?? 0.2, (v) => { disk.CT = v; }, '0.02');
+      if (swirl) numField('功率 CP', () => disk.CP ?? 0.22, (v) => { disk.CP = v; }, '0.02');
+    } else {
+      numField('前进比 J', () => disk.J ?? 0.85, (v) => { if (v > 0) disk.J = v; }, '0.05');
+      numField('推力 CT', () => disk.CT ?? 0.2, (v) => { disk.CT = v; }, '0.02');
+      if (swirl) numField('功率 CP', () => disk.CP ?? 0.22, (v) => { disk.CP = v; }, '0.02');
+    }
+    if (swirl) {
+      selField('转向 spin', [[-1, '-1 内上'], [1, '+1 外上']], () => disk.spin ?? -1, (v) => { disk.spin = Number(v); });
+    }
+    selField('耦合模式', [['two_way', '双向 (Wing↔Prop)'], ['one_way', '单向 (VSPAERO)']],
+      () => disk.coupling || 'two_way', (v) => { disk.coupling = v; });
+    selField('对称镜像', [['counter', '异向对转 (默认)'], ['co', '同向对称'], ['none', '仅单侧']],
+      () => disk.mirror_spin || 'counter', (v) => { disk.mirror_spin = v; });
     selField('径向载荷', [['conway_elliptic', 'Conway 椭圆'], ['uniform', '均匀']],
       () => disk.loading || 'conway_elliptic', (v) => { disk.loading = v; });
-    if ((disk.coupling || 'one_way') === 'two_way') {
+    if ((disk.coupling || 'two_way') === 'two_way' && mode !== 'Tc') {
       numField('dCT/dJ', () => disk.dCT_dJ ?? -0.22, (v) => { disk.dCT_dJ = v; }, '0.02');
     }
     card.append(grid);
+    const hint = document.createElement('div');
+    hint.className = 'muted device-hint';
+    if (mode === 'Tc') {
+      hint.textContent = '无旋流涵道/喷气 · Tc = ' + Number(disk.Tc ?? 0.7).toFixed(3);
+    } else {
+      const jEff = diskEffectiveJ(disk);
+      const tcEq = (8.0 / Math.PI) * Number(disk.CT ?? 0.2) / (jEff * jEff);
+      hint.textContent = (swirl ? '螺旋桨' : '无旋流涵道') + ' · 等效 J=' + jEff.toFixed(3) + ' · Tc=' + tcEq.toFixed(3);
+    }
+    card.append(hint);
     box.append(card);
   });
 }
@@ -919,12 +1053,14 @@ function drawActuatorDisksOverlay(target, project, toScreen) {
     target.setLineDash([]);
 
     // Translucent rotor disk face & rim.
+    const hasSwirl = disk.swirl !== false;
     target.beginPath();
     ring0.forEach((p, i) => (i ? target.lineTo(p[0], p[1]) : target.moveTo(p[0], p[1])));
     target.closePath();
-    target.fillStyle = spin < 0 ? 'rgba(79, 220, 255, 0.22)' : 'rgba(255, 168, 76, 0.22)';
+    target.fillStyle = !hasSwirl ? 'rgba(82, 229, 168, 0.22)'
+      : (spin < 0 ? 'rgba(79, 220, 255, 0.22)' : 'rgba(255, 168, 76, 0.22)');
     target.fill();
-    target.strokeStyle = spin < 0 ? '#4fdcff' : '#ffa84c';
+    target.strokeStyle = !hasSwirl ? '#52e5a8' : (spin < 0 ? '#4fdcff' : '#ffa84c');
     target.lineWidth = 2;
     target.stroke();
 
@@ -941,33 +1077,57 @@ function drawActuatorDisksOverlay(target, project, toScreen) {
       target.stroke();
     }
 
-    // Spin-direction arrow near rim.
-    const thA = 0.35;
-    const thB = thA + spin * 0.75;
-    const arcPts = [];
-    for (let i = 0; i <= 10; i += 1) {
-      const th = thA + ((thB - thA) * i) / 10;
-      const rA = 0.78 * R;
-      arcPts.push(toScreen(project([
-        c[0] + rA * (Math.cos(th) * e1[0] + Math.sin(th) * e2[0]),
-        c[1] + rA * (Math.cos(th) * e1[1] + Math.sin(th) * e2[1]),
-        c[2] + rA * (Math.cos(th) * e1[2] + Math.sin(th) * e2[2]),
-      ])));
+    if (hasSwirl) {
+      // Spin-direction arrow near rim.
+      const thA = 0.35;
+      const thB = thA + spin * 0.75;
+      const arcPts = [];
+      for (let i = 0; i <= 10; i += 1) {
+        const th = thA + ((thB - thA) * i) / 10;
+        const rA = 0.78 * R;
+        arcPts.push(toScreen(project([
+          c[0] + rA * (Math.cos(th) * e1[0] + Math.sin(th) * e2[0]),
+          c[1] + rA * (Math.cos(th) * e1[1] + Math.sin(th) * e2[1]),
+          c[2] + rA * (Math.cos(th) * e1[2] + Math.sin(th) * e2[2]),
+        ])));
+      }
+      target.beginPath();
+      arcPts.forEach((p, i) => (i ? target.lineTo(p[0], p[1]) : target.moveTo(p[0], p[1])));
+      target.strokeStyle = '#ffffff';
+      target.lineWidth = 2;
+      target.stroke();
+      const tip = arcPts[arcPts.length - 1], prev = arcPts[arcPts.length - 2];
+      const ang = Math.atan2(tip[1] - prev[1], tip[0] - prev[0]);
+      target.beginPath();
+      target.moveTo(tip[0], tip[1]);
+      target.lineTo(tip[0] - 7 * Math.cos(ang - 0.5), tip[1] - 7 * Math.sin(ang - 0.5));
+      target.lineTo(tip[0] - 7 * Math.cos(ang + 0.5), tip[1] - 7 * Math.sin(ang + 0.5));
+      target.closePath();
+      target.fillStyle = '#ffffff';
+      target.fill();
+    } else {
+      // Straight axial jet-exhaust arrow (zero swirl).
+      const p0 = toScreen(project([c[0], c[1], c[2]]));
+      const p1 = toScreen(project([
+        c[0] + 0.95 * Number(disk.diameter) * ax[0],
+        c[1] + 0.95 * Number(disk.diameter) * ax[1],
+        c[2] + 0.95 * Number(disk.diameter) * ax[2],
+      ]));
+      target.beginPath();
+      target.moveTo(p0[0], p0[1]);
+      target.lineTo(p1[0], p1[1]);
+      target.strokeStyle = '#d7ffec';
+      target.lineWidth = 2;
+      target.stroke();
+      const ang = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+      target.beginPath();
+      target.moveTo(p1[0], p1[1]);
+      target.lineTo(p1[0] - 8 * Math.cos(ang - 0.45), p1[1] - 8 * Math.sin(ang - 0.45));
+      target.lineTo(p1[0] - 8 * Math.cos(ang + 0.45), p1[1] - 8 * Math.sin(ang + 0.45));
+      target.closePath();
+      target.fillStyle = '#d7ffec';
+      target.fill();
     }
-    target.beginPath();
-    arcPts.forEach((p, i) => (i ? target.lineTo(p[0], p[1]) : target.moveTo(p[0], p[1])));
-    target.strokeStyle = '#ffffff';
-    target.lineWidth = 2;
-    target.stroke();
-    const tip = arcPts[arcPts.length - 1], prev = arcPts[arcPts.length - 2];
-    const ang = Math.atan2(tip[1] - prev[1], tip[0] - prev[0]);
-    target.beginPath();
-    target.moveTo(tip[0], tip[1]);
-    target.lineTo(tip[0] - 7 * Math.cos(ang - 0.5), tip[1] - 7 * Math.sin(ang - 0.5));
-    target.lineTo(tip[0] - 7 * Math.cos(ang + 0.5), tip[1] - 7 * Math.sin(ang + 0.5));
-    target.closePath();
-    target.fillStyle = '#ffffff';
-    target.fill();
   }
   target.restore();
 }
@@ -1981,9 +2141,17 @@ function renderResult() {
     setResultRow('含推力总计 CL_total / CD_total', fmt(p.CL_total) + ' / ' + fmt(p.CD_total));
     const primaries = (p.disks || []).filter((d) => !d.is_mirror);
     primaries.forEach((d) => {
-      const label = '盘 ' + d.name + ' (CT / J_eff / u_a)';
-      const val = fmt(d.CT, 4) + ' / ' + fmt(d.J_eff, 4) + ' / ' + fmt(d.u_axial_in, 4);
-      setResultRow(label, val);
+      const kindTag = d.swirl === false ? '无旋流' : '螺旋桨';
+      if (d.CT != null) {
+        const rpmPart = d.rpm != null ? (' · ' + Math.round(d.rpm) + ' RPM') : '';
+        const label = '盘 ' + d.name + ' (' + kindTag + rpmPart + ')';
+        const val = 'CT=' + fmt(d.CT, 4) + ' / J_eff=' + fmt(d.J_eff, 4) + ' / u_a=' + fmt(d.u_axial_in, 4);
+        setResultRow(label, val);
+      } else {
+        const label = '盘 ' + d.name + ' (' + kindTag + ')';
+        const val = 'Tc=' + fmt(d.Tc, 4) + ' / u_a=' + fmt(d.u_axial_in, 4) + ' / w_a=' + fmt(d.w_axial_mean, 4);
+        setResultRow(label, val);
+      }
     });
   }
   if (result.size_label || result.tag) {
@@ -2175,7 +2343,7 @@ async function doSolve() {
     }
     if (angles().length > 1) body.alphas = angles();
     if (state.disks.length) {
-      body.disks = deepClone(state.disks);
+      body.disks = state.disks.map(serializeDiskForApi);
       if (body.mach > 0) throw Error('作动盘推进器当前仅支持不可压模式（M=0），请将马赫数设为 0');
     }
     clearLog();
@@ -2422,7 +2590,9 @@ function applyRunRecord(record) {
   if (options.wake) el('wake').value = options.wake;
   if (options.alphas) el('alpha').value = options.alphas.join(', ');
   if (options.mach != null && el('mach')) el('mach').value = options.mach;
-  state.disks = Array.isArray(options.disks) ? deepClone(options.disks) : [];
+  const rawDisks = Array.isArray(options.disks) ? options.disks
+    : (Array.isArray(meshOptions.disks) ? meshOptions.disks : []);
+  state.disks = rawDisks.map((d, i) => hydrateDiskForUi(d, i));
   renderDisks();
   if (options.benchmark_defaults) {
     if (options.benchmark_defaults.alpha) el('alpha').value = options.benchmark_defaults.alpha;

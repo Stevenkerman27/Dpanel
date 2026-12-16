@@ -495,7 +495,10 @@ def load_benchmark(job, options):
     )
     default_size = meta.get("default_size", "0.35")
     default_alpha = float(result_dict.get("alpha", 4.0))
+    default_disks = meta.get("default_disks") or []
     mesh_options = dict(size=default_size, sizes=[default_size], alpha=default_alpha)
+    if default_disks:
+        mesh_options["disks"] = default_disks
 
     res = dict(result_dict)
     res["readonly"] = True
@@ -510,6 +513,8 @@ def load_benchmark(job, options):
             mach=float(meta.get("default_mach", res.get("mach", 0.0))),
         ),
     )
+    if default_disks:
+        res_opts["disks"] = default_disks
     if res.get("wake_method") == "filament":
         res_opts["wake"] = "free_filament"
     res["options"] = res_opts
@@ -880,10 +885,9 @@ def run_job(job, options):
                 last = result.get("CL")
                 if first is not None and last is not None:
                     result["warning"] = ("自由尾迹未收敛（状态：%s）：CL 从 %+.3f 变化至 %+.3f。"
-                                         "结果仅供诊断，不可作为已验收的气动结论。"
                                          % (result.get("status", "未知"), first, last))
                 else:
-                    result["warning"] = "自由尾迹未收敛：数值仅供诊断。"
+                    result["warning"] = "自由尾迹未收敛（状态：%s）。" % result.get("status", "未知")
                 job.say(result["warning"])
         else:
             job.say("开始网格收敛性批量计算：共 %d 档网格" % len(mesh_specs))

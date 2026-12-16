@@ -122,9 +122,14 @@ def _sensitivity(field, model, state, device, solve_device=None, disks=()):
     import numpy as np
     from panel.face_sensitivity import face_sensitivity
     print("计算面元法向敏感性：CL / CD", flush=True)
+    disk_inflows = None
+    prop = state.get("propulsion") or {}
+    if prop.get("disks"):
+        disk_inflows = [d["u_inflow"] for d in prop["disks"]]
     loads, fields = face_sensitivity(
         model, state["alpha_deg"], kutta=state["kutta"],
         device=device, solve_device=solve_device, disks=disks,
+        disk_inflows=disk_inflows,
     )
     if not np.allclose(loads, [state["CL"], state["CD_pressure"]], atol=2e-6, rtol=2e-5):
         raise ValueError("伴随解与当前载荷不一致，无法显示敏感性")
@@ -217,7 +222,7 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
                     reference_area=model.reference_area, residual=state["wall_dual_rms"],
                     seconds=state["solve_seconds"], nonlinear=state["nonlinear"],
                     unknowns=len(state["mu"])+len(state["gamma"]), panels=len(model.faces),
-                    warning=("Kutta 解未通过数值判据，仅供诊断。" if any(
+                    warning=("Kutta 解未满足收敛容差。" if any(
                         g["wake_activity"]=="unresolved" for g in state["group_results"]) else None),
                     history=None, group_rows=[dict(group=g["name"], CL_pressure=g["CL_pressure"],
                         CL_gamma=g["CL_gamma"], wake_activity=g["wake_activity"],
@@ -289,9 +294,9 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
     nonlinear = state.get("nonlinear") or {}
     warning = None
     if not nonlinear.get("success"):
-        warning = "%s Kutta 求解未通过数值终止条件，结果仅供诊断。" % state["kutta"]
+        warning = "%s Kutta 求解未达到终止容差。" % state["kutta"]
     elif nonlinear.get("criteria", {}).get("kutta") is False:
-        warning = "后缘压力差 RMS %.3g 超过容差 %.3g，结果仅供诊断。" % (
+        warning = "后缘压力差 RMS %.3g 超过容差 %.3g。" % (
             nonlinear["pressure_rms"], nonlinear["tolerances"]["pressure_rms"])
     out = dict(mode="fixed", wall_formulation=state["wall_formulation"],
                 kutta=state["kutta"],
@@ -358,7 +363,8 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
             try:
                 for g in model.groups:
                     structured_wake(g)
-                model = resample_structured_wake(model, wake_panels=8)
+                wlen = (4.5 * model.reference_chord) if disks else None
+                model = resample_structured_wake(model, wake_panels=8, wake_length=wlen)
             except ValueError:
                 try:
                     model = structure_cad_wake(model, wake_panels=8)
@@ -367,7 +373,8 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
                     warning = "已改用面片自由尾迹：" + str(error)
                     print(warning, flush=True)
         elif data.get("schema") == "dpanel.grass_fixed_topology.v1":
-            model = resample_structured_wake(model, wake_panels=8)
+            wlen = (4.5 * model.reference_chord) if disks else None
+            model = resample_structured_wake(model, wake_panels=8, wake_length=wlen)
         else:
             try:
                 model = structure_cad_wake(model, wake_panels=8)

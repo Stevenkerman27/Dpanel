@@ -57,7 +57,7 @@ def ribbon_quadrature(mesh, grids):
     return replace(mesh, groups=tuple(groups))
 
 
-def resample_structured_wake(mesh, wake_panels=8):
+def resample_structured_wake(mesh, wake_panels=8, wake_length=None):
     """Refine an already structured straight-extruded wake along each line."""
     if not isinstance(wake_panels, int) or wake_panels < 1:
         raise ValueError("wake_panels must be a positive integer")
@@ -70,8 +70,13 @@ def resample_structured_wake(mesh, wake_panels=8):
                            atol=1e-10, rtol=1e-10):
             raise ValueError("structured wake is not linearly extruded")
         count = len(grid[0])
+        span_vec = points[-1] - points[0]
+        if wake_length is not None and wake_length > 0.0:
+            seg_len = np.linalg.norm(span_vec, axis=1, keepdims=True)
+            scale = np.minimum(1.0, float(wake_length) / np.maximum(seg_len, 1e-12))
+            span_vec = span_vec * scale
         rows = np.linspace(0., 1., wake_panels + 1)[:, None, None]
-        xyz = (points[0] + rows * (points[-1] - points[0])).reshape(-1, 3)
+        xyz = (points[0] + rows * span_vec).reshape(-1, 3)
         faces = []
         for k in range(wake_panels):
             for j in range(count - 1):

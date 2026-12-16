@@ -352,8 +352,10 @@ def _disk_coupling_terms(model, wing, mesh, xyz, U, meta, disk_tensors, work_dev
         overrides[disk_idx][key] = tensor
     overrides_arg = [ov or None for ov in overrides]
     use_sym = bool(getattr(wing, "symmetry", False))
+    disk_inflows = meta.get("disk_inflows")
     v_disk_face, dcp0_face = evaluate_disk_field(
-        disks, mesh["centers"], U, symmetry=use_sym, param_overrides=overrides_arg,
+        disks, mesh["centers"], U, symmetry=use_sym,
+        inflows=disk_inflows, param_overrides=overrides_arg,
     )
     sigma_disk = (v_disk_face * mesh["normals"]).sum(dim=1)
     v_disk_tan = v_disk_face - sigma_disk[:, None] * mesh["normals"]
@@ -747,7 +749,7 @@ def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
                         ideal_drag="quadrature", recompute=None, kutta=None,
                         pressure_recovery="area", assembly_device=None, capture_cp=False,
                         include_state=False, solve_device=None,
-                        disks=(), disk_params=None):
+                        disks=(), disk_params=None, disk_inflows=None):
     """Kutta-closed coefficients and the implicit gradient, at the cost of one assembly.
 
     kutta=None takes the production closure (PRODUCTION_KUTTA); pass
@@ -796,13 +798,20 @@ def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
                     else torch.as_tensor(val, dtype=xyz.dtype, device=xyz.device)
                 )
     sink = {}
+    inflows_t = None
+    if disk_inflows is not None:
+        inflows_t = [
+            None if v is None else torch.as_tensor(v, dtype=xyz.dtype, device=xyz.device)
+            for v in disk_inflows
+        ]
     meta = dict(wing=wing, alpha_deg=alpha_deg, include_ideal_drag=include_ideal_drag,
                 include_circulation_lift=include_circulation_lift, ideal_drag=ideal_drag,
                 max_nfev=max_nfev, recompute=recompute, sink=sink,
                 pressure_recovery=pressure_recovery, assembly_device=assembly_device,
                 solve_device=solve_device,
                 capture_cp=bool(capture_cp), include_state=include_state,
-                disks=disk_tuple, disk_param_keys=tuple(disk_param_keys))
+                disks=disk_tuple, disk_param_keys=tuple(disk_param_keys),
+                disk_inflows=inflows_t)
     if kutta == "potential_jump":
         coefficients = _PotentialJumpImplicit.apply(
             xyz, wake, reference_area, meta, *flat_disk_tensors)

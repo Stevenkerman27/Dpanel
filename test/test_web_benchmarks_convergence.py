@@ -38,6 +38,9 @@ def test_parse_size_list_and_benchmark_catalog():
         "tier_taper10",
         "amr_taper10",
         "amr_tandem",
+        "prop_vspaero_tractor",
+        "prop_prowim_conv",
+        "prop_prowim_tip",
     ):
         assert req in ids
 
@@ -189,6 +192,13 @@ def test_http_endpoints_benchmark_readonly_unlock_and_static_ui(tmp_path, monkey
         assert unlocked["id"] != loaded["id"]
         assert unlocked["readonly"] is False
         assert unlocked["result"] is None
+
+        # Unlocking a P2-Prop benchmark preserves its default actuator disks for editing.
+        prop_ro = pipeline.new_job()
+        prop_rec = pipeline.load_benchmark(prop_ro, {"id": "prop_prowim_conv"})
+        assert prop_rec["result"]["options"]["disks"]
+        _, prop_unlocked = pipeline.unlock_job(prop_ro)
+        assert prop_unlocked["mesh_options"]["disks"] == prop_rec["result"]["options"]["disks"]
     finally:
         srv.shutdown()
         srv.server_close()

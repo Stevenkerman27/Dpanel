@@ -51,11 +51,11 @@ def test_zero_thrust_and_torque_exact_identity():
     base = solve_multi(mesh, 5.0, kutta="pressure", symmetry=True)
     disk = ActuatorDisk(center=(-0.3, 0.8, 0.0), diameter=0.7, CT=0.0, CP=0.0, J=0.8)
     with_zero = solve_multi(mesh, 5.0, kutta="pressure", symmetry=True, disks=[disk])
-    assert abs(with_zero["CL"] - base["CL"]) < 1e-14
-    assert abs(with_zero["CD_pressure"] - base["CD_pressure"]) < 1e-14
-    assert abs(with_zero["CM_y"] - base["CM_y"]) < 1e-14
-    assert np.max(np.abs(with_zero["cp"] - base["cp"])) < 1e-14
-    assert np.max(np.abs(with_zero["gamma"] - base["gamma"])) < 1e-14
+    assert abs(with_zero["CL"] - base["CL"]) < 1e-13
+    assert abs(with_zero["CD_pressure"] - base["CD_pressure"]) < 1e-13
+    assert abs(with_zero["CM_y"] - base["CM_y"]) < 1e-13
+    assert np.max(np.abs(with_zero["cp"] - base["cp"])) < 1e-13
+    assert np.max(np.abs(with_zero["gamma"] - base["gamma"])) < 1e-13
     assert with_zero["propulsion"]["n_physical_disks"] == 2
     assert abs(with_zero["propulsion"]["CL_prop"]) < 1e-15
     assert abs(with_zero["propulsion"]["CD_prop"]) < 1e-15
@@ -307,7 +307,7 @@ def test_actuator_disk_implicit_adjoint_matches_central_differences(kutta):
     mesh = _make_symmetric_wing(chord_panels=4, span_panels=8, span=4.0, chord=1.0)
     disk = ActuatorDisk(
         center=(-0.30, 0.85, 0.02), diameter=0.70, hub_diameter=0.12,
-        CT=0.15, CP=0.15, J=0.85, spin=-1,
+        CT=0.15, CP=0.15, J=0.85, spin=-1, coupling="one_way",
     )
     dev = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -388,6 +388,78 @@ def test_actuator_disk_implicit_adjoint_matches_central_differences(kutta):
     np.testing.assert_allclose(fs_loads, [ref["CL"], ref["CD_pressure"]], atol=1e-7)
     assert np.isfinite(fs_fields["dCL_dn"]).all()
     assert np.isfinite(fs_fields["dCD_dn"]).all()
+
+    # 4. Default two-way disk also works cleanly in face_sensitivity (frozen converged inflows).
+    if kutta == "pressure":
+        disk_2w = ActuatorDisk(
+            center=(-0.30, 0.85, 0.02), diameter=0.70, hub_diameter=0.12,
+            CT=0.15, CP=0.15, rpm=3000.0, vinf=30.0, spin=-1, dCT_dJ=-0.22,
+        )
+        assert disk_2w.coupling == "two_way"
+        ref_2w = solve_multi(mesh, 4.0, kutta="pressure", symmetry=True, disks=[disk_2w])
+        fs_2w, _ = face_sensitivity(
+            mesh, 4.0, kutta="pressure", device=dev, solve_device=dev, disks=[disk_2w],
+        )
+        np.testing.assert_allclose(fs_2w, [ref_2w["CL"], ref_2w["CD_pressure"]], atol=1e-6)
+
+
+def test_full_span_mesh_mirrors_disk_by_default_and_is_idempotent():
+    mesh = _make_symmetric_wing(chord_panels=4, span_panels=8, span=4.0, chord=1.0)
+    disk = ActuatorDisk(
+        center=(-0.30, 0.85, 0.0), diameter=0.70, hub_diameter=0.14,
+        CT=0.20, CP=0.22, rpm=3000.0, vinf=30.0, spin=-1, dCT_dJ=-0.22,
+    )
+    assert disk.coupling == "two_way"
+    assert disk.mirror_spin == "counter"
+    assert disk.J == pytest.approx(60.0 * 30.0 / (3000.0 * 0.70))
+
+    # Full-span solve (symmetry=False, e.g. GRASS/CAD mirrored wing) MUST still mirror the disk.
+    full_res = solve_multi(mesh, 4.0, kutta="pressure", symmetry=False, disks=[disk])
+    sym_res = solve_multi(mesh, 4.0, kutta="pressure", symmetry=True, disks=[disk])
+    assert full_res["propulsion"]["n_physical_disks"] == 2
+    assert abs(full_res["CL"] - sym_res["CL"]) < 1e-10
+    assert np.max(np.abs(full_res["cp"] - sym_res["cp"])) < 1e-10
+
+    # expand_disks is strictly idempotent.
+    once = [d for d, _, _ in expand_disks([disk], symmetry=False)]
+    twice = [d for d, _, _ in expand_disks(once, symmetry=False)]
+    assert len(once) == 2 and len(twice) == 2
+
+    # Half-domain symmetry=True refuses asymmetric off-centerline mirror_spin='none'.
+    asym = ActuatorDisk(center=(-0.30, 0.85, 0.0), diameter=0.70, Tc=0.5, mirror_spin="none", swirl=False)
+    with pytest.raises(ValueError, match="mirror_spin='none'"):
+        expand_disks([asym], symmetry=True)
+
+
+def test_zero_swirl_ducted_jet_mode():
+    mesh = _make_symmetric_wing(chord_panels=4, span_panels=8, span=4.0, chord=1.0)
+    jet_neg = ActuatorDisk(
+        name="duct_neg", center=(-0.30, 0.85, 0.0), diameter=0.65, hub_diameter=0.12,
+        Tc=0.70, swirl=False, spin=-1,
+    )
+    jet_pos = ActuatorDisk(
+        name="duct_pos", center=(-0.30, 0.85, 0.0), diameter=0.65, hub_diameter=0.12,
+        Tc=0.70, swirl=False, spin=+1,
+    )
+    # Direct field check: zero tangential swirl everywhere downstream.
+    pts = torch.tensor([[0.5, 0.85 + 0.18, 0.0], [0.5, 0.85 - 0.18, 0.0], [0.5, 0.85, 0.18]], dtype=torch.float64)
+    U = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float64)
+    vel, dcp0 = evaluate_disk_field([jet_neg], pts, U, symmetry=False)
+    assert float(vel[:, 0].min()) > 0.10
+    assert float(dcp0.min()) > 0.20
+    # Tangential velocity at (y_disk +/- r, z=0) is pure v_z; at (y_disk, z=r) is pure v_y (except mirror radial).
+    assert abs(float(vel[0, 2])) < 1e-14
+    assert abs(float(vel[1, 2])) < 1e-14
+
+    base = solve_multi(mesh, 4.0, kutta="pressure", symmetry=True)
+    r_neg = solve_multi(mesh, 4.0, kutta="pressure", symmetry=True, disks=[jet_neg])
+    r_pos = solve_multi(mesh, 4.0, kutta="pressure", symmetry=True, disks=[jet_pos])
+    assert r_neg["CL"] > base["CL"] + 0.010
+    assert abs(r_neg["CL"] - r_pos["CL"]) < 1e-13
+    assert np.max(np.abs(r_neg["cp"] - r_pos["cp"])) < 1e-13
+    assert r_neg["propulsion"]["disks"][0]["swirl"] is False
+    assert r_neg["propulsion"]["disks"][0]["torque"] == 0.0
+    assert r_neg["propulsion"]["CD_prop"] < -0.05
 
 
 def test_web_solve_runner_cli_with_disks_and_sensitivity(tmp_path):

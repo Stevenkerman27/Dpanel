@@ -87,8 +87,8 @@ $$(x', y', z') = (x, \beta y, \beta z), \qquad \tan\alpha' = \beta\tan\alpha, \q
    - 壁面总切向速度叠加盘诱导切向分量：$\mathbf{v}_t = G\mu + \mathbf{v}_{\mathrm{disk},t}$；
    - 滑流内表面压力计入 Bernoulli 总压跃升：$C_p = 1 - |\mathbf{v}_t|^2 + \Delta C_{p0}(\mathbf{x})$（同源加入 `pressure` / `potential_jump` Kutta 压差模型）；
    - 自由尾迹与盘面采样使用的外部扰动势为 $\varphi(\mathbf{x}) = D_S[\mu] + D_{S_w}[\Gamma] + S_S[\mathbf{v}_{\mathrm{disk}}\cdot\mathbf{n}]$。
-2. **对称与载荷口径**：半模对称默认对 $|y| > 10^{-9} R$ 的盘做**异向对称对转镜像**（$y \mapsto -y$、旋向与轴向/力矩分量镜像；中线盘不镜像）。顶层 `CL`、`CD_pressure`、`CM_y` 保持**纯机体气动力**口径，推进器直接推力、法向力、扭矩、功率、效率与系统总和单独输出至 `propulsion`。
-3. **单向与双向耦合**：`coupling="one_way"` 使用名义来流（类 VSPAERO）；`coupling="two_way"` 在盘面采样机翼、尾迹与其余作动盘的诱导来流更新有效进距比 $J_{\mathrm{eff}}$ 与推力/功率系数（支持 $C_T(J)/C_P(J)$ 曲线或斜率 `dCT_dJ`/`dCP_dJ`），捕捉翼面阻塞、上洗及多桨互扰。
+2. **对称与载荷口径**：无论壁面网格采用半域代数对称（`symmetry=True`）还是全展对称镜像网格（如 GRASS/CAD），所有离中线 $|y| > 10^{-9} R$ 且 `mirror_spin != "none"` 的作动盘均默认做**异向对称对转镜像**（$y \mapsto -y$、旋向与轴向镜像；中线盘不镜像；需非对称单盘时设 `mirror_spin="none"`）。顶层 `CL`、`CD_pressure`、`CM_y` 保持**纯机体气动力**口径，推进器直接推力、法向力、扭矩、功率、效率与系统总和单独输出至 `propulsion`。
+3. **无旋流涵道/喷气与单/双向耦合**：设 `swirl=False` 关闭切向旋流（$v_\theta \equiv 0$、扭矩为零，保留轴向诱导、滑流收缩与总压跃升），用于模拟涵道风扇与喷气发动机。默认 `coupling="two_way"` 在盘面采样机翼、尾迹与其余作动盘的诱导来流更新有效入流、$J_{\mathrm{eff}}$ 与推力/功率系数（支持 $C_T(J)/C_P(J)$ 曲线或斜率 `dCT_dJ`/`dCP_dJ`）；设 `coupling="one_way"` 退回名义来流（类 VSPAERO）。
 
 ## 7 尾迹模型三轴架构（固定 / 自由尾迹）
 

@@ -24,6 +24,8 @@ FREE_VSP_RES = ROOT / "verification" / "concept_sweep" / "free_vsp.json"
 AMR_RES = ROOT / "verification" / "concept_sweep" / "amr.json"
 DESIGN_CONV_RES = ROOT / "verification" / "concept_sweep" / "design_convergence.json"
 BENCH_FIELDS_NPZ = ROOT / "verification" / "concept_sweep" / "benchmark_fields.npz"
+PROP_WING_RES = ROOT / "verification" / "concept_sweep" / "prop_wing.json"
+PROWIM_RES = ROOT / "verification" / "concept_sweep" / "prowim_validation.json"
 B3_CASES = ROOT / "verification" / "issue92" / "b3_cases.json"
 
 PRESET_SIZES = {"screen": 0.55, "design": 0.35, "check": 0.22}
@@ -235,6 +237,10 @@ BENCHMARKS: list[dict[str, str]] = [
     dict(id="tier_taper10", group="网格收敛与 AMR", label="10:1 梯形翼 screen/design/check 阻力收敛与 Cp"),
     dict(id="amr_taper10", group="网格收敛与 AMR", label="10:1 梯形翼 AMR 收敛与 Cp（均匀 vs 恢复 vs 伴随）"),
     dict(id="amr_tandem", group="网格收敛与 AMR", label="串列翼自由尾迹 AMR 收敛与 Cp（均匀 vs 恢复 vs 伴随）"),
+    # 推进器 / 桨翼文献对照 (P2-Prop)
+    dict(id="prop_vspaero_tractor", group="推进器 / 桨翼文献对照 (P2-Prop)", label="VSPAERO 3.57.1 桨翼对照 · NACA 0012 牵引桨 (单/双向 + Cp)"),
+    dict(id="prop_prowim_conv", group="推进器 / 桨翼文献对照 (P2-Prop)", label="TU Delft TUD-PROWIM-CAMB (2019) · 常规内翼风洞对照 (极曲线 + Cp)"),
+    dict(id="prop_prowim_tip", group="推进器 / 桨翼文献对照 (P2-Prop)", label="TU Delft TUD-PROWIM-CAMB (2019) · 翼尖布局风洞对照 (极曲线 + Cp)"),
 ]
 BENCHMARK_IDS = {item["id"] for item in BENCHMARKS} | {"tier_crm"}
 
@@ -509,6 +515,62 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
         return mesh, dict(tag=tag, size_label=f"{mcfg.chord}×{mcfg.span} · h̄={h_med:.3f}m", edge_median=h_med,
                           automatic=True, design_name="crm", default_size="design",
                           default_alpha="-5, 0, 2, 4, 8, 12, 16, 20", default_mach=0.0)
+
+    if canon_id == "prop_vspaero_tractor":
+        from panel.actuator_disk import ActuatorDisk
+        from tools.prop_wing_benchmark import _build_dpanel_wing
+
+        kind, val, _ = parse_size_spec("8x24" if spec is None else spec)
+        if kind == "grid":
+            nc_s, ns_s = str(val).split("x")
+            nc, ns = int(nc_s), int(ns_s)
+        elif kind == "preset":
+            nc, ns = {"screen": (6, 16), "design": (8, 24), "check": (10, 32)}[val]
+        else:
+            nc, ns = max(4, round(3.0 / val)), max(12, round(9.0 / val))
+        mesh = _build_dpanel_wing(chord_panels=nc, span_panels=ns, wake_panels=1, wake_length=12.0)
+        h_med = _edge_median(mesh)
+        disk = ActuatorDisk(
+            name="tractor_ib_2w", center=(-0.30, 0.85, 0.0), diameter=0.70, hub_diameter=0.14,
+            CT=0.20, CP=0.22, J=0.85, rpm=round(60.0 * 30.0 / (0.85 * 0.70), 1), vinf=30.0,
+            spin=-1, mirror_spin="counter", loading="conway_elliptic",
+            coupling="two_way", dCT_dJ=-0.22, dCP_dJ=-0.16,
+        )
+        return mesh, dict(
+            tag=f"{nc}x{ns}", size_label=f"{nc}×{ns} · h̄={h_med:.3f}m", edge_median=h_med,
+            automatic=True, default_size=f"{nc}x{ns}", default_alpha="0, 4, 8",
+            default_mach=0.0, default_disks=[disk.to_dict()],
+        )
+
+    if canon_id in ("prop_prowim_conv", "prop_prowim_tip"):
+        from tools.prowim_validation import (
+            PROP_DIAMETER, PROP_Y_CONV, PROP_Y_TIP, SEMI_SPAN_CONV, SEMI_SPAN_TIP,
+            _build_model_ii_wing, _make_prowim_disk,
+        )
+
+        is_tip = (canon_id == "prop_prowim_tip")
+        semi_span = SEMI_SPAN_TIP if is_tip else SEMI_SPAN_CONV
+        prop_y = PROP_Y_TIP if is_tip else PROP_Y_CONV
+        kind, val, _ = parse_size_spec("8x28" if spec is None else spec)
+        if kind == "grid":
+            nc_s, ns_s = str(val).split("x")
+            nc, ns = int(nc_s), int(ns_s)
+        elif kind == "preset":
+            nc, ns = {"screen": (6, 18), "design": (8, 28), "check": (10, 36)}[val]
+        else:
+            nc, ns = max(4, round(3.0 / val)), max(12, round(10.0 / val))
+        mesh = _build_model_ii_wing(semi_span, chord_panels=nc, span_panels=ns, wake_panels=1, wake_length=12.0)
+        h_med = _edge_median(mesh)
+        j07 = 0.69667 if is_tip else 0.69664
+        disk = _make_prowim_disk(prop_y, j07, coupling="two_way", spin=-1)
+        disk_dict = disk.to_dict()
+        disk_dict["vinf"] = 30.0
+        disk_dict["rpm"] = round(60.0 * 30.0 / (j07 * PROP_DIAMETER), 1)
+        return mesh, dict(
+            tag=f"{nc}x{ns}", size_label=f"{nc}×{ns} · h̄={h_med:.3f}m", edge_median=h_med,
+            automatic=True, default_size=f"{nc}x{ns}", default_alpha="-4, 0, 2, 4, 6, 8",
+            default_mach=0.0, default_disks=[disk_dict],
+        )
 
     from tools.concept_sweep import tapered_wing
 
@@ -1168,6 +1230,175 @@ def _load_tier_or_amr_result(bench_id: str, store: Any | None, design_doc: dict 
     return result, logs
 
 
+def _load_prop_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: Any | None) -> tuple[dict, list[str]]:
+    from panel.actuator_disk import ActuatorDisk, expand_disks
+
+    wall = dict(vertices=np.asarray(mesh.xyz, float).tolist(), faces=np.asarray(mesh.faces, int).tolist())
+    default_disks = meta.get("default_disks") or []
+
+    def _expanded_disk_dicts(raw_list: list[dict], prop_row: dict | None = None) -> list[dict]:
+        if prop_row and prop_row.get("disks"):
+            return list(prop_row["disks"])
+        out = []
+        for d, is_m, _ in expand_disks([ActuatorDisk.from_dict(x) for x in raw_list], symmetry=True):
+            row = d.to_dict()
+            row["is_mirror"] = bool(is_m)
+            out.append(row)
+        return out
+
+    if bench_id == "prop_vspaero_tractor":
+        doc = json.loads(PROP_WING_RES.read_text(encoding="utf-8"))
+        dp_2w = doc["dpanel_fixed"]["tractor_inboard_up_2way"]
+        dp_1w = doc["dpanel_fixed"]["tractor_inboard_up_1way"]
+        dp_cl = doc["dpanel_fixed"]["clean"]
+        vsp_p = doc["vspaero"]["tractor_rpm_pos_fixed"]["rows"]
+        vsp_c = doc["vspaero"]["clean_fixed"]["rows"]
+        polar_rows = []
+        for row in dp_2w:
+            a_i = int(round(row["alpha_deg"]))
+            fld = _extract_polar_field(store, f"{bench_id}__a{a_i}", chord=mesh.reference_chord)
+            if fld is not None:
+                fld["disks"] = _expanded_disk_dicts(default_disks, row.get("propulsion"))
+            polar_rows.append(dict(
+                alpha=row["alpha_deg"],
+                CL=row["CL"],
+                CD_pressure=row["CD_pressure"],
+                CM_y=row["CM_y"],
+                propulsion=row.get("propulsion"),
+                resolved=True,
+                field=fld,
+            ))
+        a4 = next(r for r in dp_2w if abs(r["alpha_deg"] - 4.0) < 1e-6)
+        a4_full = _extract_full_field(store, f"{bench_id}__a4", mesh, chord=mesh.reference_chord)
+        if a4_full is not None:
+            a4_full["disks"] = _expanded_disk_dicts(default_disks, a4.get("propulsion"))
+        series = [
+            dict(label="DPanel 牵引桨（双向耦合）", color="#5cc8f2",
+                 points=[dict(alpha=r["alpha_deg"], CL=r["CL"], CD_pressure=r["CD_pressure"], CM_y=r["CM_y"]) for r in dp_2w]),
+            dict(label="DPanel 牵引桨（单向耦合）", color="#67d996",
+                 points=[dict(alpha=r["alpha_deg"], CL=r["CL"], CD_pressure=r["CD_pressure"], CM_y=r["CM_y"]) for r in dp_1w]),
+            dict(label="VSPAERO 3.57.1 牵引桨 (rpm+)", color="#ff9d5c", dashed=True,
+                 points=[dict(alpha=r["alpha_deg"], CL=r["CLi"], CD_pressure=r["CDi"], CM_y=r["CMiy"]) for r in vsp_p]),
+            dict(label="DPanel 干净翼", color="#8ea2b8",
+                 points=[dict(alpha=r["alpha_deg"], CL=r["CL"], CD_pressure=r["CD_pressure"], CM_y=r["CM_y"]) for r in dp_cl]),
+            dict(label="VSPAERO 3.57.1 干净翼", color="#f0c674", dashed=True,
+                 points=[dict(alpha=r["alpha_deg"], CL=r["CLi"], CD_pressure=r["CDi"], CM_y=r["CMiy"]) for r in vsp_c]),
+        ]
+        result = dict(
+            mode="fixed_polar",
+            benchmark_id=bench_id,
+            benchmark_title="VSPAERO 3.57.1 桨翼对照 · NACA 0012 AR=4 牵引桨",
+            alpha=4.0,
+            CL=a4["CL"],
+            CL_gamma=a4["CL_gamma"],
+            CD=a4["CD_pressure"],
+            CM=a4["CM_y"],
+            propulsion=a4.get("propulsion"),
+            panels=len(mesh.faces),
+            wake_panels=sum(len(g.wake_faces) for g in mesh.groups),
+            size_label=meta.get("size_label"),
+            wall_formulation="galerkin",
+            kutta="pressure",
+            wall=wall,
+            field=a4_full,
+            polar=polar_rows,
+            reference_polars=dict(
+                title="NACA 0012 牵引桨：DPanel（单/双向）vs VSPAERO 3.57.1",
+                x_key="alpha",
+                series=series,
+            ),
+            note="α=4° 时干净翼差 0.7%，内旋向上单向牵引桨 DPanel 0.3121 vs VSPAERO 0.3143（0.7%）；双向耦合感知翼面阻塞与上洗使 CT 升至 0.2066、CL 升至 0.3144。",
+        )
+        logs = [
+            "[对照] NACA 0012 AR=4 牵引桨 (D=0.70c, CT=0.20, CP=0.22, J=0.85, 内旋向上)",
+            f"[α=4° 干净翼] DPanel CL={dp_cl[1]['CL']:.4f} vs VSPAERO {vsp_c[1]['CLi']:.4f}",
+            f"[α=4° 牵引桨] DPanel 单向={dp_1w[1]['CL']:.4f} / 双向={dp_2w[1]['CL']:.4f} vs VSPAERO={vsp_p[1]['CLi']:.4f}",
+            f"[自由尾迹 α=4°] 干净={doc['dpanel_free']['clean']['CL']:.4f}, 双向牵引桨={doc['dpanel_free']['tractor_inboard_up_2way']['CL']:.4f}",
+        ]
+        return result, logs
+
+    # TU Delft TUD-PROWIM-CAMB wind-tunnel validation (conventional or tip-mounted).
+    doc = json.loads(PROWIM_RES.read_text(encoding="utf-8"))
+    cfg_key = "tip_mounted" if bench_id == "prop_prowim_tip" else "conventional"
+    cfg_cn = "翼尖布局（内旋向上）" if cfg_key == "tip_mounted" else "常规内翼布局（yp/s=0.444）"
+    cfg = doc["configurations"][cfg_key]
+    summ = doc["summary"][cfg_key]
+    j07_rows = cfg["powered"]["J07"]
+    poff_rows = cfg["prop_off"]
+    polar_rows = []
+    for row in j07_rows:
+        a_i = int(round(row["alpha_deg"]))
+        fld = _extract_polar_field(store, f"{bench_id}__a{a_i}", chord=mesh.reference_chord)
+        if fld is not None:
+            fld["disks"] = _expanded_disk_dicts(default_disks)
+        polar_rows.append(dict(
+            alpha=row["alpha_deg"],
+            CL=row["dp_2w_CL_airframe"],
+            CD_pressure=row["dp_2w_CD_sys"],
+            resolved=True,
+            field=fld,
+        ))
+    a4 = next(r for r in j07_rows if abs(r["alpha_deg"] - 4.0) < 1e-6)
+    a4_full = _extract_full_field(store, f"{bench_id}__a4", mesh, chord=mesh.reference_chord)
+    if a4_full is not None:
+        a4_full["disks"] = _expanded_disk_dicts(default_disks)
+    series = [
+        dict(label="风洞实验 J=0.7 (Sinnige et al. 2019)", color="#ff9d5c", dashed=True,
+             points=[dict(alpha=r["alpha_deg"], CL=r["exp_CL_sys"], CD_pressure=r["exp_CD_sys"]) for r in j07_rows]),
+        dict(label="DPanel J=0.7 双向耦合 (系统总计)", color="#5cc8f2",
+             points=[dict(alpha=r["alpha_deg"], CL=r["dp_2w_CL_sys"], CD_pressure=r["dp_2w_CD_sys"]) for r in j07_rows]),
+        dict(label="DPanel J=0.7 单向耦合 (系统总计)", color="#67d996",
+             points=[dict(alpha=r["alpha_deg"], CL=r["dp_1w_CL_sys"], CD_pressure=r["dp_1w_CD_sys"]) for r in j07_rows]),
+        dict(label="风洞实验 Prop-Off", color="#f0c674", dashed=True,
+             points=[dict(alpha=r["alpha_deg"], CL=r["exp_CL"], CD_pressure=r["exp_CD"]) for r in poff_rows]),
+        dict(label="DPanel Prop-Off", color="#8ea2b8",
+             points=[dict(alpha=r["alpha_deg"], CL=r["dp_CL"], CD_pressure=r["dp_CDp"]) for r in poff_rows]),
+    ]
+    fw = cfg.get("free_wake_J08_a4") or {}
+    tip_cmp = doc["summary"]["tip_vs_conventional_J07_a8"]
+    note_extra = (
+        f" J=0.7, 8° 翼尖相对常规减阻：实验 {tip_cmp['exp_dCD_benefit_tip_minus_conv']:+.4f} vs DPanel {tip_cmp['dpanel_dCD_sys_tip_minus_conv']:+.4f}。"
+        if cfg_key == "tip_mounted" else ""
+    )
+    result = dict(
+        mode="fixed_polar",
+        benchmark_id=bench_id,
+        benchmark_title=f"TU Delft TUD-PROWIM-CAMB (2019) · {cfg_cn}",
+        alpha=4.0,
+        CL=a4["dp_2w_CL_airframe"],
+        CD=a4["dp_2w_CD_sys"],
+        panels=len(mesh.faces),
+        wake_panels=sum(len(g.wake_faces) for g in mesh.groups),
+        size_label=meta.get("size_label"),
+        wall_formulation="galerkin",
+        kutta="pressure",
+        wall=wall,
+        field=a4_full,
+        polar=polar_rows,
+        reference_polars=dict(
+            title=f"TUD-PROWIM-CAMB {cfg_cn}：风洞天平 vs DPanel (J=0.7 & Prop-Off)",
+            x_key="alpha",
+            series=series,
+        ),
+        note=(
+            f"Sinnige et al. (J. Aircraft 2019, DOI:10.4121/0b897fed-e6b2-4922-b2c1-58828be84da5)。"
+            f"J∈[0.7,0.9] 推进增量 MAE：ΔCL={summ['mae_dCL_sys_1way']:.4f}，ΔCD={summ['mae_dCD_sys_1way']:.5f}；"
+            f"J=0.7, 4° 双向 ΔCD={a4['dp_2w_dCD_sys']:+.4f}（实验 {a4['exp_dCD_sys']:+.4f}）。{note_extra}"
+        ),
+    )
+    rake = doc["wake_rake_J07"]
+    logs = [
+        f"[文献风洞] {doc['dataset']['name']} · {doc['dataset']['paper']} (DOI: {doc['dataset']['doi']})",
+        f"[尾流耙 J=0.7, CT=0.123] 峰值 ΔCp,t：DPanel {rake['dpanel_max_dCp0']:.3f} vs 实验 {rake['exp_max_dCpT']:.3f} ({rake['rel_error_pct']:+.1f}%)",
+        f"[{cfg_cn}] 推进增量 MAE (J=0.9/0.8/0.7, α=0~8°): ΔCL_sys={summ['mae_dCL_sys_1way']:.4f} (1w) / {summ['mae_dCL_sys_2way']:.4f} (2w), ΔCD_sys={summ['mae_dCD_sys_1way']:.5f}",
+        f"[J=0.7 α=4°] Exp CL_sys={a4['exp_CL_sys']:.4f} / ΔCL={a4['exp_dCL_sys']:+.4f} / ΔCD={a4['exp_dCD_sys']:+.4f}; "
+        f"DPanel 2w CL_sys={a4['dp_2w_CL_sys']:.4f} / ΔCL={a4['dp_2w_dCL_sys']:+.4f} / ΔCD={a4['dp_2w_dCD_sys']:+.4f}",
+        f"[自由尾迹 J=0.8 α=4°] 单向 converged={fw.get('one_way_converged')} (ΔCL={fw.get('one_way_dCL_sys', 0):+.4f}), "
+        f"双向 converged={fw.get('two_way_converged')} (ΔCL={fw.get('two_way_dCL_sys', 0):+.4f})",
+    ]
+    return result, logs
+
+
 def load_benchmark_record(bench_id: str) -> tuple[MultiLiftingMesh, dict, dict, dict, list[str]]:
     """Return (mesh, meta, surface_dict, result_dict, logs) for a preset benchmark."""
     canon_id = _canonical_bench_id(bench_id)
@@ -1186,6 +1417,8 @@ def load_benchmark_record(bench_id: str) -> tuple[MultiLiftingMesh, dict, dict, 
             result, logs = _load_vspaero_subsonic_result(canon_id, mesh, meta, store)
         elif canon_id.startswith("eng_"):
             result, logs = _load_engineering_result(canon_id, mesh, meta, store)
+        elif canon_id.startswith("prop_"):
+            result, logs = _load_prop_result(canon_id, mesh, meta, store)
         else:
             result, logs = _load_tier_or_amr_result(canon_id, store, design_doc)
     finally:

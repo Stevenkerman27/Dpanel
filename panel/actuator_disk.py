@@ -116,9 +116,10 @@ class ActuatorDisk:
     Qc: float | None = None
     spin: int = 1
     mirror_spin: str = "counter"
+    swirl: bool = True
     loading: str = "conway_elliptic"
     edge_smoothing: float = 0.03
-    coupling: str = "one_way"
+    coupling: str = "two_way"
     ct_curve: tuple[tuple[float, float], ...] | None = None
     cp_curve: tuple[tuple[float, float], ...] | None = None
     dCT_dJ: float | None = None
@@ -151,6 +152,7 @@ class ActuatorDisk:
         spin = int(self.spin)
         if spin not in (-1, 1):
             raise ValueError("spin must be +1 or -1")
+        swirl = bool(self.swirl)
 
         J_val = None if self.J is None else float(self.J)
         rpm_val = None if self.rpm is None else float(self.rpm)
@@ -181,7 +183,11 @@ class ActuatorDisk:
         elif Tc_val is None:
             Tc_val = 0.0
 
-        if CP_val is not None:
+        if not swirl:
+            Qc_val = 0.0
+            if CP_val is not None and not math.isfinite(CP_val):
+                raise ValueError("CP must be finite")
+        elif CP_val is not None:
             if J_val is None:
                 raise ValueError("J (or rpm + vinf) is required when CP is specified")
             if not math.isfinite(CP_val):
@@ -215,6 +221,7 @@ class ActuatorDisk:
         object.__setattr__(self, "Tc", float(Tc_val))
         object.__setattr__(self, "Qc", float(Qc_val))
         object.__setattr__(self, "spin", spin)
+        object.__setattr__(self, "swirl", swirl)
         object.__setattr__(self, "edge_smoothing", smooth)
         object.__setattr__(self, "ct_curve", ct_curve)
         object.__setattr__(self, "cp_curve", cp_curve)
@@ -243,6 +250,7 @@ class ActuatorDisk:
             hub_diameter=self.hub_diameter,
             spin=self.spin,
             mirror_spin=self.mirror_spin,
+            swirl=self.swirl,
             loading=self.loading,
             edge_smoothing=self.edge_smoothing,
             coupling=self.coupling,
@@ -277,7 +285,7 @@ class ActuatorDisk:
         allowed = {
             "name", "center", "axis", "diameter", "hub_diameter",
             "CT", "CP", "J", "rpm", "vinf", "Tc", "Qc",
-            "spin", "mirror_spin", "loading", "edge_smoothing",
+            "spin", "mirror_spin", "swirl", "loading", "edge_smoothing",
             "coupling", "ct_curve", "cp_curve", "dCT_dJ", "dCP_dJ",
         }
         kwargs = {k: v for k, v in data.items() if k in allowed and v is not None}
@@ -294,17 +302,28 @@ def coerce_disks(disks) -> tuple[ActuatorDisk, ...]:
 
 
 def expand_disks(disks: Sequence[ActuatorDisk], *, symmetry: bool = False) -> list[tuple[ActuatorDisk, bool, int]]:
-    """Expand half-model disks with counter-rotating (default) symmetry mirrors.
+    """Expand actuator disks with counter-rotating (default) y=0 symmetry mirrors.
+
+    Any off-centerline disk (``|y| > 1e-9 * R``) with ``mirror_spin != 'none'``
+    is mirrored across ``y = 0`` regardless of whether the wall mesh uses
+    algebraic half-domain ``symmetry=True`` or full-span ``symmetry=False``
+    (e.g. GRASS/CAD mirrored full-span wings).  Returned physical disks have
+    ``mirror_spin='none'`` so ``expand_disks`` is strictly idempotent.
 
     Returns a list of ``(physical_disk, is_mirror, parent_index)`` tuples.
     Centerline disks (|y| <= 1e-9 * R) are never mirrored.
     """
     out: list[tuple[ActuatorDisk, bool, int]] = []
     for idx, disk in enumerate(coerce_disks(disks)):
-        out.append((disk, False, idx))
-        if not symmetry or disk.mirror_spin == "none":
-            continue
-        if abs(disk.center[1]) <= 1e-9 * disk.radius:
+        off_center = abs(disk.center[1]) > 1e-9 * disk.radius
+        if symmetry and off_center and disk.mirror_spin == "none":
+            raise ValueError(
+                f"Disk '{disk.name}' has mirror_spin='none' off centerline (y={disk.center[1]:.4g}), "
+                "which is incompatible with half-domain symmetry=True"
+            )
+        primary = replace(disk, mirror_spin="none") if disk.mirror_spin != "none" else disk
+        out.append((primary, False, idx))
+        if disk.mirror_spin == "none" or not off_center:
             continue
         mirror_spin = -disk.spin if disk.mirror_spin == "counter" else disk.spin
         mirrored = replace(
@@ -313,6 +332,7 @@ def expand_disks(disks: Sequence[ActuatorDisk], *, symmetry: bool = False) -> li
             center=(disk.center[0], -disk.center[1], disk.center[2]),
             axis=(disk.axis[0], -disk.axis[1], disk.axis[2]),
             spin=mirror_spin,
+            mirror_spin="none",
         )
         out.append((mirrored, True, idx))
     return out
@@ -404,7 +424,10 @@ def _disk_operating_tensors(disk: ActuatorDisk, freestream: torch.Tensor,
         Tc = torch.tensor(disk.Tc, dtype=DTYPE, device=device)
         CT_eff = None
 
-    if "Qc" in ov:
+    if not disk.swirl:
+        Qc = torch.tensor(0.0, dtype=DTYPE, device=device)
+        CP_eff = None
+    elif "Qc" in ov:
         Qc = ov["Qc"].to(device=device, dtype=DTYPE)
         CP_eff = None if J_nom is None else Qc * (math.pi * math.pi / 8.0) * (J_nom * J_nom)
     elif "CP" in ov or disk.CP is not None:
@@ -546,12 +569,14 @@ def evaluate_disk_field(disks: Sequence[ActuatorDisk], points: torch.Tensor,
 
         # Downstream axial step H(x_a) for swirl & Bernoulli total-pressure jump.
         h_x = _sigmoid_tanh(x_a / delta_x)
-        r_core = op["r_core"]
-        r_eff = torch.sqrt(r_tilde * r_tilde + r_core * r_core)
-        v_th_base = f_t * (r_tilde * r_tilde / (r_tilde * r_tilde + r_core * r_core)) / r_eff
-        v_th = float(disk.spin) * h_x * (radius / r_s) * op["c_Q"] * v_th_base
-
-        vel = vel + v_a.unsqueeze(-1) * axis + v_r.unsqueeze(-1) * e_r + v_th.unsqueeze(-1) * e_th
+        if disk.swirl:
+            r_core = op["r_core"]
+            r_eff = torch.sqrt(r_tilde * r_tilde + r_core * r_core)
+            v_th_base = f_t * (r_tilde * r_tilde / (r_tilde * r_tilde + r_core * r_core)) / r_eff
+            v_th = float(disk.spin) * h_x * (radius / r_s) * op["c_Q"] * v_th_base
+            vel = vel + v_a.unsqueeze(-1) * axis + v_r.unsqueeze(-1) * e_r + v_th.unsqueeze(-1) * e_th
+        else:
+            vel = vel + v_a.unsqueeze(-1) * axis + v_r.unsqueeze(-1) * e_r
         dcp0 = dcp0 + h_x * dcp0_disk
 
     return vel, dcp0
@@ -757,10 +782,10 @@ def summarize_propulsion(disks: Sequence[ActuatorDisk], freestream: torch.Tensor
         moment_total_sum = moment_total_sum + m_total
 
         thrust_star = 0.5 * Tc * area_d  # T / (rho * U_inf^2)
-        torque_star = float(op["Q_star"].detach())
+        torque_star = float(op["Q_star"].detach()) if disk.swirl else 0.0
         J_nom = None if op["J_nom"] is None else float(op["J_nom"].detach())
         J_eff = None if op["J_eff"] is None else float(op["J_eff"].detach())
-        if J_nom is not None:
+        if disk.swirl and J_nom is not None and torque_star > 0.0:
             omega_star = 2.0 * math.pi / (J_nom * disk.diameter)
             power_star = torque_star * omega_star
         else:
@@ -776,12 +801,15 @@ def summarize_propulsion(disks: Sequence[ActuatorDisk], freestream: torch.Tensor
             diameter=disk.diameter,
             hub_diameter=disk.hub_diameter,
             spin=disk.spin,
+            swirl=bool(disk.swirl),
             coupling=disk.coupling,
             loading=disk.loading,
             CT=None if op["CT_eff"] is None else float(op["CT_eff"].detach()),
             CP=None if op["CP_eff"] is None else float(op["CP_eff"].detach()),
             J=J_nom,
             J_eff=J_eff,
+            rpm=disk.rpm,
+            vinf=disk.vinf,
             Tc=Tc,
             Qc=Qc,
             u_inflow=op["u_in_vec"].detach().cpu().tolist(),
