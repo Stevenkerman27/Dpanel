@@ -600,34 +600,16 @@ def _node_velocities(g, face_velocity):
     return total
 
 
-class Anderson:
-    """Type II on the relaxed map, with scale-relative ridge regularization."""
-    def __init__(self, m):
-        self.m = m
-        self.history = []
-
-    def mix(self, x, y):
-        if not self.m:
-            return None
-        self.history.append((y.ravel(), (y-x).ravel()))
-        self.history = self.history[-(self.m+1):]
-        if len(self.history) < 2:
-            return None
-        dy, dr = np.diff(np.array(self.history), axis=0).transpose(1, 2, 0)
-        gram = dr.T @ dr
-        ridge = max(np.trace(gram)*1e-10, 1e-30)
-        coef = np.linalg.solve(gram+ridge*np.eye(len(gram)), dr.T @ self.history[-1][1])
-        return y-(dy @ coef).reshape(y.shape)
-
-    def propose(self, mesh, targets, mirror=None):
-        current = np.vstack([g.wake_xyz for g in mesh.groups])
-        plain = np.vstack(list(targets.values()))
-        if mirror is not None:
-            plain = .5*(plain+plain[mirror]*[1., -1., 1.])
-        mixed = self.mix(current, plain)
-        def split(values):
-            return dict(zip(targets, np.split(values, np.cumsum([len(t) for t in targets.values()])[:-1])))
-        return split(plain), None if mixed is None else split(mixed)
+from .p1_free_wake_common import (
+    Anderson,
+    aggregate_balance_diagnostics as _aggregate_balance_diagnostics,
+    engineering_tolerances_dict,
+    evaluate_l1_checks,
+    init_two_way_disks,
+    load_window_span as _load_window_span,
+    prepare_static_operators,
+    step_two_way_disks,
+)
 
 
 def _edge_target(g, mat, face_velocity, *, min_axial, freeze, arclength=False, release=None):
@@ -766,53 +748,6 @@ def reassemble_wake_only(mesh: MultiLiftingMesh, static):
                                    assembly_device=static.get('assembly_device', 'cpu'))
 
 
-def _aggregate_balance_diagnostics(wakes: dict, cl: float) -> dict:
-    """Area-weighted and load-normalized wake balance metrics (diagnostic only)."""
-    sheets = list(wakes.values())
-    if not sheets:
-        return dict(area_normal_slip_rms=0., area_cp_jump_rms=0.,
-                    area_mean_abs_slip=0., area_mean_abs_jump=0.,
-                    max_group_normal_slip_rms=0., max_group_cp_jump_rms=0.,
-                    load_scale=max(1., abs(float(cl))),
-                    normalized_slip_rms=0., normalized_cp_jump_rms=0.)
-    weights = np.array([max(float(w["area"]), 0.) for w in sheets], dtype=float)
-    total_area = float(weights.sum())
-    if total_area <= 0.:
-        weights = np.ones(len(sheets), dtype=float)
-    area_slip = float(np.sqrt(np.average([float(w["area_normal_slip_rms"])**2 for w in sheets], weights=weights)))
-    area_jump = float(np.sqrt(np.average([float(w["area_cp_jump_rms"])**2 for w in sheets], weights=weights)))
-    abs_slip = float(np.average([float(w["area_mean_abs_slip"]) for w in sheets], weights=weights))
-    abs_jump = float(np.average([float(w["area_mean_abs_jump"]) for w in sheets], weights=weights))
-    load_scale = max(1., abs(float(cl)))
-    return dict(
-        area_normal_slip_rms=area_slip,
-        area_cp_jump_rms=area_jump,
-        area_mean_abs_slip=abs_slip,
-        area_mean_abs_jump=abs_jump,
-        max_group_normal_slip_rms=max(float(w["normal_slip_rms"]) for w in sheets),
-        max_group_cp_jump_rms=max(float(w["wake_cp_jump_rms"]) for w in sheets),
-        load_scale=load_scale,
-        normalized_slip_rms=area_slip / load_scale,
-        normalized_cp_jump_rms=area_jump / load_scale,
-    )
-
-
-def _load_window_span(history: list[dict], window: int) -> dict:
-    """Peak-to-peak load variation over the most recent `window` states."""
-    count = len(history)
-    if count < window:
-        return dict(window=window, count=count, ready=False, CL=None, CD_pressure=None, CM_y=None)
-    recent = history[-window:]
-    return dict(
-        window=window,
-        count=count,
-        ready=True,
-        CL=float(np.ptp([h["CL"] for h in recent])),
-        CD_pressure=float(np.ptp([h["CD_pressure"] for h in recent])),
-        CM_y=float(np.ptp([h["CM_y"] for h in recent])),
-    )
-
-
 def _limit_wake_step(old, target, faces, reference_area, *, cap, max_step_fold_deg=45.):
     """Limit displacements, then shorten only incident moves on unsafe faces."""
     from .p1_geometry_contact import clip_step_update
@@ -912,37 +847,17 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         gates = GeometryGates(max_step_fraction=float('inf'), max_fold_deg=max_step_fold_deg,
                               max_area_ratio=float('inf'))
         declared = wake_wall_attachments(mesh, gates.tolerance_fraction*mesh.reference_chord)
-    from .p1_galerkin_wall import assemble_galerkin_multi
     def wall(m):
         return wall_extension(m, alpha_deg) if core_radius is not None else m
-    if static_operators is not None:
-        fixed = reassemble_wake_only(wall(mesh), static_operators)
-        # Share static wall decomposition cache without leaking prior alpha's last_x
-        fixed["_material_wall_cache"] = {
-            k: (v[:6] + (None,) if len(v) == 7 else v)
-            for k, v in static_operators.get("_material_wall_cache", {}).items()
-        }
-    else:
-        fixed=assemble_galerkin_multi(wall(mesh),order=galerkin_order,assembly_device=assembly_device,
-                                      symmetry=symmetry)
-        fixed["_material_wall_cache"] = {}
+    fixed = prepare_static_operators(
+        wall(mesh), static_operators,
+        galerkin_order=galerkin_order, assembly_device=assembly_device, symmetry=symmetry,
+    )
     if symmetry:
         from .p1_symmetry import mirror_indices
         mirror = mirror_indices(np.vstack([g.wake_xyz for g in mesh.groups]),
                                 mesh.reference_chord*1e-9)
-    from .actuator_disk import coerce_disks, compute_two_way_inflows, evaluate_disk_field, expand_disks
-    disk_tuple = coerce_disks(disks)
-    use_two_way = bool(disk_tuple) and any(d.coupling == "two_way" for d in disk_tuple)
-    disk_inflows = None
-    coupling_res = 0.0
-    if use_two_way:
-        import torch
-        theta_d = np.deg2rad(float(alpha_deg))
-        U_disk_t = torch.tensor([np.cos(theta_d), 0.0, np.sin(theta_d)], dtype=torch.float64, device=solve_device)
-        disk_inflows = [U_disk_t.clone() for _ in expand_disks(disk_tuple, symmetry=bool(symmetry))]
-        wall_ms = fixed["mesh"]
-        wall_centers_t = torch.as_tensor(wall_ms.centers, dtype=torch.float64, device=solve_device)
-        wall_normals_t = torch.as_tensor(wall_ms.normals, dtype=torch.float64, device=solve_device)
+    disk_ctx = init_two_way_disks(disks, fixed["mesh"], alpha_deg, symmetry, solve_device)
     current=mesh
     history=[]
     state=None
@@ -951,31 +866,16 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
     for i in range(iterations+1):
         ops=reassemble_wake_only(wall(current),fixed) if i else fixed
         state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,operators=ops,device=solve_device,
-                          disks=disk_tuple, disk_inflows=disk_inflows,
-                          coupling_iterations=i if use_two_way else 0,
-                          coupling_residual=coupling_res)
-        if use_two_way:
-            import torch
-            with torch.no_grad():
-                v_w, _ = evaluate_disk_field(
-                    disk_tuple, wall_centers_t, U_disk_t,
-                    symmetry=bool(symmetry), inflows=disk_inflows,
-                )
-                sig_w = (v_w * wall_normals_t).sum(dim=1)
-            prop_in = compute_two_way_inflows(
-                current, disk_tuple, state["mu"], state["gamma"], U_disk_t,
-                symmetry=bool(symmetry), current_inflows=disk_inflows,
-                sigma_disk=sig_w, device=solve_device,
-            )
-            diffs = [float(torch.linalg.vector_norm(n - o).detach()) for n, o in zip(prop_in, disk_inflows)]
-            coupling_res = max(diffs) if diffs else 0.0
-            disk_inflows = [0.3 * o + 0.7 * n for o, n in zip(disk_inflows, prop_in)]
+                          disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
+                          coupling_iterations=i if disk_ctx["use_two_way"] else 0,
+                          coupling_residual=disk_ctx["coupling_res"])
+        step_two_way_disks(current, disk_ctx, state, symmetry, solve_device)
         panel_velocity,slip=mean_wake_velocity(current,state,
                     probe_fraction=probe_fraction,step_fraction=step_fraction,
                     probe_floor_fraction=probe_floor_fraction,
                     block=wake_velocity_block,potential_backend=wake_potential_backend,
                     device=wake_device, extrapolate=extrapolate, core_radius=core_radius, diffusion=diffusion,
-                    disks=disk_tuple, disk_inflows=disk_inflows)
+                    disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"])
         record=dict(iteration=i,CL=state['CL'],CL_gamma=state['CL_gamma'],
                 CD_pressure=state['CD_pressure'],CM_y=state['CM_y'],
                 elapsed_seconds=time.perf_counter()-t0,
@@ -1049,36 +949,20 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         record['wake_geometry_change']=max(displacement)
         record['frozen_nodes']=frozen
         prev_record = history[-2] if i > 0 else {}
-        prev_contacts = prev_record.get("geometry_contacts", {})
-        current_contacts_ok = (not prev_contacts.get("pre_existing")
-                               and not prev_contacts.get("violations_count"))
         prev_factor = prev_record.get("orientation_backtracking", {}).get("factor", 1.0)
         not_collapsed = mobile_step(prev_factor, prev_record.get("severe_fraction", 0.), min_backtrack_factor)
-        inner_ok = (all(r["wake_activity"] != "unresolved" for r in state["group_results"])
-                    and bool(np.isfinite([state["CL"], state["CD_pressure"], state["CM_y"]]).all()))
-        map_ok = record["map_rms"] < geometry_tol
-        step_ok = i > 0 and prev_record["step_rms"] < geometry_tol
-        mobile_ok = not any(frozen.values())
-        span = _load_window_span(history, load_window)
-        loads_ok = bool(
-            span["ready"]
-            and span["CL"] < load_cl_tol
-            and span["CD_pressure"] < load_cd_tol
-            and span["CM_y"] < load_cm_tol
+        eng_checks, span = evaluate_l1_checks(
+            history, state, record["map_rms"],
+            geometry_tol=geometry_tol, load_cl_tol=load_cl_tol,
+            load_cd_tol=load_cd_tol, load_cm_tol=load_cm_tol,
+            load_window=load_window, not_collapsed=not_collapsed,
+            mobile_ok=not any(frozen.values()),
         )
         balance = _aggregate_balance_diagnostics(slip, state["CL"])
         slip_ok = balance["max_group_normal_slip_rms"] < slip_tol
         pressure_ok = balance["max_group_cp_jump_rms"] < cp_jump_tol
         record['load_window_span'] = span
-        record['engineering_checks'] = dict(
-            inner=inner_ok,
-            map=map_ok,
-            step=step_ok,
-            loads=loads_ok,
-            mobile=mobile_ok,
-            contacts=current_contacts_ok,
-            not_collapsed=not_collapsed,
-        )
+        record['engineering_checks'] = eng_checks
         record['balance_diagnostics'] = balance
         record['balance_checks'] = dict(
             slip=slip_ok,
@@ -1087,16 +971,15 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
             area_pressure=balance["area_cp_jump_rms"] < cp_jump_tol,
         )
         record['equilibrium_checks'] = dict(
-            inner=inner_ok,
-            map=map_ok,
+            inner=eng_checks["inner"],
+            map=eng_checks["map"],
             slip=slip_ok,
             pressure=pressure_ok,
-            mobile=mobile_ok,
-            contacts=current_contacts_ok,
-            step=step_ok,
+            mobile=eng_checks["mobile"],
+            contacts=eng_checks["contacts"],
+            step=eng_checks["step"],
         )
         checks = record["equilibrium_checks"]
-        eng_checks = record["engineering_checks"]
         settled = all(eng_checks[k] for k in ("map", "step", "inner", "mobile", "contacts", "not_collapsed"))
         if stop_at_engineering and engineering_stop is None and all(eng_checks.values()):
             engineering_stop = i + continue_steps
@@ -1182,12 +1065,10 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                 engineering_converged=engineering_converged,
                 physical_equilibrium=physical_equilibrium,
                 balance_diagnostics=history[-1]["balance_diagnostics"],
-                engineering_tolerances=dict(geometry_tol=geometry_tol,
-                                            load_cl_tol=load_cl_tol,
-                                            load_cd_tol=load_cd_tol,
-                                            load_cm_tol=load_cm_tol,
-                                            load_window=load_window,
-                                            min_backtrack_factor=min_backtrack_factor),
+                engineering_tolerances=engineering_tolerances_dict(
+                    geometry_tol=geometry_tol, load_cl_tol=load_cl_tol,
+                    load_cd_tol=load_cd_tol, load_cm_tol=load_cm_tol,
+                    load_window=load_window, min_backtrack_factor=min_backtrack_factor),
                 status='blocked_geometry' if blocked_geometry else 'completed',
                 geometry_stable=bool(not blocked_geometry and len(history)>1
                     and history[-1]['wake_geometry_change'] is not None

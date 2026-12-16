@@ -730,58 +730,34 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     def wall(m):
         extended = wall_extension(m, alpha_deg)
         return ribbon_quadrature(extended, {g.name: structured_wake(g) for g in extended.groups})
-    if static_operators is not None:
-        static = reassemble_wake_only(wall(mesh), static_operators)
-        static["_material_wall_cache"] = {
-            k: (v[:6] + (None,) if len(v) == 7 else v)
-            for k, v in static_operators.get("_material_wall_cache", {}).items()
-        }
-    else:
-        static=assemble_galerkin_multi(wall(mesh),order=galerkin_order,
-                                       assembly_device=assembly_device)
-        static["_material_wall_cache"] = {}
+    from .p1_free_wake_common import (
+        aggregate_balance_diagnostics,
+        engineering_tolerances_dict,
+        evaluate_l1_checks,
+        init_two_way_disks,
+        prepare_static_operators,
+        step_two_way_disks,
+    )
+    static = prepare_static_operators(
+        wall(mesh), static_operators,
+        galerkin_order=galerkin_order, assembly_device=assembly_device,
+    )
     cached_wall = static["mesh"]
     cached_wall_source = None
     if str(assembly_device).startswith("cuda"):
         from .p1_batched_influence import source_invariants
         cached_wall_source = source_invariants(cached_wall.triangles, device=assembly_device)
-    from .actuator_disk import coerce_disks, compute_two_way_inflows, evaluate_disk_field, expand_disks
-    disk_tuple = coerce_disks(disks)
-    use_two_way = bool(disk_tuple) and any(d.coupling == "two_way" for d in disk_tuple)
-    disk_inflows = None
-    coupling_res = 0.0
-    if use_two_way:
-        import torch
-        theta_d = np.deg2rad(float(alpha_deg))
-        U_disk_t = torch.tensor([np.cos(theta_d), 0.0, np.sin(theta_d)], dtype=torch.float64, device=solve_device)
-        disk_inflows = [U_disk_t.clone() for _ in expand_disks(disk_tuple, symmetry=bool(mesh.symmetry))]
-        wall_centers_t = torch.as_tensor(cached_wall.centers, dtype=torch.float64, device=solve_device)
-        wall_normals_t = torch.as_tensor(cached_wall.normals, dtype=torch.float64, device=solve_device)
+    disk_ctx = init_two_way_disks(disks, cached_wall, alpha_deg, mesh.symmetry, solve_device)
     current=mesh;history=[];status="completed"
     stop = None
     for iteration in range(iterations+1):
         ops=static if iteration==0 else reassemble_wake_only(wall(current),static)
         state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,
                           operators=ops,device=solve_device,
-                          disks=disk_tuple, disk_inflows=disk_inflows,
-                          coupling_iterations=iteration if use_two_way else 0,
-                          coupling_residual=coupling_res)
-        if use_two_way:
-            import torch
-            with torch.no_grad():
-                v_w, _ = evaluate_disk_field(
-                    disk_tuple, wall_centers_t, U_disk_t,
-                    symmetry=bool(mesh.symmetry), inflows=disk_inflows,
-                )
-                sig_w = (v_w * wall_normals_t).sum(dim=1)
-            prop_in = compute_two_way_inflows(
-                current, disk_tuple, state["mu"], state["gamma"], U_disk_t,
-                symmetry=bool(mesh.symmetry), current_inflows=disk_inflows,
-                sigma_disk=sig_w, device=solve_device,
-            )
-            diffs = [float(torch.linalg.vector_norm(n - o).detach()) for n, o in zip(prop_in, disk_inflows)]
-            coupling_res = max(diffs) if diffs else 0.0
-            disk_inflows = [0.3 * o + 0.7 * n for o, n in zip(disk_inflows, prop_in)]
+                          disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
+                          coupling_iterations=iteration if disk_ctx["use_two_way"] else 0,
+                          coupling_residual=disk_ctx["coupling_res"])
+        step_two_way_disks(current, disk_ctx, state, mesh.symmetry, solve_device)
         midpoints=[(g.wake_xyz[grids[g.name]][:-1]
                     +g.wake_xyz[grids[g.name]][1:]).reshape(-1,3)/2
                    for g in current.groups]
@@ -796,7 +772,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                                cached_wall=cached_wall, cached_wall_source=cached_wall_source,
                                point_groups=point_groups,
                                inter_group_core_scale=inter_group_core_scale,
-                               disks=disk_tuple, disk_inflows=disk_inflows)
+                               disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"])
         map_rms=0.
         targets={};offset=0;direction_error=0.;map_error=0.;updates=0.
         wall_avoidance_hits = 0
@@ -868,30 +844,15 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                     wall_avoidance_hits=wall_avoidance_hits)
         history.append(record)
         prev_record = history[-2] if iteration > 0 else {}
-        prev_contacts = prev_record.get("geometry_contacts", {})
-        current_contacts_ok = (not prev_contacts.get("pre_existing")
-                               and not prev_contacts.get("violations_count"))
         not_collapsed = (iteration == 0) or (prev_record.get("backtracking_factor", 1.0) >= min_backtrack_factor)
-        inner_ok = (all(r["wake_activity"] != "unresolved" for r in state["group_results"])
-                    and bool(np.isfinite([state["CL"], state["CD_pressure"], state["CM_y"]]).all()))
-        map_ok = map_rms < geometry_tol
-        step_ok = iteration > 0 and prev_record["step_rms"] < geometry_tol
-        span = _load_window_span(history, load_window)
-        loads_ok = bool(
-            span["ready"]
-            and span["CL"] < load_cl_tol
-            and span["CD_pressure"] < load_cd_tol
-            and span["CM_y"] < load_cm_tol
+        eng_checks_step, span = evaluate_l1_checks(
+            history, state, map_rms,
+            geometry_tol=geometry_tol, load_cl_tol=load_cl_tol,
+            load_cd_tol=load_cd_tol, load_cm_tol=load_cm_tol,
+            load_window=load_window, not_collapsed=not_collapsed,
         )
         record["load_window_span"] = span
-        record["engineering_checks"] = dict(
-            inner=inner_ok,
-            map=map_ok,
-            step=step_ok,
-            loads=loads_ok,
-            contacts=current_contacts_ok,
-            not_collapsed=not_collapsed,
-        )
+        record["engineering_checks"] = eng_checks_step
         if save_callback:
             save_callback(iteration,current,state,record)
         if stop_at_engineering and stop is None and all(record["engineering_checks"].values()):
@@ -981,8 +942,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     from .p1_steady_free_wake import mean_wake_velocity
     _, wakes = mean_wake_velocity(current,state,device=assembly_device,
         core_radius=core_radius, diffusion=diffusion,
-        disks=disk_tuple, disk_inflows=disk_inflows)
-    balance = _aggregate_balance_diagnostics(wakes, state["CL"])
+        disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"])
+    balance = aggregate_balance_diagnostics(wakes, state["CL"])
     balance.update(filament_direction_residual=direction_error,
                    filament_normal_slip_rms=slip_rms)
     eng_checks = dict(record["engineering_checks"], geometry=(status == "completed"))
@@ -1016,12 +977,10 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 engineering_converged=engineering_converged,
                 physical_equilibrium=physical_equilibrium,
                 balance_diagnostics=balance,
-                engineering_tolerances=dict(geometry_tol=geometry_tol,
-                                            load_cl_tol=load_cl_tol,
-                                            load_cd_tol=load_cd_tol,
-                                            load_cm_tol=load_cm_tol,
-                                            load_window=load_window,
-                                            min_backtrack_factor=min_backtrack_factor),
+                engineering_tolerances=engineering_tolerances_dict(
+                    geometry_tol=geometry_tol, load_cl_tol=load_cl_tol,
+                    load_cd_tol=load_cd_tol, load_cm_tol=load_cm_tol,
+                    load_window=load_window, min_backtrack_factor=min_backtrack_factor),
                 seconds=time.perf_counter()-start,
                 core_radius=core_radius,subdivisions=subdivisions,
                 static_operators=static)

@@ -152,7 +152,7 @@ def test_nonadjacent_intersection_audit_detects_crossing_and_overlap():
 
 def test_intersection_guard_reports_blocked_without_moving_root(monkeypatch):
     import panel.p1_filament_free_wake as module
-    import panel.p1_coupled_material_wake as audit
+    import panel.p1_geometry_contact as audit
     mesh=combine_wings([make_wing(chord_panels=3,span_panels=4,wake_panels=2)])
     monkeypatch.setattr(audit,"geometry_audit",lambda *args, **kwargs:
                         dict(reason="intersection", detail=dict(contacts={})))

@@ -386,6 +386,53 @@ def _work_device(meta, xyz):
     return torch.device(solve_dev)
 
 
+def _assemble_whitened_system(meta, xg, wg, disk_g, work_dev, *, save_weak=None, saved_weak=None):
+    """Shared Galerkin + disk coupling + Cholesky whitening for implicit adjoint forward/backward."""
+    wing = meta["wing"]
+    alpha_deg = float(meta["alpha_deg"])
+    model, base, mesh, A, W, b, mass, _ = galerkin_operators(
+        wing, xg, wake_xyz=(wg if wg.numel() else None), recompute=meta["recompute"],
+        assembly_device=meta["assembly_device"],
+        save_weak=save_weak, saved_weak=saved_weak, build_grad=False)
+    angle = torch.tensor(alpha_deg * np.pi / 180., dtype=xg.dtype, device=work_dev)
+    U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
+    rhs_disk, v_disk_tan, dcp0_face, vel_bias, dcp0_diff = _disk_coupling_terms(
+        model, wing, mesh, xg, U, meta, disk_g, work_dev)
+    L = torch.linalg.cholesky(mass)
+    B = torch.linalg.solve_triangular(L, torch.cat((A, W), dim=1), upper=False)
+    rhs_vec = b @ U if rhs_disk is None else (b @ U - rhs_disk)
+    rhs = torch.linalg.solve_triangular(L, rhs_vec[:, None], upper=False)[:, 0]
+    pressure = _pressure_model(
+        model, xg, B.shape[1], meta["pressure_recovery"],
+        velocity_bias=vel_bias, dcp0_diff=dcp0_diff)
+    return base, mesh, A, W, angle, B, rhs, pressure, v_disk_tan, dcp0_face
+
+
+def _linear_kutta_start(base, mesh, wing, B, rhs, J, ng, work_dev):
+    pairs = [p for group in base["te_face_pairs"] for p in group]
+    K = _linear_kutta_matrix(pairs, mesh["basis_gradients"], mesh["dofs"], wing.ndof_mu, ng)
+    basis = null_space(torch.cat((J, K), dim=0), rcond=1e-11, device=work_dev)
+    z0, _, _ = _fast_qr_or_lstsq(B @ basis, rhs, work_dev)
+    return basis @ z0
+
+
+def _unpack_implicit_grads(grads, wg, nd, input_devices):
+    dev_xyz, dev_wake, dev_area, *dev_disks = input_devices
+    grad_x = None if grads[0] is None else grads[0].to(device=dev_xyz)
+    grad_a = None if grads[1] is None else grads[1].to(device=dev_area)
+    idx = 2
+    if wg.numel():
+        grad_wake = None if grads[idx] is None else grads[idx].to(device=dev_wake)
+        idx += 1
+    else:
+        grad_wake = None
+    grad_disks = tuple(
+        None if grads[idx + k] is None else grads[idx + k].to(device=dev_disks[k])
+        for k in range(nd)
+    )
+    return (grad_x, grad_wake, grad_a, None, *grad_disks)
+
+
 class _FixedWakeImplicit(torch.autograd.Function):
     """Pressure-Kutta coefficients with an exact implicit gradient in one assembly pass.
 
@@ -406,7 +453,6 @@ class _FixedWakeImplicit(torch.autograd.Function):
     @staticmethod
     def forward(ctx, xyz, wake, reference_area, meta, *disk_tensors):
         wing = meta["wing"]
-        alpha_deg = float(meta["alpha_deg"])
         include_ideal_drag = bool(meta["include_ideal_drag"])
         circulation_lift = bool(meta.get("include_circulation_lift", False))
         ideal_drag = str(meta.get("ideal_drag", "quadrature"))
@@ -414,36 +460,16 @@ class _FixedWakeImplicit(torch.autograd.Function):
         recompute = meta["recompute"]
         work_dev = _work_device(meta, xyz)
         xyz_w = xyz.detach().to(device=work_dev)
-        wake_w = wake.detach().to(device=work_dev) if wake.numel() else wake.detach().to(device=work_dev)
+        wake_w = wake.detach().to(device=work_dev)
         area_w = reference_area.detach().to(device=work_dev)
         disk_w = tuple(t.detach().to(device=work_dev) for t in disk_tensors)
-        wake_xyz = wake_w if wake_w.numel() else None
         saved_weak = []
         with torch.no_grad():
-            model, base, mesh, A, W, b, mass, _ = galerkin_operators(
-                wing, xyz_w, wake_xyz=wake_xyz, recompute=recompute,
-                assembly_device=meta["assembly_device"],
-                save_weak=saved_weak if recompute is None else None,
-                build_grad=False)
-            angle = torch.tensor(alpha_deg * np.pi / 180., dtype=xyz_w.dtype, device=work_dev)
-            U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
-            rhs_disk, v_disk_tan, dcp0_face, vel_bias, dcp0_diff = _disk_coupling_terms(
-                model, wing, mesh, xyz_w, U, meta, disk_w, work_dev,
-            )
-            L = torch.linalg.cholesky(mass)
-            B = torch.linalg.solve_triangular(L, torch.cat((A, W), dim=1), upper=False)
-            rhs_vec = b @ U if rhs_disk is None else (b @ U - rhs_disk)
-            rhs = torch.linalg.solve_triangular(L, rhs_vec[:, None], upper=False)[:, 0]
+            base, mesh, A, W, angle, B, rhs, pressure, v_disk_tan, dcp0_face = _assemble_whitened_system(
+                meta, xyz_w, wake_w, disk_w, work_dev,
+                save_weak=saved_weak if recompute is None else None)
             J = torch.as_tensor(base["J"], dtype=xyz_w.dtype, device=work_dev)
-            pairs = [p for group in base["te_face_pairs"] for p in group]
-            K = _linear_kutta_matrix(pairs, mesh["basis_gradients"], mesh["dofs"],
-                                     wing.ndof_mu, W.shape[1])
-            linear_basis = null_space(torch.cat((J, K), dim=0), rcond=1e-11, device=work_dev)
-            z0, _, _ = _fast_qr_or_lstsq(B @ linear_basis, rhs, work_dev)
-            start = linear_basis @ z0
-            pressure = _pressure_model(model, xyz_w, B.shape[1],
-                                        meta["pressure_recovery"],
-                                        velocity_bias=vel_bias, dcp0_diff=dcp0_diff)
+            start = _linear_kutta_start(base, mesh, wing, B, rhs, J, W.shape[1], work_dev)
             result = solve_pressure_kutta_torch(
                 wall_operator=B, wall_rhs=rhs, kutta_operator=J,
                 x0=start, weight=5., max_nfev=max_nfev,
@@ -511,39 +537,22 @@ class _FixedWakeImplicit(torch.autograd.Function):
         disk_w = saved[7:7 + nd]
         saved_weak = saved[7 + nd:]
         meta = ctx.meta
-        dev_xyz, dev_wake, dev_area, *dev_disks = ctx.input_devices
         work_dev = xyz_w.device
         grad_coef_w = grad_coef.to(device=work_dev)
         state_seed = 0.
         if meta.get("include_state"):
             grad_coef_w, state_seed = grad_coef_w[:-len(state)], grad_coef_w[-len(state):]
         wing = meta["wing"]
-        alpha_deg = float(meta["alpha_deg"])
         include_ideal_drag = bool(meta["include_ideal_drag"])
         circulation_lift = bool(meta.get("include_circulation_lift", False))
         ideal_drag = str(meta.get("ideal_drag", "quadrature"))
-        recompute = meta["recompute"]
         with torch.enable_grad():
             xg = xyz_w.detach().clone().requires_grad_(True)
             wg = wake_w.detach().clone().requires_grad_(True) if wake_w.numel() else wake_w
             ag = area_w.detach().clone().requires_grad_(True)
             disk_g = tuple(t.detach().clone().requires_grad_(True) for t in disk_w)
-            model, base, mesh, A, W, b, mass, _ = galerkin_operators(
-                wing, xg, wake_xyz=(wg if wg.numel() else None), recompute=recompute,
-                assembly_device=meta["assembly_device"], saved_weak=saved_weak or None,
-                build_grad=False)
-            angle = torch.tensor(alpha_deg * np.pi / 180., dtype=xyz_w.dtype, device=work_dev)
-            U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
-            rhs_disk, v_disk_tan, dcp0_face, vel_bias, dcp0_diff = _disk_coupling_terms(
-                model, wing, mesh, xg, U, meta, disk_g, work_dev,
-            )
-            L = torch.linalg.cholesky(mass)
-            B = torch.linalg.solve_triangular(L, torch.cat((A, W), dim=1), upper=False)
-            rhs_vec = b @ U if rhs_disk is None else (b @ U - rhs_disk)
-            rhs = torch.linalg.solve_triangular(L, rhs_vec[:, None], upper=False)[:, 0]
-            pressure = _pressure_model(model, xg, B.shape[1],
-                                        meta["pressure_recovery"],
-                                        velocity_bias=vel_bias, dcp0_diff=dcp0_diff)
+            _base, mesh, _A, _W, angle, B, rhs, pressure, v_disk_tan, dcp0_face = _assemble_whitened_system(
+                meta, xg, wg, disk_g, work_dev, saved_weak=saved_weak or None)
             coef_x = _coefficients(state, mesh, ag, angle, wing, xg,
                                    include_ideal_drag, circulation_lift, ideal_drag,
                                    v_disk_tan=v_disk_tan, dcp0_face=dcp0_face)
@@ -574,20 +583,7 @@ class _FixedWakeImplicit(torch.autograd.Function):
             grads = torch.autograd.grad((coef_x, residual, residual_jacobian_term), targets,
                                         grad_outputs=(grad_coef_w, -(Q @ lam),
                                                       -(adjoint_basis @ lam)), allow_unused=True)
-        grad_x = None if grads[0] is None else grads[0].to(device=dev_xyz)
-        grad_a = None if grads[1] is None else grads[1].to(device=dev_area)
-        idx = 2
-        if wg.numel():
-            grad_wake = None if grads[idx] is None else grads[idx].to(device=dev_wake)
-            idx += 1
-        else:
-            grad_wake = None
-        grad_disks = tuple(
-            None if grads[idx + k] is None else grads[idx + k].to(device=dev_disks[k])
-            for k in range(nd)
-        )
-        return (grad_x, grad_wake, grad_a, None, *grad_disks)
-
+        return _unpack_implicit_grads(grads, wg, nd, ctx.input_devices)
 
 
 def _affine_state(B, rhs, J, nt, ng):
@@ -613,7 +609,6 @@ class _PotentialJumpImplicit(torch.autograd.Function):
     @staticmethod
     def forward(ctx, xyz, wake, reference_area, meta, *disk_tensors):
         wing = meta["wing"]
-        alpha_deg = float(meta["alpha_deg"])
         include_ideal_drag = bool(meta["include_ideal_drag"])
         circulation_lift = bool(meta.get("include_circulation_lift", False))
         ideal_drag = str(meta.get("ideal_drag", "quadrature"))
@@ -621,37 +616,17 @@ class _PotentialJumpImplicit(torch.autograd.Function):
         recompute = meta["recompute"]
         work_dev = _work_device(meta, xyz)
         xyz_w = xyz.detach().to(device=work_dev)
-        wake_w = wake.detach().to(device=work_dev) if wake.numel() else wake.detach().to(device=work_dev)
+        wake_w = wake.detach().to(device=work_dev)
         area_w = reference_area.detach().to(device=work_dev)
         disk_w = tuple(t.detach().to(device=work_dev) for t in disk_tensors)
-        wake_xyz = wake_w if wake_w.numel() else None
         saved_weak = []
         with torch.no_grad():
-            model, base, mesh, A, W, b, mass, _ = galerkin_operators(
-                wing, xyz_w, wake_xyz=wake_xyz, recompute=recompute,
-                assembly_device=meta["assembly_device"],
-                save_weak=saved_weak if recompute is None else None,
-                build_grad=False)
-            angle = torch.tensor(alpha_deg * np.pi / 180., dtype=xyz_w.dtype, device=work_dev)
-            U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
-            rhs_disk, v_disk_tan, dcp0_face, vel_bias, dcp0_diff = _disk_coupling_terms(
-                model, wing, mesh, xyz_w, U, meta, disk_w, work_dev,
-            )
-            L = torch.linalg.cholesky(mass)
-            B = torch.linalg.solve_triangular(L, torch.cat((A, W), dim=1), upper=False)
-            rhs_vec = b @ U if rhs_disk is None else (b @ U - rhs_disk)
-            rhs = torch.linalg.solve_triangular(L, rhs_vec[:, None], upper=False)[:, 0]
+            base, mesh, A, W, angle, B, rhs, pressure, v_disk_tan, dcp0_face = _assemble_whitened_system(
+                meta, xyz_w, wake_w, disk_w, work_dev,
+                save_weak=saved_weak if recompute is None else None)
             J = torch.as_tensor(base["J"], dtype=xyz_w.dtype, device=work_dev)
             nt, ng = A.shape[0], W.shape[1]
-            pairs = [p for group in base["te_face_pairs"] for p in group]
-            pressure = _pressure_model(model, xyz_w, B.shape[1],
-                                        meta["pressure_recovery"],
-                                        velocity_bias=vel_bias, dcp0_diff=dcp0_diff)
-            K = _linear_kutta_matrix(pairs, mesh["basis_gradients"], mesh["dofs"],
-                                     wing.ndof_mu, ng)
-            basis = null_space(torch.cat((J, K), dim=0), rcond=1e-11, device=work_dev)
-            z0, _, _ = _fast_qr_or_lstsq(B @ basis, rhs, work_dev)
-            linear = basis @ z0
+            linear = _linear_kutta_start(base, mesh, wing, B, rhs, J, ng, work_dev)
             state, info, closure_jacobian = solve_potential_jump(
                 B, rhs, J, pressure, linear[nt:], nt,
                 max_nfev=max_nfev, tol=1e-12, return_jacobian=True)
@@ -683,40 +658,23 @@ class _PotentialJumpImplicit(torch.autograd.Function):
         disk_w = saved[6:6 + nd]
         saved_weak = saved[6 + nd:]
         meta = ctx.meta
-        dev_xyz, dev_wake, dev_area, *dev_disks = ctx.input_devices
         work_dev = xyz_w.device
         grad_coef_w = grad_coef.to(device=work_dev)
         wing = meta["wing"]
-        alpha_deg = float(meta["alpha_deg"])
         include_ideal_drag = bool(meta["include_ideal_drag"])
         circulation_lift = bool(meta.get("include_circulation_lift", False))
         ideal_drag = str(meta.get("ideal_drag", "quadrature"))
-        recompute = meta["recompute"]
         with torch.enable_grad():
             xg = xyz_w.detach().clone().requires_grad_(True)
             wg = wake_w.detach().clone().requires_grad_(True) if wake_w.numel() else wake_w
             ag = area_w.detach().clone().requires_grad_(True)
             disk_g = tuple(t.detach().clone().requires_grad_(True) for t in disk_w)
-            model, base, mesh, A, W, b, mass, _ = galerkin_operators(
-                wing, xg, wake_xyz=(wg if wg.numel() else None), recompute=recompute,
-                assembly_device=meta["assembly_device"], saved_weak=saved_weak or None,
-                build_grad=False)
-            angle = torch.tensor(alpha_deg * np.pi / 180., dtype=xg.dtype, device=work_dev)
-            U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
-            rhs_disk, v_disk_tan, dcp0_face, vel_bias, dcp0_diff = _disk_coupling_terms(
-                model, wing, mesh, xg, U, meta, disk_g, work_dev,
-            )
-            L = torch.linalg.cholesky(mass)
-            B = torch.linalg.solve_triangular(L, torch.cat((A, W), dim=1), upper=False)
-            rhs_vec = b @ U if rhs_disk is None else (b @ U - rhs_disk)
-            rhs = torch.linalg.solve_triangular(L, rhs_vec[:, None], upper=False)[:, 0]
+            base, mesh, A, W, angle, B, rhs, pressure, v_disk_tan, dcp0_face = _assemble_whitened_system(
+                meta, xg, wg, disk_g, work_dev, saved_weak=saved_weak or None)
             J = torch.as_tensor(base["J"], dtype=xg.dtype, device=work_dev)
             nt, ng = A.shape[0], W.shape[1]
             mu_base, mapping = _affine_state(B, rhs, J, nt, ng)
             state = torch.cat((mu_base + mapping @ gamma, gamma), dim=0)
-            pressure = _pressure_model(model, xg, B.shape[1],
-                                        meta["pressure_recovery"],
-                                        velocity_bias=vel_bias, dcp0_diff=dcp0_diff)
             p = pressure(state)
             coef = _coefficients(state, mesh, ag, angle, wing, xg,
                                  include_ideal_drag, circulation_lift, ideal_drag,
@@ -727,19 +685,7 @@ class _PotentialJumpImplicit(torch.autograd.Function):
             targets = [xg, ag] + ([wg] if wg.numel() else []) + list(disk_g)
             grads = torch.autograd.grad((coef, p), targets,
                                         grad_outputs=(grad_coef_w, -lam), allow_unused=True)
-        grad_x = None if grads[0] is None else grads[0].to(device=dev_xyz)
-        grad_a = None if grads[1] is None else grads[1].to(device=dev_area)
-        idx = 2
-        if wg.numel():
-            grad_wake = None if grads[idx] is None else grads[idx].to(device=dev_wake)
-            idx += 1
-        else:
-            grad_wake = None
-        grad_disks = tuple(
-            None if grads[idx + k] is None else grads[idx + k].to(device=dev_disks[k])
-            for k in range(nd)
-        )
-        return (grad_x, grad_wake, grad_a, None, *grad_disks)
+        return _unpack_implicit_grads(grads, wg, nd, ctx.input_devices)
 
 def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
                         include_ideal_drag=False, include_circulation_lift=False,

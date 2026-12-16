@@ -164,7 +164,7 @@ def test_engineering_convergence_is_decoupled_from_physical_balance_floor():
 
 
 def test_transient_contact_does_not_permanently_poison_later_clean_steps(monkeypatch):
-    import panel.p1_coupled_material_wake as audit
+    import panel.p1_geometry_contact as audit
     mesh=combine_wings([make_wing(chord_panels=3,span_panels=4,wake_panels=2)])
     calls={"n":0}
     def fake_audit(*args, **kwargs):

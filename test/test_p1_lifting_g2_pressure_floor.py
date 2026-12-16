@@ -217,4 +217,4 @@ def test_records_raw_least_squares_stop_and_floor_method():
     assert out['cost'] == pytest.approx(7.24171408e-4)
     assert out['optimality'] == pytest.approx(3.370396655870039e-05)
     assert out['message'] == 'stop' and out['status'] == 0 and out['nfev'] == 80
-    assert 'gelsd' in out['floor_method']
+    assert 'lstsq' in out['floor_method']
