@@ -8,6 +8,7 @@ const state = {
   build: null, rawResult: null, result: null, mesh: null, meshLoading: false, jobId: null,
   tab: 'geom', resultViewMode: 'cp', cpFullRange: false, busy: false, dirty: true, poll: null,
   readOnly: false, sections: null, sectionIndex: 0, densityIndex: 0,
+  polarHidden: new Set(),
 };
 const SECTION_FIELDS = ['leading_edge_xyz', 'chord', 'twist_radians', 'cst'];
 const READONLY_LOCK_IDS = [
@@ -578,19 +579,39 @@ function drawAxes(width, height) {
   ctx.restore();
 }
 
-function resize() {
+function syncCanvasSize() {
   const ratio = window.devicePixelRatio || 1;
   const box = view.getBoundingClientRect();
-  view.width = Math.max(1, Math.round(box.width * ratio));
-  view.height = Math.max(1, Math.round(box.height * ratio));
+  const w = Math.max(1, Math.round(box.width * ratio));
+  const h = Math.max(1, Math.round(box.height * ratio));
+  if (view.width !== w || view.height !== h) {
+    view.width = w;
+    view.height = h;
+    return true;
+  }
+  return false;
+}
+function resize() {
+  syncCanvasSize();
   draw();
 }
 window.addEventListener('resize', () => {
   resize();
 });
+if (typeof window !== 'undefined' && window.ResizeObserver && view.parentElement) {
+  new window.ResizeObserver(() => {
+    if (syncCanvasSize()) draw();
+  }).observe(view.parentElement);
+}
 
 let dragging = null;
-view.addEventListener('mousedown', (event) => { dragging = { x: event.clientX, y: event.clientY }; });
+function is2dChartView() {
+  return state.tab === 'result' && ['convergence', 'compare', 'polar', 'lift', 'drag'].includes(state.resultViewMode);
+}
+view.addEventListener('mousedown', (event) => {
+  if (is2dChartView()) return;
+  dragging = { x: event.clientX, y: event.clientY };
+});
 window.addEventListener('mouseup', () => { dragging = null; });
 window.addEventListener('mousemove', (event) => {
   if (!dragging) return;
@@ -994,9 +1015,8 @@ function expandVisualDisks(disks) {
 }
 
 function drawActuatorDisksOverlay(target, project, toScreen) {
-  const sourceDisks = (state.tab === 'result' && state.result?.field?.disks?.length)
-    ? state.result.field.disks : state.disks;
-  const disks = expandVisualDisks(sourceDisks);
+  const fieldDisks = state.tab === 'result' ? expandVisualDisks(state.result?.field?.disks) : [];
+  const disks = fieldDisks.length ? fieldDisks : expandVisualDisks(state.disks);
   if (!disks.length) return;
 
   const norm3 = (v) => {
@@ -1255,37 +1275,147 @@ function drawStar(context, cx, cy, r) {
   context.closePath();
 }
 
+const POLAR_MARKER_SHAPES = ['circle', 'square', 'triangle', 'diamond'];
+
+function seriesMarkerShape(series, index) {
+  if (series && series.markerOnly) return 'star';
+  if (series && series.shape) return series.shape;
+  return POLAR_MARKER_SHAPES[index % POLAR_MARKER_SHAPES.length];
+}
+
+function drawMarkerShape(context, shape, cx, cy, r) {
+  context.beginPath();
+  if (shape === 'star') {
+    drawStar(context, cx, cy, r * 1.45);
+    return;
+  }
+  if (shape === 'square') {
+    const s = r * 1.65;
+    context.rect(cx - s * 0.5, cy - s * 0.5, s, s);
+    return;
+  }
+  if (shape === 'triangle') {
+    const h = r * 1.25;
+    context.moveTo(cx, cy - h);
+    context.lineTo(cx + h * 0.92, cy + h * 0.78);
+    context.lineTo(cx - h * 0.92, cy + h * 0.78);
+    context.closePath();
+    return;
+  }
+  if (shape === 'diamond') {
+    const d = r * 1.22;
+    context.moveTo(cx, cy - d);
+    context.lineTo(cx + d, cy);
+    context.lineTo(cx, cy + d);
+    context.lineTo(cx - d, cy);
+    context.closePath();
+    return;
+  }
+  context.arc(cx, cy, r, 0, 2 * Math.PI);
+}
+
 function drawLegendStrip(items, width, top) {
   ctx.save();
-  ctx.font = '13px Consolas, "Microsoft YaHei", sans-serif';
-  let x = 110;
+  ctx.font = '12.5px Consolas, "Microsoft YaHei", sans-serif';
+  let x = 16;
   let y = top;
   items.forEach((item) => {
     const textWidth = ctx.measureText(item.label).width;
-    if (x + textWidth + 36 > width - 18) {
-      x = 110;
+    if (x + textWidth + 36 > width - 16) {
+      x = 16;
       y += 20;
     }
-    ctx.strokeStyle = item.color || '#5cc8f2';
-    ctx.fillStyle = item.color || '#5cc8f2';
-    ctx.lineWidth = 2.2;
-    ctx.setLineDash(item.dashed ? [6, 3] : []);
-    if (item.markerOnly) {
-      drawStar(ctx, x + 8, y - 5, 5);
-      ctx.fill();
-    } else {
+    const color = item.color || '#5cc8f2';
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 2.1;
+    ctx.setLineDash(item.dashed ? [5, 3] : []);
+    if (!item.markerOnly) {
       ctx.beginPath();
-      ctx.moveTo(x, y - 5);
-      ctx.lineTo(x + 18, y - 5);
+      ctx.moveTo(x, y - 4.5);
+      ctx.lineTo(x + 20, y - 4.5);
       ctx.stroke();
     }
     ctx.setLineDash([]);
+    drawMarkerShape(ctx, item.shape || (item.markerOnly ? 'star' : 'circle'), x + 10, y - 4.5, 3.2);
+    ctx.fill();
     ctx.fillStyle = '#dbe5f0';
-    ctx.fillText(item.label, x + 23, y);
+    ctx.fillText(item.label, x + 25, y);
     x += textWidth + 42;
   });
   ctx.restore();
   return y + 12;
+}
+
+function stepDecimals(step) {
+  if (!Number.isFinite(step) || step <= 0) return 2;
+  for (let d = 0; d <= 6; d += 1) {
+    const scaled = step * Math.pow(10, d);
+    if (Math.abs(scaled - Math.round(scaled)) < 1e-6) return d;
+  }
+  return 4;
+}
+
+function formatAxisTick(value, step, decimals, suffix = '') {
+  if (!Number.isFinite(value)) return '';
+  if (Math.abs(value) < Math.max(1e-12, step * 1e-6)) return '0' + suffix;
+  if (decimals <= 6 && Math.abs(value) < 1e4 && (Math.abs(value) >= 1e-4 || decimals <= 5)) {
+    return value.toFixed(decimals) + suffix;
+  }
+  return value.toExponential(2) + suffix;
+}
+
+function computeAcademicAxis(dataMin, dataMax, targetCount = 5, options = {}) {
+  const isAngle = Boolean(options.isAngle);
+  const padFrac = options.padFrac ?? 0.06;
+  if (!Number.isFinite(dataMin) || !Number.isFinite(dataMax)) {
+    return { lo: 0, hi: 1, step: 0.25, decimals: 2, ticks: [0, 0.25, 0.5, 0.75, 1] };
+  }
+  let viewLo, viewHi;
+  if (dataMax <= dataMin) {
+    const pad = Math.max(isAngle ? 2.0 : 1e-3, Math.abs(dataMax) * 0.15);
+    viewLo = dataMin - pad;
+    viewHi = dataMax + pad;
+  } else {
+    const span = dataMax - dataMin;
+    viewLo = dataMin - span * padFrac;
+    viewHi = dataMax + span * padFrac;
+  }
+  const viewSpan = Math.max(1e-12, viewHi - viewLo);
+  const rawStep = viewSpan / Math.max(2, targetCount - 1);
+  const baseExp = Math.floor(Math.log10(rawStep));
+  const mults = isAngle ? [1, 2, 4, 5] : [1, 2, 2.5, 5];
+  let best = null;
+
+  for (let exp = baseExp - 1; exp <= baseExp + 1; exp += 1) {
+    const p10 = Math.pow(10, exp);
+    for (const m of mults) {
+      const step = m * p10;
+      const tMin = Math.ceil((viewLo - step * 1e-9) / step) * step;
+      const tMax = Math.floor((viewHi + step * 1e-9) / step) * step;
+      if (tMax < tMin - step * 1e-9) continue;
+      const count = Math.round((tMax - tMin) / step) + 1;
+      if (count < 2 || count > 12) continue;
+      const rangePenalty = (count < 4 ? (4 - count) * 6 : 0) + (count > 7 ? (count - 7) * 4 : 0);
+      const multPenalty = (m === 2.5 || m === 4) ? 0.35 : 0;
+      const score = Math.abs(count - targetCount) + rangePenalty + multPenalty;
+      if (!best || score < best.score) {
+        const ticks = [];
+        for (let k = 0; k < count; k += 1) {
+          const v = tMin + k * step;
+          ticks.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+        }
+        best = { lo: viewLo, hi: viewHi, step, decimals: stepDecimals(step), ticks, score };
+      }
+    }
+  }
+  if (!best) {
+    const step = viewSpan / Math.max(2, targetCount - 1);
+    const ticks = [];
+    for (let k = 0; k < targetCount; k += 1) ticks.push(viewLo + k * step);
+    return { lo: viewLo, hi: viewHi, step, decimals: stepDecimals(step), ticks };
+  }
+  return { lo: best.lo, hi: best.hi, step: best.step, decimals: best.decimals, ticks: best.ticks };
 }
 
 function niceTicks(lo, hi, targetCount = 5) {
@@ -1657,196 +1787,523 @@ function drawConvergence(conv, spanload, width, height) {
   ctx.restore();
 }
 
-function drawCompare(result, width, height) {
-  const refPolars = result?.reference_polars;
-  const rows = result?.polar;
-  const series = refPolars?.series?.length
+function getPolarSeriesInfo() {
+  const refPolars = state.rawResult?.reference_polars;
+  const rows = state.batch?.polar;
+  const rawSeries = refPolars?.series?.length
     ? refPolars.series
-    : (rows ? [{ label: '当前极曲线', color: '#5cc8f2', points: rows }] : []);
+    : (rows?.length ? [{ label: '当前极曲线', color: '#5cc8f2', points: rows, _isSweep: true }] : []);
+  const series = rawSeries.map((s, idx) => ({
+    ...s,
+    _index: idx,
+    _shape: seriesMarkerShape(s, idx),
+  }));
+  const title = (refPolars && refPolars.title) || (rows?.length ? '气动极曲线与扫角特性' : 'CL / CD 极曲线与文献对比');
+  return { title, series, isSweepOnly: !refPolars?.series?.length && Boolean(rows?.length) };
+}
+
+function buildSwatchSvg(color, dashed, shape, markerOnly) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '20');
+  svg.setAttribute('height', '10');
+  svg.setAttribute('viewBox', '0 0 20 10');
+  svg.setAttribute('aria-hidden', 'true');
+  if (!markerOnly) {
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('x1', '1');
+    line.setAttribute('y1', '5');
+    line.setAttribute('x2', '19');
+    line.setAttribute('y2', '5');
+    line.setAttribute('stroke', color);
+    line.setAttribute('stroke-width', '2');
+    if (dashed) line.setAttribute('stroke-dasharray', '4 2.5');
+    svg.appendChild(line);
+  }
+  let mark;
+  if (shape === 'square') {
+    mark = document.createElementNS(ns, 'rect');
+    mark.setAttribute('x', '7.2');
+    mark.setAttribute('y', '2.2');
+    mark.setAttribute('width', '5.6');
+    mark.setAttribute('height', '5.6');
+  } else if (shape === 'triangle') {
+    mark = document.createElementNS(ns, 'polygon');
+    mark.setAttribute('points', '10,1.4 13.4,8.2 6.6,8.2');
+  } else if (shape === 'diamond') {
+    mark = document.createElementNS(ns, 'polygon');
+    mark.setAttribute('points', '10,1.4 13.6,5 10,8.6 6.4,5');
+  } else if (shape === 'star') {
+    mark = document.createElementNS(ns, 'polygon');
+    mark.setAttribute('points', '10,1 11.3,3.7 14.3,4.1 12.1,6.1 12.7,9 10,7.5 7.3,9 7.9,6.1 5.7,4.1 8.7,3.7');
+  } else {
+    mark = document.createElementNS(ns, 'circle');
+    mark.setAttribute('cx', '10');
+    mark.setAttribute('cy', '5');
+    mark.setAttribute('r', '2.8');
+  }
+  mark.setAttribute('fill', color);
+  svg.appendChild(mark);
+  return svg;
+}
+
+function renderPolarSeriesBar() {
+  const bar = el('polarSeriesBar');
+  if (!bar) return;
+  const activeView = state.tab === 'result' && ['compare', 'polar'].includes(state.resultViewMode);
+  const { series } = activeView ? getPolarSeriesInfo() : { series: [] };
+  if (!activeView || !series.length) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.hidden = false;
+  bar.replaceChildren();
+
+  const titleEl = document.createElement('span');
+  titleEl.className = 'series-bar-title';
+  titleEl.textContent = '显示曲线';
+  bar.appendChild(titleEl);
+
+  const visibleCount = series.filter((s) => !state.polarHidden.has(s._index)).length;
+  if (series.length > 1) {
+    const countEl = document.createElement('span');
+    countEl.className = 'series-count';
+    countEl.textContent = `${visibleCount}/${series.length}`;
+    bar.appendChild(countEl);
+
+    const makeAction = (label, handler, disabled) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mini';
+      btn.textContent = label;
+      btn.disabled = Boolean(disabled);
+      btn.addEventListener('click', handler);
+      return btn;
+    };
+    bar.appendChild(makeAction('全选', () => {
+      state.polarHidden.clear();
+      renderPolarSeriesBar();
+      draw();
+    }, visibleCount === series.length));
+    bar.appendChild(makeAction('清空', () => {
+      series.forEach((s) => state.polarHidden.add(s._index));
+      renderPolarSeriesBar();
+      draw();
+    }, visibleCount === 0));
+    bar.appendChild(makeAction('反选', () => {
+      series.forEach((s) => {
+        if (state.polarHidden.has(s._index)) state.polarHidden.delete(s._index);
+        else state.polarHidden.add(s._index);
+      });
+      renderPolarSeriesBar();
+      draw();
+    }, false));
+  }
+
+  series.forEach((s) => {
+    const isVisible = !state.polarHidden.has(s._index);
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'series-chip' + (isVisible ? ' active' : '');
+    chip.style.setProperty('--series-color', s.color || '#5cc8f2');
+    chip.setAttribute('aria-pressed', String(isVisible));
+    chip.title = isVisible ? '点击隐藏该曲线' : '点击显示该曲线';
+
+    const swatch = document.createElement('span');
+    swatch.className = 'series-swatch';
+    swatch.appendChild(buildSwatchSvg(s.color || '#5cc8f2', s.dashed, s._shape, s.markerOnly));
+    chip.appendChild(swatch);
+
+    const lbl = document.createElement('span');
+    lbl.className = 'series-label';
+    lbl.textContent = s.label;
+    chip.appendChild(lbl);
+
+    chip.addEventListener('click', () => {
+      if (state.polarHidden.has(s._index)) state.polarHidden.delete(s._index);
+      else state.polarHidden.add(s._index);
+      renderPolarSeriesBar();
+      draw();
+    });
+    bar.appendChild(chip);
+  });
+}
+
+function drawAcademicSubplotFrame(box, title, xAxis, yAxis, opts = {}) {
+  const { cellX, x0, y0, pW, pH } = box;
+  const mx = (v) => x0 + pW * ((v - xAxis.lo) / (xAxis.hi - xAxis.lo || 1));
+  const my = (v) => y0 + pH * ((yAxis.hi - v) / (yAxis.hi - yAxis.lo || 1));
+
+  // Plot surface background & gridlines
+  ctx.save();
+  ctx.fillStyle = '#10161e';
+  ctx.fillRect(x0, y0, pW, pH);
+
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  ctx.strokeStyle = '#1e2936';
+  xAxis.ticks.forEach((tv) => {
+    const px = mx(tv);
+    if (px < x0 + 1 || px > x0 + pW - 1) return;
+    ctx.beginPath(); ctx.moveTo(px, y0); ctx.lineTo(px, y0 + pH); ctx.stroke();
+  });
+  yAxis.ticks.forEach((tv) => {
+    const py = my(tv);
+    if (py < y0 + 1 || py > y0 + pH - 1) return;
+    ctx.beginPath(); ctx.moveTo(x0, py); ctx.lineTo(x0 + pW, py); ctx.stroke();
+  });
+  ctx.setLineDash([]);
+
+  // Emphasized zero reference lines when inside domain
+  ctx.strokeStyle = '#31445a';
+  ctx.lineWidth = 1.15;
+  if (xAxis.lo < 0 && xAxis.hi > 0) {
+    const zx = mx(0);
+    ctx.beginPath(); ctx.moveTo(zx, y0); ctx.lineTo(zx, y0 + pH); ctx.stroke();
+  }
+  if (yAxis.lo < 0 && yAxis.hi > 0) {
+    const zy = my(0);
+    ctx.beginPath(); ctx.moveTo(x0, zy); ctx.lineTo(x0 + pW, zy); ctx.stroke();
+  }
+
+  // Academic 4-sided box spine
+  ctx.strokeStyle = '#405369';
+  ctx.lineWidth = 1.1;
+  ctx.strokeRect(x0, y0, pW, pH);
+
+  // Subplot header
+  ctx.font = 'bold 13px "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = '#dce7f5';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(title, x0, y0 - 8);
+
+  // Outward tick marks & formatted labels on Y axis
+  ctx.font = '11.5px Consolas, "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  let lastTickY = -Infinity;
+  yAxis.ticks.forEach((tv) => {
+    const py = my(tv);
+    if (py < y0 - 0.5 || py > y0 + pH + 0.5) return;
+    ctx.strokeStyle = '#607994';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x0 - 4.5, py); ctx.lineTo(x0, py); ctx.stroke();
+    if (Math.abs(py - lastTickY) >= 13) {
+      ctx.fillStyle = '#a7bbd1';
+      ctx.fillText(formatAxisTick(tv, yAxis.step, yAxis.decimals, opts.ySuffix || ''), x0 - 7, py);
+      lastTickY = py;
+    }
+  });
+
+  // Outward tick marks & non-overlapping labels on X axis
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  let lastRight = -Infinity;
+  xAxis.ticks.forEach((tv) => {
+    const px = mx(tv);
+    if (px < x0 - 0.5 || px > x0 + pW + 0.5) return;
+    ctx.strokeStyle = '#607994';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(px, y0 + pH); ctx.lineTo(px, y0 + pH + 4.5); ctx.stroke();
+    const label = formatAxisTick(tv, xAxis.step, xAxis.decimals, opts.xSuffix || '');
+    const w = ctx.measureText(label).width;
+    if (px - w / 2 > lastRight + 8) {
+      const clampedX = Math.max(x0 + w / 2, Math.min(x0 + pW - w / 2, px));
+      ctx.fillStyle = '#a7bbd1';
+      ctx.fillText(label, clampedX, y0 + pH + 7);
+      lastRight = clampedX + w / 2;
+    }
+  });
+
+  // X-axis label
+  if (opts.xLabel) {
+    ctx.font = '12px "Microsoft YaHei", Consolas, sans-serif';
+    ctx.fillStyle = '#97acc2';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(opts.xLabel, x0 + pW / 2, y0 + pH + 24);
+  }
+
+  // Rotated Y-axis label
+  if (opts.yLabel) {
+    ctx.save();
+    ctx.translate(cellX + 15, y0 + pH / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.font = '12px "Microsoft YaHei", Consolas, sans-serif';
+    ctx.fillStyle = '#97acc2';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(opts.yLabel, 0, 0);
+    ctx.restore();
+  }
+  ctx.restore();
+
+  return { mx, my };
+}
+
+function drawCompare(result, width, height) {
+  const { title, series, isSweepOnly } = getPolarSeriesInfo();
   if (!series.length) return;
 
   ctx.save();
   ctx.font = 'bold 15px "Microsoft YaHei", sans-serif';
   ctx.fillStyle = '#eaf1fb';
-  ctx.fillText((refPolars && refPolars.title) || 'CL / CD 极曲线与文献对比', 14, 22);
+  ctx.fillText(title, 14, 22);
   ctx.restore();
-  const legendH = drawLegendStrip(
-    series.map((s) => ({ label: s.label, color: s.color, dashed: s.dashed, markerOnly: s.markerOnly })),
-    width,
-    44
-  );
 
-  const topOffset = 10 + legendH;
-  const hasAft = series.some((s) => (s.points || []).some((p) => Number.isFinite(p.aft_CL)));
-  const hasCM = series.some((s) => (s.points || []).some((p) => Number.isFinite(p.CM_y)));
-  const hasCD = series.some((s) => (s.points || []).some((p) => Number.isFinite(p.CDi) || Number.isFinite(p.CD_pressure)));
+  const visibleSeries = series.filter((s) => !state.polarHidden.has(s._index));
+  if (!visibleSeries.length) {
+    ctx.save();
+    ctx.font = '14px "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = '#8ea2b8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('未选择任何显示曲线，请点击上方筛选栏中的曲线恢复显示', width / 2, height / 2);
+    ctx.restore();
+    return;
+  }
+
+  const bar = el('polarSeriesBar');
+  const legendH = (bar && !bar.hidden)
+    ? 28
+    : drawLegendStrip(
+        visibleSeries.map((s) => ({
+          label: s.label, color: s.color, dashed: s.dashed, markerOnly: s.markerOnly, shape: s._shape,
+        })),
+        width,
+        44
+      );
+
+  const topOffset = 6 + legendH;
+  const hasAft = visibleSeries.some((s) => (s.points || []).some((p) => Number.isFinite(p.aft_CL)));
+  const hasCM = visibleSeries.some((s) => (s.points || []).some((p) => Number.isFinite(p.CM_y)));
+  const hasCD = visibleSeries.some((s) => (s.points || []).some((p) => Number.isFinite(p.CDi) || Number.isFinite(p.CD_pressure)));
 
   const panels = [
-    { kind: 'alpha_y', key: 'CL', title: 'CL vs α' },
-    ...(hasCD ? [{ kind: 'cd_compare', title: 'CDi / CD_pressure vs α' }] : []),
-    ...(hasCD ? [{ kind: 'cl_cd', title: 'CL - CD 极曲线 (升阻包络)' }] : []),
-    ...(hasAft ? [{ kind: 'alpha_y', key: 'aft_CL', title: '后翼 aft_CL vs α' }] : hasCM ? [{ kind: 'alpha_y', key: 'CM_y', title: 'CM_y vs α' }] : []),
+    { kind: 'alpha_y', key: 'CL', title: '升力曲线  CL vs α', yLabel: 'CL', xLabel: '迎角 α (°)' },
+    ...(hasCD ? [{ kind: 'cd_compare', title: '阻力曲线  CD vs α', xLabel: '迎角 α (°)' }] : []),
+    ...(hasCD ? [{ kind: 'cl_cd', title: '升阻极曲线  CL - CD', yLabel: 'CL' }] : []),
+    ...(hasAft
+      ? [{ kind: 'alpha_y', key: 'aft_CL', title: '后翼升力  aft_CL vs α', yLabel: 'aft_CL', xLabel: '迎角 α (°)' }]
+      : hasCM ? [{ kind: 'alpha_y', key: 'CM_y', title: '俯仰力矩  CM_y vs α', yLabel: 'CM_y', xLabel: '迎角 α (°)' }] : []),
   ];
-  const cols = panels.length >= 3 && width >= 660 ? 2 : 1;
+
+  const cols = panels.length >= 2 && width >= 680 ? 2 : 1;
   const numRows = Math.ceil(panels.length / cols);
   const cellW = width / cols;
-  const cellH = Math.max(145, (height - topOffset - 8) / numRows);
+  const cellH = Math.max(155, (height - topOffset - 6) / numRows);
+  const selectedAlpha = (isSweepOnly && state.batch?.polar?.[+el('point').value])
+    ? Number(state.batch.polar[+el('point').value].alpha)
+    : null;
+
+  const dragMetricLabel = (items) => {
+    let usesCDi = false, usesCDp = false;
+    items.forEach((s) => {
+      const hasCdi = (s.points || []).some((p) => Number.isFinite(p.CDi));
+      const hasCdp = (s.points || []).some((p) => Number.isFinite(p.CD_pressure));
+      if (hasCdi) usesCDi = true;
+      else if (hasCdp) usesCDp = true;
+    });
+    if (usesCDi && usesCDp) return 'CD (CDi / CDp)';
+    return usesCDi ? 'Trefftz CDi' : 'CD_pressure';
+  };
 
   ctx.save();
   panels.forEach((panel, idx) => {
     const col = idx % cols, row = Math.floor(idx / cols);
-    const x0 = col * cellW + 96, y0 = topOffset + row * cellH + 24;
-    const pW = Math.max(90, cellW - 118), pH = Math.max(58, cellH - 52);
-    ctx.font = 'bold 13.5px "Microsoft YaHei", sans-serif';
-    ctx.fillStyle = '#c8daee';
-    ctx.fillText(panel.title, col * cellW + 12, y0 - 6);
-    ctx.font = '13px Consolas, "Microsoft YaHei", sans-serif';
-    ctx.strokeStyle = '#2d3b4c';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(x0, y0, pW, pH);
+    const cellX = col * cellW;
+    const cellY = topOffset + row * cellH;
+    const padTop = 26, padRight = 18, padBottom = 42;
+    const pH = Math.max(58, cellH - padTop - padBottom);
+    const roughW = Math.max(90, cellW - 84 - padRight);
+    const targetX = Math.max(4, Math.min(7, Math.floor(roughW / 64)));
+    const targetY = Math.max(4, Math.min(6, Math.floor(pH / 34)));
 
     if (panel.kind === 'cl_cd') {
-      const ptsAll = [];
-      series.forEach((s) => (s.points || []).forEach((p) => {
+      const xVals = [], yVals = [];
+      visibleSeries.forEach((s) => (s.points || []).forEach((p) => {
         const cd = Number.isFinite(p.CDi) ? p.CDi : p.CD_pressure;
-        if (Number.isFinite(cd) && Number.isFinite(p.CL)) ptsAll.push([cd, p.CL]);
+        if (Number.isFinite(cd) && Number.isFinite(p.CL)) { xVals.push(cd); yVals.push(p.CL); }
       }));
-      if (!ptsAll.length) return;
-      let cdLo = Math.min(...ptsAll.map((q) => q[0])), cdHi = Math.max(...ptsAll.map((q) => q[0]));
-      let clLo = Math.min(...ptsAll.map((q) => q[1])), clHi = Math.max(...ptsAll.map((q) => q[1]));
-      const cdSpan = cdHi - cdLo || Math.max(1e-4, Math.abs(cdHi) * 0.2);
-      const clSpan = clHi - clLo || Math.max(1e-3, Math.abs(clHi) * 0.2);
-      cdLo -= cdSpan * 0.1; cdHi += cdSpan * 0.12;
-      clLo -= clSpan * 0.1; clHi += clSpan * 0.12;
-      const mx = (v) => x0 + pW * ((v - cdLo) / (cdHi - cdLo || 1));
-      const my = (v) => y0 + pH * ((clHi - v) / (clHi - clLo || 1));
-      ctx.fillStyle = '#8fa0b5';
-      ctx.fillText(clHi.toFixed(3), col * cellW + 10, y0 + 13);
-      ctx.fillText(clLo.toFixed(3), col * cellW + 10, y0 + pH);
-      ctx.fillText('CD ' + cdLo.toFixed(4), x0, y0 + pH + 17);
-      ctx.fillText(cdHi.toFixed(4), x0 + pW - 56, y0 + pH + 17);
-      series.forEach((s) => {
+      if (!xVals.length) return;
+      const xAxis = computeAcademicAxis(Math.min(...xVals), Math.max(...xVals), Math.min(targetX, 5));
+      const yAxis = computeAcademicAxis(Math.min(...yVals), Math.max(...yVals), targetY);
+      ctx.font = '11.5px Consolas, "Microsoft YaHei", sans-serif';
+      const maxTickW = yAxis.ticks.reduce((m, tv) => Math.max(m, ctx.measureText(formatAxisTick(tv, yAxis.step, yAxis.decimals)).width), 28);
+      const padLeft = Math.max(68, Math.min(98, Math.ceil(maxTickW) + 38));
+      const pW = Math.max(90, cellW - padLeft - padRight);
+      const box = { cellX, x0: cellX + padLeft, y0: cellY + padTop, pW, pH };
+      const xTitle = dragMetricLabel(visibleSeries);
+      const { mx, my } = drawAcademicSubplotFrame(box, panel.title, xAxis, yAxis, { xLabel: xTitle, yLabel: 'CL' });
+
+      const placedBoxes = [];
+      const tryPlaceTag = (text, px, py, color) => {
+        ctx.font = '11px Consolas, "Microsoft YaHei", sans-serif';
+        const w = ctx.measureText(text).width;
+        const tx = Math.max(box.x0 + 3, Math.min(box.x0 + pW - w - 3, px + 6));
+        const ty = Math.max(box.y0 + 12, Math.min(box.y0 + pH - 4, py - 5));
+        const b = { x1: tx - 2, y1: ty - 11, x2: tx + w + 2, y2: ty + 2 };
+        if (placedBoxes.some((q) => !(b.x2 < q.x1 || b.x1 > q.x2 || b.y2 < q.y1 || b.y1 > q.y2))) return;
+        placedBoxes.push(b);
+        ctx.fillStyle = color;
+        ctx.fillText(text, tx, ty);
+      };
+
+      ctx.save();
+      ctx.beginPath(); ctx.rect(box.x0, box.y0, box.pW, box.pH); ctx.clip();
+      visibleSeries.forEach((s) => {
         const pts = (s.points || []).map((p) => ({
-          cd: Number.isFinite(p.CDi) ? p.CDi : p.CD_pressure, cl: p.CL, tag: p.tag,
+          alpha: p.alpha, cd: Number.isFinite(p.CDi) ? p.CDi : p.CD_pressure, cl: p.CL, tag: p.tag, resolved: p.resolved,
         })).filter((p) => Number.isFinite(p.cd) && Number.isFinite(p.cl));
         if (!pts.length) return;
-        ctx.save();
-        ctx.strokeStyle = s.color || '#5cc8f2';
-        ctx.fillStyle = s.color || '#5cc8f2';
-        ctx.lineWidth = 2.2;
+        const color = s.color || '#5cc8f2';
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = 2.0;
         if (s.dashed) ctx.setLineDash([5, 4]);
         if (!s.markerOnly && pts.length > 1) {
           ctx.beginPath();
-          pts.forEach((p, i) => { if (i === 0) ctx.moveTo(mx(p.cd), my(p.cl)); else ctx.lineTo(mx(p.cd), my(p.cl)); });
+          pts.forEach((p, i) => {
+            if (i === 0) ctx.moveTo(mx(p.cd), my(p.cl));
+            else ctx.lineTo(mx(p.cd), my(p.cl));
+          });
           ctx.stroke();
         }
         ctx.setLineDash([]);
+        const r = pts.length > 14 ? 2.8 : 3.4;
         pts.forEach((p) => {
           const px = mx(p.cd), py = my(p.cl);
-          if (s.markerOnly) { drawStar(ctx, px, py, 6); ctx.fill(); }
-          else { ctx.beginPath(); ctx.arc(px, py, 3.5, 0, 2 * Math.PI); ctx.fill(); }
-          if (p.tag) { ctx.fillStyle = '#e2ebf5'; ctx.fillText(p.tag, px + 7, py - 5); ctx.fillStyle = s.color || '#5cc8f2'; }
+          ctx.fillStyle = (p.resolved === false) ? '#f0ac59' : color;
+          drawMarkerShape(ctx, s._shape, px, py, r);
+          ctx.fill();
+          ctx.strokeStyle = '#0d1116';
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          if (selectedAlpha !== null && Number.isFinite(p.alpha) && Math.abs(Number(p.alpha) - selectedAlpha) < 1e-6) {
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath(); ctx.arc(px, py, 7, 0, 2 * Math.PI); ctx.stroke();
+          }
+          if (p.tag) tryPlaceTag(p.tag, px, py, '#dce6f2');
         });
-        ctx.restore();
       });
+      ctx.restore();
       return;
     }
 
-    const keys = panel.kind === 'cd_compare' ? ['CDi', 'CD_pressure'] : [panel.key];
+    // Build curve traces for alpha-based panels
+    let traces = [];
+    if (panel.kind === 'cd_compare') {
+      const singleBoth = visibleSeries.length === 1
+        && (visibleSeries[0].points || []).some((p) => Number.isFinite(p.CDi))
+        && (visibleSeries[0].points || []).some((p) => Number.isFinite(p.CD_pressure));
+      if (singleBoth) {
+        const s0 = visibleSeries[0];
+        traces = [
+          { label: 'Trefftz CDi', color: '#5cc8f2', dashed: false, markerOnly: false, shape: 'circle', key: 'CDi', points: s0.points },
+          { label: 'CD_pressure', color: '#67d996', dashed: true, markerOnly: false, shape: 'square', key: 'CD_pressure', points: s0.points },
+        ];
+      } else {
+        traces = visibleSeries.map((s) => ({
+          ...s,
+          shape: s._shape,
+          key: (s.points || []).some((p) => Number.isFinite(p.CDi)) ? 'CDi' : 'CD_pressure',
+        }));
+      }
+    } else {
+      traces = visibleSeries.map((s) => ({ ...s, shape: s._shape, key: panel.key }));
+    }
+
     const xVals = [], yVals = [];
-    series.forEach((s) => (s.points || []).forEach((p) => {
-      if (!Number.isFinite(p.alpha)) return;
-      keys.forEach((k) => {
-        if (Number.isFinite(p[k])) { xVals.push(p.alpha); yVals.push(p[k]); }
-      });
+    traces.forEach((tr) => (tr.points || []).forEach((p) => {
+      if (Number.isFinite(p.alpha) && Number.isFinite(p[tr.key])) {
+        xVals.push(p.alpha);
+        yVals.push(p[tr.key]);
+      }
     }));
     if (!xVals.length || !yVals.length) return;
-    let xLo = Math.min(...xVals), xHi = Math.max(...xVals);
-    if (xLo === xHi) { xLo -= 1; xHi += 1; }
-    let yLo = Math.min(...yVals), yHi = Math.max(...yVals);
-    const ySpan = yHi - yLo || Math.max(1e-4, Math.abs(yHi) * 0.15);
-    yLo -= ySpan * 0.1; yHi += ySpan * 0.1;
-    const mx = (v) => x0 + pW * ((v - xLo) / (xHi - xLo));
-    const my = (v) => y0 + pH * ((yHi - v) / (yHi - yLo));
-    ctx.fillStyle = '#8fa0b5';
-    ctx.fillText(yHi.toPrecision(4), col * cellW + 10, y0 + 13);
-    ctx.fillText(yLo.toPrecision(4), col * cellW + 10, y0 + pH);
-    ctx.fillText(xLo.toFixed(1) + '°', x0, y0 + pH + 17);
-    ctx.fillText(xHi.toFixed(1) + '°', x0 + pW - 38, y0 + pH + 17);
 
-    series.forEach((s) => {
-      const k = panel.kind === 'cd_compare'
-        ? ((s.points || []).some((p) => Number.isFinite(p.CDi)) ? 'CDi' : 'CD_pressure')
-        : panel.key;
-      const pts = (s.points || []).filter((p) => Number.isFinite(p.alpha) && Number.isFinite(p[k]));
+    const xAxis = computeAcademicAxis(Math.min(...xVals), Math.max(...xVals), targetX, { isAngle: true });
+    const yAxis = computeAcademicAxis(Math.min(...yVals), Math.max(...yVals), targetY);
+    ctx.font = '11.5px Consolas, "Microsoft YaHei", sans-serif';
+    const maxTickW = yAxis.ticks.reduce((m, tv) => Math.max(m, ctx.measureText(formatAxisTick(tv, yAxis.step, yAxis.decimals)).width), 28);
+    const padLeft = Math.max(66, Math.min(96, Math.ceil(maxTickW) + 34));
+    const pW = Math.max(90, cellW - padLeft - padRight);
+    const box = { cellX, x0: cellX + padLeft, y0: cellY + padTop, pW, pH };
+    const yTitle = panel.kind === 'cd_compare'
+      ? (traces.length === 2 && traces[0].key === 'CDi' && traces[1].key === 'CD_pressure' ? 'CDi / CD_pressure' : dragMetricLabel(visibleSeries))
+      : panel.yLabel;
+    const { mx, my } = drawAcademicSubplotFrame(box, panel.title, xAxis, yAxis, {
+      xLabel: panel.xLabel, yLabel: yTitle, xSuffix: '°',
+    });
+
+    ctx.save();
+    ctx.beginPath(); ctx.rect(box.x0, box.y0, box.pW, box.pH); ctx.clip();
+    traces.forEach((tr) => {
+      const pts = (tr.points || []).filter((p) => Number.isFinite(p.alpha) && Number.isFinite(p[tr.key]));
       if (!pts.length) return;
-      ctx.save();
-      ctx.strokeStyle = s.color || '#5cc8f2';
-      ctx.fillStyle = s.color || '#5cc8f2';
-      ctx.lineWidth = 2.2;
-      if (s.dashed) ctx.setLineDash([5, 4]);
-      if (!s.markerOnly && pts.length > 1) {
+      const color = tr.color || '#5cc8f2';
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 2.0;
+      if (tr.dashed) ctx.setLineDash([5, 4]);
+      if (!tr.markerOnly && pts.length > 1) {
         ctx.beginPath();
-        pts.forEach((p, i) => { if (i === 0) ctx.moveTo(mx(p.alpha), my(p[k])); else ctx.lineTo(mx(p.alpha), my(p[k])); });
+        pts.forEach((p, i) => {
+          if (i === 0) ctx.moveTo(mx(p.alpha), my(p[tr.key]));
+          else ctx.lineTo(mx(p.alpha), my(p[tr.key]));
+        });
         ctx.stroke();
       }
       ctx.setLineDash([]);
+      const r = pts.length > 14 ? 2.8 : 3.4;
       pts.forEach((p) => {
-        const px = mx(p.alpha), py = my(p[k]);
-        if (s.markerOnly) { drawStar(ctx, px, py, 6); ctx.fill(); }
-        else { ctx.beginPath(); ctx.arc(px, py, 3.5, 0, 2 * Math.PI); ctx.fill(); }
+        const px = mx(p.alpha), py = my(p[tr.key]);
+        ctx.fillStyle = (p.resolved === false) ? '#f0ac59' : color;
+        drawMarkerShape(ctx, tr.shape, px, py, r);
+        ctx.fill();
+        ctx.strokeStyle = '#0d1116';
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+        if (selectedAlpha !== null && Math.abs(Number(p.alpha) - selectedAlpha) < 1e-6) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.arc(px, py, 7, 0, 2 * Math.PI); ctx.stroke();
+        }
       });
-      ctx.restore();
     });
+
+    // Inline mini legend inside CD subplot when single sweep splits CDi + CD_pressure
+    if (panel.kind === 'cd_compare' && traces.length === 2 && traces[0].key === 'CDi' && traces[1].key === 'CD_pressure' && visibleSeries.length === 1) {
+      let lx = box.x0 + 10;
+      const ly = box.y0 + 14;
+      ctx.font = '11px Consolas, "Microsoft YaHei", sans-serif';
+      traces.forEach((tr) => {
+        ctx.strokeStyle = tr.color;
+        ctx.fillStyle = tr.color;
+        ctx.lineWidth = 2;
+        ctx.setLineDash(tr.dashed ? [4, 3] : []);
+        ctx.beginPath(); ctx.moveTo(lx, ly - 3); ctx.lineTo(lx + 16, ly - 3); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#cfdceb';
+        ctx.fillText(tr.label, lx + 20, ly);
+        lx += ctx.measureText(tr.label).width + 32;
+      });
+    }
+    ctx.restore();
   });
   ctx.restore();
 }
 
 function drawPolar(rows, width, height) {
-  if (state.rawResult?.reference_polars?.series?.length) {
-    drawCompare(state.rawResult, width, height);
-    return;
-  }
-  const keys = ['CL','CDi','CD_pressure','CM_y'].filter(k=>rows.some(r=>Number.isFinite(r[k])));
-  const h = height / keys.length;
-  const x = r => 104 + (width-136)*(r.alpha-rows[0].alpha)/(rows.at(-1).alpha-rows[0].alpha);
-  ctx.save();
-  ctx.font = '13px Consolas, "Microsoft YaHei", sans-serif';
-  keys.forEach((key,j) => {
-    const values = rows.map(r=>r[key]).filter(Number.isFinite);
-    const lo = Math.min(...values), hi = Math.max(...values);
-    const y = r => h*j+22+(h-44)*(hi===lo ? .5 : (hi-r[key])/(hi-lo));
-    ctx.fillStyle = '#c8daee';
-    ctx.fillText(key, 10, h*j+16);
-    ctx.fillStyle = '#8fa0b5';
-    ctx.fillText(hi.toFixed(5), 10, h*j+35);
-    ctx.fillText(lo.toFixed(5), 10, h*(j+1)-20);
-    ctx.strokeStyle = '#314355';
-    ctx.strokeRect(104,h*j+22,width-136,h-44);
-    let prev, tick = -Infinity;
-    rows.forEach((r,i) => {
-      if (!Number.isFinite(r[key])) { prev=null; return; }
-      if (prev?.resolved && r.resolved) {
-        ctx.strokeStyle = '#59b9dd';
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.moveTo(x(prev),y(prev)); ctx.lineTo(x(r),y(r)); ctx.stroke();
-      }
-      ctx.fillStyle = r.resolved ? '#70d4ef' : '#f0ac59';
-      ctx.beginPath(); ctx.arc(x(r),y(r),3.5,0,2*Math.PI); ctx.fill();
-      if (i===+el('point').value) {
-        ctx.strokeStyle='#fff'; ctx.beginPath(); ctx.arc(x(r),y(r),7,0,2*Math.PI); ctx.stroke();
-      }
-      if (x(r)-tick>54) {
-        ctx.fillText(r.alpha+'°',x(r)-10,h*(j+1)-5);
-        tick=x(r);
-      }
-      prev=r;
-    });
-  });
-  ctx.restore();
+  if (!rows || !rows.length) return;
+  drawCompare(state.rawResult, width, height);
 }
 
 function draw() {
+  syncCanvasSize();
   const ratio = window.devicePixelRatio || 1;
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   const width = view.width / ratio, height = view.height / ratio;
@@ -1887,7 +2344,7 @@ function draw() {
     drawAxes(width, height);
     return;
   }
-  const key = state.tab + '|' + (state.build ? state.build.job : '') + '|' + scene.mode + '|' + scene.vertices.length;
+  const key = state.tab + '|' + (state.jobId || state.build?.job || '') + '|' + scene.mode + '|' + scene.vertices.length;
   if (viewFit.key !== key) { fitScene(scene); viewFit.key = key; }
   renderScene(scene, width, height);
   drawAxes(width, height);
@@ -2067,6 +2524,7 @@ function setResultRow(label, value, warn) {
 
 function openResult(result) {
   state.rawResult = result || null;
+  state.polarHidden.clear();
   state.densityIndex = result?.density_rows?.length ? result.density_rows.length - 1 : 0;
   const densitySelect = el('densityPoint');
   densitySelect.replaceChildren();
@@ -2092,7 +2550,8 @@ function openResult(result) {
       option.disabled = !r.field;
       select.add(option);
     });
-    const firstIdx = state.batch.polar.findIndex((r) => r.field);
+    const preferredIdx = state.batch.polar.findIndex((r) => r.field && Math.abs(Number(r.alpha) - Number(state.rawResult?.alpha ?? row.alpha)) < 1e-6);
+    const firstIdx = preferredIdx >= 0 ? preferredIdx : state.batch.polar.findIndex((r) => r.field);
     if (firstIdx >= 0) selectPoint(firstIdx);
   }
 
@@ -2122,7 +2581,8 @@ function selectDensity(idx) {
       option.disabled = !r.field;
       select.add(option);
     });
-    const firstIdx = state.batch.polar.findIndex((r) => r.field);
+    const preferredIdx = state.batch.polar.findIndex((r) => r.field && Math.abs(Number(r.alpha) - Number(state.rawResult?.alpha ?? row.alpha)) < 1e-6);
+    const firstIdx = preferredIdx >= 0 ? preferredIdx : state.batch.polar.findIndex((r) => r.field);
     if (firstIdx >= 0) selectPoint(firstIdx);
   } else {
     state.result = {
@@ -2148,7 +2608,7 @@ function selectPoint(i) {
   el('point').value = i;
   const field = row.field.faces ? row.field : {...row.field, faces:batch.wall.faces,
     vertices:batch.wall.vertices.concat(row.field.wake_vertices)};
-  state.result = {...batch, ...row, field, CD:row.CD_pressure, CM:row.CM_y,
+  state.result = {...batch, ...row, field, CD:row.CD_pressure, CDi:row.CDi, CM:row.CM_y,
     seconds: row.seconds ?? batch.seconds,
     converged: row.converged ?? row.resolved ?? batch.converged,
     engineering_converged: row.engineering_converged ?? row.resolved ?? batch.engineering_converged,
@@ -2192,6 +2652,7 @@ function renderResult() {
   const hasCmp = Boolean(rawRes?.reference_polars || state.batch);
   convOpt.disabled = convOpt.hidden = !hasConv;
   cmpOpt.disabled = cmpOpt.hidden = !hasCmp;
+  renderPolarSeriesBar();
 
   const convTable = el('convergenceTable');
   const convPts = rawRes?.density_rows || rawRes?.convergence?.series?.[0]?.points || null;
@@ -2273,15 +2734,17 @@ function renderResult() {
   for (const key of ['dCL_dn','dCD_dn']) modes.querySelector('[value="'+key+'"]').disabled = !state.result?.field?.[key];
   if (modes.selectedOptions[0]?.disabled) {
     state.resultViewMode = modes.value = hasConv ? 'convergence' : (hasCmp ? 'compare' : 'cp');
+    renderPolarSeriesBar();
   }
   const table = el('resultTable');
   table.innerHTML = '';
   const result = state.result;
   if (el('readonlyBadge')) el('readonlyBadge').hidden = !state.readOnly || !result;
   if (!result) { el('resultMode').textContent = ''; el('resultMode').className = 'badge'; return; }
-  el('resultMode').textContent = result.benchmark_title ? result.benchmark_title
+  el('resultMode').textContent = (result.benchmark_title ? result.benchmark_title
     : (result.mode === 'free'
-      ? (result.wake_method === 'filament' ? '涡线自由尾迹' : '面元自由尾迹') : '固定尾迹');
+      ? (result.wake_method === 'filament' ? '涡线自由尾迹' : '面元自由尾迹') : '固定尾迹'))
+    + ((result.partial || result.cancelled) ? ' · 已取消（部分完成）' : '');
   el('resultMode').className = 'badge' + (result.mode === 'free' ? ' free' : '');
   const solveSeconds = result.runner_seconds === undefined ? result.seconds : result.runner_seconds;
   const devLabel = resolveDeviceLabel(result);
@@ -2302,7 +2765,8 @@ function renderResult() {
       setResultRow('每角均耗时（不含预分解）', fmt(result.mean_solve_seconds*1000,2) + ' ms');
       setResultRow('Trefftz CDi（诱导阻力主口径）', fmt(result.CDi));
     }
-  } else if (result.mode === 'fixed' && result.CDi != null && !result.levels) {
+  }
+  if (!result.levels && result.CDi != null && result.topologies == null) {
     setResultRow('Trefftz CDi（诱导阻力主口径）', fmt(result.CDi));
   }
   if (result.mach && Number(result.mach) > 0) {
@@ -2320,6 +2784,7 @@ function renderResult() {
   if (result.mode === 'free') {
     const engOk = result.engineering_converged !== undefined ? result.engineering_converged : result.converged;
     const status = engOk ? '工程收敛'
+      : result.status === 'cancelled' ? '用户取消（部分结果）'
       : String(result.status).startsWith('blocked') ? '几何检查中止' : '未收敛';
     setResultRow('稳态尾迹', result.iterations + ' 次更新 · ' + status, !engOk);
     const last = result.history?.at(-1);
@@ -2348,13 +2813,15 @@ function renderResult() {
   else setResultRow('CM_y', fmt(result.CM));
   if (result.propulsion) {
     const p = result.propulsion;
+    const primaries = (p.disks || []).filter((d) => !d.is_mirror);
+    const nGroups = p.n_disks ?? primaries.length;
+    const nPhysical = p.n_physical_disks ?? (p.disks || []).length;
     const modeTxt = p.coupling === 'two_way'
       ? ('双向耦合 (' + p.coupling_iterations + ' 步, res=' + Number(p.coupling_residual || 0).toExponential(1) + ')')
       : '单向耦合';
-    setResultRow('推进器作动盘', p.n_disks + ' 组 (' + p.n_physical_disks + ' 物理盘) · ' + modeTxt);
+    setResultRow('推进器作动盘', nGroups + ' 组 (' + nPhysical + ' 物理盘) · ' + modeTxt);
     setResultRow('推进分项 CL_prop / CD_prop', fmt(p.CL_prop) + ' / ' + fmt(p.CD_prop));
     setResultRow('含推力总计 CL_total / CD_total', fmt(p.CL_total) + ' / ' + fmt(p.CD_total));
-    const primaries = (p.disks || []).filter((d) => !d.is_mirror);
     primaries.forEach((d) => {
       const kindTag = d.swirl === false ? '无旋流' : '螺旋桨';
       if (d.CT != null) {
@@ -2626,13 +3093,25 @@ function pollJob() {
         el('resultViewMode').classList.add('visible');
         renderResult();
         draw();
+        refreshRunHistory().catch(() => {});
         resolve();
         return;
       }
       if (data.state === 'solving' && !state.mesh) await loadMesh();
       if (data.state === 'error' || data.state === 'cancelled') {
         if (!state.mesh) await loadMesh();
-        logLine(data.error || '已取消');
+        if (data.state === 'cancelled' && data.result) {
+          openResult(data.result);
+          state.tab = 'result';
+          document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'result'));
+          el('resultViewMode').classList.add('visible');
+          renderResult();
+          draw();
+          refreshRunHistory().catch(() => {});
+          logLine(data.result.warning || '已取消，当前可查看已完成的求解结果');
+        } else {
+          logLine(data.error || '已取消');
+        }
         resolve();
         return;
       }
@@ -2835,10 +3314,10 @@ function applyRunRecord(record) {
   renderLog(record.log || []);
   renderParts();
   renderEditor();
-  renderResult();
   state.tab = state.result ? 'result' : 'geom';
   document.querySelectorAll('.tab').forEach((button) => button.classList.toggle('active', button.dataset.tab === state.tab));
   el('resultViewMode').classList.toggle('visible', state.tab === 'result');
+  renderResult();
   draw();
   updateHint();
 }
@@ -2859,11 +3338,12 @@ el('runHistory').addEventListener('change', async () => {
 });
 
 /* ---------------- tabs ---------------- */
-document.querySelectorAll('.tab').forEach((button) => {
+  document.querySelectorAll('.tab').forEach((button) => {
   button.addEventListener('click', () => {
     state.tab = button.dataset.tab;
     document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === button));
     el('resultViewMode').classList.toggle('visible', state.tab === 'result');
+    renderPolarSeriesBar();
     if (state.tab === 'mesh' && !state.mesh) loadMesh();
     updateHint();
     draw();
@@ -2872,6 +3352,7 @@ document.querySelectorAll('.tab').forEach((button) => {
 
 el('resultViewMode').addEventListener('change', () => {
   state.resultViewMode = el('resultViewMode').value;
+  renderPolarSeriesBar();
   updateHint();
   draw();
 });

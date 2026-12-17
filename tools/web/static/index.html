@@ -23,7 +23,7 @@
       <button class="tab" data-tab="result">结果</button>
       <select id="resultViewMode" class="result-view-mode" aria-label="气动结果视图">
         <option value="convergence" hidden disabled>网格收敛曲线</option>
-        <option value="compare" hidden disabled>CL / CD 文献对照</option>
+        <option value="compare" hidden disabled>极曲线</option>
         <option value="polar" hidden disabled>扫角曲线</option>
         <option value="cp">壁面 Cp</option>
         <option value="dCL_dn">CL 法向敏感性</option>
@@ -35,6 +35,7 @@
       <label id="anglePicker" hidden>迎角 <select id="point" aria-label="结果迎角"></select></label>
       <span id="viewHint" class="hint">左键旋转 · 滚轮缩放</span>
     </div>
+    <div id="polarSeriesBar" class="series-bar" hidden role="region" aria-label="极曲线显示筛选"></div>
     <div class="viewport">
       <canvas id="view"></canvas>
       <div id="legend" class="legend hidden" title="点击切换稳健分位 / 全范围">

@@ -168,6 +168,8 @@ def test_http_endpoints_benchmark_readonly_unlock_and_static_ui(tmp_path, monkey
         assert 'id="designName"' not in html
         assert 'id="benchmarkName"' in html
         assert 'id="unlockCase"' in html
+        assert '<option value="compare" hidden disabled>极曲线</option>' in html
+        assert 'id="polarSeriesBar"' in html
 
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/benchmarks", timeout=5) as resp:
             bench_data = json.loads(resp.read().decode("utf-8"))
@@ -220,6 +222,18 @@ def test_http_endpoints_benchmark_readonly_unlock_and_static_ui(tmp_path, monkey
         assert prop_rec["result"]["options"]["disks"]
         _, prop_unlocked = pipeline.unlock_job(prop_ro)
         assert prop_unlocked["mesh_options"]["disks"] == prop_rec["result"]["options"]["disks"]
+
+        # Verify VSPAERO tractor benchmark includes full disk geometry, mirror disk, propulsion counts, and reference_area.
+        vsp_prop_ro = pipeline.new_job()
+        vsp_prop_rec = pipeline.load_benchmark(vsp_prop_ro, {"id": "prop_vspaero_tractor"})
+        vsp_res = vsp_prop_rec["result"]
+        assert vsp_res["reference_area"] == pytest.approx(4.0)
+        assert vsp_res["propulsion"]["n_disks"] == 1
+        assert vsp_res["propulsion"]["n_physical_disks"] == 2
+        for fld in (vsp_res["field"], *[row["field"] for row in vsp_res["polar"]]):
+            assert len(fld["disks"]) == 2
+            assert all(isinstance(d.get("center"), list) and d.get("diameter", 0) > 0 for d in fld["disks"])
+            assert any(d.get("is_mirror") for d in fld["disks"])
     finally:
         srv.shutdown()
         srv.server_close()
@@ -235,3 +249,121 @@ def test_http_endpoints_benchmark_readonly_unlock_and_static_ui(tmp_path, monkey
     res = json.loads((out / "result.json").read_text(encoding="utf-8"))
     assert res["CDi_method"] == "parallel_mutual_sheets"
     assert 1.25 < res["span_efficiency"] < 1.40
+
+
+def test_benchmark_numeric_size_uses_physical_dimensions():
+    # TUD-PROWIM Model II (chord=0.24 m, full span 1.496 m): size=0.1 m maps to physical scale (4x14, h̄~0.107 m),
+    # not full-scale 30x100 (12,232 faces).
+    mesh_conv, meta_conv = benchmarks.build_benchmark_mesh("prop_prowim_conv", 0.1)
+    assert meta_conv["tag"] == "4x14"
+    assert len(mesh_conv.faces) < 600
+    assert 0.05 < meta_conv["edge_median"] < 0.15
+
+    mesh_fine, meta_fine = benchmarks.build_benchmark_mesh("prop_prowim_tip", 0.05)
+    assert meta_fine["tag"] == "5x30"
+    assert 0.03 < meta_fine["edge_median"] < 0.08
+
+    # 1.0 m x 4.0 m reference wings: size=0.2 m maps to 5x20 (even span for symmetry).
+    _, meta_prop = benchmarks.build_benchmark_mesh("prop_vspaero_tractor", 0.2)
+    assert meta_prop["tag"] == "5x20"
+    _, meta_rect = benchmarks.build_benchmark_mesh("vspaero_rect", 0.2)
+    assert meta_rect["tag"] == "5x20"
+
+
+def test_cancel_preserves_partial_and_previous_results(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "RUNS", tmp_path)
+
+    # 1) Single-density polar cancelled mid-sweep loads partial_result.json and saves summary.json
+    job = pipeline.new_job()
+    ro = pipeline.new_job()
+    pipeline.load_benchmark(ro, {"id": "vspaero_rect"})
+    job, _ = pipeline.unlock_job(ro)
+    pipeline.run_mesh(job, {"size": "4x8", "alpha": 4.0})
+    assert job.state == "meshed"
+
+    def fake_solve_partial(j, surface, wake, alpha, iterations, reference, **kwargs):
+        subdir = kwargs.get("solve_subdir", "solve")
+        out_dir = j.run_dir / subdir
+        out_dir.mkdir(parents=True, exist_ok=True)
+        partial = dict(
+            mode="fixed_polar",
+            polar=[
+                dict(alpha=0.0, CL=0.0, CDi=0.0, CD_pressure=0.001, CM_y=0.0, resolved=True),
+                dict(alpha=4.0, CL=0.32, CDi=0.008, CD_pressure=0.009, CM_y=-0.01, resolved=True),
+            ],
+            completed_angles=2,
+            requested_angles=4,
+            partial=True,
+            cancelled=True,
+            assembly_device="cpu",
+            solve_device="cpu",
+        )
+        (out_dir / "partial_result.json").write_text(json.dumps(partial), encoding="utf-8")
+        raise pipeline.Cancelled("用户取消")
+
+    monkeypatch.setattr(pipeline, "solve", fake_solve_partial)
+    pipeline.run_job(job, {"size": "4x8", "alpha": 4.0, "alphas": [0.0, 2.0, 4.0, 6.0], "wake": "fixed", "device": "cpu"})
+    assert job.state == "cancelled"
+    assert job.result is not None
+    assert job.result["cancelled"] is True
+    assert job.result["partial"] is True
+    assert len(job.result["polar"]) == 2
+    assert "2/4" in job.result["warning"]
+    assert (job.run_dir / "summary.json").is_file()
+    reloaded = pipeline.load_run(job.run_dir.name)
+    assert len(reloaded["result"]["polar"]) == 2
+
+    # 2) Cancelled before any partial progress preserves the previous completed result on the job
+    prev_result = dict(job.result)
+
+    def fake_solve_immediate_cancel(j, *args, **kwargs):
+        (j.run_dir / kwargs.get("solve_subdir", "solve") / "partial_result.json").unlink(missing_ok=True)
+        raise pipeline.Cancelled("用户取消")
+
+    monkeypatch.setattr(pipeline, "solve", fake_solve_immediate_cancel)
+    pipeline.run_job(job, {"size": "4x8", "alpha": 4.0, "wake": "fixed", "device": "cpu"})
+    assert job.state == "cancelled"
+    assert job.result == prev_result
+
+    # 3) Multi-density mesh convergence cancelled on 2nd density keeps 1st completed density
+    job_md, _ = pipeline.unlock_job(ro)
+    pipeline.run_mesh(job_md, {"sizes": ["4x8", "6x12"], "alpha": 4.0})
+    assert job_md.state == "meshed"
+    calls = {"n": 0}
+
+    def fake_solve_multi_density(j, surface, wake, alpha, iterations, reference, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return dict(mode="fixed", CL=0.31, CD=0.008, CDi=0.007, CM=-0.01,
+                        assembly_device="cpu", solve_device="cpu", field={})
+        raise pipeline.Cancelled("用户取消")
+
+    monkeypatch.setattr(pipeline, "solve", fake_solve_multi_density)
+    pipeline.run_job(job_md, {"sizes": ["4x8", "6x12"], "alpha": 4.0, "wake": "fixed", "device": "cpu"})
+    assert job_md.state == "cancelled"
+    assert job_md.result is not None
+    assert job_md.result["completed_densities"] == 1
+    assert job_md.result["requested_densities"] == 2
+    assert len(job_md.result["density_rows"]) == 1
+    assert "1/2" in job_md.result["warning"]
+
+    # 4) Live free-wake partial snapshot writer produces a valid loadable partial_result.json
+    mesh_small, meta_small = benchmarks.build_benchmark_mesh("prop_prowim_conv", "4x8")
+    surf_small = tmp_path / "prowim_small.json"
+    surf_small.write_text(json.dumps(benchmarks.mesh_to_surface_dict(mesh_small, "prop_prowim_conv", meta_small)), encoding="utf-8")
+    partial_out = tmp_path / "live_partial.json"
+    solve_runner.solve_free(
+        surf_small, 4.0, 1,
+        dict(area=float(mesh_small.reference_area), chord=float(mesh_small.reference_chord), point=mesh_small.reference_point.tolist()),
+        wake_method="filament", assembly_device="cpu", solve_device="cpu",
+        partial_out=partial_out,
+        runner_meta=dict(started=0.0, ncpu=2, assembly_device="cpu", solve_device="cpu", compute_gpu_name=None),
+    )
+    assert partial_out.is_file()
+    snap = json.loads(partial_out.read_text(encoding="utf-8"))
+    assert snap["mode"] == "free"
+    assert snap["partial"] is True
+    assert snap["status"] == "cancelled"
+    assert len(snap["history"]) >= 1
+    assert "cp" in snap["field"]
+

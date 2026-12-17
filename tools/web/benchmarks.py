@@ -168,8 +168,8 @@ def parse_size_spec(spec: Any) -> tuple[str, Any, str]:
         raise ValueError(f"网格行列数超出范围：{spec!r}")
     if isinstance(spec, (int, float)):
         val = float(spec)
-        if not np.isfinite(val) or not 0.05 <= val <= 10.0:
-            raise ValueError("网格尺寸需在 0.05 至 10 m 之间")
+        if not np.isfinite(val) or not 0.02 <= val <= 10.0:
+            raise ValueError("网格尺寸需在 0.02 至 10 m 之间")
         return "size", val, f"{val:g} m"
     text = str(spec).strip().lower()
     if text in PRESET_SIZES:
@@ -185,9 +185,31 @@ def parse_size_spec(spec: Any) -> tuple[str, Any, str]:
         val = float(text)
     except ValueError as exc:
         raise ValueError(f"无法解析网格密度设置：{spec!r}（支持数值、screen/design/check 或 4x12）") from exc
-    if not np.isfinite(val) or not 0.05 <= val <= 10.0:
-        raise ValueError("网格尺寸需在 0.05 至 10 m 之间")
+    if not np.isfinite(val) or not 0.02 <= val <= 10.0:
+        raise ValueError("网格尺寸需在 0.02 至 10 m 之间")
     return "size", val, f"{val:g} m"
+
+
+def _grid_for_physical_size(
+    chord: float,
+    full_span: float,
+    size: float,
+    *,
+    min_nc: int = 4,
+    max_nc: int = 24,
+    min_ns: int = 8,
+    max_ns: int = 64,
+    even_span: bool = True,
+) -> tuple[int, int]:
+    """Map target edge size (m) to (chord_panels, span_panels) using physical dimensions."""
+    s = float(size)
+    nc = int(max(min_nc, min(max_nc, round(float(chord) / s))))
+    ns_raw = float(full_span) / s
+    ns = int(2 * round(ns_raw / 2.0)) if even_span else int(round(ns_raw))
+    ns = int(max(min_ns, min(max_ns, ns)))
+    if even_span and ns % 2:
+        ns = min(max_ns, ns + 1) if ns + 1 <= max_ns else max(min_ns, ns - 1)
+    return nc, ns
 
 
 def parse_size_list(raw: Any) -> list[Any]:
@@ -474,7 +496,7 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
         elif kind == "preset":
             nc, ns = {"screen": (6, 12), "design": (8, 16), "check": (12, 24)}[val]
         else:
-            nc, ns = max(4, round(4.0 / val)), max(8, round(8.0 / val))
+            nc, ns = _grid_for_physical_size(1.0, 4.0, val, min_nc=4, max_nc=24, min_ns=8, max_ns=64)
         mesh = _vspaero_rect_mesh(nc, ns)
         h_med = _edge_median(mesh)
         return mesh, dict(tag=f"{nc}x{ns}", size_label=f"{nc}×{ns} · h̄={h_med:.3f}m", edge_median=h_med,
@@ -488,7 +510,7 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
         elif kind == "preset":
             nc, ns = {"screen": (6, 12), "design": (8, 16), "check": (12, 24)}[val]
         else:
-            nc, ns = max(4, round(4.0 / val)), max(8, round(8.0 / val))
+            nc, ns = _grid_for_physical_size(1.0, 4.0, val, min_nc=4, max_nc=24, min_ns=8, max_ns=64)
         mesh = _swept30_sym_mesh(nc, ns)
         h_med = _edge_median(mesh)
         return mesh, dict(tag=f"{nc}x{ns}", size_label=f"{nc}×{ns} · h̄={h_med:.3f}m", edge_median=h_med,
@@ -539,7 +561,7 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
         elif kind == "preset":
             nc, ns = {"screen": (6, 16), "design": (8, 24), "check": (10, 32)}[val]
         else:
-            nc, ns = max(4, round(3.0 / val)), max(12, round(9.0 / val))
+            nc, ns = _grid_for_physical_size(1.0, 4.0, val, min_nc=4, max_nc=24, min_ns=12, max_ns=64)
         mesh = _build_dpanel_wing(chord_panels=nc, span_panels=ns, wake_panels=1, wake_length=12.0)
         h_med = _edge_median(mesh)
         disk = ActuatorDisk(
@@ -556,7 +578,7 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
 
     if canon_id in ("prop_prowim_conv", "prop_prowim_tip"):
         from tools.prowim_validation import (
-            PROP_DIAMETER, PROP_Y_CONV, PROP_Y_TIP, SEMI_SPAN_CONV, SEMI_SPAN_TIP,
+            CHORD, PROP_DIAMETER, PROP_Y_CONV, PROP_Y_TIP, SEMI_SPAN_CONV, SEMI_SPAN_TIP,
             _build_model_ii_wing, _make_prowim_disk,
         )
 
@@ -570,7 +592,9 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
         elif kind == "preset":
             nc, ns = {"screen": (6, 18), "design": (8, 28), "check": (10, 36)}[val]
         else:
-            nc, ns = max(4, round(3.0 / val)), max(12, round(10.0 / val))
+            nc, ns = _grid_for_physical_size(
+                CHORD, 2.0 * semi_span, val, min_nc=4, max_nc=24, min_ns=12, max_ns=64,
+            )
         mesh = _build_model_ii_wing(semi_span, chord_panels=nc, span_panels=ns, wake_panels=6, wake_length=4.5)
         h_med = _edge_median(mesh)
         j07 = 0.69667 if is_tip else 0.69664
@@ -1259,6 +1283,7 @@ def _load_engineering_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, 
                 CM_y=r["CM_y"],
                 resolved=bool(r["L1"]),
                 status=r["status"],
+                iterations=r.get("steps"),
                 seconds=r.get("seconds"),
                 field=fld,
             )
@@ -1432,13 +1457,42 @@ def _load_prop_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: 
     default_disks = meta.get("default_disks") or []
 
     def _expanded_disk_dicts(raw_list: list[dict], prop_row: dict | None = None) -> list[dict]:
-        if prop_row and prop_row.get("disks"):
-            return list(prop_row["disks"])
+        summary_by_name = {
+            (str(row.get("name", "")), bool(row.get("is_mirror", False))): row
+            for row in ((prop_row or {}).get("disks") or [])
+        }
+        primary_summary = {
+            str(row.get("name", "")): row
+            for row in ((prop_row or {}).get("disks") or [])
+            if not row.get("is_mirror", False)
+        }
         out = []
         for d, is_m, _ in expand_disks([ActuatorDisk.from_dict(x) for x in raw_list], symmetry=True):
             row = d.to_dict()
             row["is_mirror"] = bool(is_m)
+            # Match archived propulsion telemetry (CT/J_eff/u_axial_in) while preserving full disk geometry.
+            src = summary_by_name.get((d.name, bool(is_m)))
+            if src is None:
+                base_name = d.name[:-7] if (is_m and d.name.endswith("_mirror")) else d.name
+                src = primary_summary.get(base_name) or next(
+                    (v for k, v in primary_summary.items() if base_name.startswith(k) or k.startswith(base_name)),
+                    None,
+                )
+            if src:
+                for k in ("CT", "CP", "J", "J_eff", "u_axial_in", "w_axial_mean"):
+                    if src.get(k) is not None:
+                        row[k] = src[k]
             out.append(row)
+        return out
+
+    def _enrich_propulsion(prop_row: dict | None, raw_list: list[dict]) -> dict | None:
+        if not prop_row:
+            return None
+        disks_full = _expanded_disk_dicts(raw_list, prop_row)
+        out = dict(prop_row)
+        out.setdefault("n_disks", len(raw_list))
+        out.setdefault("n_physical_disks", len(disks_full))
+        out["disks"] = disks_full
         return out
 
     if bench_id == "prop_vspaero_tractor":
@@ -1451,6 +1505,7 @@ def _load_prop_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: 
         polar_rows = []
         for row in dp_2w:
             a_i = int(round(row["alpha_deg"]))
+            prop_info = _enrich_propulsion(row.get("propulsion"), default_disks)
             fld = _extract_polar_field(store, f"{bench_id}__a{a_i}", chord=mesh.reference_chord)
             if fld is not None:
                 fld["disks"] = _expanded_disk_dicts(default_disks, row.get("propulsion"))
@@ -1459,12 +1514,13 @@ def _load_prop_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: 
                 CL=row["CL"],
                 CD_pressure=row["CD_pressure"],
                 CM_y=row["CM_y"],
-                propulsion=row.get("propulsion"),
+                propulsion=prop_info,
                 seconds=row.get("solve_seconds"),
                 resolved=True,
                 field=fld,
             ))
         a4 = next(r for r in dp_2w if abs(r["alpha_deg"] - 4.0) < 1e-6)
+        a4_prop = _enrich_propulsion(a4.get("propulsion"), default_disks)
         a4_full = _extract_full_field(store, f"{bench_id}__a4", mesh, chord=mesh.reference_chord)
         if a4_full is not None:
             a4_full["disks"] = _expanded_disk_dicts(default_disks, a4.get("propulsion"))
@@ -1489,7 +1545,7 @@ def _load_prop_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: 
             CL_gamma=a4["CL_gamma"],
             CD=a4["CD_pressure"],
             CM=a4["CM_y"],
-            propulsion=a4.get("propulsion"),
+            propulsion=a4_prop,
             panels=len(mesh.faces),
             wake_panels=sum(len(g.wake_faces) for g in mesh.groups),
             size_label=meta.get("size_label"),
@@ -1663,4 +1719,5 @@ def load_benchmark_record(bench_id: str) -> tuple[MultiLiftingMesh, dict, dict, 
             store.close()
     result["benchmark_id"] = bench_id
     result["readonly"] = True
+    result.setdefault("reference_area", float(mesh.reference_area))
     return mesh, meta, surface, result, logs

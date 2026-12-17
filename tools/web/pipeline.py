@@ -364,6 +364,8 @@ def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
             time.sleep(0.5)
         directory = job.run_dir / (solve_subdir if attempt == 0 else f"{solve_subdir}_retry{attempt}")
         log_path = job.run_dir / (f"{solve_subdir}.log" if attempt == 0 else f"{solve_subdir}_retry{attempt}.log")
+        if attempt == 0:
+            (directory / "partial_result.json").unlink(missing_ok=True)
         command = [sys.executable, "-m", "tools.web.solve_runner",
                    "--surface", str(surface), "--out", str(directory),
                    "--wake", wake, "--alpha", "%g" % float(alpha),
@@ -472,6 +474,7 @@ def load_benchmark(job, options):
         vertices=len(mesh.xyz),
         wake_groups=len(mesh.groups),
         wake_panels=int(result_dict.get("wake_panels") or sum(len(g.wake_faces) for g in mesh.groups)),
+        reference_area=float(mesh.reference_area),
         mesh_type="benchmark",
         tag=meta.get("tag"),
         size_label=meta.get("size_label"),
@@ -596,6 +599,7 @@ def _build_one_mesh(job, design, spec, alpha, target_dir):
             vertices=len(model.xyz),
             wake_groups=len(model.groups),
             wake_panels=sum(len(g.wake_faces) for g in model.groups),
+            reference_area=float(model.reference_area),
             mesh_type="benchmark",
             tag=meta.get("tag", label),
             size_label=meta.get("size_label", label),
@@ -853,6 +857,81 @@ def run_job(job, options):
         design = (job.build or {}).get("design") or {}
         refs = design.get("references") or {}
         mesh_specs = (job.mesh_options or {}).get("mesh_specs") or []
+        previous_result = job.result
+        density_rows = []
+        polar_series = []
+        finest_result = None
+        active_subdir = "solve"
+
+        def _build_density_bundle(d_rows, p_series, f_res):
+            finest_pt = d_rows[-1]
+            for pt in d_rows:
+                if finest_pt.get("CL") not in (None, 0) and pt.get("CL") is not None:
+                    pt["CL_vs_finest_pct"] = 100.0 * (pt["CL"] / finest_pt["CL"] - 1.0)
+                if finest_pt.get("CDi") not in (None, 0) and pt.get("CDi") is not None:
+                    pt["CDi_vs_finest_pct"] = 100.0 * (pt["CDi"] / finest_pt["CDi"] - 1.0)
+                if finest_pt.get("CD_pressure") not in (None, 0) and pt.get("CD_pressure") is not None:
+                    pt["CDp_vs_finest_pct"] = 100.0 * (pt["CD_pressure"] / finest_pt["CD_pressure"] - 1.0)
+            metrics = ["CL", "CDi", "CD_pressure"]
+            if any(p.get("span_efficiency") is not None for p in d_rows) and "span_efficiency" in refs:
+                metrics = ["span_efficiency", "CL", "CDi"]
+            conv_title = "网格收敛性曲线（%s · α=%g°%s）" % (
+                design.get("name") or "自定义几何",
+                finest_pt["alpha"],
+                f" · M={mach:g}" if mach > 0 else "",
+            )
+            convergence = dict(
+                kind="mesh",
+                title=conv_title,
+                x_key="panels",
+                x_label="壁面面元数",
+                metrics=metrics,
+                series=[
+                    dict(
+                        label="当前求解" + (f" (M={mach:g})" if mach > 0 else ""),
+                        color="#5cc8f2",
+                        points=[{k: v for k, v in p.items() if k not in ("field", "polar", "wall")} for p in d_rows],
+                    )
+                ],
+                references=refs,
+            )
+            out_res = dict(f_res or {})
+            out_res["mode"] = (
+                out_res.get("mode") or ("fixed_polar" if wake == "fixed" else "free_polar")
+                if alphas else out_res.get("mode", wake)
+            )
+            out_res["convergence"] = convergence
+            out_res["density_rows"] = d_rows
+            if refs:
+                out_res["references"] = refs
+            if p_series:
+                out_res["reference_polars"] = dict(title="多密度网格极曲线对比", x_key="alpha", series=p_series)
+            return out_res, finest_pt
+
+        def _finalize_result(res_obj):
+            raw_used = str(res_obj.get("assembly_device", device))
+            gpu_name = res_obj.get("compute_gpu_name")
+            if raw_used == "cuda" and gpu_name:
+                device_used = f"cuda ({compute_devices._short_gpu_name(gpu_name)})"
+            else:
+                device_used = raw_used
+            dev_label = compute_devices.short_device_label(device_used, gpu_name=gpu_name)
+            if dev_label:
+                res_obj["device_label"] = dev_label
+            res_obj["options"] = dict(
+                alpha=alpha, wake=wake, wall_formulation="galerkin",
+                alphas=alphas, mach=mach, disks=disks_cfg, kutta=kutta, anderson_m=m, core_radius=radius,
+                diffusion=diffusion, size=raw_size, sizes=specs, iterations=iterations, amr=amr,
+                ncpu=ncpu, sensitivity=bool(options.get("sensitivity")), device_requested=device,
+                device_used=device_used, solve_device=res_obj.get("solve_device", "cpu"),
+                compute_host=res_obj.get("compute_host"), compute_gpu_name=gpu_name,
+                compute_gpu_index=res_obj.get("compute_gpu_index"),
+            )
+            res_obj["mesh_info"] = mesh_info
+            res_obj["alpha"] = alpha
+            res_obj["seconds_total"] = time.time() - job.started
+            (job.run_dir / "summary.json").write_text(json.dumps(res_obj), encoding="utf-8")
+            return res_obj
 
         if len(specs) <= 1 or len(mesh_specs) <= 1:
             result = solve(job, surface, wake, alpha, iterations, reference, ncpu=ncpu, amr=amr,
@@ -876,18 +955,16 @@ def run_job(job, options):
                 job.say(result["warning"])
         else:
             job.say("开始网格收敛性批量计算：共 %d 档网格" % len(mesh_specs))
-            density_rows = []
-            polar_series = []
             palette = ["#7ea8d8", "#5cc8f2", "#67d996", "#f0c674", "#d68df0", "#ff9d5c"]
-            finest_result = None
             for idx, mspec in enumerate(mesh_specs):
                 job.check()
+                active_subdir = f"solve_m{idx}"
                 sub_surf = job.run_dir / mspec["surface"]
                 job.say("  [%d/%d] 求解网格 %s（%d 面）..." % (idx + 1, len(mesh_specs), mspec["tag"], mspec["panels"]))
                 res = solve(job, sub_surf, wake, alpha, iterations, reference, ncpu=ncpu, amr=amr,
                             alphas=alphas, anderson_m=m, core_radius=radius, diffusion=diffusion,
                             kutta=kutta, assembly_device=device, sensitivity=False, mach=mach,
-                            disks=disks_cfg, solve_subdir=f"solve_m{idx}")
+                            disks=disks_cfg, solve_subdir=active_subdir)
                 res = _plain(res)
                 finest_result = res
                 if alphas:
@@ -941,79 +1018,52 @@ def run_job(job, options):
                     )
                 density_rows.append(row_entry)
 
-            # Relative change vs finest grid
-            finest_pt = density_rows[-1]
-            for pt in density_rows:
-                if finest_pt.get("CL") not in (None, 0) and pt.get("CL") is not None:
-                    pt["CL_vs_finest_pct"] = 100.0 * (pt["CL"] / finest_pt["CL"] - 1.0)
-                if finest_pt.get("CDi") not in (None, 0) and pt.get("CDi") is not None:
-                    pt["CDi_vs_finest_pct"] = 100.0 * (pt["CDi"] / finest_pt["CDi"] - 1.0)
-                if finest_pt.get("CD_pressure") not in (None, 0) and pt.get("CD_pressure") is not None:
-                    pt["CDp_vs_finest_pct"] = 100.0 * (pt["CD_pressure"] / finest_pt["CD_pressure"] - 1.0)
-
-            metrics = ["CL", "CDi", "CD_pressure"]
-            if any(p.get("span_efficiency") is not None for p in density_rows) and "span_efficiency" in refs:
-                metrics = ["span_efficiency", "CL", "CDi"]
-            conv_title = "网格收敛性曲线（%s · α=%g°%s）" % (
-                design.get("name") or "自定义几何",
-                finest_pt["alpha"],
-                f" · M={mach:g}" if mach > 0 else "",
-            )
-            convergence = dict(
-                kind="mesh",
-                title=conv_title,
-                x_key="panels",
-                x_label="壁面面元数",
-                metrics=metrics,
-                series=[
-                    dict(
-                        label="当前求解" + (f" (M={mach:g})" if mach > 0 else ""),
-                        color="#5cc8f2",
-                        points=[{k: v for k, v in p.items() if k not in ("field", "polar", "wall")} for p in density_rows],
-                    )
-                ],
-                references=refs,
-            )
-            result = dict(finest_result or {})
-            result["mode"] = "fixed_polar" if alphas else (finest_result or {}).get("mode", wake)
-            result["convergence"] = convergence
-            result["density_rows"] = density_rows
-            if refs:
-                result["references"] = refs
-            if polar_series:
-                result["reference_polars"] = dict(title="多密度网格极曲线对比", x_key="alpha", series=polar_series)
+            result, finest_pt = _build_density_bundle(density_rows, polar_series, finest_result)
             job.say("网格收敛批算完成：%d 档，最细 %d 面" % (len(density_rows), finest_pt["panels"]))
 
-        raw_used = str(result.get("assembly_device", device))
-        gpu_name = result.get("compute_gpu_name")
-        if raw_used == "cuda" and gpu_name:
-            device_used = f"cuda ({compute_devices._short_gpu_name(gpu_name)})"
-        else:
-            device_used = raw_used
-        dev_label = compute_devices.short_device_label(device_used, gpu_name=gpu_name)
-        if dev_label:
-            result["device_label"] = dev_label
-        result["options"] = dict(alpha=alpha, wake=wake, wall_formulation="galerkin",
-                                 alphas=alphas, mach=mach, disks=disks_cfg, kutta=kutta, anderson_m=m, core_radius=radius, diffusion=diffusion,
-                                 size=raw_size, sizes=specs, iterations=iterations, amr=amr,
-                                 ncpu=ncpu,
-                                 sensitivity=bool(options.get("sensitivity")), device_requested=device,
-                                 device_used=device_used,
-                                 solve_device=result.get("solve_device", "cpu"),
-                                 compute_host=result.get("compute_host"),
-                                 compute_gpu_name=gpu_name,
-                                 compute_gpu_index=result.get("compute_gpu_index"))
-        result["mesh_info"] = mesh_info
-        result["alpha"] = alpha
-        result["seconds_total"] = time.time() - job.started
-        (job.run_dir / "summary.json").write_text(json.dumps(result), encoding="utf-8")
+        result = _finalize_result(result)
         job.result = result
         job.state = "done"
         if not alphas and len(specs) <= 1:
             job.say("完成: CL=%s" % ("-" if result.get("CL") is None else "%+.6f" % result["CL"]))
     except Cancelled as exc:
-        job.state = "cancelled"
-        job.say(str(exc))
+        partial = None
+        if len(specs) > 1 and len(mesh_specs) > 1 and density_rows:
+            partial, _ = _build_density_bundle(density_rows, polar_series, finest_result)
+            partial["cancelled"] = True
+            partial["partial"] = True
+            partial["completed_densities"] = len(density_rows)
+            partial["requested_densities"] = len(mesh_specs)
+            partial["warning"] = "求解已取消，当前展示已完成的 %d/%d 档网格结果。" % (len(density_rows), len(mesh_specs))
+        else:
+            p_file = job.run_dir / active_subdir / "partial_result.json"
+            if p_file.is_file():
+                try:
+                    partial = _plain(json.loads(p_file.read_text(encoding="utf-8")))
+                    if refs:
+                        partial["references"] = refs
+                    partial["cancelled"] = True
+                    partial["partial"] = True
+                    if partial.get("polar"):
+                        done_a = partial.get("completed_angles", len(partial["polar"]))
+                        req_a = partial.get("requested_angles", len(alphas) if alphas else done_a)
+                        partial["warning"] = "求解已取消，当前展示已完成的 %d/%d 个迎角结果。" % (done_a, req_a)
+                    elif partial.get("mode") == "free":
+                        done_it = partial.get("completed_iterations", partial.get("iterations", 0))
+                        partial["warning"] = "求解已取消，当前展示已完成至第 %d 轮自由尾迹迭代的结果。" % done_it
+                    else:
+                        partial["warning"] = "求解已取消，当前展示已完成的部分结果。"
+                except (OSError, json.JSONDecodeError):
+                    partial = None
+        if partial is not None:
+            job.result = _finalize_result(partial)
+            job.state = "cancelled"
+            job.say(partial["warning"])
+        else:
+            if previous_result is not None:
+                job.result = previous_result
+            job.state = "cancelled"
+            job.say(str(exc) + ("（已保留上一次完成的结果）" if previous_result is not None else ""))
     except Exception as exc:  # noqa: BLE001 - reported to the browser
         job.state = "error"
         job.error = "%s: %s" % (type(exc).__name__, exc)

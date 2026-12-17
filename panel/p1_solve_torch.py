@@ -197,46 +197,65 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             )
         sigma_disk = (v_disk_face * normals).sum(dim=1)
         v_disk_tan = v_disk_face - sigma_disk[:, None] * normals
+        asm_dev_raw = (
+            cuda_ops.get("device")
+            if (cuda_ops is not None and str(cuda_ops.get("device", "")).startswith("cuda"))
+            else operators.get("assembly_device")
+        )
+        if (torch.device(device).type == "cpu"
+                and asm_dev_raw is not None
+                and str(asm_dev_raw).startswith("cuda")
+                and torch.cuda.is_available()):
+            rhs_dev = str(torch.device(asm_dev_raw))
+        else:
+            rhs_dev = dev_key
         disk_quad = dstatic.get("_disk_quad")
-        if disk_quad is None:
+        if disk_quad is None or disk_quad.get("device") != rhs_dev:
             from .p1_assembly_torch import cuda_assembly_chunks
             order_q = int(operators.get("order", 3))
-            bary_t, qw_t = duffy_rule_torch(order_q, device)
-            tris_all = _t(ms.triangles, device)
-            dofs_all = dstatic["dof_face"] if dstatic["dof_face"] is not None else _i(mesh.dof_face, device)
+            bary_t, qw_t = duffy_rule_torch(order_q, rhs_dev)
+            tris_all = _t(ms.triangles, rhs_dev)
+            dofs_all = (dstatic["dof_face"] if (rhs_dev == dev_key and dstatic["dof_face"] is not None)
+                        else _i(mesh.dof_face, rhs_dev))
             if symmetry is not None:
                 right = centers[:, 1] > 0.0
                 order_ids = torch.cat((
                     torch.nonzero(right, as_tuple=False).reshape(-1),
                     torch.nonzero(~right, as_tuple=False).reshape(-1),
                 ))
+                order_ids_rhs = order_ids if rhs_dev == dev_key else order_ids.to(device=rhs_dev)
+                mirror_rhs = mirror_index if rhs_dev == dev_key else mirror_index.to(device=rhs_dev)
+                areas_rhs = areas if rhs_dev == dev_key else areas.to(device=rhs_dev)
                 n_targets = int(right.sum())
-                tris_ord = tris_all[order_ids]
-                target_dofs = mirror_index[dofs_all[order_ids[:n_targets]]]
-                target_areas = 2.0 * areas[order_ids[:n_targets]]
+                tris_ord = tris_all[order_ids_rhs]
+                target_dofs = mirror_rhs[dofs_all[order_ids_rhs[:n_targets]]]
+                target_areas = 2.0 * areas_rhs[order_ids_rhs[:n_targets]]
             else:
                 order_ids = None
                 n_targets = int(tris_all.shape[0])
                 tris_ord = tris_all
                 target_dofs = dofs_all
-                target_areas = areas
+                target_areas = areas if rhs_dev == dev_key else areas.to(device=rhs_dev)
             target_tris = tris_ord[:n_targets]
             pts_t = torch.einsum("qk,fkj->fqj", bary_t, target_tris)
             wts_t = (2.0 * target_areas[:, None] * qw_t[None, :])[:, :, None] * bary_t[None, :, :]
-            fc, tc = cuda_assembly_chunks(device, for_grad=False)
+            fc, tc = cuda_assembly_chunks(rhs_dev, for_grad=False)
             disk_quad = dict(
-                tris=tris_ord, order_ids=order_ids, points=pts_t, weights=wts_t,
+                device=rhs_dev, tris=tris_ord, order_ids=order_ids, points=pts_t, weights=wts_t,
                 target_dofs=target_dofs, face_chunk=fc, target_chunk=tc,
             )
             dstatic["_disk_quad"] = disk_quad
         sigma_ord = (sigma_disk[disk_quad["order_ids"]]
                      if disk_quad["order_ids"] is not None else sigma_disk)
+        sigma_rhs = sigma_ord if rhs_dev == dev_key else sigma_ord.to(device=rhs_dev, dtype=DTYPE)
         rhs_disk = weak_source_rhs(
-            disk_quad["tris"], sigma_ord, disk_quad["points"], disk_quad["weights"],
+            disk_quad["tris"], sigma_rhs, disk_quad["points"], disk_quad["weights"],
             disk_quad["target_dofs"], nm, self_faces=True, target_face_offset=0,
             face_chunk=disk_quad["face_chunk"], target_chunk=disk_quad["target_chunk"],
-            device=device, checkpoint_blocks=False,
+            device=rhs_dev, checkpoint_blocks=False,
         )
+        if rhs_dev != dev_key:
+            rhs_disk = rhs_disk.to(device=device, dtype=DTYPE)
         rhs = dstatic["b_xyz"] @ U - rhs_disk
     else:
         rhs = dstatic["b_xyz"] @ U

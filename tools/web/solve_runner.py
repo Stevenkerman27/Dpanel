@@ -266,9 +266,70 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
     return out
 
 
+def _write_json_atomic(path: Path, payload: dict) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(_plain(payload)), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _attach_runner_meta(result: dict, runner_meta: dict | None) -> dict:
+    if not runner_meta:
+        return result
+    out = dict(result)
+    out["runner_seconds"] = time.time() - float(runner_meta["started"])
+    out["ncpu"] = runner_meta["ncpu"]
+    out["assembly_device"] = runner_meta["assembly_device"]
+    out["solve_device"] = runner_meta["solve_device"]
+    if runner_meta.get("compute_gpu_name"):
+        out["compute_gpu_name"] = runner_meta["compute_gpu_name"]
+    return out
+
+
+def _format_history_row(row: dict) -> dict:
+    return dict(
+        iteration=row.get("iteration"),
+        CL=row.get("CL"),
+        accelerated=row.get("accelerated"),
+        load_window_span=row.get("load_window_span"),
+        contacts=row.get("geometry_contacts"),
+        CD=row.get("CD_pressure"),
+        jump_rms=row.get("jump_rms"),
+        map_rms=row.get("map_rms"),
+        step_rms=row.get("step_rms"),
+        raw_map_residual=row.get("raw_map_residual"),
+        normal_slip_rms={k: v["normal_slip_rms"] for k, v in row.get("wakes", {}).items()},
+        pressure_kutta_rms=row.get("pressure_kutta_rms"),
+        engineering_checks=row.get("engineering_checks"),
+        balance_diagnostics=row.get("balance_diagnostics"),
+        balance_checks=row.get("balance_checks"),
+        equilibrium_checks=row.get("equilibrium_checks"),
+        wake_cp_jump_rms={k: v.get("wake_cp_jump_rms") for k, v in row.get("wakes", {}).items()},
+        geometry_update=row.get("orientation_backtracking"),
+        geometry_reason=row.get("geometry_reason"),
+        backtracking_factor=row.get("backtracking_factor", row.get("orientation_backtracking", {}).get("factor")),
+        pre_existing_wall_pairs=row.get("geometry_contacts", {}).get("pre_existing"),
+    )
+
+
+def _format_group_rows(final: dict) -> list[dict]:
+    rows = []
+    for result in final.get("group_results", []):
+        gamma = [float(v) for v in result["gamma"]]
+        n = len(gamma)
+        rows.append(dict(
+            group=result["name"],
+            gamma=[[i / max(n - 1, 1), g] for i, g in enumerate(gamma)],
+            gamma_sum=result.get("Gamma_integral"),
+            CL_gamma=result.get("CL_gamma"),
+            CL_pressure=result.get("CL_pressure"),
+        ))
+    return rows
+
+
 def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta=None,
                assembly_device="cpu", sensitivity=False, anderson_m=4, core_radius=.035, diffusion=.04,
-               amr=None, static_cache=None, solve_device="cpu", disks=()):
+               amr=None, static_cache=None, solve_device="cpu", disks=(),
+               partial_out: Path | None = None, runner_meta: dict | None = None):
     """Steady free wake: the wake shape and mu/Gamma are solved together."""
     from panel.p1_steady_free_wake import solve_steady_free_wake
 
@@ -290,14 +351,6 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
         model, _ = load_p1_model(surface, data, reference)
     print("自由尾迹: method=%s, alpha=%g, iterations=%d, 每轮同时重解 mu/Gamma" % (wake_method, alpha, iterations),
           flush=True)
-
-    def save(iteration, mesh, state, record):
-        cl = record.get("CL")
-        jump = record.get("jump_rms")
-        print("iter %d: CL=%s jump_rms=%s" % (
-            iteration,
-            "-" if cl is None else "%+.6f" % float(cl),
-            "-" if jump is None else "%.2e" % float(jump)), flush=True)
 
     requested_method = wake_method
     warning = None
@@ -329,6 +382,69 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
                 wake_method = "sheet"
                 warning = "已改用面片自由尾迹：" + str(error)
                 print(warning, flush=True)
+
+    live_history: list[dict] = []
+    live_transport = "arclength" if (amr or wake_method == "filament" or (automatic and data.get("design"))) else "nodal"
+
+    def save(iteration, mesh, state, record):
+        cl = record.get("CL")
+        jump = record.get("jump_rms")
+        print("iter %d: CL=%s jump_rms=%s" % (
+            iteration,
+            "-" if cl is None else "%+.6f" % float(cl),
+            "-" if jump is None else "%.2e" % float(jump)), flush=True)
+        if partial_out is not None and not amr:
+            live_history.append(_format_history_row(record))
+            try:
+                from panel.wake_far_field import EXTENSION
+                snap_field = _full_field(mesh, state["cp"])
+                if state.get("propulsion"):
+                    snap_field["disks"] = state["propulsion"]["disks"]
+                last_rec = live_history[-1]
+                snap = dict(
+                    mode="free",
+                    extension_chords=EXTENSION,
+                    wake_method=wake_method,
+                    wake_method_requested=requested_method,
+                    wall_vertices=len(mesh.xyz),
+                    levels=None,
+                    panels=len(mesh.faces),
+                    geometry_tol=0.002,
+                    transport=live_transport,
+                    warning=warning,
+                    wall_formulation=state["wall_formulation"],
+                    kutta=state["kutta"],
+                    CL=last_rec.get("CL"),
+                    CL_gamma=state["CL_gamma"],
+                    lift_area=state["lift_area"],
+                    reference_area=float(model.reference_area),
+                    CD=last_rec.get("CD"),
+                    CM=state.get("CM_y"),
+                    cp=None,
+                    residual=None,
+                    seconds=record.get("elapsed_seconds"),
+                    converged=False,
+                    engineering_converged=False,
+                    physical_equilibrium=False,
+                    balance_diagnostics=record.get("balance_diagnostics"),
+                    geometry_stable=None,
+                    status="cancelled",
+                    partial=True,
+                    cancelled=True,
+                    completed_iterations=int(iteration),
+                    requested_iterations=int(iterations),
+                    iterations=len(live_history) - 1,
+                    history=list(live_history),
+                    group_rows=_format_group_rows(state),
+                    group_results=_plain(state.get("group_results")),
+                    field=snap_field,
+                    **(dict(wake_selection=dict(candidates=len(model.groups), removed=[])) if automatic else {}),
+                )
+                if state.get("propulsion"):
+                    snap["propulsion"] = state["propulsion"]
+                _write_json_atomic(partial_out, _attach_runner_meta(snap, runner_meta))
+            except Exception:
+                pass
     settings = dict(iterations=int(iterations), core_radius=core_radius, diffusion=diffusion,
                     anderson_m=anderson_m, save_callback=save, kutta=kutta)
     if automatic and design in ("crm", "tandem"):
@@ -358,35 +474,9 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
                        assembly_device=assembly_device, solve_device=solve_device, disks=disks, **settings)
         if static_cache is not None and "ops" not in static_cache and "static_operators" in value:
             static_cache["ops"] = value["static_operators"]
-    history = []
-    for row in value["history"]:
-        history.append(dict(iteration=row.get("iteration"), CL=row.get("CL"),
-                            accelerated=row.get("accelerated"), load_window_span=row.get("load_window_span"),
-                            contacts=row.get("geometry_contacts"),
-                            CD=row.get("CD_pressure"), jump_rms=row.get("jump_rms"),
-                            map_rms=row.get("map_rms"), step_rms=row.get("step_rms"),
-                            raw_map_residual=row.get("raw_map_residual"),
-                            normal_slip_rms={k: v["normal_slip_rms"] for k, v in row.get("wakes", {}).items()},
-                            pressure_kutta_rms=row.get("pressure_kutta_rms"),
-                            engineering_checks=row.get("engineering_checks"),
-                            balance_diagnostics=row.get("balance_diagnostics"),
-                            balance_checks=row.get("balance_checks"),
-                            equilibrium_checks=row.get("equilibrium_checks"),
-                            wake_cp_jump_rms={k: v.get("wake_cp_jump_rms") for k, v in row.get("wakes", {}).items()},
-                            geometry_update=row.get("orientation_backtracking"),
-                            geometry_reason=row.get("geometry_reason"),
-                            backtracking_factor=row.get("backtracking_factor", row.get("orientation_backtracking", {}).get("factor")),
-                            pre_existing_wall_pairs=row.get("geometry_contacts", {}).get("pre_existing")))
+    history = [_format_history_row(row) for row in value["history"]]
     final = value["state"]
-    rows = []
-    for result in final.get("group_results", []):
-        gamma = [float(v) for v in result["gamma"]]
-        n = len(gamma)
-        rows.append(dict(group=result["name"],
-                         gamma=[[i / max(n - 1, 1), g] for i, g in enumerate(gamma)],
-                         gamma_sum=result.get("Gamma_integral"),
-                         CL_gamma=result.get("CL_gamma"),
-                         CL_pressure=result.get("CL_pressure")))
+    rows = _format_group_rows(final)
     field = _full_field(value["mesh"], final["cp"], value.get("refinement"))
     if final.get("propulsion"):
         field["disks"] = final["propulsion"]["disks"]
@@ -430,7 +520,7 @@ def _pack_field(batch, row, field, wall_count):
     row["field"] = dict(field, wake_vertices=vertices[wall_count:])
 
 
-def _sweep(alphas, solve_one):
+def _sweep(alphas, solve_one, *, on_row=None):
     rows = []
     for alpha in alphas:
         try:
@@ -440,6 +530,8 @@ def _sweep(alphas, solve_one):
             print(f"α={alpha}° 求解失败：{error}", flush=True)
             row = dict(alpha=alpha, resolved=False, status="failed", error=error)
         rows.append(row)
+        if on_row is not None:
+            on_row(rows)
     if all("error" in row for row in rows):
         raise RuntimeError("全部迎角求解失败：" + rows[0]["error"])
     return rows
@@ -464,7 +556,8 @@ def _drag(state, area, heights=None):
 
 
 def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *, fields=False,
-                solve_device="cpu", mach=0.0, disks=()):
+                solve_device="cpu", mach=0.0, disks=(),
+                partial_out: Path | None = None, runner_meta: dict | None = None):
     from panel.actuator_disk import coerce_disks
     from panel.automatic_wake import solve_active_wakes
     from panel.compressibility import fixed_wake_drag_guidance, validate_mach
@@ -517,7 +610,34 @@ def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *
         batch["kutta"] = state["kutta"]
         return row
 
-    rows = _sweep(alphas, fixed_at)
+    def _save_partial_polar(rows_so_far):
+        if partial_out is None or not rows_so_far or all("error" in r for r in rows_so_far):
+            return
+        try:
+            setup_now = sum(s.setup_seconds for s in cache.values())
+            snap = dict(
+                batch,
+                mode="fixed_polar",
+                polar=list(rows_so_far),
+                topologies=len(cache),
+                setup_seconds=setup_now,
+                reference_area=model.reference_area,
+                mach=mach_val,
+                beta=beta_val,
+                compressibility=("incompressible" if mach_val == 0.0 else "gothert_prandtl_glauert"),
+                drag_guidance=guidance,
+                CDi_method=cdi_method,
+                mean_solve_seconds=max(0.0, time.perf_counter() - start - setup_now) / len(rows_so_far),
+                partial=True,
+                cancelled=True,
+                completed_angles=len(rows_so_far),
+                requested_angles=len(alphas),
+            )
+            _write_json_atomic(partial_out, _attach_runner_meta(snap, runner_meta))
+        except Exception:
+            pass
+
+    rows = _sweep(alphas, fixed_at, on_row=_save_partial_polar)
     setup = sum(s.setup_seconds for s in cache.values())
     return dict(batch, mode="fixed_polar", polar=rows, topologies=len(cache), setup_seconds=setup,
                 reference_area=model.reference_area,
@@ -580,7 +700,19 @@ def main(argv=None):
     kutta = None if args.kutta == "production" else args.kutta
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    partial_path = out / "partial_result.json"
     started = time.time()
+    gpu_name = None
+    if "cuda" in (args.assembly_device, args.solve_device):
+        if torch.cuda.is_available():
+            gpu_name = torch.cuda.get_device_name(0)
+    runner_meta = dict(
+        started=started,
+        ncpu=args.ncpu,
+        assembly_device=args.assembly_device,
+        solve_device=args.solve_device,
+        compute_gpu_name=gpu_name,
+    )
     if args.alphas and args.sensitivity:
         parser.error("--alphas requires P1 without sensitivity")
     if args.amr is not None:
@@ -590,10 +722,11 @@ def main(argv=None):
         result = solve_polar(args.surface, args.alphas, json.loads(args.reference),
                              kutta=kutta, assembly_device=args.assembly_device,
                              solve_device=args.solve_device, fields=args.fields,
-                             mach=args.mach, disks=disk_tuple)
+                             mach=args.mach, disks=disk_tuple,
+                             partial_out=partial_path, runner_meta=runner_meta)
     elif args.amr or args.wake in ("free", "free_filament"):
         free_static_cache = {} if (args.alphas and not args.amr and args.wake != "fixed") else None
-        def solve_at(alpha):
+        def solve_at(alpha, *, single_partial: Path | None = None):
             if args.wake == "fixed":
                 return solve_fixed(args.surface, alpha, json.loads(args.reference),
                                    kutta, args.assembly_device, amr=args.amr,
@@ -604,9 +737,10 @@ def main(argv=None):
                             wake_method="filament" if args.wake=="free_filament" else "sheet",
                             kutta=kutta, assembly_device=args.assembly_device,
                             solve_device=args.solve_device, sensitivity=args.sensitivity,
-                            static_cache=free_static_cache, disks=disk_tuple)
+                            static_cache=free_static_cache, disks=disk_tuple,
+                            partial_out=single_partial, runner_meta=runner_meta)
         if not args.alphas:
-            result = solve_at(args.alpha)
+            result = solve_at(args.alpha, single_partial=partial_path)
         else:
             result = dict(mode="fixed_polar" if args.wake == "fixed" else "free_polar")
 
@@ -622,7 +756,23 @@ def main(argv=None):
                            resolved=bool(row["converged"]))
                 return row
 
-            result["polar"] = _sweep(args.alphas, polar_row)
+            def _save_partial_free_polar(rows_so_far):
+                if not rows_so_far or all("error" in r for r in rows_so_far):
+                    return
+                try:
+                    snap = dict(
+                        result,
+                        polar=list(rows_so_far),
+                        partial=True,
+                        cancelled=True,
+                        completed_angles=len(rows_so_far),
+                        requested_angles=len(args.alphas),
+                    )
+                    _write_json_atomic(partial_path, _attach_runner_meta(snap, runner_meta))
+                except Exception:
+                    pass
+
+            result["polar"] = _sweep(args.alphas, polar_row, on_row=_save_partial_free_polar)
     else:
         extra = dict(solve_device=args.solve_device) if args.solve_device != "cpu" else {}
         if args.mach != 0.0:
@@ -632,15 +782,9 @@ def main(argv=None):
         result = solve_fixed(Path(args.surface), args.alpha, json.loads(args.reference),
                              kutta=kutta, assembly_device=args.assembly_device,
                              sensitivity=args.sensitivity, **extra)
-    result["runner_seconds"] = time.time() - started
-    result["ncpu"] = args.ncpu
-    result["assembly_device"] = args.assembly_device
-    result["solve_device"] = args.solve_device
-    if "cuda" in (args.assembly_device, args.solve_device):
-        import torch
-        if torch.cuda.is_available():
-            result["compute_gpu_name"] = torch.cuda.get_device_name(0)
-    (out / "result.json").write_text(json.dumps(_plain(result)), encoding="utf-8")
+    result = _attach_runner_meta(result, runner_meta)
+    _write_json_atomic(out / "result.json", result)
+    partial_path.unlink(missing_ok=True)
     if args.alphas:
         print(f"求解完成: {len(args.alphas)} 个迎角", flush=True)
     else:

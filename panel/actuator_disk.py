@@ -706,27 +706,29 @@ def weak_source_rhs(triangles: torch.Tensor, sigma: torch.Tensor,
     def _chunk_pot(t_sub, x_sub, s_sub, mask_sub):
         return _single_layer_block(t_sub, x_sub, mask_sub) @ s_sub
 
-    for f0 in range(0, ntarget, target_chunk):
-        f1 = min(ntarget, f0 + target_chunk)
-        x_flat = pts[f0:f1].reshape(-1, 3)
-        phi_flat = torch.zeros(len(x_flat), dtype=DTYPE, device=tri.device)
-        if self_faces:
-            t_face_ids = torch.arange(target_face_offset + f0, target_face_offset + f1,
-                                      dtype=torch.long, device=tri.device).repeat_interleave(nq)
-        for s0 in range(0, n_act, face_chunk):
-            s1 = min(n_act, s0 + face_chunk)
-            mask = (t_face_ids[:, None] == src_ids_active[None, s0:s1]) if self_faces else None
-            if use_grad and checkpoint_blocks:
-                phi_chunk = torch.utils.checkpoint.checkpoint(
-                    _chunk_pot, tri_active[s0:s1], x_flat, sig_active[s0:s1], mask,
-                    use_reentrant=False,
-                )
-            else:
-                phi_chunk = _chunk_pot(tri_active[s0:s1], x_flat, sig_active[s0:s1], mask)
-            phi_flat = phi_flat + phi_chunk
-        phi = phi_flat.reshape(f1 - f0, nq)
-        contrib = torch.einsum("fqk,fq->fk", wts[f0:f1], phi)
-        out = out.index_add(0, tdofs[f0:f1].reshape(-1), contrib.reshape(-1))
+    from contextlib import nullcontext
+    with (nullcontext() if use_grad else torch.no_grad()):
+        for f0 in range(0, ntarget, target_chunk):
+            f1 = min(ntarget, f0 + target_chunk)
+            x_flat = pts[f0:f1].reshape(-1, 3)
+            phi_flat = torch.zeros(len(x_flat), dtype=DTYPE, device=tri.device)
+            if self_faces:
+                t_face_ids = torch.arange(target_face_offset + f0, target_face_offset + f1,
+                                          dtype=torch.long, device=tri.device).repeat_interleave(nq)
+            for s0 in range(0, n_act, face_chunk):
+                s1 = min(n_act, s0 + face_chunk)
+                mask = (t_face_ids[:, None] == src_ids_active[None, s0:s1]) if self_faces else None
+                if use_grad and checkpoint_blocks:
+                    phi_chunk = torch.utils.checkpoint.checkpoint(
+                        _chunk_pot, tri_active[s0:s1], x_flat, sig_active[s0:s1], mask,
+                        use_reentrant=False,
+                    )
+                else:
+                    phi_chunk = _chunk_pot(tri_active[s0:s1], x_flat, sig_active[s0:s1], mask)
+                phi_flat = phi_flat + phi_chunk
+            phi = phi_flat.reshape(f1 - f0, nq)
+            contrib = torch.einsum("fqk,fq->fk", wts[f0:f1], phi)
+            out = out.index_add(0, tdofs[f0:f1].reshape(-1), contrib.reshape(-1))
     return out
 
 

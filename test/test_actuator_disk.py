@@ -504,4 +504,29 @@ def test_web_solve_runner_cli_with_disks_and_sensitivity(tmp_path):
     assert res_p["polar"][1]["propulsion"]["coupling"] == "two_way"
 
 
+def test_hybrid_cuda_assembly_cpu_solve_disk_offloads_weak_source_rhs():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA not available")
+    from panel.p1_galerkin_wall import assemble_galerkin_multi
+
+    mesh = _make_symmetric_wing(chord_panels=4, span_panels=8, span=4.0, chord=1.0)
+    disk = ActuatorDisk(
+        name="tractor_hybrid", center=(-0.30, 0.85, 0.0), diameter=0.70, hub_diameter=0.14,
+        CT=0.20, CP=0.22, J=0.85, spin=-1, coupling="one_way",
+    )
+    ops_cpu = assemble_galerkin_multi(mesh, order=3, assembly_device="cpu")
+    res_cpu = solve_multi(mesh, 4.0, kutta="pressure", operators=ops_cpu, device="cpu", disks=[disk])
+
+    ops_cuda = assemble_galerkin_multi(mesh, order=3, assembly_device="cuda")
+    res_hybrid = solve_multi(mesh, 4.0, kutta="pressure", operators=ops_cuda, device="cpu", disks=[disk])
+
+    dstatic_cpu = ops_cuda["_device_static"]["cpu"]
+    assert dstatic_cpu["_disk_quad"]["device"].startswith("cuda")
+    assert res_hybrid["CL"] == pytest.approx(res_cpu["CL"], rel=0.0, abs=1e-10)
+    assert res_hybrid["CD_pressure"] == pytest.approx(res_cpu["CD_pressure"], rel=0.0, abs=1e-10)
+    assert res_hybrid["CM_y"] == pytest.approx(res_cpu["CM_y"], rel=0.0, abs=1e-10)
+    assert res_hybrid["propulsion"]["CD_prop"] == pytest.approx(res_cpu["propulsion"]["CD_prop"], rel=0.0, abs=1e-10)
+
+
+
 
