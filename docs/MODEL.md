@@ -80,7 +80,9 @@ $$(x', y', z') = (x, \beta y, \beta z), \qquad \tan\alpha' = \beta\tan\alpha, \q
 
 ### 6.2 推进器作动盘模型（`panel/actuator_disk.py`）
 
-总速度场分解为 $\mathbf{u} = \mathbf{U}_\infty + \mathbf{v}_{\mathrm{disk}} + \nabla\varphi$，其中 $\mathbf{v}_{\mathrm{disk}}$ 为多盘叠加的解析工程滑流近似（Conway 轴向诱导 $s(x_a)$、基于一维平均流管质量守恒的滑流收缩 $R_s(x_a)$ 与径向速度 $v_r$、外部 $1/r^2$ 光滑衰减、盘后角动量守恒旋流 $v_\theta$，径向分布支持 `conway_elliptic` 与 `uniform` 并带光滑边界过渡；均匀加载滑流内区严格无散，非均匀径向加载与滑流外区为轻量工程近似、不保证逐点 $\nabla\cdot\mathbf{v}_{\mathrm{disk}}=0$）。
+总速度场分解为 $\mathbf{u} = \mathbf{U}_\infty + \mathbf{v}_{\mathrm{disk}} + \nabla\varphi$，其中 $\mathbf{v}_{\mathrm{disk}}$ 为多盘叠加的 **Conway (1995) 精确线性化闭式解析滑流解**：
+- 轴向与径向诱导速度在扁椭球坐标 $(\mu, \zeta)$ 中由半整数幂精确谐势构造（无轮毂 `conway_elliptic` 采用单半径精确闭式项 $w(r) \propto (r/R)^2(1-r^2/R^2)^{3/2} = g_2 - g_3$；含轮毂 `conway_elliptic` 与 `uniform` 采用有限项 $C^1$ 精确闭式基 $g_2(r; a_j) = (1-r^2/a_j^2)_+^{3/2}$ 线性叠加），全程仅用初等函数（无椭圆积分、无盘缘或轴线奇异），满足**全域严格不可压 $\nabla\cdot\mathbf{v}_{\mathrm{disk}} \equiv 0$**（机器精度 $10^{-15}$）、**滑流外严格无旋 $\nabla\times\mathbf{v}_{\mathrm{disk}} \equiv 0$** 以及 Conway 半速定理 $v_a(r,0) = \frac{1}{2}v_a(r,+\infty)$；理论边界为线性化无涡管收缩作动盘理论（适用于常规巡航/爬升推力载荷；重载大收缩可按需扩展至 Conway 1998 非线性涡环）。
+- 盘后切向旋流 $v_\theta$ 按盘面角动量守恒归一化（任意轴对称 $v_\theta(r, x_a)\mathbf{e}_\theta$ 严格保持 $\nabla\cdot\mathbf{v}_{\mathrm{disk}} \equiv 0$），Bernoulli 总压跃升 $\Delta C_{p0}(r) = 4 w_a(r)(U_a + w_a(r))$ 精确满足盘面推力积分守恒 $\frac{1}{2}\int\Delta C_{p0}\,dA = \frac{1}{2}T_c A_{\mathrm{disk}}$。
 
 1. **精确 Green 恒等式壁面与外部耦合**：
    - 壁面不可穿透引入单层源势弱右端项：$A\mu + W\Gamma = b_\infty - S_{\mathrm{weak}}(\mathbf{v}_{\mathrm{disk}}\cdot\mathbf{n})$；
@@ -88,7 +90,7 @@ $$(x', y', z') = (x, \beta y, \beta z), \qquad \tan\alpha' = \beta\tan\alpha, \q
    - 滑流内表面压力计入 Bernoulli 总压跃升：$C_p = 1 - |\mathbf{v}_t|^2 + \Delta C_{p0}(\mathbf{x})$（同源加入 `pressure` / `potential_jump` Kutta 压差模型，无尾迹闭合体可微路径同步耦合）；
    - 自由尾迹与盘面采样使用的外部扰动势为 $\varphi(\mathbf{x}) = D_S[\mu] + D_{S_w}[\Gamma] + S_S[\mathbf{v}_{\mathrm{disk}}\cdot\mathbf{n}]$。
 2. **对称与载荷口径**：无论壁面网格采用半域代数对称（`symmetry=True`）还是全展对称镜像网格（如 GRASS/CAD），所有离中线 $|y| > 10^{-9} R$ 且 `mirror_spin != "none"` 的作动盘均默认做**异向对称对转镜像**（$y \mapsto -y$、旋向与轴向镜像；中线盘不镜像；需非对称单盘时设 `mirror_spin="none"`）。半域代数对称 `symmetry=True` 严格校验镜像相容性（拒绝同向双桨有旋、中线有旋、中线侧偏轴与非对称推力；默认 `symmetry=None` 时自动退回全模求解，中线无旋涵道/喷气与对转双桨正常走半域加速）。顶层 `CL`、`CD_pressure`、`CM_y` 保持**纯机体气动力**口径，推进器直接推力、法向力、扭矩、功率、效率与系统总和单独输出至 `propulsion`。
-3. **无旋流涵道/喷气与单/双向耦合**：设 `swirl=False` 关闭切向旋流（$v_\theta \equiv 0$、扭矩为零，保留轴向诱导、滑流收缩与总压跃升），用于模拟涵道风扇与喷气发动机。默认 `coupling="two_way"` 在盘面采样机翼、尾迹与其余作动盘的诱导来流更新有效入流、$J_{\mathrm{eff}}$ 与推力/功率系数（支持 $C_T(J)/C_P(J)$ 曲线或斜率 `dCT_dJ`/`dCP_dJ`）；设 `coupling="one_way"` 退回名义来流（类 VSPAERO）。
+3. **无旋流涵道/喷气与单/双向耦合**：设 `swirl=False` 关闭切向旋流（$v_\theta \equiv 0$、扭矩为零，保留精确无散轴/径向诱导与总压跃升），用于模拟涵道风扇与喷气发动机。默认 `coupling="two_way"` 在盘面采样机翼、尾迹与其余作动盘的诱导来流更新有效入流、$J_{\mathrm{eff}}$ 与推力/功率系数（支持 $C_T(J)/C_P(J)$ 曲线或斜率 `dCT_dJ`/`dCP_dJ`）；设 `coupling="one_way"` 退回名义来流（类 VSPAERO）。
 
 ## 7 尾迹模型三轴架构（固定 / 自由尾迹）
 

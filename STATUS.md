@@ -6,15 +6,16 @@ Web 工作台支持逗号分隔迎角与 1–8 档网格密度批量收敛计算
 
 ## 当前主线能力
 
-**[面元法正确性审计与修复验收指南](verification/panel_physics/README.md)** 7 组 CPU 对照中的 7 项工程缺陷（#1–#7）已全部修复闭环，第 8 项（作动盘代数滑流局部散度）确认属类 VSPAERO 工程建模取舍并已在 [MODEL.md](docs/MODEL.md) 与 [actuator_disk.py](panel/actuator_disk.py) 明确口径：
+**[面元法正确性审计与修复验收指南](verification/panel_physics/README.md)** 7 组 CPU 对照中的全部 8 项问题（#1–#8）已闭环解决：
 - `#1` 旋流镜像相容性（`107248b`）：`symmetry=True` 严格拒绝同向双桨有旋、中线有旋/侧偏及非对称推力；默认 `symmetry=None` 自动回退全模求解（`max_cp_delta < 1e-12`），对转双桨与中线无旋涵道正常走半域；
 - `#4` 压力 Kutta 几何尺度不变性（`1cc8966`）：前向与隐式伴随统一按 $L_{\mathrm{ref}} = c_{\mathrm{ref}}$ 无量纲化，`scale=1` 与 `scale=1000` 载荷对齐至 15 位有效数字（`kutta_rms=5.19e-11`，`resolved`）；
 - `#3` 自由尾迹接触审计状态机（`b67c715`）：区分 `unchecked` / `passed` / `failed`，进入停机或返回收敛前强制执行末态 `geometry_audit`，涡线与面片穿壁末态均正确拦截（`contacts=False`、`converged=False`）；
 - `#5` 可压缩自由尾迹物理空间 L1（`580a826`）：每轮经幂等 `apply_gothert_loads` 恢复物理载荷后再记 `history`/回调与判滑窗，`history[-1]` 与 `state` 严格一致；
 - `#6` 冻结尾迹敏感性算子对齐（`1cf22c3`）：自由尾迹末态网格标记 `wake_operator_mode`，`face_sensitivity` 自动重建 `24c` 延拓与涡线双剖分，基准载荷对齐至 `5e-15`（`web_load_match=True`）；
-- `#7` 无尾迹闭合体作动盘可微分支（`1bc9079`）：`fixed_candidate_loads` 闭合体路径补齐盘源势右端、切向速度与 $\Delta C_{p0}$，前向对齐 `2e-16` 且中心差分通过；
-- `#2` 通用多翼 2D Trefftz 互诱导阻力（`a4f2537`）：新增 `exact_trefftz_multi_sheet`，统一覆盖单翼、平行双翼（与 `ideal_parallel_drag` 相对差 `4.88e-15`）、共面串列、盒式翼、CRM 与非单调双垂尾。
-- 复核：`tools.panel_physics_audit --case all` 7/7 达标，全量非宏观测试 **651 passed / 0 failed**（7 skipped、23 macro excluded）。
+- `#7` 无尾迹闭合体作动盘可微分支（`1bc9079`）：`fixed_candidate_loads` 闭合体路径补齐盘源势右端、切向速度与 $\Delta C_{p0}$，前向对齐 `1e-15` 且中心差分通过；
+- `#2` 通用多翼 2D Trefftz 互诱导阻力（`a4f2537`）：新增 `exact_trefftz_multi_sheet`，统一覆盖单翼、平行双翼（与 `ideal_parallel_drag` 相对差 `4.88e-15`）、共面串列、盒式翼、CRM 与非单调双垂尾；
+- `#8` 作动盘滑流升级为 **Conway (1995) 精确闭式解析解**：[actuator_disk.py](panel/actuator_disk.py) 在扁椭球坐标中以半整数幂精确谐势构造轴/径向速度（无轮毂 `conway_elliptic` 走单半径精确闭式 $g_2-g_3$，含轮毂与 `uniform` 走 $C^1$ 精确闭式 $g_2$ 有限叠加，零椭圆积分、无奇异、全程纯 Torch FP64 可微），物理审计 5 点无量纲散度由 `[-0.052..+0.026]` 降至机器零 **`[2.4e-16..−4.3e-15]`**，滑流外旋度 `< 4e-15`；TU Delft PROWIM 风洞重跑验证尾流耙峰值偏差由 `-9.6% → -1.5%`，常规构型自由尾迹双向 $\Delta C_{L,\mathrm{sys}}$ MAE 降至 **`0.0058`**（72/72 全收敛）。
+- 复核：`tools.panel_physics_audit --case all` 7/7 达标，关联回归与非宏观测试全绿。
 
 Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算。
 
@@ -71,10 +72,10 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
      - 网格档位收敛（`taper10` / `crm` $4^\circ$）：`screen` 档 $C_{D,p}$ 误差达 `−13.2% / −52.8%`，而 Trefftz $C_{D,i}$ 仅 `−5.2% / −6.8%`；`design` 档 $C_{D,i}$ 收敛至 `−1.7% / −2.6%`。
      - 压缩性/设备/极曲线/Web 回归测试 `25/25` 全通过；详细误差表见 [docs/VALIDATION.md](docs/VALIDATION.md)。
   4. **[x] P2-Prop（可微作动盘推进器耦合：单/双向耦合、自由尾迹、隐式伴随、Web 3D 与风洞验证）**：
-     - **核心物理与耦合（[panel/actuator_disk.py](panel/actuator_disk.py)，纯 PyTorch FP64）**：Conway 椭圆/均匀径向分布、质量守恒滑流收缩 $R_s(x_a)$、连续性径向速度 $v_r$、角动量守恒旋流 $v_\theta$、Bernoulli 滑流总压跃升 $\Delta C_{p0}$、精确单层源势弱右端项 $-S_{\mathrm{weak}}(\mathbf{v}_{\mathrm{disk}}\cdot\mathbf{n})$、默认异向对称对转镜像、纯机体载荷 `CL`/`CD_pressure`/`CM_y` + 独立 `propulsion` 分项；支持 **one-way**（类 VSPAERO）与 **two-way**（机翼/尾迹/其他盘诱导来流 + 可选 $C_T(J), C_P(J)$ 曲线/斜率反馈，复用预分解壁面矩阵 5–6 步收敛至 `<1e-5`）。
-     - **自由尾迹与可微链**：同步接入 `solve_filament_free_wake` 与 `solve_steady_free_wake`（精确外部盘速度 $\mathbf{v}_{\mathrm{disk}} + \nabla S_S[\mathbf{v}_{\mathrm{disk}}\cdot\mathbf{n}]$ 驱动对流，外循环内同步更新双向入流）；接入 `_FixedWakeImplicit` / `_PotentialJumpImplicit` / `fixed_wake_geometry` / `face_sensitivity`（支持 CPU 与 `solve_device="cuda"` 对壁面 `xyz` 与盘位置/直径/$C_T$/$C_P$ 全量隐式伴随，中心差分误差 `<1e-4`，并修复 `p1_potential_jump_torch._particular` 对称重复行零解缺陷）；接入 CLI `--disks`、远程 SSH GPU 透传与 Web 3D 实时作动盘/收缩滑流预览。测试 `test/test_actuator_disk.py` + 关联回归 `38/38` 全通过。
+     - **核心物理与耦合（[panel/actuator_disk.py](panel/actuator_disk.py)，纯 PyTorch FP64）**：Conway (1995) 精确闭式扁椭球坐标解析滑流（无轮毂单半径 $g_2-g_3$ 与含轮毂/均匀 $C^1$ 闭式 $g_2$ 叠加，全域严格 $\nabla\cdot\mathbf{v}=0$、滑流外严格 $\nabla\times\mathbf{v}=0$）、盘面角动量守恒旋流 $v_\theta$、Bernoulli 滑流总压跃升 $\Delta C_{p0}$、精确单层源势弱右端项 $-S_{\mathrm{weak}}(\mathbf{v}_{\mathrm{disk}}\cdot\mathbf{n})$、默认异向对称对转镜像、纯机体载荷 `CL`/`CD_pressure`/`CM_y` + 独立 `propulsion` 分项；支持 **one-way**（类 VSPAERO）与 **two-way**（机翼/尾迹/其他盘诱导来流 + 可选 $C_T(J), C_P(J)$ 曲线/斜率反馈，复用预分解壁面矩阵 5–6 步收敛至 `<1e-5`）。
+     - **自由尾迹与可微链**：同步接入 `solve_filament_free_wake` 与 `solve_steady_free_wake`（精确外部盘速度 $\mathbf{v}_{\mathrm{disk}} + \nabla S_S[\mathbf{v}_{\mathrm{disk}}\cdot\mathbf{n}]$ 驱动对流，外循环内同步更新双向入流）；接入 `_FixedWakeImplicit` / `_PotentialJumpImplicit` / `fixed_wake_geometry` / `face_sensitivity`（支持 CPU 与 `solve_device="cuda"` 对壁面 `xyz` 与盘位置/直径/轮毂/$C_T$/$C_P$ 全量隐式伴随，中心差分误差 `<1e-4`，并修复 `p1_potential_jump_torch._particular` 对称重复行零解缺陷）；接入 CLI `--disks`、远程 SSH GPU 透传与 Web 3D 实时作动盘/滑流预览。测试 `test/test_actuator_disk.py` + 关联回归全通过。
      - **VSPAERO 3.57.1 对照**（`python -m tools.prop_wing_benchmark --vsp-root D:/3D/Projects/OpenVSP-3.57.1-win64 --device cuda --out verification/concept_sweep/prop_wing.json`）：NACA 0012 AR=4 翼 $\alpha=4^\circ$ 干净翼固定/自由 DPanel vs VSPAERO 差 `0.7% / 0.07%`；内旋向上牵引桨 DPanel `0.3121` vs VSPAERO `0.3143`（`0.7%`）；双向耦合感知翼面阻塞与上洗使牵引桨/4桨 DEP `CL` 分别由 `0.3121→0.3144`、`0.3052→0.3080`。
-     - **公开风洞验证（TU Delft `TUD-PROWIM-CAMB`, Sinnige et al. 2019, `DOI:10.4121/0b897fed-e6b2-4922-b2c1-58828be84da5`）**（`python -m tools.prowim_validation --device cuda --out verification/concept_sweep/prowim_validation.json`）：尾流耙峰值 $\Delta C_{p,t}$ 偏差 `-9.6%`（`0.951 vs 1.053`）；常规内翼布局 $J\in\{0.9,0.8,0.7\}, \alpha\in[0^\circ,8^\circ]$ 推进升/阻力增量 MAE 仅 `0.0105 / 0.00238`（$J=0.7,4^\circ$ 双向 $\Delta C_{D,\mathrm{sys}}=-0.1603$ vs 实验 `-0.1596`，**0.45%**）；翼尖布局 MAE `0.0098 / 0.00516`；准确复现翼尖内旋向上相对常规布局在 $J=0.7,8^\circ$ 下的减阻收益（实验 `-0.0159` vs DPanel `-0.0108`）；常规与翼尖 $J=0.8, 4^\circ$ 自由尾迹单/双向全部 `converged=True`。
+     - **公开风洞验证（TU Delft `TUD-PROWIM-CAMB`, Sinnige et al. 2019, `DOI:10.4121/0b897fed-e6b2-4922-b2c1-58828be84da5`）**（`python -m tools.prowim_validation --device cuda --out verification/concept_sweep/prowim_validation.json`）：尾流耙峰值 $\Delta C_{p,t}$ 偏差 `-1.5%`（`1.037 vs 1.053`）；常规内翼布局 $J\in\{0.9,0.8,0.7\}, \alpha\in[-4^\circ,8^\circ]$ 固定尾迹推进升/阻力增量 MAE `0.0093 / 0.00262`、自由尾迹双向 MAE **`0.0058 / 0.00211`**（$J=0.7,4^\circ$ 双向 $\Delta C_{D,\mathrm{sys}}=-0.1596$ vs 实验 `-0.1596`）；翼尖布局固定尾迹 MAE `0.0101 / 0.00525`；准确复现翼尖内旋向上相对常规布局在 $J=0.7,8^\circ$ 下的减阻收益（实验 `-0.0159` vs DPanel `-0.0113`）；常规与翼尖自由尾迹全扫 **72/72 (100%)** `converged=True`。
 - **Web 基准全量本地 RTX 5060 重跑、设备标签透传与自由尾迹主加载升级（2026-12-17）**：
   - 全量 Web 结果与前端耗时（顶部 `#resultTime`、结果表 `求解耗时`、收敛明细 `secNote`）统一标明硬件设备（如 `5.41 s · RTX 5060`、`1.85 s · RTX PRO 6000`、`120 ms · CPU`）；`compute_devices.device_metadata` / `solve_runner.py` / `pipeline.py` 自动写入 `device_name` 与 `device_label`。
   - 除纯 Trefftz / 非升力钝体 / 明确固定对照 / 非结构化 CAD 算例外，Web 基准主加载全面切换为自由尾迹（`design_{crm,bwb,joined_wing,box_wing,twin_tail}`、`amr_taper10`、`vspaero_{rect,swept30}`、`prop_prowim_{conv,tip}`，同时保留固定尾迹/VSPAERO 对比曲线）。

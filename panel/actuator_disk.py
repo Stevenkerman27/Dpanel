@@ -1,14 +1,17 @@
-"""OpenVSP/VSPAERO-style momentum actuator disk model (pure PyTorch FP64).
+"""Conway (1995) exact closed-form linearized actuator disk model (pure PyTorch FP64).
 
-Couples rotational propeller slipstreams (axial acceleration, mass-conserving
-streamtube contraction, angular-momentum-conserving swirl, and Bernoulli total
-pressure jump) into DPanel's Dirichlet P1 Galerkin solver via exact velocity
-decomposition:
+Couples axisymmetric propeller / ducted-fan slipstreams (exact solenoidal
+oblate-spheroidal axial and radial induction, angular-momentum-conserving
+swirl, and Bernoulli total-pressure jump) into DPanel's Dirichlet P1 Galerkin
+solver via exact velocity decomposition:
 
     u = U_inf + v_disk + grad(phi),   mu = Phi_inf + phi
 
-Wall impermeability modifies only the right-hand side via the exact analytic
-triangle single-layer source potential:
+Every loading mode is built from exact closed-form half-integer Conway (1995)
+solutions in oblate spheroidal coordinates (strictly div(v_disk) = 0 everywhere
+in R^3 and curl(v_disk) = 0 outside the slipstream, C^1 smooth with no elliptic
+integrals or rim singularities).  Wall impermeability modifies only the
+right-hand side via the exact analytic triangle single-layer source potential:
 
     A mu + W Gamma = b_inf - S_weak(v_disk . n)
 
@@ -28,6 +31,27 @@ DTYPE = torch.float64
 _GL_CACHE: dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor]] = {}
 _DUFFY_CACHE: dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor]] = {}
 _DISK_QUAD_CACHE: dict[tuple[int, int, float, str], tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+_CONWAY_BASIS_CACHE: dict[tuple[str, float, float, str], tuple] = {}
+
+_INV_SQRT2 = 1.0 / math.sqrt(2.0)
+_SQRT2 = math.sqrt(2.0)
+
+
+def _build_large_mu_coeffs(n: int, c0: float, terms: int = 12) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Exact 2F1 asymptotic series coefficients for q_hat_n(mu) and d_hat_n(mu)."""
+    cq: list[float] = []
+    cd: list[float] = []
+    coeff = c0
+    for j in range(terms):
+        cq.append(coeff)
+        cd.append((n + 1 + 2 * j) * coeff)
+        coeff = coeff * (-(0.5 * (n + 1) + j) * (0.5 * (n + 2) + j) / ((n + 1.5 + j) * (j + 1.0)))
+    return tuple(cq), tuple(cd)
+
+
+_C_Q1, _C_D1 = _build_large_mu_coeffs(1, 1.0 / 3.0)
+_C_Q3, _C_D3 = _build_large_mu_coeffs(3, 3.0 / 35.0)
+_C_Q5, _C_D5 = _build_large_mu_coeffs(5, 5.0 / 231.0)
 
 
 def _gauss_legendre_unit(order: int, device) -> tuple[torch.Tensor, torch.Tensor]:
@@ -465,25 +489,309 @@ def _interp_curve_torch(curve: Sequence[tuple[float, float]], j_eff: torch.Tenso
     return y0 + t * (y1 - y0)
 
 
-def _radial_shape(r_tilde: torch.Tensor, radius: torch.Tensor, hub_radius: torch.Tensor,
-                  delta_r: torch.Tensor, loading: str) -> torch.Tensor:
-    """Smooth C-infinity radial loading envelope f_T(r_tilde)."""
-    outer = _sigmoid_tanh((radius - r_tilde) / delta_r)
-    if float(hub_radius.detach()) > 0.0:
-        inner = _sigmoid_tanh((r_tilde - hub_radius) / delta_r)
-        window = outer * inner
+def _smoothstep5(t: torch.Tensor) -> torch.Tensor:
+    tc = torch.clamp(t, min=0.0, max=1.0)
+    return tc * tc * tc * (tc * (tc * 6.0 - 15.0) + 10.0)
+
+
+def _radial_target_unit(r_norm: torch.Tensor, loading: str, hr: torch.Tensor,
+                        hr_val: float, edge_smoothing: float) -> tuple[torch.Tensor, float]:
+    """Smooth C^2 nonnegative dimensionless radial loading envelope w_target(r / R).
+
+    Vanishes identically with zero 1st & 2nd derivatives for r <= R_h and r >= R_max,
+    avoiding any non-smooth clamp kinks in dCp0 or swirl autograd.
+    """
+    if loading == "conway_elliptic":
+        r_max_ratio = 1.0
+        if hr_val <= 0.0 and not bool(hr.requires_grad):
+            r2 = r_norm * r_norm
+            inside = r2 < 1.0
+            omr2 = torch.where(inside, 1.0 - r2, torch.ones_like(r2))
+            return torch.where(inside, r2 * omr2 * torch.sqrt(omr2), torch.zeros_like(r2)), r_max_ratio
+        w_tip = min(3.5 * float(edge_smoothing), 0.25 * max(1.0 - hr_val, 0.05))
+        w_hub = min(2.0 * float(edge_smoothing), 0.15 * max(1.0 - hr_val, 0.05))
+        s = torch.clamp((r_norm - hr) / torch.clamp(1.0 - hr, min=1e-6), min=0.0, max=1.0)
+        core = s * torch.sqrt(torch.clamp(1.0 - s, min=0.0) + 0.005)
+        y = core * _smoothstep5((1.0 - r_norm) / w_tip)
+        if hr_val > 0.0 or bool(hr.requires_grad):
+            y = y * _smoothstep5((r_norm - hr) / w_hub)
+        return y, r_max_ratio
+
+    w_tr = min(4.0 * float(edge_smoothing), 0.45 * max(1.0 - hr_val, 0.05))
+    r_max_ratio = 1.0 + 0.5 * w_tr
+    outer = _smoothstep5((r_max_ratio - r_norm) / w_tr)
+    if hr_val > 0.0 or bool(hr.requires_grad):
+        return outer * _smoothstep5((r_norm - hr) / w_tr), r_max_ratio
+    return outer, r_max_ratio
+
+
+def _oblate_coords(r2: torch.Tensor, z: torch.Tensor, inv_a: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """NaN-free oblate spheroidal coordinates (mu, zeta) for Conway (1995) modes.
+
+    Uses signed-branch |z| = z * sign(z >= 0) and explicit cancellation-free
+    branches so forward values and autograd derivatives remain finite and exact
+    on the axis r = 0, disk plane z = 0, slipstream boundary r = a, and rim.
+    """
+    z_sign = torch.where(z >= 0.0, 1.0, -1.0)
+    za = (z * z_sign) * inv_a
+    za2 = za * za
+    B = r2 + za2 - 1.0
+    D = torch.sqrt(B * B + 4.0 * za2 + 1e-30)
+    pos = B >= 0.0
+    s_dpb = torch.sqrt(torch.where(pos, D + B, torch.ones_like(B)))
+    s_dmb = torch.sqrt(torch.where(pos, torch.ones_like(B), D - B))
+    mu = torch.where(pos, _INV_SQRT2 * s_dpb, _SQRT2 * za / s_dmb)
+    ze = torch.where(pos, _SQRT2 * za / s_dpb, _INV_SQRT2 * s_dmb)
+    return mu, ze
+
+
+def _horner_pair(t: torch.Tensor, cq: tuple[float, ...], cd: tuple[float, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    sq = t * cq[-1] + cq[-2]
+    sd = t * cd[-1] + cd[-2]
+    for j in range(len(cq) - 3, -1, -1):
+        sq = sq * t + cq[j]
+        sd = sd * t + cd[j]
+    return sq, sd
+
+
+def _oblate_qd_13(mu: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Normalized Legendre functions (q1h, q3h) and derivatives (d1h, d3h)."""
+    large = mu > 5.0
+    mu_s = torch.where(large, torch.ones_like(mu), mu)
+    f = torch.atan2(torch.ones_like(mu_s), mu_s)
+    m2 = mu_s * mu_s
+    q1h = 1.0 - mu_s * f
+    q2 = 0.5 * ((3.0 * m2 + 1.0) * f - 3.0 * mu_s)
+    q3 = (2.0 / 3.0) + 2.5 * m2 - 0.5 * mu_s * (5.0 * m2 + 3.0) * f
+    q3h = 1.5 * q3
+    d1h = mu_s * q1h - f
+    d3h = 4.5 * (mu_s * q3 - q2)
+    if bool(large.any()):
+        ml = mu[large]
+        inv_m = 1.0 / ml
+        t = inv_m * inv_m
+        sq1, sd1 = _horner_pair(t, _C_Q1, _C_D1)
+        sq3, sd3 = _horner_pair(t, _C_Q3, _C_D3)
+        q1h = q1h.masked_scatter(large, t * sq1)
+        d1h = d1h.masked_scatter(large, -(1.0 + t) * inv_m * sd1)
+        q3h = q3h.masked_scatter(large, (t * t) * sq3)
+        d3h = d3h.masked_scatter(large, -(1.0 + t) * (t * inv_m) * sd3)
+    return q1h, q3h, d1h, d3h
+
+
+def _oblate_qd_135(mu: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    """Normalized Legendre functions (q1h, q3h, q5h) and derivatives (d1h, d3h, d5h)."""
+    large = mu > 5.0
+    mu_s = torch.where(large, torch.ones_like(mu), mu)
+    f = torch.atan2(torch.ones_like(mu_s), mu_s)
+    m2 = mu_s * mu_s
+    q1h = 1.0 - mu_s * f
+    q2 = 0.5 * ((3.0 * m2 + 1.0) * f - 3.0 * mu_s)
+    q3 = (2.0 / 3.0) + 2.5 * m2 - 0.5 * mu_s * (5.0 * m2 + 3.0) * f
+    q4 = 0.125 * ((35.0 * m2 * m2 + 30.0 * m2 + 3.0) * f - 35.0 * mu_s * m2 - (55.0 / 3.0) * mu_s)
+    q5 = (-9.0 * mu_s * q4 + 4.0 * q3) / 5.0
+    q3h = 1.5 * q3
+    q5h = (15.0 / 8.0) * q5
+    d1h = mu_s * q1h - f
+    d3h = 4.5 * (mu_s * q3 - q2)
+    d5h = (75.0 / 8.0) * (mu_s * q5 - q4)
+    if bool(large.any()):
+        ml = mu[large]
+        inv_m = 1.0 / ml
+        t = inv_m * inv_m
+        t2 = t * t
+        sq1, sd1 = _horner_pair(t, _C_Q1, _C_D1)
+        sq3, sd3 = _horner_pair(t, _C_Q3, _C_D3)
+        sq5, sd5 = _horner_pair(t, _C_Q5, _C_D5)
+        q1h = q1h.masked_scatter(large, t * sq1)
+        d1h = d1h.masked_scatter(large, -(1.0 + t) * inv_m * sd1)
+        q3h = q3h.masked_scatter(large, t2 * sq3)
+        d3h = d3h.masked_scatter(large, -(1.0 + t) * (t * inv_m) * sd3)
+        q5h = q5h.masked_scatter(large, (t2 * t) * sq5)
+        d5h = d5h.masked_scatter(large, -(1.0 + t) * (t2 * inv_m) * sd5)
+    return q1h, q3h, q5h, d1h, d3h, d5h
+
+
+def _conway_basis_spec(loading: str, hub_ratio: torch.Tensor, edge_smoothing: float,
+                       device) -> dict:
+    """Return dimensionless Conway (1995) basis representation and radial moments.
+
+    - ``conway_elliptic`` with ``hub_ratio == 0`` (non-differentiated hub) uses
+      the exact single-radius closed-form mode ``w(r) = (r/R)^2 (1-(r/R)^2)^(3/2)
+      = g_2(r; R) - g_3(r; R)`` with exact analytic radial integrals.
+    - ``conway_elliptic`` with ``hub_ratio > 0`` and ``uniform`` represent the
+      smooth radial profile as a finite superposition ``sum_j beta_j g_2(r; alpha_j R)``
+      of exact C^1 Conway (1995) half-integer modes.
+    """
+    hr_grad = bool(hub_ratio.requires_grad)
+    hr_val = float(hub_ratio.detach())
+    if loading == "conway_elliptic" and hr_val <= 0.0 and not hr_grad:
+        key = ("single_g23", 0.0, 0.0, str(torch.device(device)))
+        cached = _CONWAY_BASIS_CACHE.get(key)
+        if cached is not None:
+            return cached
+        gl_x, gl_w = _gauss_legendre_unit(64, device)
+        r_q = gl_x
+        w_q = (r_q * r_q) * torch.clamp(1.0 - r_q * r_q, min=0.0) ** 1.5
+        spec = dict(
+            mode="single_g23",
+            alphas=None,
+            betas=None,
+            r_max_ratio=1.0,
+            I_1=torch.tensor(4.0 / 35.0, dtype=DTYPE, device=device),
+            I_2=torch.tensor(1.0 / 60.0, dtype=DTYPE, device=device),
+            r_q=r_q,
+            dr_q=gl_w,
+            w_q=w_q,
+        )
+        _CONWAY_BASIS_CACHE[key] = spec
+        return spec
+
+    cache_key = None if hr_grad else (loading, round(hr_val, 8), round(float(edge_smoothing), 8), str(torch.device(device)))
+    if cache_key is not None:
+        cached = _CONWAY_BASIS_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    hr = hub_ratio.to(device=device, dtype=DTYPE)
+    if loading == "conway_elliptic":
+        r_max_ratio = 1.0
+        m_in = min(7, max(4, int(round(16.0 * hr_val)))) if hr_val > 0.0 else 0
+        m_out = 18 - m_in
+        if m_in > 0:
+            u_in = 0.5 * (1.0 - torch.cos(
+                math.pi * torch.arange(1, m_in + 1, dtype=DTYPE, device=device) / (m_in + 1)
+            ))
+            u_out = 0.5 * (1.0 - torch.cos(
+                math.pi * torch.arange(0, m_out, dtype=DTYPE, device=device) / max(m_out - 1, 1)
+            ))
+            alphas = torch.cat((hr * u_in, hr + (1.0 - hr) * u_out))
+        else:
+            u = 0.5 * (1.0 - torch.cos(
+                math.pi * torch.arange(1, 19, dtype=DTYPE, device=device) / 18.0
+            ))
+            alphas = 0.05 + 0.95 * u
+        r_grid = torch.linspace(0.0, 1.0, 400, dtype=DTYPE, device=device)
+        y, r_max_ratio = _radial_target_unit(r_grid, loading, hr, hr_val, edge_smoothing)
+        wt = torch.where(r_grid <= hr, torch.full_like(r_grid, 4.0), torch.ones_like(r_grid)) if hr_val > 0.0 else torch.ones_like(r_grid)
     else:
-        window = outer
-    if loading == "uniform":
-        return window
-    span = torch.clamp(radius - hub_radius, min=1e-9)
-    r_star = (r_tilde - hub_radius) / span
-    r_star_pos = torch.clamp(r_star, min=0.0, max=1.0)
-    # Smooth elliptic/Goldstein-like Conway radial profile peaking near r* = 2/3.
-    # eps^2 avoids infinite derivative at r* = 1 while changing profile < 0.05%.
-    eps = 1e-3
-    tip_factor = torch.sqrt(torch.clamp(1.0 - r_star_pos, min=0.0) + eps * eps) - eps
-    return r_star_pos * torch.clamp(tip_factor, min=0.0) * window
+        w_tr = min(4.0 * float(edge_smoothing), 0.45 * max(1.0 - hr_val, 0.05))
+        r_max_ratio = 1.0 + 0.5 * w_tr
+        outer_start = r_max_ratio - w_tr
+        parts = []
+        if hr_val > 0.0:
+            parts.append(hr * torch.linspace(0.25, 0.75, 3, dtype=DTYPE, device=device))
+            parts.append(hr + w_tr * torch.linspace(0.0, 1.0, 7, dtype=DTYPE, device=device))
+            if hr_val + w_tr < outer_start - 1e-4:
+                t_mid = torch.linspace(0.25, 0.75, 3, dtype=DTYPE, device=device)
+                parts.append((hr + w_tr) + t_mid * (outer_start - (hr + w_tr)))
+        else:
+            parts.append(torch.linspace(0.15, outer_start, 8, dtype=DTYPE, device=device)[:-1])
+        parts.append(torch.linspace(outer_start, r_max_ratio, 9, dtype=DTYPE, device=device))
+        alphas = torch.cat(parts)
+        r_grid_parts = [
+            torch.linspace(0.0, r_max_ratio, 350, dtype=DTYPE, device=device),
+            torch.linspace(outer_start - 0.2 * w_tr, r_max_ratio, 100, dtype=DTYPE, device=device),
+        ]
+        if hr_val > 0.0:
+            r_grid_parts.append(
+                torch.clamp(hr + w_tr * torch.linspace(-0.2, 1.2, 100, dtype=DTYPE, device=device),
+                            min=0.0, max=r_max_ratio)
+            )
+        r_grid = torch.cat(r_grid_parts)
+        y, r_max_ratio = _radial_target_unit(r_grid, loading, hr, hr_val, edge_smoothing)
+        wt = torch.where(r_grid <= hr, torch.full_like(r_grid, 4.0), torch.ones_like(r_grid)) if hr_val > 0.0 else torch.ones_like(r_grid)
+
+    ratio2 = (r_grid[:, None] / alphas[None, :]) ** 2
+    inside = ratio2 < 1.0
+    omr2 = torch.where(inside, 1.0 - ratio2, torch.ones_like(ratio2))
+    A = torch.where(inside, omr2 * torch.sqrt(omr2), torch.zeros_like(ratio2))
+    Aw = A * wt[:, None]
+    yw = y * wt
+    M = int(alphas.shape[0])
+    reg = 1e-10 * torch.eye(M, dtype=DTYPE, device=device)
+    betas = torch.linalg.solve(Aw.T @ Aw + reg, Aw.T @ yw)
+
+    # 64-pt Gauss-Legendre radial integrals on [0, r_max_ratio] using the smooth
+    # C^2 target envelope for exact thrust & torque conservation.
+    gl_x, gl_w = _gauss_legendre_unit(64, device)
+    r_q = gl_x * r_max_ratio
+    dr_q = gl_w * r_max_ratio
+    w_q, _ = _radial_target_unit(r_q, loading, hr, hr_val, edge_smoothing)
+    # Dimensionless area averages (normalized by pi * R^2): int_0^{r_max} 2 r w(r) dr.
+    I_1 = torch.clamp((2.0 * r_q * w_q * dr_q).sum(), min=1e-30)
+    I_2 = torch.clamp((2.0 * r_q * w_q * w_q * dr_q).sum(), min=1e-30)
+
+    spec = dict(
+        mode="superposition_g2",
+        alphas=alphas,
+        betas=betas,
+        r_max_ratio=r_max_ratio,
+        I_1=I_1,
+        I_2=I_2,
+        r_q=r_q,
+        dr_q=dr_q,
+        w_q=w_q,
+    )
+    if cache_key is not None:
+        _CONWAY_BASIS_CACHE[cache_key] = spec
+    return spec
+
+
+def _eval_conway_single_g23(d_perp: torch.Tensor, z: torch.Tensor,
+                            radius: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Exact closed-form Conway (1995) single-radius mode w(r) = (r/R)^2 (1-(r/R)^2)^(3/2)."""
+    inv_a = 1.0 / radius
+    r2_raw = (d_perp * d_perp).sum(dim=-1)
+    r2 = r2_raw * (inv_a * inv_a)
+    mu, ze = _oblate_coords(r2, z, inv_a)
+    mu2 = mu * mu
+    ze2 = ze * ze
+    q1h, q3h, q5h, d1h, d3h, d5h = _oblate_qd_135(mu)
+
+    # w(r) = g_2(r; R) - g_3(r; R) -> Legendre weights (a1, a3, a5) = (6/35, -2/45, -8/63).
+    a1 = 6.0 / 35.0
+    a3 = -2.0 / 45.0
+    a5 = -8.0 / 63.0
+    P3_over_z = 0.5 * (5.0 * ze2 - 3.0)
+    P5_over_z = 0.125 * (63.0 * ze2 * ze2 - 70.0 * ze2 + 15.0)
+    vz_h = ze * (a1 * q1h + a3 * P3_over_z * q3h + a5 * P5_over_z * q5h)
+
+    Pp3 = 1.5 * (5.0 * ze2 - 1.0)
+    Pp5 = (15.0 / 8.0) * (21.0 * ze2 * ze2 - 14.0 * ze2 + 1.0)
+    vr_fac = ((0.5 * a1 * d1h + (a3 / 12.0) * Pp3 * d3h + (a5 / 30.0) * Pp5 * d5h)
+              / (1.0 + mu2)) * inv_a
+
+    inside = r2 < 1.0
+    omr2 = torch.where(inside, 1.0 - r2, torch.ones_like(r2))
+    w_disk = torch.where(inside, r2 * omr2 * torch.sqrt(omr2), torch.zeros_like(r2))
+    vz = torch.where(z >= 0.0, 2.0 * w_disk - vz_h, vz_h)
+    v_perp = vr_fac.unsqueeze(-1) * d_perp
+    return vz, v_perp, w_disk
+
+
+def _eval_conway_g2_superposition(d_perp: torch.Tensor, z: torch.Tensor,
+                                  radii: torch.Tensor,
+                                  betas: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Exact closed-form Conway (1995) batched superposition sum_j beta_j g_2(r, z; a_j)."""
+    inv_a = 1.0 / radii[None, :]
+    r2_raw = (d_perp * d_perp).sum(dim=-1, keepdim=True)
+    r2 = r2_raw * (inv_a * inv_a)
+    mu, ze = _oblate_coords(r2, z[:, None], inv_a)
+    mu2 = mu * mu
+    ze2 = ze * ze
+    q1h, q3h, d1h, d3h = _oblate_qd_13(mu)
+
+    vz_h = ze * (0.6 * q1h + 0.2 * (5.0 * ze2 - 3.0) * q3h)
+    inside = r2 < 1.0
+    omr2 = torch.where(inside, 1.0 - r2, torch.ones_like(r2))
+    w_disk_m = torch.where(inside, omr2 * torch.sqrt(omr2), torch.zeros_like(r2))
+    vz_m = torch.where(z[:, None] >= 0.0, 2.0 * w_disk_m - vz_h, vz_h)
+    vz = vz_m @ betas
+    w_disk = w_disk_m @ betas
+    vr_fac = (((0.3 * d1h + 0.05 * (5.0 * ze2 - 1.0) * d3h) / (1.0 + mu2)) * inv_a) @ betas
+    v_perp = vr_fac[:, None] * d_perp
+    return vz, v_perp, w_disk
 
 
 def _disk_operating_tensors(disk: ActuatorDisk, freestream: torch.Tensor,
@@ -558,27 +866,30 @@ def _disk_operating_tensors(disk: ActuatorDisk, freestream: torch.Tensor,
         Qc = torch.tensor(disk.Qc, dtype=DTYPE, device=device)
         CP_eff = None
 
-    # Exact radial quadrature on [0, R + 4 * delta_r] for thrust & torque conservation.
-    gl_x, gl_w = _gauss_legendre_unit(32, device)
-    r_max = radius + 4.0 * delta_r
-    r_q = gl_x * r_max
-    dr_q = gl_w * r_max
-    f_q = _radial_shape(r_q, radius, hub_radius, delta_r, disk.loading)
-    I_T = torch.clamp((2.0 * math.pi * r_q * f_q * dr_q).sum(), min=1e-30)
-    area_disk = math.pi * radius * radius
-    c_T = Tc * area_disk / I_T
-    dcp0_q = c_T * f_q
-    radicand_q = torch.clamp(u_a_in * u_a_in + dcp0_q, min=0.04 * u_a_in * u_a_in)
-    w_a_q = 0.5 * (-u_a_in + torch.sqrt(radicand_q))
-    area_ann = torch.clamp(math.pi * (radius * radius - hub_radius * hub_radius), min=1e-30)
-    w_a_mean = (2.0 * math.pi * r_q * w_a_q * dr_q).sum() / area_ann
+    # Exact Conway (1995) radial basis & disk-plane thrust/torque normalization.
+    # Disk Bernoulli total-pressure jump: dCp0(r) = 4 * w_a(r) * (u_a_in + w_a(r))
+    # Thrust conservation: (1/2) int dCp0 dA = (1/2) * Tc * A_disk
+    #   <=> 4 * I_1 * u_a_in * c_w + 4 * I_2 * c_w^2 = Tc.
+    hub_ratio = hub_radius / radius
+    basis = _conway_basis_spec(disk.loading, hub_ratio, disk.edge_smoothing, device)
+    I_1 = basis["I_1"]
+    I_2 = basis["I_2"]
+    disc = torch.clamp((I_1 * u_a_in) ** 2 + I_2 * Tc, min=0.04 * (I_1 * u_a_in) ** 2)
+    c_w = Tc / (2.0 * (I_1 * u_a_in + torch.sqrt(disc)))
 
-    # Angular momentum conservation for swirl normalization.
+    area_disk = math.pi * radius * radius
+    area_ann = torch.clamp(math.pi * (radius * radius - hub_radius * hub_radius), min=1e-30)
+    w_a_mean = (c_w * I_1) * (area_disk / area_ann)
+
+    # Disk-plane angular momentum conservation for swirl normalization:
+    #   Q* = int r * (u_a_in + w_a(r)) * v_th(r) * 2*pi*r dr = 0.5 * Qc * A_disk * R.
+    r_q = basis["r_q"] * radius
+    dr_q = basis["dr_q"] * radius
+    w_unit_q = basis["w_q"]
+    w_a_q = c_w * w_unit_q
     r_core = 0.05 * radius
-    r_eff_q = torch.sqrt(r_q * r_q + r_core * r_core)
-    v_th_base_q = f_q * (r_q * r_q / (r_q * r_q + r_core * r_core)) / r_eff_q
+    v_th_base_q = w_unit_q * r_q / (r_q * r_q + r_core * r_core)
     I_Q = torch.clamp((2.0 * math.pi * r_q * r_q * (u_a_in + w_a_q) * v_th_base_q * dr_q).sum(), min=1e-30)
-    # Q* in rho=1, U_inf=1 units = 0.5 * Qc * A_disk * R
     Q_star = 0.5 * Qc * area_disk * radius
     c_Q = Q_star / I_Q
 
@@ -588,8 +899,8 @@ def _disk_operating_tensors(disk: ActuatorDisk, freestream: torch.Tensor,
         delta_r=delta_r, delta_x=delta_x, area_disk=area_disk,
         u_in_vec=u_in_vec, u_a_in=u_a_in, u_perp_in=u_perp_in,
         J_nom=J_nom, J_eff=J_eff, CT_eff=CT_eff, CP_eff=CP_eff,
-        Tc=Tc, Qc=Qc, c_T=c_T, c_Q=c_Q, w_a_mean=w_a_mean,
-        r_core=r_core, Q_star=Q_star,
+        Tc=Tc, Qc=Qc, c_w=c_w, c_Q=c_Q, w_a_mean=w_a_mean,
+        r_core=r_core, Q_star=Q_star, basis=basis,
     )
 
 
@@ -638,59 +949,44 @@ def evaluate_disk_field(disks: Sequence[ActuatorDisk], points: torch.Tensor,
         center = op["center"]
         axis = op["axis"]
         radius = op["radius"]
-        hub_radius = op["hub_radius"]
-        delta_r = op["delta_r"]
         delta_x = op["delta_x"]
         u_a_in = op["u_a_in"]
-        w_a_mean = op["w_a_mean"]
+        c_w = op["c_w"]
+        basis = op["basis"]
 
-        rel = pts - center
+        lead_shape = pts.shape[:-1]
+        rel = (pts - center).reshape(-1, 3)
         x_a = (rel * axis).sum(dim=-1)
         d_perp = rel - x_a.unsqueeze(-1) * axis
-        eps_r = 1e-6 * radius
-        r = torch.sqrt((d_perp * d_perp).sum(dim=-1) + eps_r * eps_r)
-        e_r = d_perp / r.unsqueeze(-1)
-        e_th = torch.linalg.cross(axis.expand_as(e_r), e_r)
 
-        # Conway / semi-infinite vortex cylinder axial factor s(x_a) and s'(x_a).
-        denom_x = torch.sqrt(x_a * x_a + radius * radius)
-        s_x = 0.5 * (1.0 + x_a / denom_x)
-        ds_dx = 0.5 * (radius * radius) / (denom_x * denom_x * denom_x)
+        # Exact closed-form Conway (1995) axial + radial induction (strictly solenoidal
+        # everywhere in R^3, strictly irrotational outside the slipstream).
+        r2_raw = (d_perp * d_perp).sum(dim=-1)
+        if basis["mode"] == "single_g23":
+            vz_u, vp_u, w_unit_pos = _eval_conway_single_g23(d_perp, x_a, radius)
+        else:
+            radii_phys = basis["alphas"] * radius
+            vz_u, vp_u, _ = _eval_conway_g2_superposition(d_perp, x_a, radii_phys, basis["betas"])
+            r_norm = torch.sqrt(r2_raw + (1e-12 * radius) ** 2) / radius
+            hub_ratio = op["hub_radius"] / radius
+            w_unit_pos, _ = _radial_target_unit(
+                r_norm, disk.loading, hub_ratio, float(hub_ratio.detach()), disk.edge_smoothing,
+            )
 
-        # Mass-conserving slipstream radius R_s(x_a) and d(ln R_s)/dx_a.
-        u_jet_mean = torch.clamp(u_a_in + 2.0 * s_x * w_a_mean, min=0.1 * u_a_in)
-        r_s = radius * torch.sqrt(torch.clamp(u_a_in + w_a_mean, min=0.1 * u_a_in) / u_jet_mean)
-        dln_rs_dx = -w_a_mean * ds_dx / u_jet_mean
+        v_a = c_w * vz_u
+        v_perp = c_w * vp_u
+        w_signed = c_w * w_unit_pos
+        dcp0_disk = 4.0 * w_signed * (u_a_in + w_signed)
 
-        # Streamtube-mapped disk radius.
-        r_tilde = r * (radius / r_s)
-        f_t = _radial_shape(r_tilde, radius, hub_radius, delta_r, disk.loading)
-        dcp0_disk = op["c_T"] * f_t
-        radicand = torch.clamp(u_a_in * u_a_in + dcp0_disk, min=0.04 * u_a_in * u_a_in)
-        w_a = 0.5 * (-u_a_in + torch.sqrt(radicand))
-
-        v_a = 2.0 * s_x * w_a
-
-        # 1D mean-streamtube contraction inside (pointwise divergence-free for uniform
-        # loading; engineering slipstream approximation for radial conway_elliptic
-        # profiles) blended into a smooth 1/r^2 exterior radial decay.
-        v_r_in = (u_a_in + v_a) * r * dln_rs_dx
-        v_r_edge = u_jet_mean * r_s * dln_rs_dx
-        v_r_out = v_r_edge * (r_s * r_s) / (r * r + eps_r * eps_r)
-        w_out = _sigmoid_tanh((r_s - r) / delta_r)
-        v_r = w_out * v_r_in + (1.0 - w_out) * v_r_out
-
-        # Downstream axial step H(x_a) for swirl & Bernoulli total-pressure jump.
+        # Smooth downstream axial step H(x_a) for swirl & Bernoulli total-pressure jump.
         h_x = _sigmoid_tanh(x_a / delta_x)
+        v_disk_flat = v_a.unsqueeze(-1) * axis + v_perp
         if disk.swirl:
             r_core = op["r_core"]
-            r_eff = torch.sqrt(r_tilde * r_tilde + r_core * r_core)
-            v_th_base = f_t * (r_tilde * r_tilde / (r_tilde * r_tilde + r_core * r_core)) / r_eff
-            v_th = float(disk.spin) * h_x * (radius / r_s) * op["c_Q"] * v_th_base
-            vel = vel + v_a.unsqueeze(-1) * axis + v_r.unsqueeze(-1) * e_r + v_th.unsqueeze(-1) * e_th
-        else:
-            vel = vel + v_a.unsqueeze(-1) * axis + v_r.unsqueeze(-1) * e_r
-        dcp0 = dcp0 + h_x * dcp0_disk
+            swirl_fac = float(disk.spin) * h_x * op["c_Q"] * w_unit_pos / (r2_raw + r_core * r_core)
+            v_disk_flat = v_disk_flat + swirl_fac.unsqueeze(-1) * torch.linalg.cross(axis.expand_as(d_perp), d_perp)
+        vel = vel + v_disk_flat.reshape(*lead_shape, 3)
+        dcp0 = dcp0 + (h_x * dcp0_disk).reshape(lead_shape)
 
     return vel, dcp0
 

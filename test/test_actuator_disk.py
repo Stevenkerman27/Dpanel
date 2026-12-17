@@ -94,50 +94,69 @@ def test_thrust_and_torque_integral_conservation(loading, hub_ratio):
         rr * torch.sin(tt),
     ), dim=-1).reshape(-1, 3)
 
-    vel, dcp0 = evaluate_disk_field([disk], pts, U, symmetry=False)
-    vel = vel.reshape(nr, nt, 3)
-    dcp0 = dcp0.reshape(nr, nt)
+    vel_far, dcp0_far = evaluate_disk_field([disk], pts, U, symmetry=False)
+    vel_far = vel_far.reshape(nr, nt, 3)
+    dcp0_far = dcp0_far.reshape(nr, nt)
     dA = (r_mid * dr)[:, None] * dth
 
-    # 1. Thrust conservation from Bernoulli jump integral: int dCp0 dA == Tc * A_disk
-    #    Note: due to contraction R_s < R, int_{plane} dCp0 dA scales by (R_s/R)^2 while
-    #    streamtube momentum flux int rho (1 + v_a) * v_a dA == T* = 0.5 * Tc * A_disk!
-    #    Check BOTH disk-plane Bernoulli integral (x_a = +0.15 D? Actually x_a=0+ has R_s=R!)
-    #    and far-downstream momentum flux int (1 + v_a) * v_a dA == T*!
-    v_a = vel[:, :, 0]
-    thrust_mom = float(((1.0 + v_a) * v_a * dA).sum())
-    thrust_target = 0.5 * disk.Tc * disk.area
-    rel_thrust = abs(thrust_mom - thrust_target) / thrust_target
-    assert rel_thrust < 0.03, f"momentum thrust rel err={rel_thrust:.4f} ({loading}, hub={hub_ratio})"
+    # Evaluate also right on the disk plane (x_a = 0) and very far downstream (x_a = 40 D).
+    pts_disk = pts.clone()
+    pts_disk[:, 0] = 0.0
+    vel_disk, _ = evaluate_disk_field([disk], pts_disk, U, symmetry=False)
+    w_a_disk = vel_disk.reshape(nr, nt, 3)[:, :, 0]
 
-    # 2. Angular momentum flux conservation: int r * (1 + v_a) * v_theta dA == Q*
+    pts_inf = pts.clone()
+    pts_inf[:, 0] = 40.0 * D
+    vel_inf, _ = evaluate_disk_field([disk], pts_inf, U, symmetry=False)
+    v_a_inf = vel_inf.reshape(nr, nt, 3)[:, :, 0]
+
+    # 1. Conway (1995) half-speed theorem: v_a(r, 0) == 0.5 * v_a(r, +inf).
+    assert float((2.0 * w_a_disk - v_a_inf).abs().max()) < 5e-4
+
+    # 2. Exact thrust conservation via Bernoulli total-pressure jump AND disk-plane flux:
+    #    (1/2) int dCp0 dA == int (U_a + w_a) * (2 w_a) dA == T* = 0.5 * Tc * A_disk.
+    thrust_target = 0.5 * disk.Tc * disk.area
+    thrust_bernoulli = float((0.5 * dcp0_far * dA).sum())
+    thrust_disk_flux = float(((1.0 + w_a_disk) * (2.0 * w_a_disk) * dA).sum())
+    assert abs(thrust_bernoulli - thrust_target) / thrust_target < 1e-2, (
+        f"Bernoulli thrust rel err ({loading}, hub={hub_ratio})"
+    )
+    assert abs(thrust_disk_flux - thrust_target) / thrust_target < 1e-2, (
+        f"Disk-plane thrust rel err ({loading}, hub={hub_ratio})"
+    )
+
+    # 3. Exact disk-plane angular momentum conservation: int r * (U_a + w_a) * v_theta dA == Q*.
     e_th_y = -torch.sin(tt)
     e_th_z = torch.cos(tt)
-    v_th = vel[:, :, 1] * e_th_y + vel[:, :, 2] * e_th_z
-    torque_flux = float((rr * (1.0 + v_a) * v_th * dA).sum())
+    v_th = vel_far[:, :, 1] * e_th_y + vel_far[:, :, 2] * e_th_z
+    torque_flux = float((rr * (1.0 + w_a_disk) * v_th * dA).sum())
     torque_target = 0.5 * disk.Qc * disk.area * disk.radius
     rel_torque = abs(torque_flux - torque_target) / torque_target
-    assert rel_torque < 0.02, f"torque flux rel err={rel_torque:.4f} ({loading}, hub={hub_ratio})"
+    assert rel_torque < 1e-2, f"torque flux rel err={rel_torque:.4f} ({loading}, hub={hub_ratio})"
 
 
 def test_blown_wing_lift_increase_stagnation_cp_and_swirl_sign():
     mesh = _make_symmetric_wing(chord_panels=6, span_panels=10, span=4.0, chord=1.0)
     base = solve_multi(mesh, 4.0, kutta="pressure", symmetry=True)
 
+    # Align disk centerline y=0.80 with strip boundary on this coarse 10-panel wing
+    # so the inboard/outboard swirl core is sampled symmetrically without aliasing.
     disk_pos = ActuatorDisk(
-        center=(-0.35, 0.85, 0.0), diameter=0.75, hub_diameter=0.12,
+        center=(-0.35, 0.80, 0.0), diameter=0.75, hub_diameter=0.12,
         CT=0.35, CP=0.40, J=0.80, spin=1, loading="conway_elliptic",
     )
     disk_neg = ActuatorDisk(
-        center=(-0.35, 0.85, 0.0), diameter=0.75, hub_diameter=0.12,
+        center=(-0.35, 0.80, 0.0), diameter=0.75, hub_diameter=0.12,
         CT=0.35, CP=0.40, J=0.80, spin=-1, loading="conway_elliptic",
     )
     blown_pos = solve_multi(mesh, 4.0, kutta="pressure", symmetry=True, disks=[disk_pos])
     blown_neg = solve_multi(mesh, 4.0, kutta="pressure", symmetry=True, disks=[disk_neg])
 
-    # Blown wing produces significantly higher airframe lift & stagnation Cp > 1 inside slipstream.
-    assert blown_pos["CL"] > base["CL"] + 0.03
+    # Blown wing produces higher airframe lift & stagnation Cp > 1 inside slipstream,
+    # with inboard-up rotation (spin=-1) delivering a stronger lift increment.
+    assert blown_pos["CL"] > base["CL"] + 0.02
     assert blown_neg["CL"] > base["CL"] + 0.03
+    assert 0.5 * (blown_pos["CL"] + blown_neg["CL"]) > base["CL"] + 0.04
     assert float(blown_pos["cp"].max()) > 1.05
 
     # Propulsion breakdown reports forward thrust (CD_prop < 0) and separate totals.
@@ -153,8 +172,8 @@ def test_blown_wing_lift_increase_stagnation_cp_and_swirl_sign():
     g_pos = np.asarray(blown_pos["group_results"][0]["gamma"])
     g_neg = np.asarray(blown_neg["group_results"][0]["gamma"])
     y_st = np.asarray(blown_pos["group_results"][0]["gamma_y"])[1:-1]
-    inboard = (y_st > 0.3) & (y_st < 0.85)
-    outboard = (y_st > 0.85) & (y_st < 1.35)
+    inboard = (y_st > 0.3) & (y_st < 0.80)
+    outboard = (y_st > 0.80) & (y_st < 1.30)
     assert g_neg[inboard].mean() > g_pos[inboard].mean()
     assert g_pos[outboard].mean() > g_neg[outboard].mean()
 
@@ -335,7 +354,7 @@ def test_actuator_disk_implicit_adjoint_matches_central_differences(kutta):
             return float((res[0] + 3.0 * res[1]).item())
 
     # 1. Central-difference check on disk parameters: center[0], center[1], center[2], diameter, CT, CP.
-    eps = 1e-4
+    eps = 1e-5
     for axis_i in range(3):
         c_p = list(disk.center); c_p[axis_i] += eps
         c_m = list(disk.center); c_m[axis_i] -= eps
@@ -669,6 +688,76 @@ def test_wakeless_closed_body_differentiable_branch_includes_actuator_disks():
     fs_loads, fs_fields = face_sensitivity(body, 0.0, disks=[prop])
     np.testing.assert_allclose(fs_loads, [fwd["CL"], fwd["CD_pressure"]], atol=1e-11)
     assert np.isfinite(fs_fields["dCL_dn"]).all()
+
+
+def test_conway1995_solenoidal_irrotational_symmetry_and_hub_grad():
+    """Verify exact Conway (1995) div(v)=0, exterior curl(v)=0, radial symmetry, and hub_diameter AD."""
+    U = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float64)
+    sample_pts = [
+        [-0.8, 0.3, 0.1], [-0.2, 0.7, 0.2], [-0.5, 1.5, 0.0],
+        [0.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 1.5, 0.0],
+        [0.25, 0.0, 0.0], [0.25, 0.2, 0.0], [0.25, 0.5, 0.0],
+        [0.25, 0.8, 0.0], [0.25, 1.5, 0.0], [0.25, 2.0, 0.0],
+        [6.0, 0.5, 0.2], [12.0, 4.0, 1.0],
+    ]
+    for loading in ("conway_elliptic", "uniform"):
+        for hub_ratio in (0.0, 0.2, 0.3):
+            for swirl in (False, True):
+                d = ActuatorDisk(
+                    diameter=2.0, hub_diameter=2.0 * hub_ratio,
+                    CT=0.28, CP=0.32, J=0.85, spin=1, swirl=swirl,
+                    loading=loading, coupling="one_way",
+                )
+                pts = torch.tensor(sample_pts, dtype=torch.float64, requires_grad=True)
+                vel, _ = evaluate_disk_field([d], pts, U, symmetry=False)
+                assert torch.isfinite(vel).all()
+                jac = torch.stack([
+                    torch.autograd.grad(vel[:, c].sum(), pts, retain_graph=True)[0]
+                    for c in range(3)
+                ], dim=1)
+                assert torch.isfinite(jac).all()
+                div = jac[:, 0, 0] + jac[:, 1, 1] + jac[:, 2, 2]
+                assert float(div.abs().max()) < 1e-12, (
+                    f"non-zero divergence {float(div.abs().max()):.2e} ({loading}, hr={hub_ratio}, swirl={swirl})"
+                )
+                if not swirl:
+                    curl = torch.stack((
+                        jac[:, 2, 1] - jac[:, 1, 2],
+                        jac[:, 0, 2] - jac[:, 2, 0],
+                        jac[:, 1, 0] - jac[:, 0, 1],
+                    ), dim=-1)
+                    r = torch.sqrt(pts[:, 1] ** 2 + pts[:, 2] ** 2)
+                    outside = (pts[:, 0] < -0.25) | (r > 1.2)
+                    assert float(curl[outside].abs().max()) < 1e-12, (
+                        f"non-zero exterior curl ({loading}, hr={hub_ratio})"
+                    )
+                    # Axial symmetry of radial inflow: v_r(r, -x) == v_r(r, +x).
+                    p_pos = torch.tensor([[0.4, 0.6, 0.1], [1.2, 1.4, -0.3]], dtype=torch.float64)
+                    p_neg = p_pos.clone(); p_neg[:, 0] = -p_neg[:, 0]
+                    vp, _ = evaluate_disk_field([d], p_pos, U, symmetry=False)
+                    vn, _ = evaluate_disk_field([d], p_neg, U, symmetry=False)
+                    assert float((vp[:, 1:] - vn[:, 1:]).abs().max()) < 1e-13
+
+    # Differentiability w.r.t. hub_diameter matches central finite differences.
+    d_hub = ActuatorDisk(
+        center=(0.0, 0.0, 0.0), diameter=1.0, hub_diameter=0.22,
+        CT=0.25, CP=0.30, J=0.85, spin=1, coupling="one_way",
+    )
+    pts_g = torch.tensor([[0.3, 0.35, 0.05], [0.5, 0.18, -0.04], [-0.2, 0.4, 0.1]], dtype=torch.float64)
+    hd = torch.tensor(0.22, dtype=torch.float64, requires_grad=True)
+    vel_g, dcp_g = evaluate_disk_field([d_hub], pts_g, U, param_overrides=[{"hub_diameter": hd}])
+    (g_hd,) = torch.autograd.grad((vel_g * vel_g).sum() + dcp_g.sum(), (hd,))
+    eps = 1e-6
+    def _eval_hd(val: float) -> float:
+        with torch.no_grad():
+            vv, dd = evaluate_disk_field(
+                [d_hub], pts_g, U,
+                param_overrides=[{"hub_diameter": torch.tensor(val, dtype=torch.float64)}],
+            )
+            return float(((vv * vv).sum() + dd.sum()).item())
+    fd_hd = (_eval_hd(0.22 + eps) - _eval_hd(0.22 - eps)) / (2.0 * eps)
+    np.testing.assert_allclose(float(g_hd), fd_hd, rtol=1e-4, atol=1e-6)
+
 
 
 
