@@ -241,7 +241,8 @@ def filament_velocity(points, start, end, strength, core_radius, block=512, *, r
 
 def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=1e-4, device="cpu",
                   diffusion=0., local_chords=None, cached_wall=None, cached_wall_source=None,
-                  point_groups=None, inter_group_core_scale=1.0, disks=(), disk_inflows=None):
+                  point_groups=None, inter_group_core_scale=1.0, disks=(), disk_inflows=None,
+                  symmetry=None):
     """Freestream + exact P1 wall finite difference + regularized ribbon wake.
 
     When point_groups is supplied alongside inter_group_core_scale > 1.0 on a
@@ -324,6 +325,8 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
         total_rays = sum(len(x) for x in ray_a)
         return filament_velocity(eval_points, all_a, all_b, all_g, all_r, rays=total_rays, device=device)
 
+    use_sym = bool(mesh.symmetry) if symmetry is None else bool(symmetry)
+
     def _eval_disk(eval_points):
         if not disks:
             return 0.0
@@ -332,13 +335,13 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
         U_t = torch.tensor(direction, dtype=torch.float64, device=device)
         v_d = disk_exterior_velocity(
             mesh, disks, U_t, eval_points,
-            symmetry=bool(mesh.symmetry), inflows=disk_inflows,
+            symmetry=use_sym, inflows=disk_inflows,
             step_fraction=step_fraction, device=device,
         )
         return v_d.detach().cpu().numpy()
 
     use_inter_scale = (point_groups is not None and inter_group_core_scale > 1.0 and len(mesh.groups) > 1)
-    if mesh.symmetry:
+    if use_sym:
         from .p1_steady_free_wake import _symmetric_evaluate
         if not use_inter_scale:
             return _symmetric_evaluate(points, lambda ep: _eval_wall(ep) + _eval_wakes(ep) + _eval_disk(ep), mesh.reference_chord)
@@ -718,9 +721,17 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             initial_alpha = gothert_alpha_deg(initial_alpha, mach_val)
     if not warm_start:
         mesh = freestream_wake(mesh, alpha_deg if initial_alpha is None else initial_alpha)
+    effective_symmetry = bool(mesh.symmetry)
+    if effective_symmetry and disks:
+        from .actuator_disk import disks_symmetry_error
+        sym_err = disks_symmetry_error(disks)
+        if sym_err is not None:
+            if static_operators is not None and "symmetry" in static_operators:
+                raise ValueError(sym_err)
+            effective_symmetry = False
     aa = Anderson(anderson_m)
     mirror = mirror_indices(np.vstack([g.wake_xyz for g in mesh.groups]),
-                            mesh.reference_chord*1e-9) if mesh.symmetry else None
+                            mesh.reference_chord*1e-9) if effective_symmetry else None
     grids={g.name:structured_wake(g) for g in mesh.groups}
     lengths={g.name:np.linalg.norm(np.diff(g.wake_xyz[grids[g.name]],axis=0),axis=2)
              for g in mesh.groups}
@@ -761,6 +772,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     static = prepare_static_operators(
         wall(mesh), static_operators,
         galerkin_order=galerkin_order, assembly_device=assembly_device,
+        symmetry=effective_symmetry,
     )
     if mach_val > 0.0:
         static["_mach"] = mach_val
@@ -769,7 +781,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     if str(assembly_device).startswith("cuda"):
         from .p1_batched_influence import source_invariants
         cached_wall_source = source_invariants(cached_wall.triangles, device=assembly_device)
-    disk_ctx = init_two_way_disks(disks, cached_wall, alpha_deg, mesh.symmetry, solve_device)
+    disk_ctx = init_two_way_disks(disks, cached_wall, alpha_deg, effective_symmetry, solve_device)
     current=mesh;history=[];status="completed"
     stop = None
     for iteration in range(iterations+1):
@@ -779,7 +791,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                           disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
                           coupling_iterations=iteration if disk_ctx["use_two_way"] else 0,
                           coupling_residual=disk_ctx["coupling_res"])
-        step_two_way_disks(current, disk_ctx, state, mesh.symmetry, solve_device)
+        step_two_way_disks(current, disk_ctx, state, effective_symmetry, solve_device)
         midpoints=[(g.wake_xyz[grids[g.name]][:-1]
                     +g.wake_xyz[grids[g.name]][1:]).reshape(-1,3)/2
                    for g in current.groups]
@@ -794,7 +806,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                                cached_wall=cached_wall, cached_wall_source=cached_wall_source,
                                point_groups=point_groups,
                                inter_group_core_scale=inter_group_core_scale,
-                               disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"])
+                               disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
+                               symmetry=effective_symmetry)
         map_rms=0.
         targets={};offset=0;direction_error=0.;map_error=0.;updates=0.
         wall_avoidance_hits = 0
@@ -964,7 +977,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     from .p1_steady_free_wake import mean_wake_velocity
     _, wakes = mean_wake_velocity(current,state,device=assembly_device,
         core_radius=core_radius, diffusion=diffusion,
-        disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"])
+        disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
+        symmetry=effective_symmetry)
     balance = aggregate_balance_diagnostics(wakes, state["CL"])
     balance.update(filament_direction_residual=direction_error,
                    filament_normal_slip_rms=slip_rms)

@@ -348,10 +348,12 @@ def _disk_coupling_terms(model, wing, mesh, xyz, U, meta, disk_tensors, work_dev
     for (disk_idx, key), tensor in zip(param_keys, disk_tensors):
         overrides[disk_idx][key] = tensor
     overrides_arg = [ov or None for ov in overrides]
-    use_sym = bool(getattr(wing, "symmetry", False))
     disk_inflows = meta.get("disk_inflows")
+    # fixed_wake_geometry always assembles the full-domain Galerkin wall matrix
+    # (no half-domain algebraic reduction), so expand_disks only mirrors disks
+    # physically without imposing half-domain swirl restrictions.
     v_disk_face, dcp0_face = evaluate_disk_field(
-        disks, mesh["centers"], U, symmetry=use_sym,
+        disks, mesh["centers"], U, symmetry=False,
         inflows=disk_inflows, param_overrides=overrides_arg,
     )
     sigma_disk = (v_disk_face * mesh["normals"]).sum(dim=1)

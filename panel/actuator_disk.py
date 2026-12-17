@@ -301,6 +301,117 @@ def coerce_disks(disks) -> tuple[ActuatorDisk, ...]:
     return tuple(ActuatorDisk.from_dict(item) for item in disks)
 
 
+def _disk_has_swirl(disk: ActuatorDisk) -> bool:
+    """Return True if the disk can produce nonzero tangential swirl velocity."""
+    if not disk.swirl:
+        return False
+    return (
+        abs(disk.Qc) > 1e-15
+        or disk.cp_curve is not None
+        or (disk.dCP_dJ is not None and abs(disk.dCP_dJ) > 0.0)
+    )
+
+
+def _disks_are_mirror_pair(a: ActuatorDisk, b: ActuatorDisk) -> bool:
+    """Return True if physical disks a and b are exact y=0 mirror images."""
+    tol = 1e-9 * max(a.radius, b.radius, 1.0)
+    if (abs(a.center[0] - b.center[0]) > tol
+            or abs(a.center[1] + b.center[1]) > tol
+            or abs(a.center[2] - b.center[2]) > tol):
+        return False
+    if (abs(a.axis[0] - b.axis[0]) > 1e-9
+            or abs(a.axis[1] + b.axis[1]) > 1e-9
+            or abs(a.axis[2] - b.axis[2]) > 1e-9):
+        return False
+    if (abs(a.diameter - b.diameter) > tol
+            or abs(a.hub_diameter - b.hub_diameter) > tol
+            or a.loading != b.loading
+            or abs(a.edge_smoothing - b.edge_smoothing) > 1e-12
+            or a.coupling != b.coupling):
+        return False
+    if abs(a.Tc - b.Tc) > 1e-12 * max(1.0, abs(a.Tc), abs(b.Tc)):
+        return False
+    if a.ct_curve != b.ct_curve or a.dCT_dJ != b.dCT_dJ:
+        return False
+    if (a.J is None) != (b.J is None):
+        return False
+    if a.J is not None and abs(a.J - b.J) > 1e-12 * max(1.0, abs(a.J), abs(b.J)):
+        return False
+    swirl_a, swirl_b = _disk_has_swirl(a), _disk_has_swirl(b)
+    if swirl_a != swirl_b:
+        return False
+    if swirl_a:
+        if a.spin != -b.spin:
+            return False
+        if abs(a.Qc - b.Qc) > 1e-12 * max(1.0, abs(a.Qc), abs(b.Qc)):
+            return False
+        if a.cp_curve != b.cp_curve or a.dCP_dJ != b.dCP_dJ:
+            return False
+    return True
+
+
+def disks_symmetry_error(disks: Sequence[ActuatorDisk]) -> str | None:
+    """Return an explanation string if disks break y=0 mirror symmetry, else None.
+
+    Under the improper reflection R = diag(1, -1, 1), polar velocity components
+    transform as V(R x) = R V(x), while axial swirl (angular velocity) flips sign.
+    Half-domain symmetry=True therefore requires:
+    - off-centerline swirling disks to be counter-rotating mirror pairs;
+    - centerline disks to have zero lateral axis component (axis[1] == 0) and no
+      active swirl;
+    - any explicit off-centerline mirror_spin='none' disks to be paired with an
+      exact counter-rotating mirror partner (equal thrust/geometry/curves).
+    """
+    unpaired: list[ActuatorDisk] = []
+    for disk in coerce_disks(disks):
+        off_center = abs(disk.center[1]) > 1e-9 * disk.radius
+        if off_center:
+            if disk.mirror_spin == "co" and _disk_has_swirl(disk):
+                return (
+                    f"Disk '{disk.name}' has co-rotating swirl (mirror_spin='co') off "
+                    f"centerline (y={disk.center[1]:.4g}), which breaks y=0 mirror "
+                    "symmetry and is incompatible with half-domain symmetry=True"
+                )
+            if disk.mirror_spin == "none":
+                unpaired.append(disk)
+        else:
+            if abs(disk.axis[1]) > 1e-9:
+                return (
+                    f"Centerline disk '{disk.name}' has nonzero lateral axis component "
+                    f"axis[1]={disk.axis[1]:.4g}, which breaks y=0 mirror symmetry and "
+                    "is incompatible with half-domain symmetry=True"
+                )
+            if _disk_has_swirl(disk):
+                return (
+                    f"Centerline disk '{disk.name}' has active swirl (swirl=True, "
+                    f"Qc={disk.Qc:.4g}), which breaks y=0 mirror symmetry (axial swirl "
+                    "is antisymmetric across y=0) and is incompatible with half-domain "
+                    "symmetry=True"
+                )
+    used = [False] * len(unpaired)
+    for i, disk in enumerate(unpaired):
+        if used[i]:
+            continue
+        matched = False
+        for j in range(i + 1, len(unpaired)):
+            if not used[j] and _disks_are_mirror_pair(disk, unpaired[j]):
+                used[i] = used[j] = True
+                matched = True
+                break
+        if not matched:
+            return (
+                f"Disk '{disk.name}' has mirror_spin='none' off centerline "
+                f"(y={disk.center[1]:.4g}) without a matching counter-rotating mirror "
+                "partner, which is incompatible with half-domain symmetry=True"
+            )
+    return None
+
+
+def disks_compatible_with_symmetry(disks: Sequence[ActuatorDisk]) -> bool:
+    """Return True if disks preserve y=0 mirror symmetry V(R x) = R V(x)."""
+    return disks_symmetry_error(disks) is None
+
+
 def expand_disks(disks: Sequence[ActuatorDisk], *, symmetry: bool = False) -> list[tuple[ActuatorDisk, bool, int]]:
     """Expand actuator disks with counter-rotating (default) y=0 symmetry mirrors.
 
@@ -313,14 +424,14 @@ def expand_disks(disks: Sequence[ActuatorDisk], *, symmetry: bool = False) -> li
     Returns a list of ``(physical_disk, is_mirror, parent_index)`` tuples.
     Centerline disks (|y| <= 1e-9 * R) are never mirrored.
     """
+    coerced = coerce_disks(disks)
+    if symmetry:
+        err = disks_symmetry_error(coerced)
+        if err is not None:
+            raise ValueError(err)
     out: list[tuple[ActuatorDisk, bool, int]] = []
-    for idx, disk in enumerate(coerce_disks(disks)):
+    for idx, disk in enumerate(coerced):
         off_center = abs(disk.center[1]) > 1e-9 * disk.radius
-        if symmetry and off_center and disk.mirror_spin == "none":
-            raise ValueError(
-                f"Disk '{disk.name}' has mirror_spin='none' off centerline (y={disk.center[1]:.4g}), "
-                "which is incompatible with half-domain symmetry=True"
-            )
         primary = replace(disk, mirror_spin="none") if disk.mirror_spin != "none" else disk
         out.append((primary, False, idx))
         if disk.mirror_spin == "none" or not off_center:

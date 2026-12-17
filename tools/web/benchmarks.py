@@ -1467,7 +1467,7 @@ def _load_prop_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: 
             if not row.get("is_mirror", False)
         }
         out = []
-        for d, is_m, _ in expand_disks([ActuatorDisk.from_dict(x) for x in raw_list], symmetry=True):
+        for d, is_m, _ in expand_disks([ActuatorDisk.from_dict(x) for x in raw_list], symmetry=False):
             row = d.to_dict()
             row["is_mirror"] = bool(is_m)
             # Match archived propulsion telemetry (CT/J_eff/u_axial_in) while preserving full disk geometry.

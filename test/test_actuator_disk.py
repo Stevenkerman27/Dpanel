@@ -528,5 +528,82 @@ def test_hybrid_cuda_assembly_cpu_solve_disk_offloads_weak_source_rhs():
     assert res_hybrid["propulsion"]["CD_prop"] == pytest.approx(res_cpu["propulsion"]["CD_prop"], rel=0.0, abs=1e-10)
 
 
+def test_symmetry_compatibility_guard_and_full_domain_fallback():
+    """Verify swirl, centerline, yawed, and asymmetric-thrust symmetry rules."""
+    from panel.p1_filament_free_wake import solve_filament_free_wake
+
+    mesh = _make_symmetric_wing(chord_panels=4, span_panels=8, span=4.0, chord=1.0)
+    common = dict(diameter=0.7, hub_diameter=0.1, CT=0.30, CP=0.35, J=0.85, coupling="one_way")
+
+    # 1. Counter-rotating off-centerline pair: compatible with explicit symmetry=True
+    #    and strictly idempotent when passed back already expanded.
+    d_counter = ActuatorDisk(center=(-0.3, 0.8, 0.02), axis=(1.0, 0.0, -0.03), mirror_spin="counter", **common)
+    expanded_counter = [d for d, _, _ in expand_disks([d_counter], symmetry=True)]
+    assert len(expand_disks(expanded_counter, symmetry=True)) == 2
+    r_full = solve_multi(mesh, 5.0, symmetry=False, disks=[d_counter])
+    r_half = solve_multi(mesh, 5.0, symmetry=True, disks=[d_counter])
+    assert r_half["symmetry"] is True
+    assert abs(r_half["CL"] - r_full["CL"]) < 1e-10
+    assert np.max(np.abs(r_half["cp"] - r_full["cp"])) < 1e-10
+
+    # 2. Centerline zero-swirl (ducted/jet) with axis_y == 0: compatible with symmetry=True.
+    d_center_jet = ActuatorDisk(
+        center=(-0.3, 0.0, 0.02), axis=(1.0, 0.0, -0.03),
+        diameter=0.7, hub_diameter=0.1, Tc=0.5, swirl=False, coupling="one_way",
+    )
+    r_cj_full = solve_multi(mesh, 5.0, symmetry=False, disks=[d_center_jet])
+    r_cj_half = solve_multi(mesh, 5.0, symmetry=True, disks=[d_center_jet])
+    assert r_cj_half["symmetry"] is True
+    assert abs(r_cj_half["CL"] - r_cj_full["CL"]) < 1e-10
+    assert np.max(np.abs(r_cj_half["cp"] - r_cj_full["cp"])) < 1e-10
+
+    # 3. Incompatible configurations MUST be rejected under explicit symmetry=True,
+    #    and automatically fall back to full-domain solve under default symmetry=None.
+    incompatible = [
+        ("co_rotating", [ActuatorDisk(center=(-0.3, 0.8, 0.02), axis=(1.0, 0.0, -0.03), mirror_spin="co", **common)]),
+        ("centerline_swirl", [ActuatorDisk(center=(-0.3, 0.0, 0.02), axis=(1.0, 0.0, -0.03), mirror_spin="counter", **common)]),
+        ("yawed_centerline", [ActuatorDisk(center=(-0.3, 0.0, 0.02), axis=(1.0, 0.12, 0.0), diameter=0.7, Tc=0.4, swirl=False, coupling="one_way")]),
+        ("asymmetric_thrust", [
+            ActuatorDisk(name="p_right", center=(-0.3, 0.8, 0.0), diameter=0.7, Tc=0.5, swirl=False, mirror_spin="none", coupling="one_way"),
+            ActuatorDisk(name="p_left", center=(-0.3, -0.8, 0.0), diameter=0.7, Tc=0.2, swirl=False, mirror_spin="none", coupling="one_way"),
+        ]),
+    ]
+    for label, disk_list in incompatible:
+        with pytest.raises(ValueError, match="symmetry=True"):
+            solve_multi(mesh, 5.0, symmetry=True, disks=disk_list)
+        ref = solve_multi(mesh, 5.0, symmetry=False, disks=disk_list)
+        auto = solve_multi(mesh, 5.0, disks=disk_list)
+        assert auto["symmetry"] is False, label
+        assert abs(auto["CL"] - ref["CL"]) < 1e-12, label
+        assert abs(auto["CD_pressure"] - ref["CD_pressure"]) < 1e-12, label
+        assert abs(auto["CM_y"] - ref["CM_y"]) < 1e-12, label
+        assert np.max(np.abs(auto["cp"] - ref["cp"])) < 1e-12, label
+
+    # 4. FixedWakePolarSolver and filament free wake also fall back cleanly on asymmetric swirl.
+    d_co = incompatible[0][1]
+    with pytest.raises(ValueError, match="symmetry=True"):
+        FixedWakePolarSolver(mesh, symmetry=True, disks=d_co)
+    polar = FixedWakePolarSolver(mesh, disks=d_co)
+    r_polar = polar.solve(5.0)
+    r_co_ref = solve_multi(mesh, 5.0, symmetry=False, disks=d_co)
+    assert r_polar["symmetry"] is False
+    assert abs(r_polar["CL"] - r_co_ref["CL"]) < 1e-10
+    assert np.max(np.abs(r_polar["cp"] - r_co_ref["cp"])) < 1e-10
+
+    w_fw = make_wing(chord_panels=3, span_panels=6, wake_panels=3, wake_length=3.0)
+    m_sym = candidate_mesh(w_fw.xyz, mirror_faces(w_fw.xyz, w_fw.faces),
+                           reference_area=w_fw.reference_area, reference_chord=w_fw.chord,
+                           wake_chords=3.0, wake_panels=3, symmetry=True)
+    m_full = candidate_mesh(w_fw.xyz, mirror_faces(w_fw.xyz, w_fw.faces),
+                            reference_area=w_fw.reference_area, reference_chord=w_fw.chord,
+                            wake_chords=3.0, wake_panels=3, symmetry=False)
+    fw_auto = solve_filament_free_wake(m_sym, 4.0, iterations=2, relaxation=0.4, disks=d_co)
+    fw_ref = solve_filament_free_wake(m_full, 4.0, iterations=2, relaxation=0.4, disks=d_co)
+    assert fw_auto["state"]["symmetry"] is False
+    assert abs(fw_auto["state"]["CL"] - fw_ref["state"]["CL"]) < 1e-10
+    assert np.max(np.abs(fw_auto["state"]["cp"] - fw_ref["state"]["cp"])) < 1e-10
+
+
+
 
 

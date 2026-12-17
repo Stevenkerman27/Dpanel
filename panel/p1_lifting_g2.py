@@ -394,7 +394,7 @@ class FixedWakePolarSolver:
     def __init__(self, mesh, *, symmetry=None, assembly_device="cpu", galerkin_order=3,
                  warm_start=True, mach=0.0, disks=(), **settings):
         from time import perf_counter
-        from .actuator_disk import coerce_disks
+        from .actuator_disk import coerce_disks, disks_symmetry_error
         from .compressibility import gothert_transform_mesh, validate_mach
         from .p1_galerkin_wall import assemble_galerkin_multi
         start = perf_counter()
@@ -402,6 +402,13 @@ class FixedWakePolarSolver:
         self.disks = coerce_disks(disks)
         if self.mach > 0.0 and self.disks:
             raise ValueError("Actuator disks require incompressible mode (mach=0.0)")
+        if self.disks:
+            sym_err = disks_symmetry_error(self.disks)
+            if sym_err is not None:
+                if symmetry is True:
+                    raise ValueError(sym_err)
+                if symmetry is None and mesh.symmetry:
+                    symmetry = False
         self.mesh, self.settings = mesh, settings
         self._solve_mesh = gothert_transform_mesh(mesh, self.mach)
         self.warm_start = warm_start
@@ -458,6 +465,7 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
     from .actuator_disk import (
         coerce_disks,
         compute_two_way_inflows,
+        disks_symmetry_error,
         evaluate_disk_field,
         expand_disks,
     )
@@ -487,6 +495,13 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
     if kutta not in ('pressure', 'signed_speed', 'potential_jump'):
         raise ValueError("kutta=pressure, signed_speed or potential_jump")
     backend,backend_source=resolve_backend(backend)
+    if disk_tuple:
+        sym_err = disks_symmetry_error(disk_tuple)
+        if sym_err is not None:
+            if symmetry is True or (operators is not None and "symmetry" in operators):
+                raise ValueError(sym_err)
+            if symmetry is None and operators is None and mesh.symmetry:
+                symmetry = False
     if operators is None:
         from .p1_galerkin_wall import assemble_galerkin_multi
         operators=assemble_galerkin_multi(mesh,order=galerkin_order,

@@ -457,7 +457,7 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
                        probe_fraction=0.055, step_fraction=0.009,
                        probe_floor_fraction=0.0, block=24,
                        potential_backend='numpy', device='cpu', extrapolate=False, core_radius=None, diffusion=0.,
-                       disks=(), disk_inflows=None):
+                       disks=(), disk_inflows=None, symmetry=None):
     """PV approximate velocity at EVERY wake-face centroid from both sheet sides.
 
     Evaluate the complete P1 potential on each side of each sheet then take
@@ -473,6 +473,7 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
     triangles=np.concatenate([wall.triangles]+[wm.triangles for wm in wake_meshes])
     field = None
     batched_vavg = None
+    use_sym = bool(mesh.symmetry) if symmetry is None else bool(symmetry)
     if core_radius is not None:
         from .p1_regularized_sheet_velocity_torch import TorchRegularizedP1SheetField
         from .p1_regularized_sheet_velocity import _triangle_geometry
@@ -488,7 +489,7 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
             stations=[None]+[stations(g) for g in mesh.groups], core_radius=core_radius*mesh.reference_chord,
             freestream=(np.cos(theta), 0., np.sin(theta)), quadrature_order=6, device=device)
         all_centers = np.concatenate([wm.centers for wm in wake_meshes]) if wake_meshes else np.empty((0, 3))
-        if mesh.symmetry:
+        if use_sym:
             all_v = _symmetric_evaluate(
                 all_centers, lambda p: field.velocity(p, chunk=256), mesh.reference_chord)
         else:
@@ -505,10 +506,10 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
         all_c = np.concatenate([wm.centers for wm in wake_meshes])
         def _eval_disk_c(p):
             return disk_exterior_velocity(
-                mesh, disk_tuple, U_d, p, symmetry=bool(mesh.symmetry),
+                mesh, disk_tuple, U_d, p, symmetry=use_sym,
                 inflows=disk_inflows, device=device,
             ).detach().cpu().numpy()
-        if mesh.symmetry:
+        if use_sym:
             all_vd = _symmetric_evaluate(all_c, _eval_disk_c, mesh.reference_chord)
         else:
             all_vd = _eval_disk_c(all_c)
@@ -822,8 +823,16 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
             and isinstance(continue_steps, int) and continue_steps >= 0
             and 0<max_step_fold_deg<=90 and 0<min_backtrack_factor<=1):
         raise ValueError('Invalid relaxation/iteration count or convergence tolerances')
+    explicit_symmetry = symmetry
     if symmetry is None:
-        symmetry = mesh.symmetry
+        symmetry = bool(mesh.symmetry)
+    if symmetry and disks:
+        from .actuator_disk import disks_symmetry_error
+        sym_err = disks_symmetry_error(disks)
+        if sym_err is not None:
+            if explicit_symmetry is True or (static_operators is not None and "symmetry" in static_operators):
+                raise ValueError(sym_err)
+            symmetry = False
     if wake_device is None:
         wake_device = assembly_device if (core_radius is not None or wake_potential_backend == 'torch') else 'cpu'
     arc = transport == "arclength"
@@ -875,7 +884,8 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                     probe_floor_fraction=probe_floor_fraction,
                     block=wake_velocity_block,potential_backend=wake_potential_backend,
                     device=wake_device, extrapolate=extrapolate, core_radius=core_radius, diffusion=diffusion,
-                    disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"])
+                    disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
+                    symmetry=symmetry)
         record=dict(iteration=i,CL=state['CL'],CL_gamma=state['CL_gamma'],
                 CD_pressure=state['CD_pressure'],CM_y=state['CM_y'],
                 elapsed_seconds=time.perf_counter()-t0,

@@ -177,12 +177,17 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         raise ValueError("solve_multi_torch requires Galerkin wall operators")
     from .actuator_disk import (
         coerce_disks,
+        disks_symmetry_error,
         duffy_rule_torch,
         evaluate_disk_field,
         summarize_propulsion,
         weak_source_rhs,
     )
     disk_tuple = coerce_disks(disks)
+    if symmetry is not None and disk_tuple:
+        sym_err = disks_symmetry_error(disk_tuple)
+        if sym_err is not None:
+            raise ValueError(sym_err)
     has_disk = bool(disk_tuple) or (disk_field is not None)
     v_disk_tan = None
     dcp0_face = None
