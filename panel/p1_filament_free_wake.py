@@ -753,16 +753,41 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             attached_wall_masks[g.name] = _group_attached_wall_mask(
                 mesh, g, max(1e-6 * mesh.reference_chord, 0.25 * c_g)
             )
+    audit_ctx = {}
+
+    def _ensure_audit_ctx():
+        if not audit_ctx:
+            from .p1_geometry_contact import GeometryGates, geometry_audit as _geom_audit, wake_wall_attachments
+            gates_local = GeometryGates(max_step_fraction=float('inf'))
+            audit_ctx["geometry_audit"] = _geom_audit
+            audit_ctx["materials"] = {g.name: prepare_wake_material(g) for g in mesh.groups}
+            audit_ctx["gates"] = gates_local
+            audit_ctx["declared"] = wake_wall_attachments(mesh, gates_local.tolerance_fraction * mesh.reference_chord)
+        return audit_ctx
+
+    def _audit_current_state(mesh_state):
+        ctx = _ensure_audit_ctx()
+        return ctx["geometry_audit"](
+            mesh_state,
+            {g.name: g.wake_xyz for g in mesh_state.groups},
+            ctx["materials"],
+            ctx["gates"],
+            declared=ctx["declared"],
+            allow_inter_group_crossing=allow_inter_wake_crossing,
+        )
+
     if intersection_guard:
-        from .p1_geometry_contact import GeometryGates, geometry_audit, wake_wall_attachments
-        materials = {g.name:prepare_wake_material(g) for g in mesh.groups}
-        gates = GeometryGates(max_step_fraction=float('inf'))
-        declared = wake_wall_attachments(mesh, gates.tolerance_fraction*mesh.reference_chord)
+        _ctx = _ensure_audit_ctx()
+        geometry_audit = _ctx["geometry_audit"]
+        materials = _ctx["materials"]
+        gates = _ctx["gates"]
+        declared = _ctx["declared"]
     def wall(m):
         extended = wall_extension(m, alpha_deg)
         return ribbon_quadrature(extended, {g.name: structured_wake(g) for g in extended.groups})
     from .p1_free_wake_common import (
         aggregate_balance_diagnostics,
+        contact_audit_status,
         engineering_tolerances_dict,
         evaluate_l1_checks,
         init_two_way_disks,
@@ -886,6 +911,21 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             load_cd_tol=load_cd_tol, load_cm_tol=load_cm_tol,
             load_window=load_window, not_collapsed=not_collapsed,
         )
+        contact_status, _ = contact_audit_status(
+            prev_record.get("geometry_contacts"),
+            reason=prev_record.get("geometry_reason"),
+        )
+        other_l1_ok = all(v for k, v in eng_checks_step.items() if k != "contacts")
+        if (stop_at_engineering and stop is None and other_l1_ok
+                and contact_status == "unchecked"):
+            final_audit = _audit_current_state(current)
+            final_contacts = final_audit["detail"]["contacts"]
+            final_reason = final_audit["reason"]
+            contact_status, c_ok = contact_audit_status(final_contacts, reason=final_reason)
+            eng_checks_step["contacts"] = c_ok
+            record["final_geometry_contacts"] = final_contacts
+            record["final_geometry_reason"] = final_reason
+        record["contact_check_status"] = contact_status
         record["load_window_span"] = span
         record["engineering_checks"] = eng_checks_step
         if save_callback:
@@ -974,6 +1014,15 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             if audit_nonadjacent_intersections(group.wake_xyz,group.wake_faces):
                 status="invalid_self_intersection"
                 break
+    if status == "completed" and record.get("contact_check_status") == "unchecked":
+        final_audit = _audit_current_state(current)
+        final_contacts = final_audit["detail"]["contacts"]
+        final_reason = final_audit["reason"]
+        c_status, c_ok = contact_audit_status(final_contacts, reason=final_reason)
+        record["final_geometry_contacts"] = final_contacts
+        record["final_geometry_reason"] = final_reason
+        record["contact_check_status"] = c_status
+        record["engineering_checks"] = dict(record["engineering_checks"], contacts=c_ok)
     from .p1_steady_free_wake import mean_wake_velocity
     _, wakes = mean_wake_velocity(current,state,device=assembly_device,
         core_radius=core_radius, diffusion=diffusion,

@@ -851,11 +851,33 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                 grid = structured_wake(g)
                 lengths = np.linalg.norm(np.diff(g.wake_xyz[grid], axis=0), axis=2)
                 release[g.name] = (grid, bridge_release(g, grid, lengths, bridge_width*mesh.reference_chord))
+    audit_ctx = {}
+
+    def _ensure_audit_ctx():
+        if not audit_ctx:
+            from .p1_geometry_contact import GeometryGates, geometry_audit as _geom_audit, wake_wall_attachments
+            gates_local = GeometryGates(max_step_fraction=float('inf'), max_fold_deg=max_step_fold_deg,
+                                        max_area_ratio=float('inf'))
+            audit_ctx["geometry_audit"] = _geom_audit
+            audit_ctx["gates"] = gates_local
+            audit_ctx["declared"] = wake_wall_attachments(mesh, gates_local.tolerance_fraction * mesh.reference_chord)
+        return audit_ctx
+
+    def _audit_current_state(mesh_state):
+        ctx = _ensure_audit_ctx()
+        return ctx["geometry_audit"](
+            mesh_state,
+            {g.name: g.wake_xyz for g in mesh_state.groups},
+            mat,
+            ctx["gates"],
+            declared=ctx["declared"],
+        )
+
     if intersection_guard:
-        from .p1_geometry_contact import GeometryGates, geometry_audit, wake_wall_attachments
-        gates = GeometryGates(max_step_fraction=float('inf'), max_fold_deg=max_step_fold_deg,
-                              max_area_ratio=float('inf'))
-        declared = wake_wall_attachments(mesh, gates.tolerance_fraction*mesh.reference_chord)
+        _ctx = _ensure_audit_ctx()
+        geometry_audit = _ctx["geometry_audit"]
+        gates = _ctx["gates"]
+        declared = _ctx["declared"]
     def wall(m):
         return wall_extension(m, alpha_deg) if core_radius is not None else m
     fixed = prepare_static_operators(
@@ -961,6 +983,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         prev_record = history[-2] if i > 0 else {}
         prev_factor = prev_record.get("orientation_backtracking", {}).get("factor", 1.0)
         not_collapsed = mobile_step(prev_factor, prev_record.get("severe_fraction", 0.), min_backtrack_factor)
+        from .p1_free_wake_common import contact_audit_status
         eng_checks, span = evaluate_l1_checks(
             history, state, record["map_rms"],
             geometry_tol=geometry_tol, load_cl_tol=load_cl_tol,
@@ -968,6 +991,24 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
             load_window=load_window, not_collapsed=not_collapsed,
             mobile_ok=not any(frozen.values()),
         )
+        contact_status, _ = contact_audit_status(
+            prev_record.get("geometry_contacts"),
+            reason=prev_record.get("geometry_reason"),
+        )
+        other_l1_ok = all(v for k, v in eng_checks.items() if k != "contacts")
+        other_settled_ok = all(eng_checks[k] for k in ("map", "step", "inner", "mobile", "not_collapsed"))
+        if (contact_status == "unchecked"
+                and ((stop_at_engineering and engineering_stop is None and other_l1_ok)
+                     or (stop_at_map and other_settled_ok)
+                     or (stop_at_equilibrium and other_settled_ok))):
+            final_audit = _audit_current_state(current)
+            final_contacts = final_audit["detail"]["contacts"]
+            final_reason = final_audit["reason"]
+            contact_status, c_ok = contact_audit_status(final_contacts, reason=final_reason)
+            eng_checks["contacts"] = c_ok
+            record["final_geometry_contacts"] = final_contacts
+            record["final_geometry_reason"] = final_reason
+        record["contact_check_status"] = contact_status
         balance = _aggregate_balance_diagnostics(slip, state["CL"])
         slip_ok = balance["max_group_normal_slip_rms"] < slip_tol
         pressure_ok = balance["max_group_cp_jump_rms"] < cp_jump_tol
@@ -1024,6 +1065,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
                     audit = geometry_audit(current, candidate, mat, gates, declared=declared)
                     reason = audit['reason']
                     record['geometry_contacts'] = audit['detail']['contacts']
+                    record['geometry_reason'] = reason
                 if target is mixed and (reason or any(d["min_factor"] < .999999
                                         for d in record["orientation_diagnostics"].values())):
                     aa.history.clear()
@@ -1067,6 +1109,17 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         record["step_rms"] = max(residual(g, target[g.name]-g.wake_xyz, mesh.reference_chord)
                                  for g in current.groups)
         current=with_wake_xyz(current,target)
+    if not blocked_geometry and history[-1].get("contact_check_status") == "unchecked":
+        from .p1_free_wake_common import contact_audit_status
+        final_audit = _audit_current_state(current)
+        final_contacts = final_audit["detail"]["contacts"]
+        final_reason = final_audit["reason"]
+        c_status, c_ok = contact_audit_status(final_contacts, reason=final_reason)
+        history[-1]["final_geometry_contacts"] = final_contacts
+        history[-1]["final_geometry_reason"] = final_reason
+        history[-1]["contact_check_status"] = c_status
+        history[-1]["engineering_checks"]["contacts"] = c_ok
+        history[-1]["equilibrium_checks"]["contacts"] = c_ok
     engineering_converged=bool(not blocked_geometry and all(history[-1]["engineering_checks"].values()))
     physical_equilibrium=bool(not blocked_geometry and all(history[-1]["equilibrium_checks"].values()))
     return dict(mesh=current,state=state,history=history,face_velocity=panel_velocity,

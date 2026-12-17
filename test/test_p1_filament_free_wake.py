@@ -358,3 +358,32 @@ def test_filament_tandem_16deg_converges_without_wall_or_self_intersection():
     assert res["converged"] is True
     assert res["history"][-1]["wall_avoidance_hits"] > 0
     assert res["history"][-2]["backtracking_factor"] >= 0.125
+
+
+def test_unguarded_wall_penetration_cannot_report_l1_converged():
+    """Even with intersection_guard=False, a final wake piercing a wing must fail contacts & L1."""
+    from panel.p1_steady_free_wake import solve_steady_free_wake
+
+    w = make_wing(chord_panels=4, span_panels=6, wake_length=4.0, wake_panels=3)
+    tandem = combine_wings([w, w], origins=[(0.0, 0.0, 0.0), (1.7, 0.0, 0.02)])
+
+    fil = solve_filament_free_wake(
+        tandem, 0.0, iterations=6, stop_at_engineering=True,
+        intersection_guard=False, wall_clearance=0.0,
+    )
+    assert fil["converged"] is False
+    assert fil["engineering_converged"] is False
+    assert fil["history"][-1]["engineering_checks"]["contacts"] is False
+    assert fil["history"][-1]["contact_check_status"] == "failed"
+    assert fil["history"][-1]["final_geometry_contacts"]["pre_existing"] > 0
+
+    sh = solve_steady_free_wake(
+        tandem, 0.0, iterations=6, stop_at_engineering=True,
+        intersection_guard=False, core_radius=0.035,
+    )
+    assert sh["converged"] is False
+    assert sh["engineering_converged"] is False
+    assert sh["history"][-1]["engineering_checks"]["contacts"] is False
+    assert sh["history"][-1]["contact_check_status"] == "failed"
+    assert sh["history"][-1]["final_geometry_contacts"]["pre_existing"] > 0
+

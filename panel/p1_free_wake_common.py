@@ -184,6 +184,21 @@ def step_two_way_disks(current, disk_ctx, state, symmetry, solve_device):
     disk_ctx["inflows"] = [0.3 * o + 0.7 * n for o, n in zip(disk_ctx["inflows"], prop_in)]
 
 
+def contact_audit_status(
+    contacts: dict | None, *, reason: str | None = None
+) -> tuple[str, bool]:
+    """Classify a wake geometry/contact audit into ('unchecked'|'passed'|'failed', ok).
+
+    A missing or empty contact dictionary means no contact audit was executed
+    for the current state and MUST NOT be treated as passed.
+    """
+    if not isinstance(contacts, dict) or not contacts:
+        return "unchecked", False
+    if reason is not None or contacts.get("pre_existing") or contacts.get("violations_count"):
+        return "failed", False
+    return "passed", True
+
+
 def evaluate_l1_checks(
     history: list[dict],
     state: dict,
@@ -196,12 +211,19 @@ def evaluate_l1_checks(
     load_window: int,
     not_collapsed: bool,
     mobile_ok: bool | None = None,
+    contacts_audit: dict | None = None,
+    contacts_reason: str | None = None,
 ) -> tuple[dict, dict]:
     """Compute L1 engineering convergence checks and sliding load-window span."""
     iteration = len(history) - 1
     prev_record = history[-2] if iteration > 0 else {}
-    prev_contacts = prev_record.get("geometry_contacts", {})
-    current_contacts_ok = not prev_contacts.get("pre_existing") and not prev_contacts.get("violations_count")
+    if contacts_audit is not None:
+        _, current_contacts_ok = contact_audit_status(contacts_audit, reason=contacts_reason)
+    else:
+        _, current_contacts_ok = contact_audit_status(
+            prev_record.get("geometry_contacts"),
+            reason=prev_record.get("geometry_reason"),
+        )
     inner_ok = all(r["wake_activity"] != "unresolved" for r in state["group_results"]) and bool(
         np.isfinite([state["CL"], state["CD_pressure"], state["CM_y"]]).all()
     )

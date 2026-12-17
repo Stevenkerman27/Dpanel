@@ -7,6 +7,7 @@ import pytest
 from panel.p1_free_wake_common import (
     Anderson,
     aggregate_balance_diagnostics,
+    contact_audit_status,
     evaluate_l1_checks,
     load_window_span,
 )
@@ -53,11 +54,19 @@ def test_aggregate_balance_diagnostics_area_weighting_and_empty_case():
 
 
 def test_evaluate_l1_checks_enforces_engineering_gates_decoupled_from_l2():
-    def _row(cl, cd, cm, step=1e-4, contacts=None):
-        return dict(
-            CL=cl, CD_pressure=cd, CM_y=cm, step_rms=step,
-            geometry_contacts=contacts or {},
-        )
+    clean_contacts = dict(tested=4, pre_existing=0, violations_count=0)
+
+    def _row(cl, cd, cm, step=1e-4, contacts=clean_contacts):
+        row = dict(CL=cl, CD_pressure=cd, CM_y=cm, step_rms=step)
+        if contacts is not None:
+            row["geometry_contacts"] = contacts
+        return row
+
+    assert contact_audit_status(None) == ("unchecked", False)
+    assert contact_audit_status({}) == ("unchecked", False)
+    assert contact_audit_status(clean_contacts) == ("passed", True)
+    assert contact_audit_status(dict(tested=4, pre_existing=1, violations_count=0)) == ("failed", False)
+    assert contact_audit_status(clean_contacts, reason="intersection") == ("failed", False)
 
     # Not enough history for 4-state window yet
     short_hist = [_row(0.5, 0.01, -0.05), _row(0.5, 0.01, -0.05)]
@@ -88,6 +97,15 @@ def test_evaluate_l1_checks_enforces_engineering_gates_decoupled_from_l2():
     assert span["CL"] == pytest.approx(5e-4)
     assert all(checks.values()), checks
     assert "physical_accuracy_accepted" not in checks
+
+    # Unchecked contacts (missing or empty geometry_contacts) MUST NOT pass L1
+    unchecked_hist = hist[:-2] + [_row(0.5004, 0.01004, -0.0502, contacts=None), hist[-1]]
+    checks_unchecked, _ = evaluate_l1_checks(
+        unchecked_hist, state, map_rms=2e-4,
+        geometry_tol=1e-3, load_cl_tol=1e-3, load_cd_tol=1e-4, load_cm_tol=5e-4,
+        load_window=4, not_collapsed=True,
+    )
+    assert checks_unchecked["contacts"] is False
 
     # Contact violation in previous step blocks L1 convergence
     bad_hist = hist[:-2] + [_row(0.5004, 0.01004, -0.0502, contacts={"violations_count": 1}), hist[-1]]
