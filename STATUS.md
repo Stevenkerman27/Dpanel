@@ -6,6 +6,8 @@ Web 工作台支持逗号分隔迎角与 1–8 档网格密度批量收敛计算
 
 ## 当前主线能力
 
+**面元法审计待修复**。已完成 7 组 CPU 对照及 20 项定向测试。[审计结果](verification/panel_physics/audit.json) 可用 `python -m tools.panel_physics_audit --case all --out verification/panel_physics/audit.json` 复现。优先处理非对称旋流误用半模、多翼诱导阻力缺互项、未检查接触与可压缩载荷滑窗误判。随后对齐压力 Kutta 尺度、冻结尾迹和无升力面作动盘的可微前向，核查滑流局部连续性。当前审计仅覆盖指定输入，求解算法未改。
+
 Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算。
 
 面片自由尾迹局部限步失败时全局减半重试，耗尽则返回最后有效状态并标记几何受阻。Web 扫角按角隔离异常，失败原因随 CSV 导出。BWB 远场与收敛复核见 P1-5。

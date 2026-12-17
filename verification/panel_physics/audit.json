@@ -1,0 +1,235 @@
+{
+  "symmetry": {
+    "y=0.8,mirror=counter": {
+      "full": {
+        "CL": 0.09815801368233658,
+        "CD_pressure": -0.008519237677180137,
+        "CM_y": -0.0030931359109481315
+      },
+      "half": {
+        "CL": 0.09815801368231743,
+        "CD_pressure": -0.008519237677181792,
+        "CM_y": -0.003093135910939751
+      },
+      "max_cp_delta": 2.637889906509372e-13,
+      "half_activity": "resolved"
+    },
+    "y=0.8,mirror=co": {
+      "full": {
+        "CL": 0.3355552396685718,
+        "CD_pressure": 0.0053489473119121,
+        "CM_y": -0.07216886881600162
+      },
+      "half": {
+        "CL": -0.5685555992644333,
+        "CD_pressure": -0.020697047425705745,
+        "CM_y": 0.32431122512713234
+      },
+      "max_cp_delta": 6.205030609277528,
+      "half_activity": "resolved"
+    },
+    "y=0.0,mirror=counter": {
+      "full": {
+        "CL": 0.3346526241148652,
+        "CD_pressure": 0.006342080200674869,
+        "CM_y": -0.07171894367214102
+      },
+      "half": {
+        "CL": 1.002902442379282,
+        "CD_pressure": 0.0784623200724549,
+        "CM_y": -0.39309417525522006
+      },
+      "max_cp_delta": 8.178194119573384,
+      "half_activity": "resolved"
+    }
+  },
+  "trefftz": {
+    "default": 0.004664991054672696,
+    "parallel_mutual": 0.006675236939934802,
+    "heights": [
+      0.0,
+      0.6
+    ],
+    "relative_delta": -0.3011497424512005
+  },
+  "scale": [
+    {
+      "scale": 1.0,
+      "weight": 5.0,
+      "CL": 0.3235164534579835,
+      "CD_pressure": 0.003986814188452419,
+      "CM_y": -0.06816603529806178,
+      "kutta_rms": 5.193322217876095e-11,
+      "activity": "resolved",
+      "nonlinear_success": true
+    },
+    {
+      "scale": 1000.0,
+      "weight": 5.0,
+      "CL": 0.3333027732173226,
+      "CD_pressure": 0.0046902341496187945,
+      "CM_y": -0.07376844997508024,
+      "kutta_rms": 0.02949593069375113,
+      "activity": "unresolved",
+      "nonlinear_success": true
+    },
+    {
+      "scale": 1000.0,
+      "weight": 5000000.0,
+      "CL": 0.3235164534579792,
+      "CD_pressure": 0.003986814188451455,
+      "CM_y": -0.0681660352980595,
+      "kutta_rms": 5.193173188926574e-11,
+      "activity": "resolved",
+      "nonlinear_success": true
+    }
+  ],
+  "mach_window": {
+    "converged": true,
+    "iteration": 5,
+    "history_end": {
+      "CL": 0.6484087800934587,
+      "CD_pressure": 0.12370439772357507,
+      "CM_y": -0.13908896929096248
+    },
+    "state": {
+      "CL": 1.2521227182674348,
+      "CD_pressure": 0.33160722126260417,
+      "CM_y": -0.27588396774606583
+    },
+    "reported_span": {
+      "window": 4,
+      "count": 6,
+      "ready": true,
+      "CL": 0.00023523592495766632,
+      "CD_pressure": 4.811106505756002e-05,
+      "CM_y": 7.145283770226829e-05
+    },
+    "physical_span": {
+      "CL": 0.00045294796451500474,
+      "CD_pressure": 0.00012896854832417093,
+      "CM_y": 0.00014068625921531686
+    },
+    "physical_last_four": [
+      {
+        "CL": 1.2516888424711665,
+        "CD_pressure": 0.33148214561675987,
+        "CM_y": -0.2757485609457975
+      },
+      {
+        "CL": 1.2520608726857496,
+        "CD_pressure": 0.3315892797638509,
+        "CM_y": -0.2758688548161662
+      },
+      {
+        "CL": 1.2521417904356815,
+        "CD_pressure": 0.33161111416508404,
+        "CM_y": -0.27588924720501284
+      },
+      {
+        "CL": 1.2521227182674348,
+        "CD_pressure": 0.33160722126260417,
+        "CM_y": -0.27588396774606583
+      }
+    ]
+  },
+  "contact": {
+    "filament": {
+      "converged": true,
+      "iteration": 5,
+      "checks": {
+        "inner": true,
+        "map": true,
+        "step": true,
+        "loads": true,
+        "contacts": true,
+        "not_collapsed": true,
+        "geometry": true
+      },
+      "final_pre_existing_pairs": 8,
+      "final_contact_kinds": {
+        "transverse": 8
+      }
+    },
+    "sheet": {
+      "converged": false,
+      "iteration": 12,
+      "checks": {
+        "inner": true,
+        "map": false,
+        "step": true,
+        "loads": true,
+        "mobile": true,
+        "contacts": true,
+        "not_collapsed": true
+      },
+      "final_pre_existing_pairs": 42,
+      "final_contact_kinds": {
+        "transverse": 42
+      }
+    }
+  },
+  "frozen": {
+    "converged": true,
+    "forward": {
+      "CL": 0.38797805614595776,
+      "CD_pressure": 0.012871605755107644,
+      "CM_y": -0.08195399350988164
+    },
+    "extended_replay": {
+      "CL": 0.3879780561459537,
+      "CD_pressure": 0.012871605755104508,
+      "CM_y": -0.08195399350988009
+    },
+    "sensitivity_CL_CD": [
+      0.38262476196776285,
+      0.012636637840070422
+    ],
+    "web_load_match": false
+  },
+  "disk": {
+    "points": [
+      [
+        0.25,
+        0.2,
+        0.0
+      ],
+      [
+        0.25,
+        0.5,
+        0.0
+      ],
+      [
+        0.25,
+        0.8,
+        0.0
+      ],
+      [
+        0.25,
+        1.5,
+        0.0
+      ],
+      [
+        0.25,
+        2.0,
+        0.0
+      ]
+    ],
+    "divergence": [
+      -0.05209232022335397,
+      0.02482884084698292,
+      0.02172329158068878,
+      0.026071924887336714,
+      0.010999093311859465
+    ],
+    "sphere": {
+      "CL": 0.32598873514279986,
+      "CD_pressure": 0.1563582116910868,
+      "CM_y": -7.470561224187735e-05
+    },
+    "sphere_differentiable_CL_CD": [
+      0.0004466629463692288,
+      6.4052837335029155e-16
+    ]
+  }
+}
