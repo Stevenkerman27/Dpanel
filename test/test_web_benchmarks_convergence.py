@@ -124,7 +124,7 @@ def test_pipeline_multi_density_mesh_convergence_on_euler_tapered(tmp_path, monk
     assert all(r.get("size_label") for r in res["density_rows"])
     assert res["convergence"]["kind"] == "mesh"
     assert "CL" in res["convergence"]["references"]
-    assert res["reference_polars"] is not None
+    assert res.get("reference_polars") is None
     assert res["density_rows"][1]["field"] is not None
 
 

@@ -1288,6 +1288,56 @@ function drawLegendStrip(items, width, top) {
   return y + 12;
 }
 
+function niceTicks(lo, hi, targetCount = 5) {
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return { lo: 0, hi: 1, ticks: [0, 1] };
+  if (hi <= lo) {
+    const pad = Math.max(1e-4, Math.abs(hi) * 0.08);
+    lo -= pad;
+    hi += pad;
+  } else {
+    const span = hi - lo;
+    lo -= span * 0.08;
+    hi += span * 0.08;
+  }
+  const rawStep = (hi - lo) / Math.max(2, targetCount - 1);
+  const pow10 = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const frac = rawStep / pow10;
+  let niceFrac = 10;
+  if (frac <= 1.2) niceFrac = 1;
+  else if (frac <= 2.2) niceFrac = 2;
+  else if (frac <= 3.0) niceFrac = 2.5;
+  else if (frac <= 5.5) niceFrac = 5;
+  const step = niceFrac * pow10;
+  const tickLo = Math.floor(lo / step) * step;
+  const tickHi = Math.ceil(hi / step) * step;
+  const ticks = [];
+  for (let v = tickLo; v <= tickHi + step * 0.5; v += step) {
+    ticks.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+    if (ticks.length > 10) break;
+  }
+  return { lo: tickLo, hi: tickHi, ticks };
+}
+
+function formatMetricValue(metric, v, isTick = false) {
+  if (!Number.isFinite(v)) return '-';
+  if (Math.abs(v) < 1e-12) return '0';
+  if (metric === 'CDi' || metric === 'CD_pressure' || metric === 'error_CL' || metric === 'error_CD_pressure') {
+    return v.toFixed(isTick ? 4 : 5);
+  }
+  if (metric === 'CL' || metric === 'span_efficiency' || metric === 'CM_y') {
+    return v.toFixed(isTick ? 3 : 4);
+  }
+  return v.toPrecision(4);
+}
+
+function formatDuration(sec) {
+  if (sec === null || sec === undefined || !Number.isFinite(Number(sec))) return '-';
+  const s = Number(sec);
+  if (s <= 0) return '-';
+  if (s < 1.0) return `${Math.round(s * 1000)} ms`;
+  return `${s.toFixed(2)} s`;
+}
+
 function drawConvergence(conv, spanload, width, height) {
   if (!conv || !conv.series || !conv.series.length) return;
   ctx.save();
@@ -1304,14 +1354,23 @@ function drawConvergence(conv, spanload, width, height) {
   const metrics = (conv.metrics && conv.metrics.length ? conv.metrics : ['CL', 'CDi', 'CD_pressure']).slice();
   const hasSpanload = Boolean(spanload && spanload.groups && Object.keys(spanload.groups).length);
   const panelCount = metrics.length + (hasSpanload ? 1 : 0);
-  const availH = Math.max(150, height - topOffset - 10);
+  const availH = Math.max(180, height - topOffset - 12);
   const panelH = availH / panelCount;
-  const left = 114, right = 34, plotW = Math.max(90, width - left - right);
+  const left = 78, right = 36, plotW = Math.max(100, width - left - right);
+  const xKey = conv.x_key || 'panels';
 
-  const allX = [];
-  conv.series.forEach((s) => (s.points || []).forEach((p) => { if (Number.isFinite(p[conv.x_key || 'panels'])) allX.push(p[conv.x_key || 'panels']); }));
-  const xMinRaw = Math.min(...allX), xMaxRaw = Math.max(...allX);
-  const xPad = xMaxRaw === xMinRaw ? Math.max(1, xMinRaw * 0.2) : (xMaxRaw - xMinRaw) * 0.08;
+  const xPointMap = new Map();
+  conv.series.forEach((s) => (s.points || []).forEach((p) => {
+    const xv = p[xKey];
+    if (!Number.isFinite(xv)) return;
+    if (!xPointMap.has(xv) || (!xPointMap.get(xv).tag && p.tag)) {
+      xPointMap.set(xv, { x: xv, tag: p.tag || '' });
+    }
+  }));
+  const xStations = Array.from(xPointMap.values()).sort((a, b) => a.x - b.x);
+  const xMinRaw = xStations.length ? xStations[0].x : 0;
+  const xMaxRaw = xStations.length ? xStations[xStations.length - 1].x : 1;
+  const xPad = xMaxRaw === xMinRaw ? Math.max(1, xMinRaw * 0.2) : (xMaxRaw - xMinRaw) * 0.10;
   const xLo = xMinRaw - xPad, xHi = xMaxRaw + xPad;
   const mapX = (xv) => left + plotW * ((xv - xLo) / (xHi - xLo || 1));
 
@@ -1322,8 +1381,9 @@ function drawConvergence(conv, spanload, width, height) {
 
   ctx.save();
   metrics.forEach((metric, j) => {
-    const yTop = topOffset + j * panelH + 16;
-    const boxH = Math.max(42, panelH - 40);
+    const yTop = topOffset + j * panelH + 20;
+    const bottomPad = j === metrics.length - 1 ? 30 : 24;
+    const boxH = Math.max(46, panelH - 20 - bottomPad);
     const yVals = [];
     conv.series.forEach((s) => (s.points || []).forEach((p) => {
       if (Number.isFinite(p[metric])) yVals.push(p[metric]);
@@ -1331,22 +1391,69 @@ function drawConvergence(conv, spanload, width, height) {
     const refs = (conv.references && conv.references[metric]) || [];
     refs.forEach((r) => { if (Number.isFinite(r.value)) yVals.push(r.value); });
     if (!yVals.length) return;
-    let lo = Math.min(...yVals), hi = Math.max(...yVals);
-    const span = hi - lo;
-    const pad = span === 0 ? Math.max(1e-4, Math.abs(hi) * 0.05) : span * 0.14;
-    lo -= pad; hi += pad;
+
+    const { lo, hi, ticks } = niceTicks(Math.min(...yVals), Math.max(...yVals), 5);
     const mapY = (yv) => yTop + boxH * ((hi - yv) / (hi - lo || 1));
 
-    ctx.font = 'bold 13.5px "Microsoft YaHei", sans-serif';
-    ctx.fillStyle = '#c8daee';
-    ctx.fillText(labelsMap[metric] || metric, 10, yTop + 6);
-    ctx.font = '13px Consolas, "Microsoft YaHei", sans-serif';
-    ctx.fillStyle = '#8fa0b5';
-    ctx.fillText(hi.toPrecision(4), 10, yTop + 24);
-    ctx.fillText(lo.toPrecision(4), 10, yTop + boxH);
+    ctx.font = 'bold 13px "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = '#d4e4f7';
+    ctx.fillText(labelsMap[metric] || metric, left, yTop - 6);
+
+    // Subtle vertical gridlines at actual mesh counts
+    ctx.strokeStyle = '#1d2836';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 3]);
+    xStations.forEach((st) => {
+      const px = mapX(st.x);
+      ctx.beginPath();
+      ctx.moveTo(px, yTop);
+      ctx.lineTo(px, yTop + boxH);
+      ctx.stroke();
+    });
+
+    // Horizontal gridlines & multi-tick y-axis labels
+    ctx.font = '12px Consolas, "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ticks.forEach((tv) => {
+      const py = mapY(tv);
+      if (py < yTop - 1 || py > yTop + boxH + 1) return;
+      ctx.strokeStyle = '#243242';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(left, py);
+      ctx.lineTo(left + plotW, py);
+      ctx.stroke();
+      ctx.fillStyle = '#97aac0';
+      ctx.fillText(formatMetricValue(metric, tv, true), left - 8, py);
+    });
+    ctx.setLineDash([]);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+
     ctx.strokeStyle = '#2d3b4c';
     ctx.lineWidth = 1;
     ctx.strokeRect(left, yTop, plotW, boxH);
+
+    const placedBoxes = [];
+    const overlaps = (box) => placedBoxes.some((b) => !(
+      box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2
+    ));
+    const tryPlaceText = (text, cx, cy, color, font = '11.5px Consolas, "Microsoft YaHei", sans-serif', align = 'center') => {
+      ctx.font = font;
+      const w = ctx.measureText(text).width;
+      const h = 13;
+      const x1 = align === 'center' ? cx - w / 2 : (align === 'right' ? cx - w : cx);
+      const xClamped = Math.max(left + 3, Math.min(left + plotW - w - 3, x1));
+      const yClamped = Math.max(yTop + h, Math.min(yTop + boxH - 3, cy));
+      const box = { x1: xClamped - 2, y1: yClamped - h + 1, x2: xClamped + w + 2, y2: yClamped + 2 };
+      if (overlaps(box)) return false;
+      placedBoxes.push(box);
+      ctx.fillStyle = color;
+      ctx.fillText(text, xClamped, yClamped);
+      return true;
+    };
 
     refs.forEach((r) => {
       const ry = mapY(r.value);
@@ -1356,14 +1463,16 @@ function drawConvergence(conv, spanload, width, height) {
       ctx.lineWidth = 1.8;
       ctx.beginPath(); ctx.moveTo(left, ry); ctx.lineTo(left + plotW, ry); ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = r.color || '#ff9d5c';
-      ctx.font = '13px Consolas, "Microsoft YaHei", sans-serif';
-      ctx.fillText(r.label + ' (' + Number(r.value).toPrecision(4) + ')', left + 10, Math.max(yTop + 14, ry - 5));
+      const refText = `${r.label} (${formatMetricValue(metric, r.value)})`;
+      if (!tryPlaceText(refText, left + 8, ry - 5, r.color || '#ff9d5c', '12px Consolas, "Microsoft YaHei", sans-serif', 'left')) {
+        tryPlaceText(refText, left + 8, ry + 13, r.color || '#ff9d5c', '12px Consolas, "Microsoft YaHei", sans-serif', 'left');
+      }
       ctx.restore();
     });
 
+    // Plot polylines & points first
     conv.series.forEach((s, si) => {
-      const pts = (s.points || []).filter((p) => Number.isFinite(p[metric]) && Number.isFinite(p[conv.x_key || 'panels']));
+      const pts = (s.points || []).filter((p) => Number.isFinite(p[metric]) && Number.isFinite(p[xKey]));
       if (!pts.length) return;
       ctx.save();
       ctx.strokeStyle = s.color || '#5cc8f2';
@@ -1373,14 +1482,14 @@ function drawConvergence(conv, spanload, width, height) {
       if (!s.markerOnly && pts.length > 1) {
         ctx.beginPath();
         pts.forEach((p, idx) => {
-          const px = mapX(p[conv.x_key || 'panels']), py = mapY(p[metric]);
+          const px = mapX(p[xKey]), py = mapY(p[metric]);
           if (idx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
         });
         ctx.stroke();
       }
       ctx.setLineDash([]);
       pts.forEach((p, idx) => {
-        const px = mapX(p[conv.x_key || 'panels']), py = mapY(p[metric]);
+        const px = mapX(p[xKey]), py = mapY(p[metric]);
         if (s.markerOnly) {
           drawStar(ctx, px, py, 5.5);
           ctx.fill();
@@ -1393,39 +1502,107 @@ function drawConvergence(conv, spanload, width, height) {
           ctx.beginPath(); ctx.arc(px, py, 8, 0, 2 * Math.PI); ctx.stroke();
           ctx.strokeStyle = s.color || '#5cc8f2';
         }
-        if (si === 0 || s.markerOnly) {
-          ctx.fillStyle = '#e2ebf5';
-          ctx.font = '12.5px Consolas, "Microsoft YaHei", sans-serif';
-          const lbl = p.tag ? p.tag + (j === 0 ? ' (' + p.panels + '面)' : '') : String(p.panels);
-          if (j === metrics.length - 1 && !hasSpanload) {
-            ctx.fillText(lbl, Math.min(left + plotW - 72, px - 16), yTop + boxH + 17);
-          } else if (j === 0 && p.tag) {
-            ctx.fillText(lbl, Math.min(left + plotW - 110, px + 8), Math.max(yTop + 15, py - 6));
-          }
-        }
       });
       ctx.restore();
     });
+
+    // Annotate actual numeric values on data points (primary series first, then others without overlapping)
+    const labelOrder = conv.series.map((s, si) => ({ s, si })).sort((a, b) => {
+      const score = (item) => (item.si === 0 ? 0 : (item.s.dashed ? 2 : 1));
+      return score(a) - score(b);
+    });
+    labelOrder.forEach(({ s, si }) => {
+      const pts = (s.points || []).filter((p) => Number.isFinite(p[metric]) && Number.isFinite(p[xKey]));
+      const textColor = si === 0 ? '#f1f6fc' : (s.color || '#b8c9dc');
+      pts.forEach((p) => {
+        const px = mapX(p[xKey]), py = mapY(p[metric]);
+        const valText = formatMetricValue(metric, p[metric]);
+        const candidates = [
+          [px, py - 9, 'center'],
+          [px, py + 17, 'center'],
+          [px + 8, py + 4, 'left'],
+          [px - 8, py + 4, 'right'],
+        ];
+        for (const [tx, ty, align] of candidates) {
+          if (tryPlaceText(valText, tx, ty, textColor, '11.5px Consolas, "Microsoft YaHei", sans-serif', align)) {
+            break;
+          }
+        }
+      });
+    });
+
+    // Draw x-axis tick marks and panel counts under the last convergence metric panel
+    if (j === metrics.length - 1) {
+      ctx.font = '12px Consolas, "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#b9cbe0';
+      ctx.textAlign = 'center';
+      let lastTickRight = -Infinity;
+      xStations.forEach((st) => {
+        const px = mapX(st.x);
+        ctx.strokeStyle = '#4e6278';
+        ctx.beginPath();
+        ctx.moveTo(px, yTop + boxH);
+        ctx.lineTo(px, yTop + boxH + 4);
+        ctx.stroke();
+        const label = st.tag && !String(st.tag).includes(String(st.x))
+          ? `${st.tag} (${st.x}面)`
+          : `${st.x}面`;
+        const w = ctx.measureText(label).width;
+        if (px - w / 2 > lastTickRight + 6) {
+          const cx = Math.max(left + w / 2, Math.min(left + plotW - w / 2, px));
+          ctx.fillText(label, cx, yTop + boxH + 17);
+          lastTickRight = cx + w / 2;
+        }
+      });
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#8fa0b5';
+      ctx.fillText(conv.x_label || '壁面面元数', left + plotW, yTop + boxH + 29);
+      ctx.textAlign = 'left';
+    }
   });
 
   if (hasSpanload) {
     const j = metrics.length;
-    const yTop = topOffset + j * panelH + 16;
-    const boxH = Math.max(42, panelH - 40);
+    const yTop = topOffset + j * panelH + 22;
+    const boxH = Math.max(46, panelH - 52);
     const eta = spanload.eta;
-    ctx.font = 'bold 13.5px "Microsoft YaHei", sans-serif';
-    ctx.fillStyle = '#c8daee';
-    ctx.fillText('展向 Γ*(η)', 10, yTop + 6);
-    ctx.strokeStyle = '#2d3b4c';
-    ctx.strokeRect(left, yTop, plotW, boxH);
+    ctx.font = 'bold 13px "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = '#d4e4f7';
+    ctx.fillText('双翼归一化展向环量 Γ*(η)', left, yTop - 6);
     const groupNames = Object.keys(spanload.groups);
     const allG = [];
     groupNames.forEach((g) => {
       allG.push(...spanload.groups[g].dpanel, ...spanload.groups[g].euler);
     });
-    const gLo = 0, gHi = Math.max(0.8, ...allG) * 1.1;
-    const gx = (e) => left + plotW * (e / 0.9);
-    const gy = (v) => yTop + boxH * ((gHi - v) / (gHi - gLo));
+    const { lo: gLo, hi: gHi, ticks: gTicks } = niceTicks(0, Math.max(0.8, ...allG), 4);
+    const gx = (e) => left + plotW * (e / 0.85);
+    const gy = (v) => yTop + boxH * ((gHi - v) / (gHi - gLo || 1));
+
+    ctx.font = '12px Consolas, "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    gTicks.forEach((tv) => {
+      const py = gy(tv);
+      if (py < yTop - 1 || py > yTop + boxH + 1) return;
+      ctx.strokeStyle = '#243242';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(left, py); ctx.lineTo(left + plotW, py); ctx.stroke();
+      ctx.fillStyle = '#97aac0';
+      ctx.fillText(tv.toFixed(2), left - 8, py);
+    });
+    ctx.setLineDash([]);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    eta.forEach((e) => {
+      const px = gx(e);
+      ctx.strokeStyle = '#1d2836';
+      ctx.beginPath(); ctx.moveTo(px, yTop); ctx.lineTo(px, yTop + boxH); ctx.stroke();
+      ctx.fillStyle = '#b9cbe0';
+      ctx.fillText(`η=${e.toFixed(1)}`, px, yTop + boxH + 16);
+    });
+    ctx.textAlign = 'left';
+    ctx.strokeStyle = '#2d3b4c';
+    ctx.strokeRect(left, yTop, plotW, boxH);
     const gColors = ['#5cc8f2', '#67d996'];
     groupNames.forEach((name, gi) => {
       const grp = spanload.groups[name];
@@ -1443,9 +1620,9 @@ function drawConvergence(conv, spanload, width, height) {
         ctx.fill();
       });
     });
-    ctx.font = '13px "Microsoft YaHei", sans-serif';
+    ctx.font = '12.5px "Microsoft YaHei", sans-serif';
     ctx.fillStyle = '#aebcd0';
-    ctx.fillText('实线=DPanel · 五角星=Euler文献 (η=0..0.8)', left + 10, yTop + boxH - 8);
+    ctx.fillText('实线=DPanel · 五角星=Euler文献 (η=0..0.8)', left + 8, yTop + boxH - 8);
   }
   ctx.restore();
 }
@@ -2014,14 +2191,15 @@ function renderResult() {
       tr.insertCell().textContent = useEff
         ? (Number.isFinite(p.span_efficiency) ? p.span_efficiency.toFixed(4) : '·')
         : (Number.isFinite(p.CD_pressure) ? p.CD_pressure.toFixed(5) : '·');
-      let note = '-';
-      if (Number.isFinite(p.CL_err_pct)) note = `CL ${p.CL_err_pct >= 0 ? '+' : ''}${p.CL_err_pct.toFixed(2)}%`;
-      else if (Number.isFinite(p.e_err_pct)) note = `e ${p.e_err_pct >= 0 ? '+' : ''}${p.e_err_pct.toFixed(2)}%`;
-      else if (Number.isFinite(p.CDp_vs_check_pct)) note = `CDp ${p.CDp_vs_check_pct >= 0 ? '+' : ''}${p.CDp_vs_check_pct.toFixed(1)}%`;
-      else if (Number.isFinite(p.CDi_vs_check_pct)) note = `CDi ${p.CDi_vs_check_pct >= 0 ? '+' : ''}${p.CDi_vs_check_pct.toFixed(2)}%`;
-      else if (Number.isFinite(p.CDi_vs_finest_pct)) note = `ΔCDi ${p.CDi_vs_finest_pct >= 0 ? '+' : ''}${p.CDi_vs_finest_pct.toFixed(2)}%`;
-      else if (Number.isFinite(p.error_CL)) note = `ΔCL ${p.error_CL.toFixed(4)}`;
-      else if (Number.isFinite(p.seconds)) note = `${p.seconds.toFixed(2)}s`;
+      let errNote = '';
+      if (Number.isFinite(p.CL_err_pct)) errNote = `CL ${p.CL_err_pct >= 0 ? '+' : ''}${p.CL_err_pct.toFixed(2)}%`;
+      else if (Number.isFinite(p.e_err_pct)) errNote = `e ${p.e_err_pct >= 0 ? '+' : ''}${p.e_err_pct.toFixed(2)}%`;
+      else if (Number.isFinite(p.CDp_vs_check_pct)) errNote = `CDp ${p.CDp_vs_check_pct >= 0 ? '+' : ''}${p.CDp_vs_check_pct.toFixed(1)}%`;
+      else if (Number.isFinite(p.CDi_vs_check_pct)) errNote = `CDi ${p.CDi_vs_check_pct >= 0 ? '+' : ''}${p.CDi_vs_check_pct.toFixed(2)}%`;
+      else if (Number.isFinite(p.CDi_vs_finest_pct)) errNote = `ΔCDi ${p.CDi_vs_finest_pct >= 0 ? '+' : ''}${p.CDi_vs_finest_pct.toFixed(2)}%`;
+      else if (Number.isFinite(p.error_CL)) errNote = `ΔCL ${p.error_CL.toFixed(4)}`;
+      const secNote = Number.isFinite(p.seconds) && p.seconds > 0 ? formatDuration(p.seconds) : '';
+      const note = errNote && secNote ? `${errNote} · ${secNote}` : (errNote || secNote || '-');
       tr.insertCell().textContent = note;
     });
   }
@@ -2070,7 +2248,7 @@ function renderResult() {
       ? (result.wake_method === 'filament' ? '涡线自由尾迹' : '面元自由尾迹') : '固定尾迹');
   el('resultMode').className = 'badge' + (result.mode === 'free' ? ' free' : '');
   const solveSeconds = result.runner_seconds === undefined ? result.seconds : result.runner_seconds;
-  el('resultTime').textContent = solveSeconds ? Number(solveSeconds).toFixed(1) + ' s' : '';
+  el('resultTime').textContent = solveSeconds ? formatDuration(solveSeconds) : '';
   const fmt = (v, digits) => (v === null || v === undefined ? '-' : Number(v).toFixed(digits === undefined ? 5 : digits));
   setResultRow('CL', fmt(result.CL));
   if (result.levels) {
@@ -2160,7 +2338,7 @@ function renderResult() {
   setResultRow('壁面 / 尾迹面板', result.panels === undefined ? '-' : (String(result.panels) + (result.wake_panels != null ? ' / ' + result.wake_panels : '')));
   setResultRow('未知量', result.unknowns === undefined ? '-' : String(result.unknowns));
   setResultRow('残差', result.residual === undefined || result.residual === null ? '-' : Number(result.residual).toExponential(2));
-  setResultRow('求解耗时', solveSeconds ? Number(solveSeconds).toFixed(2) + ' s' : '-');
+  setResultRow('求解耗时', formatDuration(solveSeconds));
   const options = result.options || {};
   const used = options.device_used;
   const requested = options.device_requested;

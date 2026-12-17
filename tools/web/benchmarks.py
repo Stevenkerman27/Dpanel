@@ -700,6 +700,7 @@ def _load_design_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store
         wake_panels=finest["wake_panels"],
         residual=finest.get("residual"),
         unknowns=finest.get("unknowns"),
+        seconds=finest.get("seconds"),
         drag_guidance=finest.get("drag_guidance"),
         group_rows=finest.get("group_rows"),
         wall_formulation="galerkin",
@@ -788,15 +789,6 @@ def _load_euler_tapered_result(meta: dict, store: Any | None, design_doc: dict |
         ],
         references=meta["references"],
     )
-    polar_compare = dict(
-        title="CL - CD 升阻逼近轨迹 vs Euler 文献值 (α=4°)",
-        x_key="alpha",
-        series=[
-            dict(label="DPanel M=0.25 (4x12→12x40)", color="#5cc8f2", points=[dict(alpha=4.0, CL=p["CL"], CDi=p["CDi"], CD_pressure=p["CD_pressure"], tag=p["tag"]) for p in m25_pts]),
-            dict(label="DPanel M=0 (4x12→12x40)", color="#8498b0", dashed=True, points=[dict(alpha=4.0, CL=p["CL"], CDi=p["CDi"], CD_pressure=p["CD_pressure"], tag=p["tag"]) for p in m0_pts]),
-            dict(label="Euler 文献参考 (M=0.25)", color="#ff9d5c", marker_only=True, points=[dict(alpha=4.0, CL=ref["surface_CL"], CDi=ref["circulation_CDi"], CD_pressure=ref["surface_CD"], tag="Euler 文献")]),
-        ],
-    )
     result = dict(
         mode="fixed",
         benchmark_id="euler_tapered",
@@ -813,12 +805,12 @@ def _load_euler_tapered_result(meta: dict, store: Any | None, design_doc: dict |
         wake_panels=finest.get("wake_panels"),
         residual=finest.get("residual"),
         unknowns=finest.get("unknowns"),
+        seconds=finest.get("seconds"),
         wall_formulation="galerkin",
         kutta="pressure",
         density_rows=m25_pts,
         field=finest.get("field"),
         convergence=convergence,
-        reference_polars=polar_compare,
         note="Euler 翼含圆形端盖伸出名义展长，DPanel 为平端盖；接入 3D Gothert 后 12x40 网格 CL 误差由 -3.30% 降至 -1.26%，CDi 由 -5.57% 降至 -1.71%。",
     )
     logs = [
@@ -946,6 +938,7 @@ def _load_euler_eff_result(bench_id: str, meta: dict, store: Any | None, design_
         wake_panels=finest_d.get("wake_panels"),
         residual=finest_d.get("residual"),
         unknowns=finest_d.get("unknowns"),
+        seconds=finest_d.get("seconds"),
         wall_formulation="galerkin",
         kutta="pressure",
         density_rows=density_rows,
@@ -1076,6 +1069,7 @@ def _load_engineering_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, 
                 CM_y=r["CM_y"],
                 resolved=bool(r["L1"]),
                 status=r["status"],
+                seconds=r.get("seconds"),
                 field=fld,
             )
         )
@@ -1095,6 +1089,7 @@ def _load_engineering_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, 
         panels=len(mesh.faces),
         wake_panels=len(last_full["wake_faces"]) if last_full else sum(len(g.wake_faces) for g in mesh.groups),
         size_label=meta.get("size_label"),
+        seconds=last.get("seconds"),
         converged=all(r["L1"] for r in eng),
         engineering_converged=all(r["L1"] for r in eng),
         iterations=last["steps"],
@@ -1160,6 +1155,7 @@ def _load_tier_or_amr_result(bench_id: str, store: Any | None, design_doc: dict 
             wake_panels=finest.get("wake_panels"),
             residual=finest.get("residual"),
             unknowns=finest.get("unknowns"),
+            seconds=finest.get("seconds"),
             wall_formulation="galerkin",
             kutta="pressure",
             density_rows=pts,
@@ -1265,6 +1261,7 @@ def _load_prop_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: 
                 CD_pressure=row["CD_pressure"],
                 CM_y=row["CM_y"],
                 propulsion=row.get("propulsion"),
+                seconds=row.get("solve_seconds"),
                 resolved=True,
                 field=fld,
             ))
@@ -1297,6 +1294,7 @@ def _load_prop_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: 
             panels=len(mesh.faces),
             wake_panels=sum(len(g.wake_faces) for g in mesh.groups),
             size_label=meta.get("size_label"),
+            seconds=a4.get("solve_seconds"),
             wall_formulation="galerkin",
             kutta="pressure",
             wall=wall,

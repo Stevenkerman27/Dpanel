@@ -981,23 +981,6 @@ def run_job(job, options):
                 result["references"] = refs
             if polar_series:
                 result["reference_polars"] = dict(title="多密度网格极曲线对比", x_key="alpha", series=polar_series)
-            elif refs:
-                ref_pts = [dict(
-                    alpha=alpha,
-                    CL=refs["CL"][0]["value"] if refs.get("CL") else None,
-                    CDi=refs["CDi"][0]["value"] if refs.get("CDi") else None,
-                    CD_pressure=refs["CD_pressure"][0]["value"] if refs.get("CD_pressure") else None,
-                    tag="文献参考",
-                )]
-                traj_pts = [dict(alpha=alpha, CL=p.get("CL"), CDi=p.get("CDi"), CD_pressure=p.get("CD_pressure"), tag=p["tag"]) for p in density_rows]
-                result["reference_polars"] = dict(
-                    title=f"CL - CD 收敛轨迹 vs 文献参考 (α={alpha:g}°)",
-                    x_key="alpha",
-                    series=[
-                        dict(label="当前网格序列", color="#5cc8f2", points=traj_pts),
-                        dict(label="文献参考", color="#ff9d5c", marker_only=True, points=ref_pts),
-                    ],
-                )
             job.say("网格收敛批算完成：%d 档，最细 %d 面" % (len(density_rows), finest_pt["panels"]))
 
         result["options"] = dict(alpha=alpha, wake=wake, wall_formulation="galerkin",
