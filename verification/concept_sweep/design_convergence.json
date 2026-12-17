@@ -2308,41 +2308,6 @@
     }
   },
   "euler_meta": {
-    "euler_tapered": [
-      {
-        "tag": "4x12",
-        "size_label": "4\u00d712 \u00b7 h\u0304=0.438m",
-        "panels": 216,
-        "wake_panels": 96,
-        "residual": 1.0779508965963051e-06,
-        "unknowns": 132,
-        "edge_min": 0.009719238220084601,
-        "edge_median": 0.4376731757558392,
-        "edge_p95": 0.5518344844157299
-      },
-      {
-        "tag": "8x24",
-        "size_label": "8\u00d724 \u00b7 h\u0304=0.219m",
-        "panels": 824,
-        "wake_panels": 192,
-        "residual": 8.915714782994412e-08,
-        "unknowns": 460,
-        "edge_min": 0.0026993922568396096,
-        "edge_median": 0.21913320763083474,
-        "edge_p95": 0.2766324303172548
-      },
-      {
-        "tag": "12x40",
-        "size_label": "12\u00d740 \u00b7 h\u0304=0.132m",
-        "panels": 2008,
-        "wake_panels": 320,
-        "residual": 2.1208424957255515e-08,
-        "unknowns": 1084,
-        "edge_min": 0.0012246255790114512,
-        "edge_median": 0.1315809682820224,
-        "edge_p95": 0.17268600118830313
-      }
-    ],
     "euler_ellipse": [
       {
         "tag": "4x12",

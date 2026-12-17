@@ -16,7 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 EULER_TAPER_REF = ROOT / "benchmarks" / "euler_tapered_wing" / "reference.json"
 EULER_EFF_REF = ROOT / "benchmarks" / "euler_span_efficiency" / "reference.json"
 ENVELOPE_FILE = ROOT / "verification" / "concept_sweep" / "fixed_wake_envelope.json"
-EULER_TAPER_RES = ROOT / "verification" / "euler_tapered_wing" / "results.json"
 EULER_TAPER_ROUND_RES = ROOT / "verification" / "euler_tapered_wing" / "round_cap_comparison.json"
 EULER_EFF_RES = ROOT / "verification" / "euler_span_efficiency" / "results.json"
 EULER_EFF_FREE = ROOT / "verification" / "euler_span_efficiency" / "free.json"
@@ -219,7 +218,6 @@ BENCHMARKS: list[dict[str, str]] = [
     dict(id="design_twin_tail", group="设计库构型 · 网格收敛与 Cp", label="双垂尾 · screen/design/check 收敛与 Cp"),
     dict(id="design_downstream_body", group="设计库构型 · 网格收敛与 Cp", label="下游钝体 · screen/design/check 收敛与 Cp"),
     # Euler 公开文献
-    dict(id="euler_tapered", group="Euler 公开文献", label="Chao & van Dam (2006) 梯形翼 · 平端盖 M=0.25 α=4° (3档收敛 + Cp)"),
     dict(id="euler_tapered_round_fixed_m25", group="Euler 公开文献", label="Chao & van Dam 圆端盖 · 固定尾迹 M=0.25 (Gothert, 3档收敛 + Cp)"),
     dict(id="euler_tapered_round_fixed_m0", group="Euler 公开文献", label="Chao & van Dam 圆端盖 · 固定尾迹 M=0 (无修正, 3档收敛 + Cp)"),
     dict(id="euler_tapered_round_free_m25", group="Euler 公开文献", label="Chao & van Dam 圆端盖 · 自由尾迹 M=0.25 (Gothert, 3档收敛 + Cp/尾迹)"),
@@ -259,7 +257,7 @@ def _euler_grid_for_spec(bench_id: str, spec: Any) -> tuple[int, int]:
     if kind == "grid":
         nc_s, ns_s = str(val).split("x")
         return int(nc_s), int(ns_s)
-    if bench_id == "euler_tapered" or bench_id.startswith("euler_tapered_round_"):
+    if bench_id.startswith("euler_tapered_round_"):
         mapping = {"screen": (4, 12), "design": (8, 24), "check": (12, 40)}
         if kind == "preset":
             return mapping[val]
@@ -399,17 +397,16 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
             default_mach=0.0,
         )
 
-    if canon_id == "euler_tapered" or canon_id.startswith("euler_tapered_round_"):
+    if canon_id.startswith("euler_tapered_round_"):
         from tools.euler_tapered_wing import baseline_mesh
 
         ref = json.loads(EULER_TAPER_REF.read_text(encoding="utf-8"))
         nc, ns = _euler_grid_for_spec(canon_id, "check" if spec is None else spec)
-        is_round = canon_id.startswith("euler_tapered_round_")
-        is_free = is_round and ("_free_" in canon_id)
-        mach_def = (float(ref["mach"]) if canon_id.endswith("_m25") else 0.0) if is_round else float(ref["mach"])
+        is_free = "_free_" in canon_id
+        mach_def = float(ref["mach"]) if canon_id.endswith("_m25") else 0.0
         mesh = baseline_mesh(
             ref, nc, ns,
-            tip_cap=("round" if is_round else "flat"),
+            tip_cap="round",
             cap_panels=6,
             wake_panels=(8 if is_free else 4),
             wake_length=(12.0 if is_free else 20.0),
@@ -753,84 +750,6 @@ def _load_design_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store
             )
             for r in density_rows
         ],
-    ]
-    return result, logs
-
-
-def _load_euler_tapered_result(meta: dict, store: Any | None, design_doc: dict | None) -> tuple[dict, list[str]]:
-    env = json.loads(ENVELOPE_FILE.read_text(encoding="utf-8"))["euler_tapered_wing"]
-    ref = env["reference"]
-    rows = env["rows"]
-    euler_meta = {r["tag"]: r for r in ((design_doc or {}).get("euler_meta") or {}).get("euler_tapered", [])}
-    m0_pts = []
-    m25_pts = []
-    for r in rows:
-        tag = f"{r['nc']}x{r['ns']}"
-        em = euler_meta.get(tag, {})
-        pt = dict(
-            tag=tag,
-            size_label=em.get("size_label") or f"{r['nc']}×{r['ns']}",
-            panels=(em.get("panels") if r["mach"] > 0 else None) or r["faces"],
-            wake_panels=em.get("wake_panels"),
-            CL=r["surface_CL"],
-            CL_gamma=r["CL_gamma"],
-            CDi=r["circulation_CDi"],
-            CD_pressure=r["surface_CD"],
-            residual=em.get("residual"),
-            unknowns=em.get("unknowns"),
-            seconds=r.get("seconds"),
-            CL_err_pct=100.0 * r["relative_error"]["surface_CL"],
-            CDi_err_pct=100.0 * r["relative_error"]["circulation_CDi"],
-            CDp_err_pct=100.0 * r["relative_error"]["surface_CD"],
-            resolved=r["success"],
-        )
-        if r["mach"] > 0:
-            tier_mesh, _ = build_benchmark_mesh("euler_tapered", tag)
-            pt["field"] = _extract_full_field(store, f"euler_tapered__{tag}", tier_mesh, chord=tier_mesh.reference_chord)
-            m25_pts.append(pt)
-        else:
-            m0_pts.append(pt)
-    finest = m25_pts[-1]
-    convergence = dict(
-        kind="mesh",
-        title="Euler Chao & van Dam (2006) 梯形翼网格收敛 (α=4°)",
-        x_key="panels",
-        x_label="壁面面元数",
-        metrics=["CL", "CDi", "CD_pressure"],
-        series=[
-            dict(label="DPanel M=0.25 (3D Gothert)", color="#5cc8f2", points=[{k: v for k, v in p.items() if k != "field"} for p in m25_pts]),
-            dict(label="DPanel M=0 (不可压)", color="#8498b0", dashed=True, points=m0_pts),
-        ],
-        references=meta["references"],
-    )
-    result = dict(
-        mode="fixed",
-        benchmark_id="euler_tapered",
-        benchmark_title="Chao & van Dam (2006) Euler 梯形翼",
-        alpha=4.0,
-        mach=0.25,
-        beta=float(np.sqrt(1.0 - 0.25 ** 2)),
-        compressibility="gothert_prandtl_glauert",
-        CL=finest["CL"],
-        CL_gamma=finest["CL_gamma"],
-        CD=finest["CD_pressure"],
-        CDi=finest["CDi"],
-        panels=finest["panels"],
-        wake_panels=finest.get("wake_panels"),
-        residual=finest.get("residual"),
-        unknowns=finest.get("unknowns"),
-        seconds=finest.get("seconds"),
-        wall_formulation="galerkin",
-        kutta="pressure",
-        density_rows=m25_pts,
-        field=finest.get("field"),
-        convergence=convergence,
-        note="Euler 翼含圆形端盖伸出名义展长，DPanel 为平端盖；接入 3D Gothert 后 12x40 网格 CL 误差由 -3.30% 降至 -1.26%，CDi 由 -5.57% 降至 -1.71%。",
-    )
-    logs = [
-        f"[文献] {ref['source']} (DOI: {ref['doi']})",
-        f"[Euler 参考] M=0.25, α=4°: CL={ref['surface_CL']}, circ_CDi={ref['circulation_CDi']}, wake_CDi={ref['wake_CDi']}, surface_CD={ref['surface_CD']}",
-        f"[DPanel M=0.25 12x40] CL={finest['CL']:.4f} ({finest['CL_err_pct']:+.2f}%), CDi={finest['CDi']:.5f} ({finest['CDi_err_pct']:+.2f}%), CDp={finest['CD_pressure']:.5f} ({finest['CDp_err_pct']:+.2f}%)",
     ]
     return result, logs
 
@@ -1532,8 +1451,6 @@ def load_benchmark_record(bench_id: str) -> tuple[MultiLiftingMesh, dict, dict, 
     try:
         if canon_id.startswith("design_"):
             result, logs = _load_design_result(bench_id, mesh, meta, store, design_doc)
-        elif canon_id == "euler_tapered":
-            result, logs = _load_euler_tapered_result(meta, store, design_doc)
         elif canon_id.startswith("euler_tapered_round_"):
             result, logs = _load_euler_tapered_round_result(canon_id, meta, store)
         elif canon_id.startswith("euler_"):

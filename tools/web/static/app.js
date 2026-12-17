@@ -2674,7 +2674,7 @@ function showDesign(design) {
 
 el('presetSizes').addEventListener('click', () => {
   const design = state.build?.design;
-  if (design?.name === 'euler_tapered') el('size').value = '4x12, 8x24, 12x40';
+  if (design?.name?.startsWith('euler_tapered_round_')) el('size').value = '4x12, 8x24, 12x40';
   else if (design?.name?.startsWith('euler_')) el('size').value = '4x12, 6x20, 8x32';
   else if (design) el('size').value = 'screen, design, check';
   else el('size').value = '0.55, 0.35, 0.22';

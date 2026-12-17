@@ -35,7 +35,6 @@ from panel.trefftz_energy_exact import exact_trefftz_piecewise_linear
 from tools.concept_sweep import ANGLES, FREE_ANGLES, configuration_meshes, tail_pressure, tapered_wing
 from tools.design_library import DESIGNS, design_mesh
 from tools.euler_span_efficiency import ideal_parallel_drag, planform
-from tools.euler_tapered_wing import baseline_mesh
 from tools.web import benchmarks as wb
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -192,33 +191,10 @@ def build_design_library_suite(device: str, store: dict[str, np.ndarray]) -> dic
 
 
 def build_euler_fields(device: str, store: dict[str, np.ndarray]) -> dict:
-    """Solve all Euler grids at compressible & incompressible Mach to attach complete Cp + stats."""
+    """Solve all Schirra & Watmuff Euler grids to attach complete Cp + stats."""
     euler_meta = {}
 
-    # 1. Chao & van Dam (2006) tapered wing
-    ref_t = json.loads(wb.EULER_TAPER_REF.read_text(encoding="utf-8"))
-    mach_t = float(ref_t["mach"])
-    t_rows = []
-    for nc, ns in ref_t["grids"]:
-        mesh = baseline_mesh(ref_t, nc, ns)
-        estats = _edge_stats(mesh)
-        st = solve_multi(mesh, float(ref_t["alpha_deg"]), kutta="pressure", assembly_device=device, mach=mach_t)
-        cdi = ideal_parallel_drag(st["group_results"], [0.0], mesh.reference_area)
-        _save_field(store, f"euler_tapered__{nc}x{ns}", mesh, st)
-        t_rows.append(
-            dict(
-                tag=f"{nc}x{ns}",
-                size_label=f"{nc}×{ns} · h̄={estats['edge_median']:.3f}m",
-                panels=int(len(mesh.faces)),
-                wake_panels=int(sum(len(g.wake_faces) for g in mesh.groups)),
-                residual=float(st["wall_dual_rms"]),
-                unknowns=int(len(st["mu"]) + len(st["gamma"])),
-                **estats,
-            )
-        )
-    euler_meta["euler_tapered"] = t_rows
-
-    # 2. Schirra & Watmuff (2013) single & biplane cases across all 3 grids at M=0.20
+    # Schirra & Watmuff (2013) single & biplane cases across all 3 grids at M=0.20
     ref_e = json.loads(wb.EULER_EFF_REF.read_text(encoding="utf-8"))
     mach_e = float(ref_e["mach"])
     alpha_e = float(ref_e["alpha_deg"])
