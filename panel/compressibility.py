@@ -79,6 +79,23 @@ def gothert_transform_mesh(mesh, mach: float):
     )
 
 
+def _attach_trefftz_cuts(physical_mesh, group_results: list[dict]) -> list[dict]:
+    """Attach physical 2D Trefftz-plane (y, z) shed-vorticity segments to each group row."""
+    from .trefftz_energy_exact import extract_group_trefftz_cut
+
+    phys_groups = {g.name: g for g in getattr(physical_mesh, "groups", ())}
+    out = []
+    for row in group_results:
+        updated = dict(row)
+        pg = phys_groups.get(row.get("name"))
+        if pg is not None and "gamma" in row:
+            cut = extract_group_trefftz_cut(pg, row["gamma"])
+            if cut is not None:
+                updated.update(cut)
+        out.append(updated)
+    return out
+
+
 def apply_gothert_loads(physical_mesh, state: dict, mach: float, alpha_deg: float) -> dict:
     """Map an incompressible Gothert-space solution back to physical compressible loads.
 
@@ -90,12 +107,17 @@ def apply_gothert_loads(physical_mesh, state: dict, mach: float, alpha_deg: floa
             and state.get("compressibility") == "gothert_prandtl_glauert"
             and abs(float(state.get("mach", -1.0)) - m) <= 1e-12
             and abs(float(state.get("alpha_deg", float("nan"))) - float(alpha_deg)) <= 1e-12):
-        return dict(state)
+        out_idem = dict(state)
+        if out_idem.get("group_results") and not all("trefftz_p0" in g for g in out_idem["group_results"]):
+            out_idem["group_results"] = _attach_trefftz_cuts(physical_mesh, out_idem["group_results"])
+        return out_idem
     out = dict(state)
     out["mach"] = m
     out["beta"] = beta
     out["compressibility"] = "incompressible" if m == 0.0 else "gothert_prandtl_glauert"
     if m == 0.0:
+        if out.get("group_results"):
+            out["group_results"] = _attach_trefftz_cuts(physical_mesh, out["group_results"])
         return out
 
     from .p1_lifting_g2 import _mesh
@@ -147,7 +169,7 @@ def apply_gothert_loads(physical_mesh, state: dict, mach: float, alpha_deg: floa
         force=net.tolist(),
         cp=cp_phys,
         gamma=gamma_phys,
-        group_results=new_groups,
+        group_results=_attach_trefftz_cuts(physical_mesh, new_groups),
     )
     return out
 

@@ -150,7 +150,7 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
                                                        assembly_device=assembly_device,
                                                        solve_device=solve_device,
                                                        mach=mach_val, disks=disk_tuple)
-        cdi = _drag(state, model.reference_area)
+        cdi, cdi_method = _drag_with_method(state, model.reference_area)
         guidance = fixed_wake_drag_guidance(panels=len(model.faces), tier=tier)
         print(f"阻力口径提示: {guidance['summary']}", flush=True)
         cp = state["cp"]
@@ -161,7 +161,7 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
             _sensitivity(field, model, state, assembly_device, solve_device=solve_device, disks=disk_tuple)
         out = dict(mode="fixed", wall_formulation="galerkin", kutta=state["kutta"], wake_selection=receipt,
                     CL=state["CL"], CL_gamma=state["CL_gamma"], lift_area=state["lift_area"],
-                    CD=state["CD_pressure"], CDi=cdi, CDi_method="sum_of_ideal_planar_sheets",
+                    CD=state["CD_pressure"], CDi=cdi, CDi_method=cdi_method,
                     CM=state["CM_y"], cp=[float(cp.min()), float(cp.max())],
                     mach=mach_val, beta=beta_val,
                     compressibility=state.get("compressibility", "incompressible"),
@@ -189,12 +189,7 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
     state = solve_multi(model, alpha, kutta=kutta, assembly_device=assembly_device,
                         device=solve_device, mach=mach_val, disks=disk_tuple)
     heights = data.get("trefftz_heights")
-    cdi = _drag(state, model.reference_area, heights)
-    cdi_method = (
-        "parallel_mutual_sheets"
-        if (heights and len(heights) == len(state["group_results"]) > 1)
-        else "sum_of_ideal_planar_sheets"
-    )
+    cdi, cdi_method = _drag_with_method(state, model.reference_area, heights)
     span_m = float(data.get("span_m") or (model.xyz[:, 1].max() - model.xyz[:, 1].min()))
     span_eff = (
         float(state["CL_gamma"] ** 2 * model.reference_area / (3.141592653589793 * span_m * span_m * cdi))
@@ -540,22 +535,33 @@ def _sweep(alphas, solve_one, *, on_row=None):
     return rows
 
 
-def _drag(state, area, heights=None):
-    if heights and len(heights) == len(state["group_results"]) > 1:
+def _drag_with_method(state, area, heights=None):
+    groups = state.get("group_results") or []
+    if not groups:
+        return 0.0, "exact_trefftz_multi_sheet"
+    if heights and len(heights) == len(groups) > 1:
         from tools.euler_span_efficiency import ideal_parallel_drag
-        return ideal_parallel_drag(state["group_results"], heights, area)
+        return ideal_parallel_drag(groups, heights, area), "parallel_mutual_sheets"
+    if all("trefftz_p0" in g and "trefftz_p1" in g and "trefftz_dgamma" in g for g in groups):
+        from panel.trefftz_energy_exact import exact_trefftz_multi_sheet
+        res = exact_trefftz_multi_sheet(groups, U=1.0, density=1.0, reference_area=area)
+        return float(res["CDi_ideal"]), str(res["method"])
     import numpy as np
     from panel.trefftz_energy_exact import exact_trefftz_piecewise_linear
-    if not state.get("group_results"):
-        return 0.0
     total = 0.0
-    for g in state["group_results"]:
+    for g in groups:
         y = np.asarray(g["gamma_y"], float)
         if y.ndim != 1 or len(y) < 3 or not np.all(np.diff(y) > 1e-12):
-            return None
+            return None, "unavailable"
         total += float(exact_trefftz_piecewise_linear(
             y, [0., *g["gamma"], 0.], U=1., density=1., reference_area=area)["CDi_ideal"])
-    return total
+    method = "exact_trefftz_planar_sheet" if len(groups) == 1 else "self_only_planar_sum_no_mutual"
+    return total, method
+
+
+def _drag(state, area, heights=None):
+    cdi, _ = _drag_with_method(state, area, heights)
+    return cdi
 
 
 def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *, fields=False,
@@ -586,9 +592,10 @@ def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *
     cdi_method = (
         "parallel_mutual_sheets"
         if (heights and len(heights) == len(model.groups) > 1)
-        else "sum_of_ideal_planar_sheets"
+        else "exact_trefftz_multi_sheet"
     )
     def fixed_at(alpha):
+        nonlocal cdi_method
         print(f"固定尾迹 · α={alpha}°" + (f" · M={mach_val:g}" if mach_val > 0 else ""), flush=True)
         active = model
         if automatic:
@@ -597,7 +604,9 @@ def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *
                 polar_cache=cache, mach=mach_val, disks=disk_tuple)
         else:
             state, receipt = cache[None].solve(alpha, disks=disk_tuple), None
-        drag = _drag(state, model.reference_area, heights)
+        drag, row_method = _drag_with_method(state, model.reference_area, heights)
+        if not heights:
+            cdi_method = row_method
         row = dict(alpha=alpha, CL=state["CL"], CDi=drag, CD_pressure=state["CD_pressure"],
                          CM_y=state["CM_y"], wake_selection=receipt,
                    resolved=all(g["wake_activity"]!="unresolved" for g in state["group_results"]))
