@@ -156,3 +156,52 @@ def test_make_wing_strip_caps_and_symmetric_diagonals(nc, ns, camber):
         ctr = np.array([.42, 2., float(np.interp(.42, x, zc))])
         fan = np.stack([perim, np.roll(perim, -1, axis=0), np.broadcast_to(ctr, perim.shape)], axis=1)
         assert min_quality(right_cap) > min_quality(fan)
+
+
+@pytest.mark.parametrize("nc,ns,taper,cap_panels", [(4, 6, 1.0, 4), (6, 8, 0.5, 6)])
+def test_make_wing_round_tip_cap_and_taper(nc, ns, taper, cap_panels):
+    from panel.p1_filament_free_wake import structured_wake
+    from panel.p1_lifting_g2 import combine_wings, solve_multi
+    from panel.p1_symmetry import mirror_faces, symmetry_maps
+    from scipy.spatial import cKDTree
+
+    wing = make_wing(
+        chord_panels=nc,
+        span_panels=ns,
+        thickness=0.12,
+        camber=0.0,
+        span=4.0,
+        chord=1.0,
+        taper=taper,
+        tip_cap="round",
+        cap_panels=cap_panels,
+    )
+    assert wing.reference_area == pytest.approx(4.0 * (1.0 + taper) / 2.0)
+    # Rounded tip cap extends beyond nominal half-span by half tip thickness (0.06 * taper).
+    assert wing.xyz[:, 1].max() == pytest.approx(2.0 + 0.06 * taper, abs=0.01)
+
+    edges = np.vstack([wing.faces[:, [0, 1]], wing.faces[:, [1, 2]], wing.faces[:, [2, 0]]])
+    fwd = {(int(a), int(b)) for a, b in edges}
+    assert len(fwd) == len(edges)
+    assert all((int(b), int(a)) in fwd for a, b in edges)
+
+    tri = wing.xyz[wing.faces]
+    normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    assert np.sum(np.einsum("ij,ij->i", tri[:, 0], normals)) / 6.0 > 0.0
+    cap_mask = wing.face_bank == 0
+    cap_cen = tri[cap_mask].mean(axis=1)
+    assert np.all(cap_cen[:, 1] * normals[cap_mask, 1] >= -1e-14)
+
+    model = combine_wings([wing])
+    structured_wake(model.groups[0])
+    symmetry_maps(model)
+    mirrored = mirror_faces(wing.xyz, wing.faces)
+    assert {frozenset(int(v) for v in f) for f in wing.faces} == {
+        frozenset(int(v) for v in f) for f in mirrored
+    }
+    z_dist, z_partner = cKDTree(wing.xyz).query(wing.xyz * [1.0, 1.0, -1.0])
+    assert float(z_dist.max()) < 1e-14
+    face_tuples = {tuple(int(v) for v in f) for f in wing.faces}
+    assert all((int(z_partner[c]), int(z_partner[b]), int(z_partner[a])) in face_tuples
+               for a, b, c in wing.faces)
+    assert abs(solve_multi(model, 0.0, kutta="pressure")["CL"]) < 1e-12

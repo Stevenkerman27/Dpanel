@@ -683,7 +683,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                              assembly_device="cpu", solve_device="cpu", kutta="pressure", anderson_m=4,
                              static_operators=None,
                              allow_inter_wake_crossing=True, inter_group_core_scale=1.5,
-                             wall_clearance=0.04, disks=()):
+                             wall_clearance=0.04, disks=(), mach=0.0):
     """Run steady filament free-wake iterations with separated engineering/balance checks."""
     if (iterations<0 or not 0<relaxation<=1 or geometry_tol<=0 or direction_tol<=0
             or slip_tol<=0 or cp_jump_tol<=0 or load_cl_tol<=0 or load_cd_tol<=0
@@ -691,11 +691,31 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             or not 0<min_backtrack_factor<=1 or inter_group_core_scale < 1.0
             or wall_clearance < 0.0):
         raise ValueError("invalid iteration count, relaxation, or convergence tolerances")
+    from .compressibility import (
+        apply_gothert_loads,
+        gothert_alpha_deg,
+        gothert_transform_mesh,
+        validate_mach,
+    )
     from .p1_steady_free_wake import _aggregate_balance_diagnostics, _load_window_span
+    mach_val, beta_val = validate_mach(mach)
+    if mach_val > 0.0 and disks:
+        raise ValueError("Actuator disks require incompressible mode (mach=0.0)")
     start=time.perf_counter()
     from .automatic_wake import freestream_wake
     from .p1_steady_free_wake import Anderson
     from .p1_symmetry import mirror_indices
+    physical_mesh = mesh
+    physical_alpha = float(alpha_deg)
+    if mach_val > 0.0:
+        if warm_start:
+            raise ValueError("warm_start is not supported with mach > 0; pass physical mesh cold-started")
+        if static_operators is not None and abs(float(static_operators.get("_mach", 0.0)) - mach_val) > 1e-12:
+            raise ValueError("static_operators compressibility does not match requested mach")
+        mesh = gothert_transform_mesh(physical_mesh, mach_val)
+        alpha_deg = gothert_alpha_deg(physical_alpha, mach_val)
+        if initial_alpha is not None:
+            initial_alpha = gothert_alpha_deg(initial_alpha, mach_val)
     if not warm_start:
         mesh = freestream_wake(mesh, alpha_deg if initial_alpha is None else initial_alpha)
     aa = Anderson(anderson_m)
@@ -742,6 +762,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         wall(mesh), static_operators,
         galerkin_order=galerkin_order, assembly_device=assembly_device,
     )
+    if mach_val > 0.0:
+        static["_mach"] = mach_val
     cached_wall = static["mesh"]
     cached_wall_source = None
     if str(assembly_device).startswith("cuda"):
@@ -971,12 +993,22 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     record.update(wakes=wakes, engineering_checks=eng_checks,
                   balance_diagnostics=balance, balance_checks=balance_checks,
                   equilibrium_checks=checks)
+    if mach_val > 0.0:
+        inv_scale = np.array([1.0, 1.0 / beta_val, 1.0 / beta_val], dtype=float)
+        wake_coords = {g.name: np.asarray(g.wake_xyz, float) * inv_scale for g in current.groups}
+        current = with_wake_xyz(physical_mesh, wake_coords)
+        state = apply_gothert_loads(current, state, mach_val, physical_alpha)
+    else:
+        state = dict(state, mach=0.0, beta=1.0, compressibility="incompressible")
     return dict(mesh=current,state=state,history=history,status=status,
                 iterations=len(history)-1,
                 converged=engineering_converged,
                 engineering_converged=engineering_converged,
                 physical_equilibrium=physical_equilibrium,
                 balance_diagnostics=balance,
+                mach=mach_val,
+                beta=beta_val,
+                compressibility=state["compressibility"],
                 engineering_tolerances=engineering_tolerances_dict(
                     geometry_tol=geometry_tol, load_cl_tol=load_cl_tol,
                     load_cd_tol=load_cd_tol, load_cm_tol=load_cm_tol,

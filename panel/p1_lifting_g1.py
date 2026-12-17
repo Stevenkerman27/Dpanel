@@ -95,32 +95,65 @@ def _quad_flip_bd(pts, a, b, c, d, *, tie_bd=False, tol=1e-12):
 
 def make_wing(*, chord_panels=6, span_panels=6, thickness=.12,
               camber=0.0, span=4.0, chord=1.0, wake_length=10.,
-              wake_panels=3):
+              wake_panels=3, taper=1.0, tip_cap="flat", cap_panels=4):
     """Closed full-span thick wing: identical geometric TE nodes, split potential traces.
 
-    The two end caps use a two-row midline-symmetric chordwise strip mesh (camber-line
-    interior nodes plus LE/TE triangles) to enforce a closed, convex physical wall even
-    at strong camber while keeping exact z=0 symmetry when camber=0. Quad diagonals are
-    chosen by worst-triangle quality with exact y=0 mirror symmetry, and reversed face
-    windings keep vertex index 1 fixed so mirrored pairs share the Duffy quadrature pole.
+    Tip caps default to ``"flat"`` (a two-row midline-symmetric chordwise strip cap)
+    and also support ``"round"`` (a semicircular revolved tip cap with ``cap_panels``
+    circumferential strips around the local tip thickness). Quad diagonals are chosen
+    by worst-triangle quality with exact y=0 mirror symmetry, and reversed face windings
+    keep vertex index 1 fixed so mirrored pairs share the Duffy quadrature pole.
     Gamma=0 at the tips; interior span TE nodes have duplicated *potential*, not geometry.
     """
     if chord_panels<3 or span_panels<3 or wake_panels<1 or not (0<thickness<.3):
         raise ValueError('Need small positive thickness and sufficient wing resolution')
+    if not (0.0 < float(taper) <= 1.0):
+        raise ValueError('taper must be in (0, 1]')
+    if tip_cap not in ("flat", "round"):
+        raise ValueError(f"Unsupported tip_cap={tip_cap!r}; expected 'flat' or 'round'")
+    cap_panels = int(cap_panels)
+    if tip_cap == "round" and (cap_panels < 2 or cap_panels % 2 != 0):
+        raise ValueError("cap_panels must be an even integer >= 2 for tip_cap='round'")
     x=.5*(1-np.cos(np.linspace(0,np.pi,chord_panels+1)))
     y=np.linspace(-span/2,span/2,span_panels+1)
     t,zcam=_airfoil(x,thickness=thickness,camber=camber)
+    local_scale=1.0-(1.0-float(taper))*np.abs(2.0*y/span)
     vertices=[]; ids={}
     def index(i,j,bank):
         tag=(i,j,0) if i in (0,chord_panels) else (i,j,bank)
         if tag not in ids:
             ids[tag]=len(vertices)
             offset=t[i] if bank==1 else (-t[i] if bank==-1 else 0.)
-            vertices.append([chord*x[i],y[j],chord*(zcam[i]+offset)])
+            s=float(local_scale[j])
+            vertices.append([chord+(chord*x[i]-chord)*s,y[j],chord*s*(zcam[i]+offset)])
         return ids[tag]
     up=np.array([[index(i,j,1) for j in range(len(y))] for i in range(len(x))],int)
     lo=np.array([[index(i,j,-1) for j in range(len(y))] for i in range(len(x))],int)
-    mid={(i,j):index(i,j,0) for j in (0,span_panels) for i in range(1,chord_panels)}
+    if tip_cap == "flat":
+        mid={(i,j):index(i,j,0) for j in (0,span_panels) for i in range(1,chord_panels)}
+    else:
+        cap_grids={}
+        half_cap=cap_panels//2
+        for j,tip_sign in ((0,-1.0),(span_panels,1.0)):
+            grid=np.empty((chord_panels+1,cap_panels+1),dtype=int)
+            grid[0,:]=up[0,j]
+            grid[chord_panels,:]=up[chord_panels,j]
+            grid[1:-1,0]=up[1:-1,j]
+            grid[1:-1,cap_panels]=lo[1:-1,j]
+            for i in range(1,chord_panels):
+                p_u=vertices[int(up[i,j])]
+                p_l=vertices[int(lo[i,j])]
+                x_i=0.5*(p_u[0]+p_l[0])
+                y_i=y[j]
+                z_mid=0.5*(p_u[2]+p_l[2])
+                r_i=0.5*(p_u[2]-p_l[2])
+                for k in range(1,cap_panels):
+                    theta=np.pi*k/cap_panels
+                    sin_t=1.0 if k==half_cap else float(np.sin(theta))
+                    cos_t=0.0 if k==half_cap else float(np.cos(theta))
+                    grid[i,k]=len(vertices)
+                    vertices.append([x_i,y_i+tip_sign*r_i*sin_t,z_mid+r_i*cos_t])
+            cap_grids[j]=grid
     vertices=np.asarray(vertices,float)
     # Decide diagonals on the +y half (and center strip if odd), then mirror onto -y.
     # On planar rectangular panels both diagonals tie; (a, c) on +y and (b, d) on -y
@@ -146,29 +179,63 @@ def make_wing(*, chord_panels=6, span_panels=6, thickness=.12,
                 if side==-1:
                     pair=tuple((p[2],p[1],p[0]) for p in pair)
                 faces.extend(pair);bank.extend((side,side))
-    # End caps: two-row paired chordwise strips split along the camber line + LE/TE
-    # triangles; orient exactly +/-y. Evaluate diagonal quality on the +y upper row,
-    # mirror across the camber line (exact z=0 symmetry when camber=0), then mirror to -y.
-    r=span_panels
-    ci=np.arange(1,chord_panels-1)
-    mr=np.array([mid[(i,r)] for i in range(1,chord_panels)],int)
-    cap_flip=_quad_flip_bd(vertices,mr[:-1],up[ci,r],up[ci+1,r],mr[1:],tie_bd=False)
-    for j,desired in ((0,-1),(span_panels,+1)):
-        mj={i:mid[(i,j)] for i in range(1,chord_panels)}
-        up_tris=[(int(up[0,j]),int(up[1,j]),mj[1])]
-        lo_tris=[(mj[1],int(lo[1,j]),int(lo[0,j]))]
-        for idx,i in enumerate(ci):
-            if cap_flip[idx]:
-                up_tris.extend(((mj[i],int(up[i,j]),mj[i+1]),(int(up[i,j]),int(up[i+1,j]),mj[i+1])))
-                lo_tris.extend(((mj[i+1],int(lo[i,j]),mj[i]),(mj[i+1],int(lo[i+1,j]),int(lo[i,j]))))
-            else:
-                up_tris.extend(((mj[i],int(up[i,j]),int(up[i+1,j])),(mj[i],int(up[i+1,j]),mj[i+1])))
-                lo_tris.extend(((int(lo[i+1,j]),int(lo[i,j]),mj[i]),(mj[i+1],int(lo[i+1,j]),mj[i])))
-        up_tris.append((mj[chord_panels-1],int(up[chord_panels-1,j]),int(up[chord_panels,j])))
-        lo_tris.append((int(lo[chord_panels,j]),int(lo[chord_panels-1,j]),mj[chord_panels-1]))
-        for tri in up_tris+lo_tris:
-            faces.append(tri if desired>0 else (tri[2],tri[1],tri[0]))
-            bank.append(0)
+    if tip_cap == "flat":
+        # End caps: two-row paired chordwise strips split along the camber line + LE/TE
+        # triangles; orient exactly +/-y. Evaluate diagonal quality on the +y upper row,
+        # mirror across the camber line (exact z=0 symmetry when camber=0), then mirror to -y.
+        r=span_panels
+        ci=np.arange(1,chord_panels-1)
+        mr=np.array([mid[(i,r)] for i in range(1,chord_panels)],int)
+        cap_flip=_quad_flip_bd(vertices,mr[:-1],up[ci,r],up[ci+1,r],mr[1:],tie_bd=False)
+        for j,desired in ((0,-1),(span_panels,+1)):
+            mj={i:mid[(i,j)] for i in range(1,chord_panels)}
+            up_tris=[(int(up[0,j]),int(up[1,j]),mj[1])]
+            lo_tris=[(mj[1],int(lo[1,j]),int(lo[0,j]))]
+            for idx,i in enumerate(ci):
+                if cap_flip[idx]:
+                    up_tris.extend(((mj[i],int(up[i,j]),mj[i+1]),(int(up[i,j]),int(up[i+1,j]),mj[i+1])))
+                    lo_tris.extend(((mj[i+1],int(lo[i,j]),mj[i]),(mj[i+1],int(lo[i+1,j]),int(lo[i,j]))))
+                else:
+                    up_tris.extend(((mj[i],int(up[i,j]),int(up[i+1,j])),(mj[i],int(up[i+1,j]),mj[i+1])))
+                    lo_tris.extend(((int(lo[i+1,j]),int(lo[i,j]),mj[i]),(mj[i+1],int(lo[i+1,j]),mj[i])))
+            up_tris.append((mj[chord_panels-1],int(up[chord_panels-1,j]),int(up[chord_panels,j])))
+            lo_tris.append((int(lo[chord_panels,j]),int(lo[chord_panels-1,j]),mj[chord_panels-1]))
+            for tri in up_tris+lo_tris:
+                faces.append(tri if desired>0 else (tri[2],tri[1],tri[0]))
+                bank.append(0)
+    else:
+        # Round tip cap: semicircular revolved cross-section evaluated on +y upper half,
+        # mirrored across z=z_mid (exact z=0 symmetry when camber=0), then mirrored to -y.
+        half_cap=cap_panels//2
+        ci=np.arange(1,chord_panels-1)[:,None]
+        kb=np.arange(half_cap)[None,:]
+        gr=cap_grids[span_panels]
+        cap_flip=_quad_flip_bd(vertices,gr[ci,kb],gr[ci+1,kb],gr[ci+1,kb+1],gr[ci,kb+1],tie_bd=False)
+        for j,desired in ((0,-1),(span_panels,+1)):
+            gj=cap_grids[j]
+            up_tris=[];lo_tris=[]
+            for b in range(half_cap):
+                bp=cap_panels-1-b
+                up_tris.append((int(gj[1,b+1]),int(gj[0,0]),int(gj[1,b])))
+                lo_tris.append((int(gj[1,bp+1]),int(gj[0,0]),int(gj[1,bp])))
+            for idx,i in enumerate(range(1,chord_panels-1)):
+                for b in range(half_cap):
+                    bp=cap_panels-1-b
+                    a,b_v,c,d=int(gj[i,b]),int(gj[i+1,b]),int(gj[i+1,b+1]),int(gj[i,b+1])
+                    la,lb,lc,ld=int(gj[i,bp+1]),int(gj[i+1,bp+1]),int(gj[i+1,bp]),int(gj[i,bp])
+                    if cap_flip[idx,b]:
+                        up_tris.extend(((a,b_v,d),(b_v,c,d)))
+                        lo_tris.extend(((ld,lb,la),(ld,lc,lb)))
+                    else:
+                        up_tris.extend(((a,b_v,c),(a,c,d)))
+                        lo_tris.extend(((lc,lb,la),(ld,lc,la)))
+            for b in range(half_cap):
+                bp=cap_panels-1-b
+                up_tris.append((int(gj[chord_panels-1,b]),int(gj[chord_panels,0]),int(gj[chord_panels-1,b+1])))
+                lo_tris.append((int(gj[chord_panels-1,bp]),int(gj[chord_panels,0]),int(gj[chord_panels-1,bp+1])))
+            for tri in up_tris+lo_tris:
+                faces.append(tri if desired>0 else (tri[2],tri[1],tri[0]))
+                bank.append(0)
     faces=np.asarray(faces,int);bank=np.asarray(bank,int)
     # New unknown for the lower-face trace at interior TE stations only.
     geom_te=up[-1].copy(); dface=faces.copy();down=np.copy(geom_te);up_d=np.copy(geom_te)
@@ -199,7 +266,7 @@ def make_wing(*, chord_panels=6, span_panels=6, thickness=.12,
     return Wing(vertices,faces,bank,geom_te,up_d,down,pair,y[1:-1],dface,len(vertices)+span_panels-1,
                 wake_verts,np.asarray(wake_faces,int),y,gamma_hat,chord,span,
                 'NACA00 closed TE' if camber==0 else 'smooth cambered closed TE',
-                chord*span,np.zeros(3))
+                chord*span*(1.0+float(taper))/2.0,np.zeros(3))
 
 
 def _interpolation_basis(values, stations):

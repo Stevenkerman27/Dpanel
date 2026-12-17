@@ -165,3 +165,22 @@ def test_solve_runner_mach_single_and_polar_with_drag_guidance(tmp_path, capsys)
             ["--surface", str(surface), "--out", str(tmp_path / "bad_w"), "--wake", "free_filament", "--alpha", "4", "--mach", "0.3"]
         )
     assert "固定尾迹" in capsys.readouterr().err
+
+
+def test_filament_free_wake_gothert_compressibility():
+    from panel.p1_filament_free_wake import solve_filament_free_wake
+    from panel.p1_lifting_g1 import make_wing
+    from panel.p1_lifting_g2 import combine_wings
+
+    wing = make_wing(chord_panels=4, span_panels=8, thickness=0.12, span=4.0, chord=1.0,
+                     wake_panels=4, wake_length=6.0, taper=0.5, tip_cap="round", cap_panels=4)
+    mesh = combine_wings([wing])
+    r0 = solve_filament_free_wake(mesh, 4.0, iterations=6, relaxation=0.5,
+                                  stop_at_engineering=True, intersection_guard=True, mach=0.0)
+    r25 = solve_filament_free_wake(mesh, 4.0, iterations=6, relaxation=0.5,
+                                   stop_at_engineering=True, intersection_guard=True, mach=0.25)
+    assert r0["mach"] == 0.0 and r25["mach"] == pytest.approx(0.25)
+    assert r25["compressibility"] == "gothert_prandtl_glauert"
+    assert r25["state"]["CL"] > r0["state"]["CL"]
+    assert r25["mesh"].xyz.shape == mesh.xyz.shape
+    assert np.allclose(r25["mesh"].xyz, mesh.xyz)
