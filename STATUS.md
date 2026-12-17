@@ -6,7 +6,15 @@ Web 工作台支持逗号分隔迎角与 1–8 档网格密度批量收敛计算
 
 ## 当前主线能力
 
-**[面元法正确性审计与修复验收指南](verification/panel_physics/README.md)** 汇总 7 组 CPU 对照及 20 项定向测试。八项发现待处理，优先修复旋流镜像条件、多翼诱导阻力互项、末态穿壁误报和压力 Kutta 尺度依赖。
+**[面元法正确性审计与修复验收指南](verification/panel_physics/README.md)** 7 组 CPU 对照中的 7 项工程缺陷（#1–#7）已全部修复闭环，第 8 项（作动盘代数滑流局部散度）确认属类 VSPAERO 工程建模取舍并已在 [MODEL.md](docs/MODEL.md) 与 [actuator_disk.py](panel/actuator_disk.py) 明确口径：
+- `#1` 旋流镜像相容性（`107248b`）：`symmetry=True` 严格拒绝同向双桨有旋、中线有旋/侧偏及非对称推力；默认 `symmetry=None` 自动回退全模求解（`max_cp_delta < 1e-12`），对转双桨与中线无旋涵道正常走半域；
+- `#4` 压力 Kutta 几何尺度不变性（`1cc8966`）：前向与隐式伴随统一按 $L_{\mathrm{ref}} = c_{\mathrm{ref}}$ 无量纲化，`scale=1` 与 `scale=1000` 载荷对齐至 15 位有效数字（`kutta_rms=5.19e-11`，`resolved`）；
+- `#3` 自由尾迹接触审计状态机（`b67c715`）：区分 `unchecked` / `passed` / `failed`，进入停机或返回收敛前强制执行末态 `geometry_audit`，涡线与面片穿壁末态均正确拦截（`contacts=False`、`converged=False`）；
+- `#5` 可压缩自由尾迹物理空间 L1（`580a826`）：每轮经幂等 `apply_gothert_loads` 恢复物理载荷后再记 `history`/回调与判滑窗，`history[-1]` 与 `state` 严格一致；
+- `#6` 冻结尾迹敏感性算子对齐（`1cf22c3`）：自由尾迹末态网格标记 `wake_operator_mode`，`face_sensitivity` 自动重建 `24c` 延拓与涡线双剖分，基准载荷对齐至 `5e-15`（`web_load_match=True`）；
+- `#7` 无尾迹闭合体作动盘可微分支（`1bc9079`）：`fixed_candidate_loads` 闭合体路径补齐盘源势右端、切向速度与 $\Delta C_{p0}$，前向对齐 `2e-16` 且中心差分通过；
+- `#2` 通用多翼 2D Trefftz 互诱导阻力（`a4f2537`）：新增 `exact_trefftz_multi_sheet`，统一覆盖单翼、平行双翼（与 `ideal_parallel_drag` 相对差 `4.88e-15`）、共面串列、盒式翼、CRM 与非单调双垂尾。
+- 复核：`tools.panel_physics_audit --case all` 7/7 达标，全量非宏观测试 **651 passed / 0 failed**（7 skipped、23 macro excluded）。
 
 Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算。
 
@@ -76,7 +84,7 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
     - 修复 [benchmarks.py](tools/web/benchmarks.py) 中 PROWIM（弦长 `0.24 m`、展长 `~1.50 m`）、`prop_vspaero_tractor` 与 `vspaero_{rect,swept30}` 的数值网格尺寸换算，统一按真实物理尺度映射到偶展向网格（PROWIM `size=0.1` 从 `30×100` / `12,232` 面修正为 `4×14` / `248` 面，本机自由尾迹 10 轮 `2.76 s` 收敛）；
     - 本机混合 CUDA 模式下（`assembly_device="cuda"` / `solve_device="cpu"`），[p1_solve_torch.py](panel/p1_solve_torch.py) 自动将作动盘单层源势弱右端项 `weak_source_rhs` 下放至 CUDA GPU 执行（FP64 精度一致至 `1e-10`），`12,232` 面 PROWIM 单步内层求解由 **`94.05 s → 7.8 s`（12.1×）**；
     - 支持 Web 取消求解后直接查看已完成结果：自由尾迹逐轮与扫角逐角原子写出 `partial_result.json`，多密度批算保留已完成档位，取消时自动落盘 `summary.json` 并在前端切换至结果视图（若尚未完成首步则自动保留同任务上一次已完成结果）。
-- 后续遗留：P2-2 规模扩展（10k+ 面级，暂缓）；P2-3 可微设计优化闭环（基于固定/冻结自由尾迹伴随 + 作动盘梯度）；多翼 Trefftz `CDi` 交叉项；`CD_pressure` AMR 指示量跨密度一致性；本地代理恢复后推送至 GitHub。
+- 后续遗留：P2-2 规模扩展（10k+ 面级，暂缓）；P2-3 可微设计优化闭环（基于固定/冻结自由尾迹伴随 + 作动盘梯度）；`CD_pressure` AMR 指示量跨密度一致性；本地代理恢复后推送至 GitHub。
 
 ## 文档入口
 

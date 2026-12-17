@@ -47,7 +47,7 @@ $$A \mu + W \Gamma = b, \qquad C \mu - H \Gamma = 0$$
 
 | 特性 | `pressure`（生产默认） | `potential_jump`（可选对照） |
 |---|---|---|
-| 数学形式 | 软罚项最小二乘：$\min_{Js=0} \|Bs - b_w\|^2 + w^2 \|p(s)\|^2$（$w=5$） | 硬方程方阵：精确满足 $Js=0$，对 $\Gamma$ 用 Newton 求 $p(\Gamma)=0$ |
+| 数学形式 | 软罚项最小二乘：在 $L_{\mathrm{ref}} = c_{\mathrm{ref}}$ 无量纲坐标下 $\min_{J\hat{s}=0} \|\hat{B}\hat{s} - \hat{b}_w\|^2 + w^2 \|p(\hat{s})\|^2$（$w=5$，严格几何尺度/单位不变） | 硬方程方阵：精确满足 $J\hat{s}=0$，对 $\hat{\Gamma}$ 用 Newton 求 $p(\hat{\Gamma})=0$ |
 | 鲁棒性 | 适用于超定/非方阵后缘及多翼接触，无纯展向近零模态 | 粗网格或复杂几何可能出现多根或维数不匹配 |
 | 失败行为 | 返回结构化状态字段（`pressure_status/success`） | 抛 `potential-jump Kutta ...`；未 pinned 时自动回退至 `pressure` |
 
@@ -67,7 +67,7 @@ $$A \mu + W \Gamma = b, \qquad C \mu - H \Gamma = 0$$
 | 面力与合力 | $f_f = -C_{p,f} A_f n_f$，$F = \sum f_f$，$M = \sum (x_f - x_{\mathrm{ref}}) \times f_f$ | `panel/p1_solve_torch.py` |
 | $C_L, C_{D,\mathrm{pressure}}, C_{M,y}$ | $F\cdot L / A_{\mathrm{ref}}$，$F\cdot U / A_{\mathrm{ref}}$，$M_y / (A_{\mathrm{ref}} c_{\mathrm{ref}})$ | 压力表面积分 |
 | $C_{L,\gamma}$ | $2 \int \Gamma \, dy / A_{\mathrm{ref}}$（按有向水平投影分 group 累加） | Kutta–Joukowski 环量升力 |
-| $C_{D,i}$（Trefftz） | 分段线性 $\Gamma$ 的精确解析 Trefftz 能量积分 | `panel/trefftz_energy_exact.py`；诱导阻力评估主口径 |
+| $C_{D,i}$（Trefftz） | 基于 2D Trefftz 截线 $(y, z)$ 的精确多片解析/高斯互能积分（统一覆盖单翼、平行双翼、共面串列翼及非平面多翼） | `panel/trefftz_energy_exact.py`；诱导阻力评估主口径 |
 | 展向效率 $e$ | $C_{L,\gamma}^2 / (\pi \cdot \mathrm{AR} \cdot C_{D,i})$ | 固定尾迹气动质量评估 |
 
 ### 6.1 亚声速压缩性变换（3D Gothert / Prandtl–Glauert）
@@ -80,14 +80,14 @@ $$(x', y', z') = (x, \beta y, \beta z), \qquad \tan\alpha' = \beta\tan\alpha, \q
 
 ### 6.2 推进器作动盘模型（`panel/actuator_disk.py`）
 
-总速度场分解为 $\mathbf{u} = \mathbf{U}_\infty + \mathbf{v}_{\mathrm{disk}} + \nabla\varphi$，其中 $\mathbf{v}_{\mathrm{disk}}$ 为多盘叠加的解析无旋/有旋滑流速度场（Conway 轴向诱导 $s(x_a)$、质量守恒滑流收缩 $R_s(x_a)$、连续性径向速度 $v_r$、盘后角动量守恒旋流 $v_\theta$，径向分布支持 `conway_elliptic` 与 `uniform` 并带光滑边界过渡）。
+总速度场分解为 $\mathbf{u} = \mathbf{U}_\infty + \mathbf{v}_{\mathrm{disk}} + \nabla\varphi$，其中 $\mathbf{v}_{\mathrm{disk}}$ 为多盘叠加的解析工程滑流近似（Conway 轴向诱导 $s(x_a)$、基于一维平均流管质量守恒的滑流收缩 $R_s(x_a)$ 与径向速度 $v_r$、外部 $1/r^2$ 光滑衰减、盘后角动量守恒旋流 $v_\theta$，径向分布支持 `conway_elliptic` 与 `uniform` 并带光滑边界过渡；均匀加载滑流内区严格无散，非均匀径向加载与滑流外区为轻量工程近似、不保证逐点 $\nabla\cdot\mathbf{v}_{\mathrm{disk}}=0$）。
 
 1. **精确 Green 恒等式壁面与外部耦合**：
    - 壁面不可穿透引入单层源势弱右端项：$A\mu + W\Gamma = b_\infty - S_{\mathrm{weak}}(\mathbf{v}_{\mathrm{disk}}\cdot\mathbf{n})$；
    - 壁面总切向速度叠加盘诱导切向分量：$\mathbf{v}_t = G\mu + \mathbf{v}_{\mathrm{disk},t}$；
-   - 滑流内表面压力计入 Bernoulli 总压跃升：$C_p = 1 - |\mathbf{v}_t|^2 + \Delta C_{p0}(\mathbf{x})$（同源加入 `pressure` / `potential_jump` Kutta 压差模型）；
+   - 滑流内表面压力计入 Bernoulli 总压跃升：$C_p = 1 - |\mathbf{v}_t|^2 + \Delta C_{p0}(\mathbf{x})$（同源加入 `pressure` / `potential_jump` Kutta 压差模型，无尾迹闭合体可微路径同步耦合）；
    - 自由尾迹与盘面采样使用的外部扰动势为 $\varphi(\mathbf{x}) = D_S[\mu] + D_{S_w}[\Gamma] + S_S[\mathbf{v}_{\mathrm{disk}}\cdot\mathbf{n}]$。
-2. **对称与载荷口径**：无论壁面网格采用半域代数对称（`symmetry=True`）还是全展对称镜像网格（如 GRASS/CAD），所有离中线 $|y| > 10^{-9} R$ 且 `mirror_spin != "none"` 的作动盘均默认做**异向对称对转镜像**（$y \mapsto -y$、旋向与轴向镜像；中线盘不镜像；需非对称单盘时设 `mirror_spin="none"`）。顶层 `CL`、`CD_pressure`、`CM_y` 保持**纯机体气动力**口径，推进器直接推力、法向力、扭矩、功率、效率与系统总和单独输出至 `propulsion`。
+2. **对称与载荷口径**：无论壁面网格采用半域代数对称（`symmetry=True`）还是全展对称镜像网格（如 GRASS/CAD），所有离中线 $|y| > 10^{-9} R$ 且 `mirror_spin != "none"` 的作动盘均默认做**异向对称对转镜像**（$y \mapsto -y$、旋向与轴向镜像；中线盘不镜像；需非对称单盘时设 `mirror_spin="none"`）。半域代数对称 `symmetry=True` 严格校验镜像相容性（拒绝同向双桨有旋、中线有旋、中线侧偏轴与非对称推力；默认 `symmetry=None` 时自动退回全模求解，中线无旋涵道/喷气与对转双桨正常走半域加速）。顶层 `CL`、`CD_pressure`、`CM_y` 保持**纯机体气动力**口径，推进器直接推力、法向力、扭矩、功率、效率与系统总和单独输出至 `propulsion`。
 3. **无旋流涵道/喷气与单/双向耦合**：设 `swirl=False` 关闭切向旋流（$v_\theta \equiv 0$、扭矩为零，保留轴向诱导、滑流收缩与总压跃升），用于模拟涵道风扇与喷气发动机。默认 `coupling="two_way"` 在盘面采样机翼、尾迹与其余作动盘的诱导来流更新有效入流、$J_{\mathrm{eff}}$ 与推力/功率系数（支持 $C_T(J)/C_P(J)$ 曲线或斜率 `dCT_dJ`/`dCP_dJ`）；设 `coupling="one_way"` 退回名义来流（类 VSPAERO）。
 
 ## 7 尾迹模型三轴架构（固定 / 自由尾迹）

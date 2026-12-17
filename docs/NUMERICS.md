@@ -29,7 +29,7 @@ $$\min_s \|L^{-1}(A_{\mathrm{full}} s - b)\|^2 \quad \text{s.t.} \quad C s = 0, 
 
 外层仅对 $\Gamma$ 相关自由度做结构化 Gauss–Newton，内层预分解 $M = B N = Q R$ 并在白化坐标 $v = R w$ 下直接对 $Y = R^{-T} F^T$ 做缩放薄 SVD（高瘦时先 QR 再 SVD，即 Chan R-SVD）求解，避免显式构造 Schur 补 $S = I + Y^T Y$ 导致 $\|Y\| > 10^8$ 密网格/对称重复后缘行下双精度有效位被吞没或触发奇异矩阵错误：
 
-- 残差：$r(s) = [B s - b_w;\; w \cdot p(s)]$，默认权重 $w = 5$。
+- 残差：以 $L_{\mathrm{ref}} = c_{\mathrm{ref}}$ 无量纲化状态 $\hat{s} = s / c_{\mathrm{ref}}$、算子 $\hat{B} = B / c_{\mathrm{ref}}$、右端 $\hat{b}_w = b_w / c_{\mathrm{ref}}^2$ 与后缘速度图 $\hat{G}_{\mathrm{TE}} = c_{\mathrm{ref}} G_{\mathrm{TE}}$ 后构造 $r(\hat{s}) = [\hat{B}\hat{s} - \hat{b}_w;\; w \cdot p(\hat{s})]$（默认 $w = 5$），保证前向与隐式伴随在任意几何长度单位下严格不变。
 - 接受判据（`pressure_kutta_acceptance`，相对量比较）：相对梯度 $\le 10^{-6}$、`wall_rms` $\le 1.05 \times$ 该算例下界、`pressure_rms` $\le 10^{-4}$。
 - 失败行为：不抛异常，通过 `pressure_status`、`pressure_success`、`pressure_message` 返回诊断并保留当前解。
 - 数值优势：罚项天然抑制纯展向近零模态，在复杂翼身接触和超定后缘下条件数显著优于 `potential_jump`。
@@ -84,11 +84,11 @@ $$\min_s \|L^{-1}(A_{\mathrm{full}} s - b)\|^2 \quad \text{s.t.} \quad C s = 0, 
 
 1. **L1 工程收敛（`engineering_converged`，主返回值 `converged`）**：
    - `inner`：内层壁面与 Kutta 求解通过，载荷有限；
-   - `contacts` / `geometry`：**当前步**无穿壁、无预存接触冲突、无非邻接自交（早期瞬态接触不永久污染后续步）；
+   - `contacts` / `geometry`：**当前步**经显式接触审计确认无穿壁、无预存接触冲突、无非邻接自交（严格区分 `unchecked` / `passed` / `failed`；未开启每步 `intersection_guard` 时在进入停机或返回收敛前强制执行末态 `geometry_audit`；早期瞬态接触不永久污染后续干净步）；
    - `mobile`：无轴向停滞冻结节点（面片路径）；
    - `map` & `step`：各组未松弛映射与上一步实际位移的活动节点面积加权 RMS 均 `< geometry_tol`（相邻三角形面积集总，除以参考弦长，排除附着点）。`map_rms`、`step_rms` 按组取大；`raw_map_residual` 与位移峰值仅诊断；
    - `not_collapsed`：上一步全局回溯因子至少为 `min_backtrack_factor`，且实际/请求位移低于该门限的活动节点比例不超过 25%；
-   - `loads`：近 `load_window` 状态载荷极差满足 `CL < load_cl_tol`、`CD_pressure < load_cd_tol`、`CM_y < load_cm_tol`。
+   - `loads`：近 `load_window` 物理空间状态载荷极差满足 `CL < load_cl_tol`、`CD_pressure < load_cd_tol`、`CM_y < load_cm_tol`（$M>0$ 压缩流每步先经 `apply_gothert_loads` 恢复物理载荷再计滑窗与历史）。
 2. **L2 物理平衡诊断（`balance_diagnostics`、`balance_checks`、`physical_equilibrium`）**：
    - 独立报告全尾迹面积加权 `area_normal_slip_rms`、`area_cp_jump_rms`、均值绝对残差及载荷归一化值（除以 $\max(1, |C_L|)$），仅供网格加密与算法研究参考，**不阻塞单网格工程收敛**。
    - 仅当调用方显式要求强平衡不动点（如 `stop_at_equilibrium=True` 或自由尾迹精确隐式伴随）时检查 `physical_equilibrium`。

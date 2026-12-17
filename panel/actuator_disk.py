@@ -671,7 +671,9 @@ def evaluate_disk_field(disks: Sequence[ActuatorDisk], points: torch.Tensor,
 
         v_a = 2.0 * s_x * w_a
 
-        # Continuity-consistent radial contraction inside + smooth dipole decay outside.
+        # 1D mean-streamtube contraction inside (pointwise divergence-free for uniform
+        # loading; engineering slipstream approximation for radial conway_elliptic
+        # profiles) blended into a smooth 1/r^2 exterior radial decay.
         v_r_in = (u_a_in + v_a) * r * dln_rs_dx
         v_r_edge = u_jet_mean * r_s * dln_rs_dx
         v_r_out = v_r_edge * (r_s * r_s) / (r * r + eps_r * eps_r)
