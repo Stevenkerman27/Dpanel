@@ -390,30 +390,52 @@ def build_prop_fields(device: str, store: dict[str, np.ndarray]):
         print(f"[Prop {bench_id:20s}] {len(alphas)} angles Cp captured ({time.perf_counter()-t0:.1f}s)", flush=True)
 
 
+def build_euler_round_fields(device: str, store: dict[str, np.ndarray]):
+    """Run & capture 3D Cp + wake arrays for the 4 Chao & van Dam rounded-tip-cap variants."""
+    from tools.euler_tapered_wing import run_round_cap_study
+
+    ref = json.loads(wb.EULER_TAPER_REF.read_text(encoding="utf-8"))
+    out_path = wb.EULER_TAPER_ROUND_RES
+    t0 = time.perf_counter()
+    payload = run_round_cap_study(
+        ref, device, cap_panels=6,
+        field_callback=lambda prefix, model, st: _save_field(store, prefix, model, st),
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    print(f"[Euler round_cap] 4 variants x 3 grids captured in {time.perf_counter() - t0:.1f}s -> {out_path.relative_to(ROOT)}", flush=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--only-prop", action="store_true",
                         help="Only build/update P2-Prop fields in existing benchmark_fields.npz.")
+    parser.add_argument("--only-euler-round", action="store_true",
+                        help="Only build/update Chao & van Dam rounded-tip-cap fields in benchmark_fields.npz.")
     args = parser.parse_args(argv)
 
     torch.set_num_threads(4)
     t_start = time.perf_counter()
-    if args.only_prop:
+    if args.only_prop or args.only_euler_round:
         store: dict[str, np.ndarray] = {}
         if OUT_FIELDS.is_file():
             with np.load(OUT_FIELDS, allow_pickle=False) as prev:
                 store = {k: prev[k] for k in prev.files}
-        build_prop_fields(args.device, store)
+        if args.only_prop:
+            build_prop_fields(args.device, store)
+        if args.only_euler_round:
+            build_euler_round_fields(args.device, store)
         OUT_FIELDS.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(OUT_FIELDS, **store)
         dt = time.perf_counter() - t_start
-        print(f"Updated prop fields in {dt:.1f}s -> {OUT_FIELDS.relative_to(ROOT)} ({OUT_FIELDS.stat().st_size/1024:.1f} KB)", flush=True)
+        print(f"Updated fields in {dt:.1f}s -> {OUT_FIELDS.relative_to(ROOT)} ({OUT_FIELDS.stat().st_size/1024:.1f} KB)", flush=True)
         return
 
     store = {}
     design_doc = build_design_library_suite(args.device, store)
     euler_meta = build_euler_fields(args.device, store)
+    build_euler_round_fields(args.device, store)
     build_vspaero_fields(args.device, store)
     tier_meta = build_tier_taper10_fields(args.device, store)
     build_amr_fields(args.device, store)

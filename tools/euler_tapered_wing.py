@@ -28,18 +28,30 @@ def baseline_mesh(ref, nc, ns, *, tip_cap="flat", cap_panels=4, wake_panels=4, w
     return combine_wings([wing])
 
 
-def _metrics_row(ref, state, area, *, seconds, extra=None):
+def _edge_median(mesh) -> float:
+    tri = np.asarray(mesh.xyz, float)[np.asarray(mesh.faces, int)]
+    e = np.linalg.norm(tri - np.roll(tri, 1, axis=1), axis=2).ravel()
+    return float(np.median(e))
+
+
+def _metrics_row(ref, mesh, state, area, *, seconds, nc, ns, extra=None):
     cdi = ideal_parallel_drag(state["group_results"], [0.], area)
     measured = dict(
         surface_CL=float(state["CL"]),
         surface_CD=float(state["CD_pressure"]),
         circulation_CDi=float(cdi),
     )
+    h_med = _edge_median(mesh)
     row = dict(
         **measured,
         CL_gamma=float(state["CL_gamma"]),
         CM_y=float(state["CM_y"]),
         seconds=float(seconds),
+        wake_panels=int(sum(len(g.wake_faces) for g in mesh.groups)),
+        residual=float(state["wall_dual_rms"]),
+        unknowns=int(len(state["mu"]) + len(state["gamma"])),
+        edge_median=h_med,
+        size_label=f"{nc}×{ns} · h̄={h_med:.3f}m",
         relative_error={key: float(value / ref[key] - 1.0) for key, value in measured.items()},
         relative_to_wake_CDi=float(cdi / ref["wake_CDi"] - 1.0),
     )
@@ -48,7 +60,7 @@ def _metrics_row(ref, state, area, *, seconds, extra=None):
     return row
 
 
-def run_round_cap_study(ref, device: str, *, cap_panels: int = 6) -> dict:
+def run_round_cap_study(ref, device: str, *, cap_panels: int = 6, field_callback=None) -> dict:
     """Compare flat vs rounded wingtip caps across fixed/free wakes and M=0/0.25."""
     alpha = float(ref["alpha_deg"])
     mach_ref = float(ref["mach"])
@@ -66,9 +78,12 @@ def run_round_cap_study(ref, device: str, *, cap_panels: int = 6) -> dict:
                 t0 = time.perf_counter()
                 state = solve_multi(mesh, alpha, kutta="pressure", assembly_device=device, mach=mach)
                 dt = time.perf_counter() - t0
+                if tip_cap == "round" and field_callback is not None:
+                    tag = "m25" if mach > 0 else "m0"
+                    field_callback(f"euler_tapered_round_fixed_{tag}__{nc}x{ns}", mesh, state)
                 fixed_rows.append(
                     _metrics_row(
-                        ref, state, mesh.reference_area, seconds=dt,
+                        ref, mesh, state, mesh.reference_area, seconds=dt, nc=nc, ns=ns,
                         extra=dict(
                             wake_mode="fixed",
                             tip_cap=tip_cap,
@@ -103,10 +118,14 @@ def run_round_cap_study(ref, device: str, *, cap_panels: int = 6) -> dict:
                     assembly_device=device,
                     mach=mach,
                 )
+                fmodel = res["mesh"]
                 state = res["state"]
+                if tip_cap == "round" and field_callback is not None:
+                    tag = "m25" if mach > 0 else "m0"
+                    field_callback(f"euler_tapered_round_free_{tag}__{nc}x{ns}", fmodel, state)
                 free_rows.append(
                     _metrics_row(
-                        ref, state, mesh.reference_area, seconds=res["seconds"],
+                        ref, fmodel, state, mesh.reference_area, seconds=res["seconds"], nc=nc, ns=ns,
                         extra=dict(
                             wake_mode="free_filament",
                             tip_cap=tip_cap,
@@ -164,7 +183,7 @@ def main():
         dt = time.perf_counter() - t0
         rows.append(
             _metrics_row(
-                ref, state, mesh.reference_area, seconds=dt,
+                ref, mesh, state, mesh.reference_area, seconds=dt, nc=nc, ns=ns,
                 extra=dict(nc=nc, ns=ns, faces=len(mesh.faces), closure=state["nonlinear"]),
             )
         )

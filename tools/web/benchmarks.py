@@ -17,6 +17,7 @@ EULER_TAPER_REF = ROOT / "benchmarks" / "euler_tapered_wing" / "reference.json"
 EULER_EFF_REF = ROOT / "benchmarks" / "euler_span_efficiency" / "reference.json"
 ENVELOPE_FILE = ROOT / "verification" / "concept_sweep" / "fixed_wake_envelope.json"
 EULER_TAPER_RES = ROOT / "verification" / "euler_tapered_wing" / "results.json"
+EULER_TAPER_ROUND_RES = ROOT / "verification" / "euler_tapered_wing" / "round_cap_comparison.json"
 EULER_EFF_RES = ROOT / "verification" / "euler_span_efficiency" / "results.json"
 EULER_EFF_FREE = ROOT / "verification" / "euler_span_efficiency" / "free.json"
 ENGINEERING_RES = ROOT / "verification" / "concept_sweep" / "engineering.json"
@@ -218,7 +219,11 @@ BENCHMARKS: list[dict[str, str]] = [
     dict(id="design_twin_tail", group="设计库构型 · 网格收敛与 Cp", label="双垂尾 · screen/design/check 收敛与 Cp"),
     dict(id="design_downstream_body", group="设计库构型 · 网格收敛与 Cp", label="下游钝体 · screen/design/check 收敛与 Cp"),
     # Euler 公开文献
-    dict(id="euler_tapered", group="Euler 公开文献", label="Chao & van Dam (2006) 梯形翼 · M=0.25 α=4° (3档收敛 + Cp)"),
+    dict(id="euler_tapered", group="Euler 公开文献", label="Chao & van Dam (2006) 梯形翼 · 平端盖 M=0.25 α=4° (3档收敛 + Cp)"),
+    dict(id="euler_tapered_round_fixed_m25", group="Euler 公开文献", label="Chao & van Dam 圆端盖 · 固定尾迹 M=0.25 (Gothert, 3档收敛 + Cp)"),
+    dict(id="euler_tapered_round_fixed_m0", group="Euler 公开文献", label="Chao & van Dam 圆端盖 · 固定尾迹 M=0 (无修正, 3档收敛 + Cp)"),
+    dict(id="euler_tapered_round_free_m25", group="Euler 公开文献", label="Chao & van Dam 圆端盖 · 自由尾迹 M=0.25 (Gothert, 3档收敛 + Cp/尾迹)"),
+    dict(id="euler_tapered_round_free_m0", group="Euler 公开文献", label="Chao & van Dam 圆端盖 · 自由尾迹 M=0 (无修正, 3档收敛 + Cp/尾迹)"),
     dict(id="euler_ellipse", group="Euler 公开文献", label="Schirra & Watmuff (2013) 椭圆单翼 · M=0.20 α=4° (3档收敛 + Cp)"),
     dict(id="euler_crescent", group="Euler 公开文献", label="Schirra & Watmuff (2013) 新月单翼 · M=0.20 α=4° (3档收敛 + Cp)"),
     dict(id="euler_ellipse_double", group="Euler 公开文献", label="Schirra & Watmuff (2013) 椭圆双翼 · M=0.20 α=4° (3档收敛 + Cp)"),
@@ -254,7 +259,7 @@ def _euler_grid_for_spec(bench_id: str, spec: Any) -> tuple[int, int]:
     if kind == "grid":
         nc_s, ns_s = str(val).split("x")
         return int(nc_s), int(ns_s)
-    if bench_id == "euler_tapered":
+    if bench_id == "euler_tapered" or bench_id.startswith("euler_tapered_round_"):
         mapping = {"screen": (4, 12), "design": (8, 24), "check": (12, 40)}
         if kind == "preset":
             return mapping[val]
@@ -394,12 +399,21 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
             default_mach=0.0,
         )
 
-    if canon_id == "euler_tapered":
+    if canon_id == "euler_tapered" or canon_id.startswith("euler_tapered_round_"):
         from tools.euler_tapered_wing import baseline_mesh
 
         ref = json.loads(EULER_TAPER_REF.read_text(encoding="utf-8"))
         nc, ns = _euler_grid_for_spec(canon_id, "check" if spec is None else spec)
-        mesh = baseline_mesh(ref, nc, ns)
+        is_round = canon_id.startswith("euler_tapered_round_")
+        is_free = is_round and ("_free_" in canon_id)
+        mach_def = (float(ref["mach"]) if canon_id.endswith("_m25") else 0.0) if is_round else float(ref["mach"])
+        mesh = baseline_mesh(
+            ref, nc, ns,
+            tip_cap=("round" if is_round else "flat"),
+            cap_panels=6,
+            wake_panels=(8 if is_free else 4),
+            wake_length=(12.0 if is_free else 20.0),
+        )
         h_med = _edge_median(mesh)
         meta = dict(
             trefftz_heights=[0.0],
@@ -410,7 +424,7 @@ def build_benchmark_mesh(bench_id: str, spec: Any = None) -> tuple[MultiLiftingM
             ns=ns,
             default_size="4x12, 8x24, 12x40",
             default_alpha=str(ref["alpha_deg"]),
-            default_mach=float(ref["mach"]),
+            default_mach=mach_def,
             references=dict(
                 CL=[dict(label="Euler (Chao & van Dam 2006)", value=ref["surface_CL"], color="#ff9d5c")],
                 CDi=[
@@ -817,6 +831,117 @@ def _load_euler_tapered_result(meta: dict, store: Any | None, design_doc: dict |
         f"[文献] {ref['source']} (DOI: {ref['doi']})",
         f"[Euler 参考] M=0.25, α=4°: CL={ref['surface_CL']}, circ_CDi={ref['circulation_CDi']}, wake_CDi={ref['wake_CDi']}, surface_CD={ref['surface_CD']}",
         f"[DPanel M=0.25 12x40] CL={finest['CL']:.4f} ({finest['CL_err_pct']:+.2f}%), CDi={finest['CDi']:.5f} ({finest['CDi_err_pct']:+.2f}%), CDp={finest['CD_pressure']:.5f} ({finest['CDp_err_pct']:+.2f}%)",
+    ]
+    return result, logs
+
+
+def _load_euler_tapered_round_result(bench_id: str, meta: dict, store: Any | None) -> tuple[dict, list[str]]:
+    if not EULER_TAPER_ROUND_RES.is_file():
+        raise ValueError("圆形翼尖端盖对照结果缺失（请运行 python -m tools.build_web_benchmarks --only-euler-round 生成）")
+    doc = json.loads(EULER_TAPER_ROUND_RES.read_text(encoding="utf-8"))
+    ref = doc["reference"]
+    variants = (
+        ("euler_tapered_round_fixed_m25", "固定尾迹 M=0.25 (圆端盖 · Gothert)", "fixed_rows", 0.25, False, "#67d996", False),
+        ("euler_tapered_round_fixed_m0", "固定尾迹 M=0 (圆端盖 · 不可压)", "fixed_rows", 0.0, False, "#8498b0", True),
+        ("euler_tapered_round_free_m25", "自由尾迹 M=0.25 (圆端盖 · Gothert)", "free_rows", 0.25, True, "#5cc8f2", False),
+        ("euler_tapered_round_free_m0", "自由尾迹 M=0 (圆端盖 · 不可压)", "free_rows", 0.0, True, "#c792ea", True),
+    )
+    active = next(v for v in variants if v[0] == bench_id)
+    _, active_label, _, active_mach, is_free, _, _ = active
+
+    def _collect_pts(row_key: str, mach_target: float, with_field: bool) -> list[dict]:
+        pts = []
+        for r in doc[row_key]:
+            if r.get("tip_cap") != "round" or abs(float(r["mach"]) - mach_target) > 1e-6:
+                continue
+            tag = f"{r['nc']}x{r['ns']}"
+            field = None
+            if with_field:
+                tier_mesh, _ = build_benchmark_mesh(bench_id, tag)
+                field = _extract_full_field(store, f"{bench_id}__{tag}", tier_mesh, chord=tier_mesh.reference_chord)
+            pts.append(
+                dict(
+                    tag=tag,
+                    size_label=r.get("size_label") or f"{r['nc']}×{r['ns']}",
+                    panels=int(r["faces"]),
+                    wake_panels=r.get("wake_panels"),
+                    CL=float(r["surface_CL"]),
+                    CL_gamma=float(r["CL_gamma"]),
+                    CDi=float(r["circulation_CDi"]),
+                    CD_pressure=float(r["surface_CD"]),
+                    CM_y=float(r["CM_y"]),
+                    residual=r.get("residual"),
+                    unknowns=r.get("unknowns"),
+                    seconds=r.get("seconds"),
+                    iterations=r.get("iterations"),
+                    CL_err_pct=100.0 * float(r["relative_error"]["surface_CL"]),
+                    CDi_err_pct=100.0 * float(r["relative_error"]["circulation_CDi"]),
+                    CDp_err_pct=100.0 * float(r["relative_error"]["surface_CD"]),
+                    resolved=bool(r.get("converged", r.get("success", True))),
+                    field=field,
+                )
+            )
+        return pts
+
+    density_rows = _collect_pts(active[2], active_mach, with_field=True)
+    series = [dict(label=active_label, color="#5cc8f2", dashed=False, points=[{k: v for k, v in p.items() if k != "field"} for p in density_rows])]
+    for vid, vlabel, vkey, vmach, _, vcolor, vdashed in variants:
+        if vid == bench_id:
+            continue
+        series.append(
+            dict(
+                label=vlabel,
+                color=vcolor,
+                dashed=vdashed,
+                points=_collect_pts(vkey, vmach, with_field=False),
+            )
+        )
+    finest = density_rows[-1]
+    beta_val = float(np.sqrt(1.0 - active_mach ** 2))
+    result = dict(
+        mode="free" if is_free else "fixed",
+        wake_method=("filament" if is_free else None),
+        benchmark_id=bench_id,
+        benchmark_title=f"Chao & van Dam 圆端盖 · {active_label}",
+        alpha=float(ref["alpha_deg"]),
+        mach=active_mach,
+        beta=beta_val,
+        compressibility=("incompressible" if active_mach == 0.0 else "gothert_prandtl_glauert"),
+        CL=finest["CL"],
+        CL_gamma=finest["CL_gamma"],
+        CD=finest["CD_pressure"],
+        CDi=finest["CDi"],
+        CM=finest["CM_y"],
+        panels=finest["panels"],
+        wake_panels=finest.get("wake_panels"),
+        residual=finest.get("residual"),
+        unknowns=finest.get("unknowns"),
+        seconds=finest.get("seconds"),
+        iterations=finest.get("iterations"),
+        converged=(finest["resolved"] if is_free else None),
+        engineering_converged=(finest["resolved"] if is_free else None),
+        wall_formulation="galerkin",
+        kutta="pressure",
+        density_rows=density_rows,
+        field=finest.get("field"),
+        convergence=dict(
+            kind="mesh",
+            title=f"Chao & van Dam 圆端盖 2×2 对照收敛 (α={ref['alpha_deg']}°)",
+            x_key="panels",
+            x_label="壁面面元数",
+            metrics=["CL", "CDi", "CD_pressure"],
+            series=series,
+            references=meta["references"],
+        ),
+        note=(
+            f"圆形翼尖端盖 (cap_panels={doc['cap_panels']}, y_max=2.655m)；当前加载 {active_label}，"
+            f"12x40 网格 CL={finest['CL']:.4f} ({finest['CL_err_pct']:+.2f}%)、Trefftz CDi={finest['CDi']:.5f} ({finest['CDi_err_pct']:+.2f}%)。"
+        ),
+    )
+    logs = [
+        f"[文献] {ref['source']} (DOI: {ref['doi']})",
+        f"[Euler 参考] M=0.25, α=4°: CL={ref['surface_CL']}, circ_CDi={ref['circulation_CDi']}, wake_CDi={ref['wake_CDi']}, surface_CD={ref['surface_CD']}",
+        f"[{active_label} 12x40] CL={finest['CL']:.4f} ({finest['CL_err_pct']:+.2f}%), CDi={finest['CDi']:.5f} ({finest['CDi_err_pct']:+.2f}%), CDp={finest['CD_pressure']:.5f} ({finest['CDp_err_pct']:+.2f}%), t={finest['seconds']:.2f}s",
     ]
     return result, logs
 
@@ -1409,6 +1534,8 @@ def load_benchmark_record(bench_id: str) -> tuple[MultiLiftingMesh, dict, dict, 
             result, logs = _load_design_result(bench_id, mesh, meta, store, design_doc)
         elif canon_id == "euler_tapered":
             result, logs = _load_euler_tapered_result(meta, store, design_doc)
+        elif canon_id.startswith("euler_tapered_round_"):
+            result, logs = _load_euler_tapered_round_result(canon_id, meta, store)
         elif canon_id.startswith("euler_"):
             result, logs = _load_euler_eff_result(canon_id, meta, store, design_doc)
         elif canon_id.startswith("vspaero_"):
