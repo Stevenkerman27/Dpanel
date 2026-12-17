@@ -264,6 +264,11 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         rhs = dstatic["b_xyz"] @ U - rhs_disk
     else:
         rhs = dstatic["b_xyz"] @ U
+    L_ref = float(mesh.reference_chord)
+    if not (math.isfinite(L_ref) and L_ref > 0.0):
+        raise ValueError("mesh.reference_chord must be positive and finite")
+    inv_L = 1.0 / L_ref
+    inv_L2 = inv_L * inv_L
     cache = operators.get("_material_wall_cache")
     polar = operators.get("_polar")
     direction = U[::2]
@@ -272,7 +277,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
     if cached is None:
         M_t = cuda_ops["M"] if (cuda_match and "M" in cuda_ops) else _t(operators["M"], device)
         L = torch.linalg.cholesky(M_t)
-        B = torch.linalg.solve_triangular(L, torch.hstack((A, W)), upper=False)
+        B = torch.linalg.solve_triangular(L, torch.hstack((A, W)), upper=False) * inv_L
         cached_reduction = None
         last_x = None
     elif polar is not None:
@@ -281,16 +286,16 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         last_x = None
     else:
         L, wall, basis, model, recovery_receipt, cached_reduction, last_x = cached
-        B = torch.hstack((wall, torch.linalg.solve_triangular(L, W, upper=False)))
+        B = torch.hstack((wall, torch.linalg.solve_triangular(L, W, upper=False) * inv_L))
     if polar is not None and not has_disk:
         if "rhs" not in polar:
             polar["rhs"] = torch.linalg.solve_triangular(
-                L, dstatic["b_xyz"][:, ::2], upper=False)
+                L, dstatic["b_xyz"][:, ::2], upper=False) * inv_L2
         bw = polar["rhs"] @ direction
     else:
-        bw = torch.linalg.solve_triangular(L, rhs[:, None], upper=False)[:, 0]
+        bw = torch.linalg.solve_triangular(L, rhs[:, None], upper=False)[:, 0] * inv_L2
     basis = None if not ng else (basis if cached is not None else null_space(
-        torch.vstack((J, K)), rcond=1e-11, device=device))
+        torch.vstack((J, K * L_ref)), rcond=1e-11, device=device))
     if polar is not None and not has_disk:
         if "linear" not in polar:
             BM = B @ basis if ng else B
@@ -337,6 +342,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         if symmetry is not None:
             top, bottom = (op.new_zeros((*op.shape[:2], nm)).index_add_(2, mirror_index, op)
                            for op in (top, bottom))
+        top, bottom = top * L_ref, bottom * L_ref
         model = TorchPressureModel((top, bottom), nm+ng, device=device)
         if cache is not None and polar is None:
             cache[key] = L, B[:, :nm], basis, model, recovery_receipt, None, None
@@ -442,6 +448,12 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         x, nonlinear = solve_potential_jump(B, bw, J, closure, x[nm:], nm,
                                             max_nfev=max_nfev, affine=affine)
         pressure_seconds = time.perf_counter()-t_closure
+    x_nd = x
+    wall_dual_rms = float(torch.linalg.vector_norm(B @ x_nd - bw) / math.sqrt(int(rhs.shape[0])))
+    jump_rms = float(torch.linalg.vector_norm(J @ x_nd) / math.sqrt(int(J.shape[0]))) if ng else 0.
+    pressure_kutta_rms = (float(torch.linalg.vector_norm(model(x_nd)) / math.sqrt(int(K.shape[0])))
+                          if ng else 0.)
+    x = x_nd * L_ref
     mu, gamma = x[:nm], x[nm:]
     wall_residual = A @ mu + W @ gamma - rhs
     if symmetry is not None:
@@ -509,15 +521,13 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         CM_y=cm_y,
         force=net.detach().cpu().tolist(), mu=mu_cpu, cp=cp.detach().cpu(),
         gamma=gamma_cpu, group_results=per,
-        jump_rms=float(torch.linalg.vector_norm(J @ x)/math.sqrt(int(J.shape[0]))) if ng else 0.,
+        jump_rms=jump_rms,
         signed_kutta_rms=float(torch.linalg.vector_norm(K @ x)/math.sqrt(int(K.shape[0]))) if ng else 0.,
-        pressure_kutta_rms=float(torch.linalg.vector_norm(model(x))
-                                 /math.sqrt(int(K.shape[0]))) if ng else 0.,
+        pressure_kutta_rms=pressure_kutta_rms,
         wall_unknowns=nm, circulation_unknowns=ng, symmetry=symmetry is not None,
         wall_rms=float(torch.linalg.vector_norm(wall_residual)
                        /math.sqrt(int(rhs.shape[0]))),
-        wall_dual_rms=float(torch.linalg.vector_norm(B @ x - bw)
-                            /math.sqrt(int(rhs.shape[0]))),
+        wall_dual_rms=wall_dual_rms,
         wall_formulation="galerkin",
         linear_constrained_rank=rank,
         linear_singular_min=float(singular[-1]) if len(singular) else float("nan"),

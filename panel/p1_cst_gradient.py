@@ -327,10 +327,21 @@ def _stationarity(state, B, rhs, reduction, pressure):
     return reduction.t() @ (B.t() @ residual + 25. * (pressure.jacobian(state).t() @ p))
 
 
-def _pressure_model(model, xyz, n_unknown, recovery, velocity_bias=None, dcp0_diff=None):
+def _length_scale(wing) -> float:
+    scale = float(getattr(wing, "reference_chord", getattr(wing, "chord", 1.0)))
+    if not (np.isfinite(scale) and scale > 0.0):
+        raise ValueError("Positive finite reference chord is required")
+    return scale
+
+
+def _pressure_model(model, xyz, n_unknown, recovery, velocity_bias=None, dcp0_diff=None,
+                    length_scale=1.0):
     from .p1_te_recovery import matched_te_velocity_maps
 
     top, bottom, _ = matched_te_velocity_maps(model, xyz, method=recovery)
+    if length_scale != 1.0:
+        top = top * length_scale
+        bottom = bottom * length_scale
     return TorchPressureModel((top, bottom), n_unknown, device=xyz.device,
                               velocity_bias=velocity_bias, dcp0_diff=dcp0_diff)
 
@@ -400,19 +411,23 @@ def _assemble_whitened_system(meta, xg, wg, disk_g, work_dev, *, save_weak=None,
     U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
     rhs_disk, v_disk_tan, dcp0_face, vel_bias, dcp0_diff = _disk_coupling_terms(
         model, wing, mesh, xg, U, meta, disk_g, work_dev)
+    L_ref = _length_scale(wing)
+    inv_L = 1.0 / L_ref
+    inv_L2 = inv_L * inv_L
     L = torch.linalg.cholesky(mass)
-    B = torch.linalg.solve_triangular(L, torch.cat((A, W), dim=1), upper=False)
+    B = torch.linalg.solve_triangular(L, torch.cat((A, W), dim=1), upper=False) * inv_L
     rhs_vec = b @ U if rhs_disk is None else (b @ U - rhs_disk)
-    rhs = torch.linalg.solve_triangular(L, rhs_vec[:, None], upper=False)[:, 0]
+    rhs = torch.linalg.solve_triangular(L, rhs_vec[:, None], upper=False)[:, 0] * inv_L2
     pressure = _pressure_model(
         model, xg, B.shape[1], meta["pressure_recovery"],
-        velocity_bias=vel_bias, dcp0_diff=dcp0_diff)
+        velocity_bias=vel_bias, dcp0_diff=dcp0_diff, length_scale=L_ref)
     return base, mesh, A, W, angle, B, rhs, pressure, v_disk_tan, dcp0_face
 
 
 def _linear_kutta_start(base, mesh, wing, B, rhs, J, ng, work_dev):
+    L_ref = _length_scale(wing)
     pairs = [p for group in base["te_face_pairs"] for p in group]
-    K = _linear_kutta_matrix(pairs, mesh["basis_gradients"], mesh["dofs"], wing.ndof_mu, ng)
+    K = _linear_kutta_matrix(pairs, mesh["basis_gradients"], mesh["dofs"], wing.ndof_mu, ng) * L_ref
     basis = null_space(torch.cat((J, K), dim=0), rcond=1e-11, device=work_dev)
     z0, _, _ = _fast_qr_or_lstsq(B @ basis, rhs, work_dev)
     return basis @ z0
@@ -508,7 +523,9 @@ class _FixedWakeImplicit(torch.autograd.Function):
                                    "hessian_status=%d)"
                                    % (result.result.status, stationarity_inf, relative_step,
                                       int(hessian_status)))
-            coefficients = _coefficients(state, mesh, area_w, angle, wing, xyz_w,
+            L_ref = _length_scale(wing)
+            state_phys = state * L_ref
+            coefficients = _coefficients(state_phys, mesh, area_w, angle, wing, xyz_w,
                                          include_ideal_drag, circulation_lift, ideal_drag,
                                          v_disk_tan=v_disk_tan, dcp0_face=dcp0_face)
         ctx.n_disk_tensors = len(disk_w)
@@ -526,9 +543,9 @@ class _FixedWakeImplicit(torch.autograd.Function):
             stationary_verified=True, evaluations=result.result.nfev)
         if meta.get("capture_cp"):
             meta["sink"]["info"]["cp_field"] = _surface_cp(
-                state, mesh, v_disk_tan=v_disk_tan, dcp0_face=dcp0_face,
+                state_phys, mesh, v_disk_tan=v_disk_tan, dcp0_face=dcp0_face,
             ).detach().to(device=xyz.device)
-        out = torch.cat((coefficients, state)) if meta.get("include_state") else coefficients
+        out = torch.cat((coefficients, state_phys)) if meta.get("include_state") else coefficients
         return out.to(device=xyz.device)
 
     @staticmethod
@@ -555,7 +572,8 @@ class _FixedWakeImplicit(torch.autograd.Function):
             disk_g = tuple(t.detach().clone().requires_grad_(True) for t in disk_w)
             _base, mesh, _A, _W, angle, B, rhs, pressure, v_disk_tan, dcp0_face = _assemble_whitened_system(
                 meta, xg, wg, disk_g, work_dev, saved_weak=saved_weak or None)
-            coef_x = _coefficients(state, mesh, ag, angle, wing, xg,
+            L_ref = _length_scale(wing)
+            coef_x = _coefficients(state * L_ref, mesh, ag, angle, wing, xg,
                                    include_ideal_drag, circulation_lift, ideal_drag,
                                    v_disk_tan=v_disk_tan, dcp0_face=dcp0_face)
             wall_r = B @ state - rhs
@@ -573,13 +591,13 @@ class _FixedWakeImplicit(torch.autograd.Function):
                 normals=mesh["normals"].detach(),
             )
             coef_z = _coefficients(
-                state_grad, mesh_det, ag.detach(), angle, wing,
+                state_grad * L_ref, mesh_det, ag.detach(), angle, wing,
                 xg.detach(), include_ideal_drag, circulation_lift, ideal_drag,
                 v_disk_tan=None if v_disk_tan is None else v_disk_tan.detach(),
                 dcp0_face=None if dcp0_face is None else dcp0_face.detach(),
             )
             dz = adjoint_basis.T @ (torch.autograd.grad(coef_z, state_grad, grad_outputs=grad_coef_w)[0]
-                                    + state_seed)
+                                    + L_ref * state_seed)
             lam = torch.cholesky_solve(dz[:, None], factor)[:, 0]
             targets = [xg, ag] + ([wg] if wg.numel() else []) + list(disk_g)
             grads = torch.autograd.grad((coef_x, residual, residual_jacobian_term), targets,
@@ -632,8 +650,10 @@ class _PotentialJumpImplicit(torch.autograd.Function):
             state, info, closure_jacobian = solve_potential_jump(
                 B, rhs, J, pressure, linear[nt:], nt,
                 max_nfev=max_nfev, tol=1e-12, return_jacobian=True)
+            L_ref = _length_scale(wing)
             gamma = state[nt:]
-            coefficients = _coefficients(state, mesh, area_w, angle, wing, xyz_w,
+            state_phys = state * L_ref
+            coefficients = _coefficients(state_phys, mesh, area_w, angle, wing, xyz_w,
                                          include_ideal_drag, circulation_lift, ideal_drag,
                                          v_disk_tan=v_disk_tan, dcp0_face=dcp0_face)
             lu, pivots = torch.linalg.lu_factor(closure_jacobian.T.contiguous())
@@ -648,7 +668,7 @@ class _PotentialJumpImplicit(torch.autograd.Function):
             stationary_verified=True, pressure_recovery=meta["pressure_recovery"])
         if meta.get("capture_cp"):
             meta["sink"]["info"]["cp_field"] = _surface_cp(
-                state, mesh, v_disk_tan=v_disk_tan, dcp0_face=dcp0_face,
+                state_phys, mesh, v_disk_tan=v_disk_tan, dcp0_face=dcp0_face,
             ).detach().to(device=xyz.device)
         return coefficients.to(device=xyz.device)
 
@@ -675,10 +695,11 @@ class _PotentialJumpImplicit(torch.autograd.Function):
                 meta, xg, wg, disk_g, work_dev, saved_weak=saved_weak or None)
             J = torch.as_tensor(base["J"], dtype=xg.dtype, device=work_dev)
             nt, ng = A.shape[0], W.shape[1]
+            L_ref = _length_scale(wing)
             mu_base, mapping = _affine_state(B, rhs, J, nt, ng)
             state = torch.cat((mu_base + mapping @ gamma, gamma), dim=0)
             p = pressure(state)
-            coef = _coefficients(state, mesh, ag, angle, wing, xg,
+            coef = _coefficients(state * L_ref, mesh, ag, angle, wing, xg,
                                  include_ideal_drag, circulation_lift, ideal_drag,
                                  v_disk_tan=v_disk_tan, dcp0_face=dcp0_face)
             dz = torch.autograd.grad(coef, state, grad_outputs=grad_coef_w, retain_graph=True)[0]
