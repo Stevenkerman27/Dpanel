@@ -12,6 +12,7 @@ from panel.p1_galerkin_wall import assemble_galerkin_multi
 from panel.p1_lifting_g1 import make_wing
 from panel.p1_lifting_g2 import combine_wings, solve_multi
 from panel.trefftz_energy_exact import exact_trefftz_piecewise_linear
+from tools.web.compute_devices import device_metadata
 
 REFERENCE = Path(__file__).resolve().parents[1] / "benchmarks/euler_span_efficiency/reference.json"
 
@@ -123,8 +124,10 @@ def main():
             print(case, nc, ns, [(r["kutta"], r.get("e"), r["solve_accepted"])
                                   for r in rows[-len(args.kutta):]], flush=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(dict(rows=rows, device=args.device, torch=str(torch.__version__)), indent=2, allow_nan=False),
-                        encoding="utf-8")
+    args.out.write_text(
+        json.dumps(dict(rows=rows, **device_metadata(args.device), torch=str(torch.__version__)), indent=2, allow_nan=False),
+        encoding="utf-8",
+    )
 
 
 if __name__ == "__main__":

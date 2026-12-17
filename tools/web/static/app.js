@@ -1338,6 +1338,36 @@ function formatDuration(sec) {
   return `${s.toFixed(2)} s`;
 }
 
+function resolveDeviceLabel(result) {
+  if (!result) return '';
+  if (result.device_label) return String(result.device_label);
+  const opts = result.options || {};
+  const gpu = opts.compute_gpu_name || result.compute_gpu_name || result.device_name || '';
+  if (gpu) {
+    return String(gpu)
+      .replace(/^NVIDIA\s+/i, '')
+      .replace(/^GeForce\s+/i, '')
+      .replace(/\s*(Blackwell\s+)?Workstation Edition/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  const used = String(opts.device_used || result.assembly_device || result.device || '').trim();
+  if (!used) return '';
+  if (used.toLowerCase() === 'cpu') return 'CPU';
+  const m = used.match(/\(([^)]+)\)/);
+  if (m) {
+    const inner = m[1];
+    return inner.includes('·') ? inner.split('·').pop().trim() : inner.trim();
+  }
+  return used.toUpperCase();
+}
+
+function formatDurationWithDevice(sec, devLabel) {
+  const dur = formatDuration(sec);
+  if (dur === '-') return '-';
+  return devLabel ? `${dur} · ${devLabel}` : dur;
+}
+
 function drawConvergence(conv, spanload, width, height) {
   if (!conv || !conv.series || !conv.series.length) return;
   ctx.save();
@@ -2100,6 +2130,8 @@ function selectDensity(idx) {
       ...row,
       CD: row.CD_pressure ?? state.rawResult.CD,
       CM: row.CM_y ?? state.rawResult.CM,
+      converged: row.converged ?? row.resolved ?? state.rawResult.converged,
+      engineering_converged: row.engineering_converged ?? row.resolved ?? state.rawResult.engineering_converged,
       field: row.field || state.rawResult.field,
     };
   }
@@ -2117,6 +2149,9 @@ function selectPoint(i) {
   const field = row.field.faces ? row.field : {...row.field, faces:batch.wall.faces,
     vertices:batch.wall.vertices.concat(row.field.wake_vertices)};
   state.result = {...batch, ...row, field, CD:row.CD_pressure, CM:row.CM_y,
+    seconds: row.seconds ?? batch.seconds,
+    converged: row.converged ?? row.resolved ?? batch.converged,
+    engineering_converged: row.engineering_converged ?? row.resolved ?? batch.engineering_converged,
     mode:batch.mode === 'fixed_polar' ? 'fixed' : 'free'};
 }
 el('point').onchange = () => {
@@ -2198,7 +2233,8 @@ function renderResult() {
       else if (Number.isFinite(p.CDi_vs_check_pct)) errNote = `CDi ${p.CDi_vs_check_pct >= 0 ? '+' : ''}${p.CDi_vs_check_pct.toFixed(2)}%`;
       else if (Number.isFinite(p.CDi_vs_finest_pct)) errNote = `ΔCDi ${p.CDi_vs_finest_pct >= 0 ? '+' : ''}${p.CDi_vs_finest_pct.toFixed(2)}%`;
       else if (Number.isFinite(p.error_CL)) errNote = `ΔCL ${p.error_CL.toFixed(4)}`;
-      const secNote = Number.isFinite(p.seconds) && p.seconds > 0 ? formatDuration(p.seconds) : '';
+      const rowDev = p.device_label || resolveDeviceLabel(state.result);
+      const secNote = Number.isFinite(p.seconds) && p.seconds > 0 ? formatDurationWithDevice(p.seconds, rowDev) : '';
       const note = errNote && secNote ? `${errNote} · ${secNote}` : (errNote || secNote || '-');
       tr.insertCell().textContent = note;
     });
@@ -2248,7 +2284,8 @@ function renderResult() {
       ? (result.wake_method === 'filament' ? '涡线自由尾迹' : '面元自由尾迹') : '固定尾迹');
   el('resultMode').className = 'badge' + (result.mode === 'free' ? ' free' : '');
   const solveSeconds = result.runner_seconds === undefined ? result.seconds : result.runner_seconds;
-  el('resultTime').textContent = solveSeconds ? formatDuration(solveSeconds) : '';
+  const devLabel = resolveDeviceLabel(result);
+  el('resultTime').textContent = solveSeconds ? formatDurationWithDevice(solveSeconds, devLabel) : '';
   const fmt = (v, digits) => (v === null || v === undefined ? '-' : Number(v).toFixed(digits === undefined ? 5 : digits));
   setResultRow('CL', fmt(result.CL));
   if (result.levels) {
@@ -2338,7 +2375,7 @@ function renderResult() {
   setResultRow('壁面 / 尾迹面板', result.panels === undefined ? '-' : (String(result.panels) + (result.wake_panels != null ? ' / ' + result.wake_panels : '')));
   setResultRow('未知量', result.unknowns === undefined ? '-' : String(result.unknowns));
   setResultRow('残差', result.residual === undefined || result.residual === null ? '-' : Number(result.residual).toExponential(2));
-  setResultRow('求解耗时', formatDuration(solveSeconds));
+  setResultRow('求解耗时', formatDurationWithDevice(solveSeconds, devLabel));
   const options = result.options || {};
   const used = options.device_used;
   const requested = options.device_requested;

@@ -54,11 +54,46 @@ def get_remote_host(host_id: str) -> dict | None:
 
 def _short_gpu_name(name: str) -> str:
     text = str(name or "GPU").strip()
-    for prefix in ("NVIDIA ", "GeForce ", "RTX "):
-        if text.startswith("NVIDIA "):
-            text = text[len("NVIDIA "):]
+    for prefix in ("NVIDIA ", "GeForce "):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
     text = text.replace("Blackwell Workstation Edition", "").replace("Workstation Edition", "")
     return " ".join(text.split())
+
+
+def local_gpu_name() -> str | None:
+    info = _probe_local_cuda()
+    return info["name"] if info.get("available") else None
+
+
+def device_metadata(device: str) -> dict[str, str]:
+    """Return consistent `device` + `device_name` metadata for verification JSON files."""
+    dev = str(device or "cpu").strip().lower()
+    if dev == "cuda":
+        gpu = local_gpu_name()
+        return dict(device="cuda", device_name=gpu or "CUDA")
+    return dict(device=dev, device_name="CPU" if dev == "cpu" else str(device))
+
+
+def short_device_label(device_id: str | None = None, *, gpu_name: str | None = None) -> str:
+    """Return a compact display tag such as `RTX 5060`, `RTX PRO 6000`, or `CPU`."""
+    if gpu_name:
+        return _short_gpu_name(gpu_name)
+    raw = str(device_id or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    if low == "cpu":
+        return "CPU"
+    if low == "cuda":
+        name = local_gpu_name()
+        return _short_gpu_name(name) if name else "CUDA"
+    if "(" in raw and ")" in raw:
+        inner = raw.split("(", 1)[1].rsplit(")", 1)[0].strip()
+        if "·" in inner:
+            return inner.split("·")[-1].strip()
+        return inner
+    return raw
 
 
 def _probe_local_cuda() -> dict:

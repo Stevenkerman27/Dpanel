@@ -81,6 +81,19 @@ def test_discover_devices_offline_remote_graceful(monkeypatch):
     assert "离线" in remote["label"]
 
 
+def test_short_device_label_and_metadata():
+    assert compute_devices.short_device_label("cpu") == "CPU"
+    assert compute_devices.short_device_label("cuda", gpu_name="NVIDIA GeForce RTX 5060") == "RTX 5060"
+    assert (
+        compute_devices.short_device_label(
+            "remote:ps58:gpu1 (GPU#1 · RTX PRO 6000)",
+        )
+        == "RTX PRO 6000"
+    )
+    meta_cpu = compute_devices.device_metadata("cpu")
+    assert meta_cpu == {"device": "cpu", "device_name": "CPU"}
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for solve_device parity test")
 def test_full_gpu_solve_device_parity():
     wing = make_wing(chord_panels=3, span_panels=4, span=4.0, wake_panels=2)

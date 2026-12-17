@@ -1,8 +1,9 @@
 {
   "schema": "dpanel.p2_1.fixed_wake_envelope.v1",
   "device": "cuda",
+  "device_name": "NVIDIA GeForce RTX 5060",
   "torch": "2.13.0+cu132",
-  "total_seconds": 122.91172499999811,
+  "total_seconds": 163.13420920004137,
   "envelope_summary": {
     "valid_regime": {
       "flow_model": "Inviscid subsonic attached potential flow (P1 Galerkin + pressure Kutta + 3D Gothert compressibility)",
@@ -17,29 +18,29 @@
       "exclusions": "Transonic shocks (M > 0.7), viscous boundary-layer/profile drag, flow separation & stall."
     },
     "euler_tapered_M025": {
-      "incompressible_CL_err": -0.03297297137303068,
-      "compressible_CL_err": -0.01261447314765296,
-      "incompressible_CDi_err": -0.05572928104520758,
-      "compressible_CDi_err": -0.017087089611571793,
-      "compressible_CD_pressure_err": 0.029530626008285932
+      "incompressible_CL_err": -0.029759927362790317,
+      "compressible_CL_err": -0.00932761962250428,
+      "incompressible_CDi_err": -0.04506658953106557,
+      "compressible_CDi_err": -0.006094012264270976,
+      "compressible_CD_pressure_err": 0.005925041915282092
     },
     "euler_span_efficiency_M020": {
-      "max_abs_e_rel_error": 0.003590561932011238,
-      "max_e_mach_invariance": 0.00024746138150311126
+      "max_abs_e_rel_error": 0.003659523943822074,
+      "max_e_mach_invariance": 0.0002504465879411555
     },
     "mesh_tier_drag_convergence": {
       "taper10": {
         "screen": {
           "panels": 444,
-          "CL_rel_vs_check": 0.0009113398089981573,
-          "CDi_rel_vs_check": -0.052044399824658694,
-          "CD_pressure_rel_vs_check": -0.13248884574796427
+          "CL_rel_vs_check": 0.0009113398087243763,
+          "CDi_rel_vs_check": -0.05204439982517306,
+          "CD_pressure_rel_vs_check": -0.1324888457484108
         },
         "design": {
           "panels": 1020,
-          "CL_rel_vs_check": 0.0018863406867690724,
-          "CDi_rel_vs_check": -0.01657563811508911,
-          "CD_pressure_rel_vs_check": -0.012971340459514646
+          "CL_rel_vs_check": 0.0018863406865707866,
+          "CDi_rel_vs_check": -0.016575638115480906,
+          "CD_pressure_rel_vs_check": -0.012971340459919656
         },
         "check": {
           "panels": 1908,
@@ -51,15 +52,15 @@
       "crm": {
         "screen": {
           "panels": 1392,
-          "CL_rel_vs_check": -0.014729490480285712,
-          "CDi_rel_vs_check": -0.06836695940594972,
-          "CD_pressure_rel_vs_check": -0.5283932860298379
+          "CL_rel_vs_check": -0.014729489961151865,
+          "CDi_rel_vs_check": -0.06836695422992489,
+          "CD_pressure_rel_vs_check": -0.5283932834132341
         },
         "design": {
           "panels": 3236,
-          "CL_rel_vs_check": -0.0026956412733029067,
-          "CDi_rel_vs_check": -0.02638806328208343,
-          "CD_pressure_rel_vs_check": -0.12356299884770239
+          "CL_rel_vs_check": -0.00269563926122085,
+          "CDi_rel_vs_check": -0.02638805429045432,
+          "CD_pressure_rel_vs_check": -0.1235629929003067
         },
         "check": {
           "panels": 6664,
@@ -71,21 +72,21 @@
     },
     "drag_guidance": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u8bf7\u4ee5 Trefftz CDi \u4e3a\u51c6\uff1b\u538b\u529b\u963b\u529b CD_pressure \u9700\u5728 design/check \u6863\u4f4d\u53c2\u8003\u3002",
     "vspaero_subsonic_M00_to_M05": {
-      "max_abs_slope_rel_diff": 0.05824723602860837,
-      "max_abs_CL4_rel_diff": 0.068322154280124,
-      "max_abs_CDi4_rel_diff_rect_swept": 0.10314370351873725,
+      "max_abs_slope_rel_diff": 0.05353654145839082,
+      "max_abs_CL4_rel_diff": 0.06365738327327541,
+      "max_abs_CDi4_rel_diff_rect_swept": 0.08411261831014971,
       "elliptic_e_dpanel": [
-        0.9891810781241628,
-        0.9890263044623937,
-        0.9887244281209565
+        0.989181078124003,
+        0.9890263044627958,
+        0.988724428120684
       ],
       "elliptic_e_vspaero": [
         1.6588235917618437,
         1.7206212877382885,
         1.8288611129174086
       ],
-      "max_abs_mach_gain_rel_diff": 0.020812895191220315,
-      "max_abs_CM4_diff": 0.025038370042081468
+      "max_abs_mach_gain_rel_diff": 0.021103547210645557,
+      "max_abs_CM4_diff": 0.02283277088835521
     }
   },
   "euler_tapered_wing": {
@@ -103,162 +104,162 @@
       {
         "nc": 4,
         "ns": 12,
-        "faces": 208,
+        "faces": 216,
         "mach": 0.0,
         "beta": 1.0,
         "compressibility": "incompressible",
-        "seconds": 1.2220172000088496,
-        "CL_gamma": 0.3130596417084784,
-        "surface_CL": 0.33597369835929786,
-        "surface_CD": 0.0006827496691480686,
-        "circulation_CDi": 0.0046894051119872205,
+        "seconds": 1.2217317000031471,
+        "CL_gamma": 0.31612794236869585,
+        "surface_CL": 0.3394049351146106,
+        "surface_CD": 0.0004312897839768918,
+        "circulation_CDi": 0.004827504490346418,
         "relative_error": {
-          "surface_CL": -0.037324646534963146,
-          "surface_CD": -0.8780804162235591,
-          "circulation_CDi": -0.16260623000228203
+          "surface_CL": -0.027493022594238803,
+          "surface_CD": -0.9229839671469836,
+          "circulation_CDi": -0.1379456267238539
         },
-        "relative_to_wake_CDi": -0.1152065826439207,
+        "relative_to_wake_CDi": -0.0891500961610533,
         "success": true
       },
       {
         "nc": 4,
         "ns": 12,
-        "faces": 208,
+        "faces": 216,
         "mach": 0.25,
         "beta": 0.9682458365518543,
         "compressibility": "gothert_prandtl_glauert",
-        "seconds": 0.02736140000342857,
-        "CL_gamma": 0.3196466933181766,
-        "surface_CL": 0.34293013324223065,
-        "surface_CD": 0.000507481704403762,
-        "circulation_CDi": 0.004887879209951107,
+        "seconds": 0.025935999990906566,
+        "CL_gamma": 0.3227318729874775,
+        "surface_CL": 0.346374563697776,
+        "surface_CD": 0.0002511728961731255,
+        "circulation_CDi": 0.0050293866648334976,
         "relative_error": {
-          "surface_CL": -0.017392168360370608,
-          "surface_CD": -0.9093782670707568,
-          "circulation_CDi": -0.12716442679444517
+          "surface_CL": -0.007522740120985638,
+          "surface_CD": -0.9551476971119419,
+          "circulation_CDi": -0.10189523842258974
         },
-        "relative_to_wake_CDi": -0.07775863963186658,
+        "relative_to_wake_CDi": -0.05105911984273637,
         "success": true
       },
       {
         "nc": 8,
         "ns": 24,
-        "faces": 800,
+        "faces": 824,
         "mach": 0.0,
         "beta": 1.0,
         "compressibility": "incompressible",
-        "seconds": 0.16715259999909904,
-        "CL_gamma": 0.33337546199939344,
-        "surface_CL": 0.3384731346205227,
-        "surface_CD": 0.004801063965033505,
-        "circulation_CDi": 0.0051915987164470115,
+        "seconds": 0.18723729997873306,
+        "CL_gamma": 0.33530187679398793,
+        "surface_CL": 0.3406054753292342,
+        "surface_CD": 0.004579139473415168,
+        "circulation_CDi": 0.0052907732920201515,
         "relative_error": {
-          "surface_CL": -0.030162938050078192,
-          "surface_CD": -0.14266714910115985,
-          "circulation_CDi": -0.07292880063446228
+          "surface_CL": -0.024053079285861867,
+          "surface_CD": -0.1822965226044343,
+          "circulation_CDi": -0.05521905499640156
         },
-        "relative_to_wake_CDi": -0.020453072368488368,
+        "relative_to_wake_CDi": -0.0017408882980846085,
         "success": true
       },
       {
         "nc": 8,
         "ns": 24,
-        "faces": 800,
+        "faces": 824,
         "mach": 0.25,
         "beta": 0.9682458365518543,
         "compressibility": "gothert_prandtl_glauert",
-        "seconds": 0.1591008000104921,
-        "CL_gamma": 0.34020405208406657,
-        "surface_CL": 0.3457868763723946,
-        "surface_CD": 0.0048653295117650494,
-        "circulation_CDi": 0.005405178128709798,
+        "seconds": 0.17882970004575327,
+        "CL_gamma": 0.34216298585347377,
+        "surface_CL": 0.34795951478864917,
+        "surface_CD": 0.004626405464530215,
+        "circulation_CDi": 0.0055073520824843155,
         "relative_error": {
-          "surface_CL": -0.00920665795875475,
-          "surface_CD": -0.13119115861338404,
-          "circulation_CDi": -0.034789619873250355
+          "surface_CL": -0.0029813329838132008,
+          "surface_CD": -0.17385616704817597,
+          "circulation_CDi": -0.01654427098494371
         },
-        "relative_to_wake_CDi": 0.019844929945245005,
+        "relative_to_wake_CDi": 0.039123034431002957,
         "success": true
       },
       {
         "nc": 12,
         "ns": 40,
-        "faces": 1968,
+        "faces": 2008,
         "mach": 0.0,
         "beta": 1.0,
         "compressibility": "incompressible",
-        "seconds": 0.9019133999972837,
-        "CL_gamma": 0.3378871509814866,
-        "surface_CL": 0.3374924329908123,
-        "surface_CD": 0.005575865797287629,
-        "circulation_CDi": 0.0052879160261468374,
+        "seconds": 1.022774400014896,
+        "CL_gamma": 0.33893804730655164,
+        "surface_CL": 0.33861378535038616,
+        "surface_CD": 0.005457654489179479,
+        "circulation_CDi": 0.0053476270986260325,
         "relative_error": {
-          "surface_CL": -0.03297297137303068,
-          "surface_CD": -0.004309679055780502,
-          "circulation_CDi": -0.05572928104520758
+          "surface_CL": -0.029759927362790317,
+          "surface_CD": -0.025418841217950128,
+          "circulation_CDi": -0.04506658953106557
         },
-        "relative_to_wake_CDi": -0.002279995066634455,
+        "relative_to_wake_CDi": 0.008986245023779649,
         "success": true
       },
       {
         "nc": 12,
         "ns": 40,
-        "faces": 1968,
+        "faces": 2008,
         "mach": 0.25,
         "beta": 0.9682458365518543,
         "compressibility": "gothert_prandtl_glauert",
-        "seconds": 0.8835415999928955,
-        "CL_gamma": 0.34477708700298454,
-        "surface_CL": 0.3445975488714691,
-        "surface_CD": 0.005765371505646401,
-        "circulation_CDi": 0.005504312298175198,
+        "seconds": 1.0165597000159323,
+        "CL_gamma": 0.34584860614857804,
+        "surface_CL": 0.345744660751746,
+        "surface_CD": 0.00563318023472558,
+        "circulation_CDi": 0.005565873531320082,
         "relative_error": {
-          "surface_CL": -0.01261447314765296,
-          "surface_CD": 0.029530626008285932,
-          "circulation_CDi": -0.017087089611571793
+          "surface_CL": -0.00932761962250428,
+          "surface_CD": 0.005925041915282092,
+          "circulation_CDi": -0.006094012264270976
         },
-        "relative_to_wake_CDi": 0.03854949022173537,
+        "relative_to_wake_CDi": 0.05016481723020427,
         "success": true
       }
     ],
     "finest_incompressible": {
       "nc": 12,
       "ns": 40,
-      "faces": 1968,
+      "faces": 2008,
       "mach": 0.0,
       "beta": 1.0,
       "compressibility": "incompressible",
-      "seconds": 0.9019133999972837,
-      "CL_gamma": 0.3378871509814866,
-      "surface_CL": 0.3374924329908123,
-      "surface_CD": 0.005575865797287629,
-      "circulation_CDi": 0.0052879160261468374,
+      "seconds": 1.022774400014896,
+      "CL_gamma": 0.33893804730655164,
+      "surface_CL": 0.33861378535038616,
+      "surface_CD": 0.005457654489179479,
+      "circulation_CDi": 0.0053476270986260325,
       "relative_error": {
-        "surface_CL": -0.03297297137303068,
-        "surface_CD": -0.004309679055780502,
-        "circulation_CDi": -0.05572928104520758
+        "surface_CL": -0.029759927362790317,
+        "surface_CD": -0.025418841217950128,
+        "circulation_CDi": -0.04506658953106557
       },
-      "relative_to_wake_CDi": -0.002279995066634455,
+      "relative_to_wake_CDi": 0.008986245023779649,
       "success": true
     },
     "finest_compressible": {
       "nc": 12,
       "ns": 40,
-      "faces": 1968,
+      "faces": 2008,
       "mach": 0.25,
       "beta": 0.9682458365518543,
       "compressibility": "gothert_prandtl_glauert",
-      "seconds": 0.8835415999928955,
-      "CL_gamma": 0.34477708700298454,
-      "surface_CL": 0.3445975488714691,
-      "surface_CD": 0.005765371505646401,
-      "circulation_CDi": 0.005504312298175198,
+      "seconds": 1.0165597000159323,
+      "CL_gamma": 0.34584860614857804,
+      "surface_CL": 0.345744660751746,
+      "surface_CD": 0.00563318023472558,
+      "circulation_CDi": 0.005565873531320082,
       "relative_error": {
-        "surface_CL": -0.01261447314765296,
-        "surface_CD": 0.029530626008285932,
-        "circulation_CDi": -0.017087089611571793
+        "surface_CL": -0.00932761962250428,
+        "surface_CD": 0.005925041915282092,
+        "circulation_CDi": -0.006094012264270976
       },
-      "relative_to_wake_CDi": 0.03854949022173537,
+      "relative_to_wake_CDi": 0.05016481723020427,
       "success": true
     }
   },
@@ -283,27 +284,27 @@
         "case": "ellipse",
         "nc": 8,
         "ns": 32,
-        "faces": 1056,
+        "faces": 1080,
         "reference_e": 0.995,
-        "e_mach_invariance": 8.966053534376073e-05,
+        "e_mach_invariance": 9.116911230722113e-05,
         "incompressible": {
-          "CL": 0.3401591117837949,
-          "CL_gamma": 0.33546258549927715,
-          "CDi": 0.005173898091858027,
-          "CD_pressure": 0.004605288017214658,
-          "e": 0.9915170514129926,
-          "e_relative_error": -0.0035004508412134205,
-          "seconds": 0.3017120999866165,
+          "CL": 0.3399524760623919,
+          "CL_gamma": 0.3352429248935714,
+          "CDi": 0.005167474331394308,
+          "CD_pressure": 0.004666196155117531,
+          "e": 0.9914499427882043,
+          "e_relative_error": -0.0035678966952720215,
+          "seconds": 0.35230719996616244,
           "success": true
         },
         "compressible": {
-          "CL": 0.34468948285446316,
-          "CL_gamma": 0.3396986479482568,
-          "CDi": 0.005305869953097406,
-          "CD_pressure": 0.004628577737631458,
-          "e": 0.9914273908776489,
-          "e_relative_error": -0.003590561932011238,
-          "seconds": 0.2861399999965215,
+          "CL": 0.3444751489943939,
+          "CL_gamma": 0.33947099658045066,
+          "CDi": 0.00529912756143585,
+          "CD_pressure": 0.00469216527055421,
+          "e": 0.9913587736758971,
+          "e_relative_error": -0.003659523943822074,
+          "seconds": 0.3423392999684438,
           "success": true
         }
       },
@@ -311,27 +312,27 @@
         "case": "crescent",
         "nc": 8,
         "ns": 32,
-        "faces": 1056,
+        "faces": 1080,
         "reference_e": 1.001,
-        "e_mach_invariance": 7.949466104273384e-07,
+        "e_mach_invariance": 1.4675338705361085e-06,
         "incompressible": {
-          "CL": 0.34389800736007775,
-          "CL_gamma": 0.3388416849978689,
-          "CDi": 0.005246563914787245,
-          "CD_pressure": 0.0049086284527540954,
-          "e": 0.9975819337892022,
-          "e_relative_error": -0.0034146515592383686,
-          "seconds": 0.2885415000055218,
+          "CL": 0.34375794554736766,
+          "CL_gamma": 0.3386499244617692,
+          "CDi": 0.00524043231722513,
+          "CD_pressure": 0.004921696552744608,
+          "e": 0.9976190366590156,
+          "e_relative_error": -0.0033775857552290622,
+          "seconds": 0.3278800999978557,
           "success": true
         },
         "compressible": {
-          "CL": 0.348490190139605,
-          "CL_gamma": 0.34314136553593266,
-          "CDi": 0.0053805639674886175,
-          "CD_pressure": 0.004954058865010065,
-          "e": 0.9975811388425918,
-          "e_relative_error": -0.0034154457116963854,
-          "seconds": 0.28961510000226554,
+          "CL": 0.348345472000294,
+          "CL_gamma": 0.34294397276274935,
+          "CDi": 0.005374179129533062,
+          "CD_pressure": 0.004966446903156395,
+          "e": 0.9976175691251451,
+          "e_relative_error": -0.0033790518230317756,
+          "seconds": 0.33202769997296855,
           "success": true
         }
       },
@@ -339,27 +340,27 @@
         "case": "ellipse-double",
         "nc": 8,
         "ns": 32,
-        "faces": 2112,
+        "faces": 2160,
         "reference_e": 1.342,
-        "e_mach_invariance": 0.00024746138150311126,
+        "e_mach_invariance": 0.0002504465879411555,
         "incompressible": {
-          "CL": 0.2819011718262055,
-          "CL_gamma": 0.2780754769569123,
-          "CDi": 0.005257973415966159,
-          "CD_pressure": 0.003942978159294956,
-          "e": 1.3408088539761018,
-          "e_relative_error": -0.0008875901817423371,
-          "seconds": 1.0999621999944793,
+          "CL": 0.2817364255853108,
+          "CL_gamma": 0.27787841212624814,
+          "CDi": 0.0052508895463708825,
+          "CD_pressure": 0.004003434203448309,
+          "e": 1.3407154303109245,
+          "e_relative_error": -0.0009572054315019063,
+          "seconds": 1.249740200000815,
           "success": true
         },
         "compressible": {
-          "CL": 0.2848038110093664,
-          "CL_gamma": 0.2807273767305746,
-          "CDi": 0.005359727385905955,
-          "CD_pressure": 0.003886838690420416,
-          "e": 1.3405613925945987,
-          "e_relative_error": -0.001071987634427285,
-          "seconds": 1.1319622000009986,
+          "CL": 0.284633242822125,
+          "CL_gamma": 0.28052405600547736,
+          "CDi": 0.005352351406427934,
+          "CD_pressure": 0.003949279912851414,
+          "e": 1.3404649837229834,
+          "e_relative_error": -0.0011438273301167534,
+          "seconds": 1.1973118999740109,
           "success": true
         }
       },
@@ -367,27 +368,27 @@
         "case": "crescent-double",
         "nc": 8,
         "ns": 32,
-        "faces": 2112,
+        "faces": 2160,
         "reference_e": 1.352,
-        "e_mach_invariance": 0.00021599981442488314,
+        "e_mach_invariance": 0.00021714839179698409,
         "incompressible": {
-          "CL": 0.28480854827197977,
-          "CL_gamma": 0.2806934149348878,
-          "CDi": 0.005322874013322364,
-          "CD_pressure": 0.0042833753498350904,
-          "e": 1.3495163013887879,
-          "e_relative_error": -0.001837055185807901,
-          "seconds": 1.14438829998835,
+          "CL": 0.28469789839635623,
+          "CL_gamma": 0.2805174463835366,
+          "CDi": 0.0053160620782243895,
+          "CD_pressure": 0.004290908111497448,
+          "e": 1.3495518761794083,
+          "e_relative_error": -0.0018107424708518893,
+          "seconds": 1.202269899949897,
           "success": true
         },
         "compressible": {
-          "CL": 0.2877494566059293,
-          "CL_gamma": 0.28338685145111003,
-          "CDi": 0.005426385557799219,
-          "CD_pressure": 0.004253552791515789,
-          "e": 1.349300301574363,
-          "e_relative_error": -0.001996818362157593,
-          "seconds": 1.1104324999905657,
+          "CL": 0.28763541176583834,
+          "CL_gamma": 0.2832064650256775,
+          "CDi": 0.005419341288347803,
+          "CD_pressure": 0.0042596507389618616,
+          "e": 1.3493347277876113,
+          "e_relative_error": -0.0019713551866781254,
+          "seconds": 1.2194381000008434,
           "success": true
         }
       }
@@ -412,24 +413,25 @@
       "rect": {
         "sref": 4.0,
         "cref": 1.0,
-        "dpanel_faces": 1200,
+        "dpanel_faces": 1240,
         "vspaero_panels": 1360,
         "mach_rows": [
           {
             "mach": 0.0,
             "beta": 1.0,
-            "dpanel_seconds": 0.4159345999942161,
-            "vspaero_seconds": 2.1645471999945585,
-            "dpanel_slope_per_deg": 0.0660078759817385,
+            "dpanel_seconds": 0.44600390002597123,
+            "vspaero_seconds": 2.0413083999883384,
+            "dpanel_slope_per_deg": 0.06552919621397323,
             "vspaero_slope_per_deg": 0.06811194914070001,
-            "slope_rel_diff": -0.030891395496773777,
+            "slope_rel_diff": -0.03791923383944795,
             "alpha4_dpanel": {
               "alpha_deg": 4.0,
-              "CL": 0.2648493775608413,
-              "CL_gamma": 0.2665090148104382,
-              "CDi": 0.005820200706803312,
-              "CD_pressure": 0.00592710538634485,
-              "CM_y": 0.004220362128528172
+              "CL": 0.2628622370387199,
+              "CL_gamma": 0.26457596515967197,
+              "CDi": 0.0057142792467655325,
+              "CD_pressure": 0.005286045962388079,
+              "CM_y": 0.005042366404305141,
+              "seconds": 0.010409000038634986
             },
             "alpha4_vspaero": {
               "alpha_deg": 4.0,
@@ -439,45 +441,92 @@
               "CDi_surf": 0.00617208027,
               "CMiy": 0.005275238578
             },
-            "alpha4_e_dpanel": 0.9711268959637382,
+            "alpha4_e_dpanel": 0.9748312758961462,
             "alpha4_e_vspaero": 1.084749208493817,
-            "alpha4_CL_rel_diff": -0.025585900169024067,
-            "alpha4_CDi_rel_diff": 0.07390625824427577,
-            "alpha4_CM_y_diff": -0.0010548764494718284,
+            "alpha4_CL_rel_diff": -0.032896839544955925,
+            "alpha4_CDi_rel_diff": 0.05436230700493461,
+            "alpha4_CM_y_diff": -0.00023287217369485913,
             "dpanel_polar": [
               {
                 "alpha_deg": 0.0,
-                "CL": 5.187625720396967e-05,
-                "CL_gamma": 8.934313139568119e-05,
-                "CDi": 1.8415475824055344e-09,
-                "CD_pressure": -0.00012983743189089089,
-                "CM_y": -1.0482474185311268e-05
+                "CL": -2.7929915324964583e-14,
+                "CL_gamma": -2.798889592314779e-14,
+                "CDi": 4.152524928033773e-28,
+                "CD_pressure": -0.0005708642612717083,
+                "CM_y": 1.030902793686117e-14,
+                "seconds": 0.060339100018609315
               },
               {
                 "alpha_deg": 2.0,
-                "CL": 0.1326909606001958,
-                "CL_gamma": 0.13338042616055426,
-                "CDi": 0.0014578800957238474,
-                "CD_pressure": 0.0013865755135973761,
-                "CM_y": 0.0021107218276417176
+                "CL": 0.1316648096986736,
+                "CL_gamma": 0.13236861787422835,
+                "CDi": 0.0014303118935559732,
+                "CD_pressure": 0.0008978325346927821,
+                "CM_y": 0.002527339448757584,
+                "seconds": 0.011034600029233843
               },
               {
                 "alpha_deg": 4.0,
-                "CL": 0.2648493775608413,
-                "CL_gamma": 0.2665090148104382,
-                "CDi": 0.005820200706803312,
-                "CD_pressure": 0.00592710538634485,
-                "CM_y": 0.004220362128528172
+                "CL": 0.2628622370387199,
+                "CL_gamma": 0.26457596515967197,
+                "CDi": 0.0057142792467655325,
+                "CD_pressure": 0.005286045962388079,
+                "CM_y": 0.005042366404305141,
+                "seconds": 0.010409000038634986
               },
               {
                 "alpha_deg": 6.0,
-                "CL": 0.39605157714857875,
-                "CL_gamma": 0.39931291184250767,
-                "CDi": 0.013065711265182316,
-                "CD_pressure": 0.013436299240157351,
-                "CM_y": 0.006308160298564083
+                "CL": 0.3931288323131114,
+                "CL_gamma": 0.39646096775321493,
+                "CDi": 0.012831031026377582,
+                "CD_pressure": 0.01254034318017598,
+                "CM_y": 0.007532828360910668,
+                "seconds": 0.012313199986238033
               }
             ],
+            "dpanel_free_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": -1.7999057105866356e-14,
+                "CL_gamma": -1.8265192599139133e-14,
+                "CD_pressure": -0.0005708642612718692,
+                "CM_y": 7.402065071993036e-15,
+                "seconds": 1.3383581000380218,
+                "converged": true,
+                "iterations": 3
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.13176447847113573,
+                "CL_gamma": 0.1324415619471281,
+                "CD_pressure": 0.0009251169790722279,
+                "CM_y": 0.002521561826423467,
+                "seconds": 1.2621667999774218,
+                "converged": true,
+                "iterations": 4
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.26332722441920847,
+                "CL_gamma": 0.26482420135377027,
+                "CD_pressure": 0.005408458738063875,
+                "CM_y": 0.004973987480650024,
+                "seconds": 1.5968773000058718,
+                "converged": true,
+                "iterations": 6
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.39448154823663684,
+                "CL_gamma": 0.39708339989980773,
+                "CD_pressure": 0.012865093086192565,
+                "CM_y": 0.007289797839007426,
+                "seconds": 1.7869046999840066,
+                "converged": true,
+                "iterations": 7
+              }
+            ],
+            "dpanel_free_seconds": 5.995945899980143,
             "vspaero_polar": [
               {
                 "alpha_deg": 0.0,
@@ -519,18 +568,19 @@
           {
             "mach": 0.3,
             "beta": 0.9539392014169457,
-            "dpanel_seconds": 0.36168880001059733,
-            "vspaero_seconds": 2.2727351000066847,
-            "dpanel_slope_per_deg": 0.06767207228553354,
+            "dpanel_seconds": 0.41003999998793006,
+            "vspaero_seconds": 2.054183700005524,
+            "dpanel_slope_per_deg": 0.0671874395264496,
             "vspaero_slope_per_deg": 0.06880639363895001,
-            "slope_rel_diff": -0.0164856969450925,
+            "slope_rel_diff": -0.023529123194504398,
             "alpha4_dpanel": {
               "alpha_deg": 4.0,
-              "CL": 0.27140724573612673,
-              "CL_gamma": 0.2727927562642029,
-              "CDi": 0.006093085072601998,
-              "CD_pressure": 0.006102129884273546,
-              "CM_y": 0.004754445101664984
+              "CL": 0.26939344366802714,
+              "CL_gamma": 0.27082795925389447,
+              "CDi": 0.00598415776641591,
+              "CD_pressure": 0.005416354086051154,
+              "CM_y": 0.005602797994139317,
+              "seconds": 0.01188549998914823
             },
             "alpha4_vspaero": {
               "alpha_deg": 4.0,
@@ -540,45 +590,92 @@
               "CDi_surf": 0.006122897662,
               "CMiy": 0.00681847664
             },
-            "alpha4_e_dpanel": 0.9718932411081641,
+            "alpha4_e_dpanel": 0.9753805603641368,
             "alpha4_e_vspaero": 1.0803013512444932,
-            "alpha4_CL_rel_diff": -0.009117843409239601,
-            "alpha4_CDi_rel_diff": 0.10253698092130104,
-            "alpha4_CM_y_diff": -0.0020640315383350155,
+            "alpha4_CL_rel_diff": -0.016470044087498192,
+            "alpha4_CDi_rel_diff": 0.08282670576983109,
+            "alpha4_CM_y_diff": -0.0012156786458606822,
             "dpanel_polar": [
               {
                 "alpha_deg": 0.0,
-                "CL": 5.541181655971358e-05,
-                "CL_gamma": 9.588771804832432e-05,
-                "CDi": 2.0561176361591216e-09,
-                "CD_pressure": -0.00035127385065978554,
-                "CM_y": -1.1152524786381544e-05
+                "CL": -3.0720258693654745e-14,
+                "CL_gamma": -3.0639156250787423e-14,
+                "CDi": 5.712922503987725e-28,
+                "CD_pressure": -0.0008321906624711026,
+                "CM_y": 1.0892240614231857e-14,
+                "seconds": 0.05400899995584041
               },
               {
                 "alpha_deg": 2.0,
-                "CL": 0.13593934367125413,
-                "CL_gamma": 0.13650508066045489,
-                "CDi": 0.0015257831605550156,
-                "CD_pressure": 0.0012635722931124997,
-                "CM_y": 0.002377317322820371
+                "CL": 0.13489835897698033,
+                "CL_gamma": 0.13547427304460874,
+                "CDi": 0.0014973719688225905,
+                "CD_pressure": 0.0007341989000140596,
+                "CM_y": 0.002807317425825652,
+                "seconds": 0.012010400008875877
               },
               {
                 "alpha_deg": 4.0,
-                "CL": 0.27140724573612673,
-                "CL_gamma": 0.2727927562642029,
-                "CDi": 0.006093085072601998,
-                "CD_pressure": 0.006102129884273546,
-                "CM_y": 0.004754445101664984
+                "CL": 0.26939344366802714,
+                "CL_gamma": 0.27082795925389447,
+                "CDi": 0.00598415776641591,
+                "CD_pressure": 0.005416354086051154,
+                "CM_y": 0.005602797994139317,
+                "seconds": 0.01188549998914823
               },
               {
                 "alpha_deg": 6.0,
-                "CL": 0.4060465930318258,
-                "CL_gamma": 0.40883722531867955,
-                "CDi": 0.013685623306273959,
-                "CD_pressure": 0.014111641133635998,
-                "CM_y": 0.007110185600740053
+                "CL": 0.40308456861261754,
+                "CL_gamma": 0.4059402041178638,
+                "CDi": 0.013444361199466136,
+                "CD_pressure": 0.013163364964222518,
+                "CM_y": 0.008374630703615034,
+                "seconds": 0.012730400019790977
               }
             ],
+            "dpanel_free_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": -2.6885828632861042e-14,
+                "CL_gamma": -2.6938412835370237e-14,
+                "CD_pressure": -0.0008321906624713671,
+                "CM_y": 9.483814558328141e-15,
+                "seconds": 1.0558741000131704,
+                "converged": true,
+                "iterations": 3
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.13499259558831955,
+                "CL_gamma": 0.13554334331336154,
+                "CD_pressure": 0.0007620458937684212,
+                "CM_y": 0.0028019352072220414,
+                "seconds": 1.2564666000544094,
+                "converged": true,
+                "iterations": 4
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.26983067965431795,
+                "CL_gamma": 0.27106130906450876,
+                "CD_pressure": 0.005540409981916637,
+                "CM_y": 0.0055376141505636915,
+                "seconds": 1.4453918999643065,
+                "converged": true,
+                "iterations": 5
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.4043562142118549,
+                "CL_gamma": 0.40652467726607,
+                "CD_pressure": 0.013489642902868037,
+                "CM_y": 0.008141817131501002,
+                "seconds": 1.7956207999959588,
+                "converged": true,
+                "iterations": 7
+              }
+            ],
+            "dpanel_free_seconds": 5.568506599985994,
             "vspaero_polar": [
               {
                 "alpha_deg": 0.0,
@@ -613,25 +710,26 @@
                 "CMiy": 0.009693383468
               }
             ],
-            "dpanel_mach_gain": 1.0252120868766545,
+            "dpanel_mach_gain": 1.0253054120649014,
             "vspaero_mach_gain": 1.0101956339087503,
-            "mach_gain_rel_diff": 0.014864895930901012
+            "mach_gain_rel_diff": 0.014957279213024144
           },
           {
             "mach": 0.5,
             "beta": 0.8660254037844386,
-            "dpanel_seconds": 0.3394294000027003,
-            "vspaero_seconds": 2.0926518000051146,
-            "dpanel_slope_per_deg": 0.07110362940393632,
+            "dpanel_seconds": 0.4072453999542631,
+            "vspaero_seconds": 2.0229289999697357,
+            "dpanel_slope_per_deg": 0.07060809419506511,
             "vspaero_slope_per_deg": 0.07187422456735001,
-            "slope_rel_diff": -0.010721439682338518,
+            "slope_rel_diff": -0.017615916970324608,
             "alpha4_dpanel": {
               "alpha_deg": 4.0,
-              "CL": 0.28495563567806065,
-              "CL_gamma": 0.2856920092745491,
-              "CDi": 0.006673354465461334,
-              "CD_pressure": 0.006364155693409278,
-              "CM_y": 0.005973472537823733
+              "CL": 0.282892486774224,
+              "CL_gamma": 0.2836646921316884,
+              "CDi": 0.00655822787129758,
+              "CD_pressure": 0.005578720692360412,
+              "CM_y": 0.006875426766981468,
+              "seconds": 0.011763599992264062
             },
             "alpha4_vspaero": {
               "alpha_deg": 4.0,
@@ -641,45 +739,92 @@
               "CDi_surf": 0.006291910555,
               "CMiy": 0.007409344537
             },
-            "alpha4_e_dpanel": 0.9732897040470203,
+            "alpha4_e_dpanel": 0.9763694858947133,
             "alpha4_e_vspaero": 1.0816447158428566,
-            "alpha4_CL_rel_diff": -0.006257301947664828,
-            "alpha4_CDi_rel_diff": 0.10314370351873725,
-            "alpha4_CM_y_diff": -0.001435871999176267,
+            "alpha4_CL_rel_diff": -0.013452243550780452,
+            "alpha4_CDi_rel_diff": 0.08411261831014971,
+            "alpha4_CM_y_diff": -0.0005339177700185316,
             "dpanel_polar": [
               {
                 "alpha_deg": 0.0,
-                "CL": 6.249315166085479e-05,
-                "CL_gamma": 0.00010950396888324716,
-                "CDi": 2.5558942614031063e-09,
-                "CD_pressure": -0.0009818861985637997,
-                "CM_y": -1.2133077582615896e-05
+                "CL": -3.8707576098355456e-14,
+                "CL_gamma": -3.8239087822115416e-14,
+                "CDi": 1.5400151355557843e-27,
+                "CD_pressure": -0.0015539646727488283,
+                "CM_y": 1.4771089082779576e-14,
+                "seconds": 0.05668499995954335
               },
               {
                 "alpha_deg": 2.0,
-                "CL": 0.14265886138475928,
-                "CL_gamma": 0.1429226540222181,
-                "CDi": 0.0016702211001532552,
-                "CD_pressure": 0.0008545441357429456,
-                "CM_y": 0.002985914064187133
+                "CL": 0.14159019951457463,
+                "CL_gamma": 0.1418540498011998,
+                "CDi": 0.0016400587889168951,
+                "CD_pressure": 0.00023301712962736838,
+                "CM_y": 0.003442963970408976,
+                "seconds": 0.011640099983196706
               },
               {
                 "alpha_deg": 4.0,
-                "CL": 0.28495563567806065,
-                "CL_gamma": 0.2856920092745491,
-                "CDi": 0.006673354465461334,
-                "CD_pressure": 0.006364155693409278,
-                "CM_y": 0.005973472537823733
+                "CL": 0.282892486774224,
+                "CL_gamma": 0.2836646921316884,
+                "CDi": 0.00655822787129758,
+                "CD_pressure": 0.005578720692360412,
+                "CM_y": 0.006875426766981468,
+                "seconds": 0.011763599992264062
               },
               {
                 "alpha_deg": 6.0,
-                "CL": 0.42665443108013573,
-                "CL_gamma": 0.42837308555499276,
-                "CDi": 0.015003218629081234,
-                "CD_pressure": 0.015499742639572557,
-                "CM_y": 0.00894136943161673
+                "CL": 0.42361986554717884,
+                "CL_gamma": 0.42538774231675747,
+                "CDi": 0.01474843303747704,
+                "CD_pressure": 0.014437443445605805,
+                "CM_y": 0.010286854180915567,
+                "seconds": 0.012785700033418834
               }
             ],
+            "dpanel_free_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": -3.7884707307020427e-14,
+                "CL_gamma": -3.744535545832959e-14,
+                "CD_pressure": -0.0015539646727491543,
+                "CM_y": 1.3977412434938719e-14,
+                "seconds": 1.033851100015454,
+                "converged": true,
+                "iterations": 3
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.1416740547361311,
+                "CL_gamma": 0.14191572866225144,
+                "CD_pressure": 0.0002619643120238328,
+                "CM_y": 0.003438332209085802,
+                "seconds": 1.255928100028541,
+                "converged": true,
+                "iterations": 4
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.2832770523546587,
+                "CL_gamma": 0.2838701501287764,
+                "CD_pressure": 0.005705980516163145,
+                "CM_y": 0.006816396552573157,
+                "seconds": 1.4665314000449143,
+                "converged": true,
+                "iterations": 5
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.42473529495267337,
+                "CL_gamma": 0.42589924596627354,
+                "CD_pressure": 0.014766577871083725,
+                "CM_y": 0.010074391706957675,
+                "seconds": 1.6798472999944352,
+                "converged": true,
+                "iterations": 6
+              }
+            ],
+            "dpanel_free_seconds": 5.4481647000066005,
             "vspaero_polar": [
               {
                 "alpha_deg": 0.0,
@@ -714,9 +859,9 @@
                 "CMiy": 0.010572356919
               }
             ],
-            "dpanel_mach_gain": 1.0771991727715582,
+            "dpanel_mach_gain": 1.0775058794328516,
             "vspaero_mach_gain": 1.0552366431164406,
-            "mach_gain_rel_diff": 0.020812895191220315
+            "mach_gain_rel_diff": 0.021103547210645557
           }
         ]
       },
@@ -729,18 +874,19 @@
           {
             "mach": 0.0,
             "beta": 1.0,
-            "dpanel_seconds": 3.4328260000038426,
-            "vspaero_seconds": 26.06713110000419,
-            "dpanel_slope_per_deg": 0.07422260531065623,
+            "dpanel_seconds": 3.285678199958056,
+            "vspaero_seconds": 32.78892869997071,
+            "dpanel_slope_per_deg": 0.0742226053106637,
             "vspaero_slope_per_deg": 0.07411059395055002,
-            "slope_rel_diff": 0.001511408209478926,
+            "slope_rel_diff": 0.0015114082095797343,
             "alpha4_dpanel": {
               "alpha_deg": 4.0,
-              "CL": 0.2971753243450165,
-              "CL_gamma": 0.2901566781442649,
-              "CDi": 0.005371400727947022,
-              "CD_pressure": 0.007184744799340792,
-              "CM_y": 0.003375896433723226
+              "CL": 0.29717532434496097,
+              "CL_gamma": 0.2901566781442113,
+              "CDi": 0.005371400727945906,
+              "CD_pressure": 0.007184744799340718,
+              "CM_y": 0.0033758964337230997,
+              "seconds": 0.1075429999618791
             },
             "alpha4_vspaero": {
               "alpha_deg": 4.0,
@@ -750,45 +896,51 @@
               "CDi_surf": 0.005026670033,
               "CMiy": 0.006193443699
             },
-            "alpha4_e_dpanel": 0.9891810781241628,
+            "alpha4_e_dpanel": 0.989181078124003,
             "alpha4_e_vspaero": 1.6588235917618437,
-            "alpha4_CL_rel_diff": 0.023270405312073583,
-            "alpha4_CDi_rel_diff": 0.6739592480067793,
-            "alpha4_CM_y_diff": -0.002817547265276774,
+            "alpha4_CL_rel_diff": 0.023270405311882403,
+            "alpha4_CDi_rel_diff": 0.6739592480064316,
+            "alpha4_CM_y_diff": -0.0028175472652769004,
             "dpanel_polar": [
               {
                 "alpha_deg": 0.0,
-                "CL": -0.0010162791651194241,
-                "CL_gamma": -0.0010744813450108085,
-                "CDi": 4.691788782951841e-07,
-                "CD_pressure": -0.003779521376930127,
-                "CM_y": 0.00019948470202963843
+                "CL": -0.0010162791651263763,
+                "CL_gamma": -0.0010744813450176422,
+                "CDi": 4.6917887828642856e-07,
+                "CD_pressure": -0.003779521376929771,
+                "CM_y": 0.0001994847020325354,
+                "seconds": 0.45016529998974875
               },
               {
                 "alpha_deg": 2.0,
-                "CL": 0.14855189093696916,
-                "CL_gamma": 0.14469283968081192,
-                "CDi": 0.001336387782561286,
-                "CD_pressure": -0.0009807355143227755,
-                "CM_y": 0.0017792364980136846
+                "CL": 0.1485518909367196,
+                "CL_gamma": 0.1446928396805703,
+                "CDi": 0.001336387782556476,
+                "CD_pressure": -0.0009807355143298167,
+                "CM_y": 0.001779236498081309,
+                "seconds": 0.10500159999355674
               },
               {
                 "alpha_deg": 4.0,
-                "CL": 0.2971753243450165,
-                "CL_gamma": 0.2901566781442649,
-                "CDi": 0.005371400727947022,
-                "CD_pressure": 0.007184744799340792,
-                "CM_y": 0.003375896433723226
+                "CL": 0.29717532434496097,
+                "CL_gamma": 0.2901566781442113,
+                "CDi": 0.005371400727945906,
+                "CD_pressure": 0.007184744799340718,
+                "CM_y": 0.0033758964337230997,
+                "seconds": 0.1075429999618791
               },
               {
                 "alpha_deg": 6.0,
-                "CL": 0.44425994510323963,
-                "CL_gamma": 0.4352769191202482,
-                "CDi": 0.012085543886355646,
-                "CD_pressure": 0.02061133341022313,
-                "CM_y": 0.004947238822639859
+                "CL": 0.44425994510321776,
+                "CL_gamma": 0.43527691912022715,
+                "CDi": 0.012085543886354855,
+                "CD_pressure": 0.020611333410222227,
+                "CM_y": 0.004947238822641202,
+                "seconds": 0.10314349998952821
               }
             ],
+            "dpanel_free_polar": null,
+            "dpanel_free_seconds": null,
             "vspaero_polar": [
               {
                 "alpha_deg": 0.0,
@@ -830,18 +982,19 @@
           {
             "mach": 0.3,
             "beta": 0.9539392014169457,
-            "dpanel_seconds": 3.1808264999999665,
-            "vspaero_seconds": 28.46321010000247,
-            "dpanel_slope_per_deg": 0.07617590675257381,
+            "dpanel_seconds": 3.2303564999601804,
+            "vspaero_seconds": 28.345387500012293,
+            "dpanel_slope_per_deg": 0.07617590675247572,
             "vspaero_slope_per_deg": 0.07621007353980003,
-            "slope_rel_diff": -0.00044832376665238094,
+            "slope_rel_diff": -0.0004483237679394625,
             "alpha4_dpanel": {
               "alpha_deg": 4.0,
-              "CL": 0.3048513597222743,
-              "CL_gamma": 0.2974237392686195,
-              "CDi": 0.005644709926510579,
-              "CD_pressure": 0.0073630779072041104,
-              "CM_y": 0.003844552192665152
+              "CL": 0.30485135972252697,
+              "CL_gamma": 0.29742373926886245,
+              "CDi": 0.005644709926517507,
+              "CD_pressure": 0.007363077907209706,
+              "CM_y": 0.0038445521926389055,
+              "seconds": 0.10624970000935718
             },
             "alpha4_vspaero": {
               "alpha_deg": 4.0,
@@ -851,45 +1004,51 @@
               "CDi_surf": 0.004955005784,
               "CMiy": 0.005932837532
             },
-            "alpha4_e_dpanel": 0.9890263044623937,
+            "alpha4_e_dpanel": 0.9890263044627958,
             "alpha4_e_vspaero": 1.7206212877382885,
-            "alpha4_CL_rel_diff": 0.021792122197584085,
-            "alpha4_CDi_rel_diff": 0.7289304981461306,
-            "alpha4_CM_y_diff": -0.0020882853393348485,
+            "alpha4_CL_rel_diff": 0.021792122198431185,
+            "alpha4_CDi_rel_diff": 0.728930498148253,
+            "alpha4_CM_y_diff": -0.002088285339361095,
             "dpanel_polar": [
               {
                 "alpha_deg": 0.0,
-                "CL": -0.0010684811045784282,
-                "CL_gamma": -0.0011314116248917199,
-                "CDi": 5.162109740318431e-07,
-                "CD_pressure": -0.004298858828874903,
-                "CM_y": 0.00021468969203969175
+                "CL": -0.001068481104476532,
+                "CL_gamma": -0.0011314116247926242,
+                "CDi": 5.16210973763915e-07,
+                "CD_pressure": -0.004298858828875093,
+                "CM_y": 0.00021468969201360875,
+                "seconds": 0.5025944999651983
               },
               {
                 "alpha_deg": 2.0,
-                "CL": 0.15234235935401688,
-                "CL_gamma": 0.14828376653066536,
-                "CDi": 0.0014037435178743478,
-                "CD_pressure": -0.0013220911896713056,
-                "CM_y": 0.0020194749095523
+                "CL": 0.15234235935455082,
+                "CL_gamma": 0.1482837665311826,
+                "CDi": 0.001403743517884754,
+                "CD_pressure": -0.00132209118965443,
+                "CM_y": 0.0020194749094017885,
+                "seconds": 0.10663379996549338
               },
               {
                 "alpha_deg": 4.0,
-                "CL": 0.3048513597222743,
-                "CL_gamma": 0.2974237392686195,
-                "CDi": 0.005644709926510579,
-                "CD_pressure": 0.0073630779072041104,
-                "CM_y": 0.003844552192665152
+                "CL": 0.30485135972252697,
+                "CL_gamma": 0.29742373926886245,
+                "CDi": 0.005644709926517507,
+                "CD_pressure": 0.007363077907209706,
+                "CM_y": 0.0038445521926389055,
+                "seconds": 0.10624970000935718
               },
               {
                 "alpha_deg": 6.0,
-                "CL": 0.45593456378982766,
-                "CL_gamma": 0.4463042420430766,
-                "CDi": 0.012707863147479114,
-                "CD_pressure": 0.021655781094911217,
-                "CM_y": 0.0056450396334874284
+                "CL": 0.45593456378936953,
+                "CL_gamma": 0.4463042420426348,
+                "CDi": 0.012707863147459397,
+                "CD_pressure": 0.021655781094887635,
+                "CM_y": 0.0056450396335455295,
+                "seconds": 0.1049821000196971
               }
             ],
+            "dpanel_free_polar": null,
+            "dpanel_free_seconds": null,
             "vspaero_polar": [
               {
                 "alpha_deg": 0.0,
@@ -924,25 +1083,26 @@
                 "CMiy": 0.008535433761
               }
             ],
-            "dpanel_mach_gain": 1.0263167997639278,
+            "dpanel_mach_gain": 1.026316799762503,
             "vspaero_mach_gain": 1.0283290077347225,
-            "mach_gain_rel_diff": -0.0019567744911012097
+            "mach_gain_rel_diff": -0.001956774492486768
           },
           {
             "mach": 0.5,
             "beta": 0.8660254037844386,
-            "dpanel_seconds": 3.0577204000001075,
-            "vspaero_seconds": 27.50525080000807,
-            "dpanel_slope_per_deg": 0.08018568828521719,
+            "dpanel_seconds": 3.3086229999898933,
+            "vspaero_seconds": 25.831584500032477,
+            "dpanel_slope_per_deg": 0.0801856882852751,
             "vspaero_slope_per_deg": 0.07890974545725,
-            "slope_rel_diff": 0.0161696482554039,
+            "slope_rel_diff": 0.01616964825613776,
             "alpha4_dpanel": {
               "alpha_deg": 4.0,
-              "CL": 0.32062799219462423,
-              "CL_gamma": 0.31242579115496594,
-              "CDi": 0.006230411120262376,
-              "CD_pressure": 0.007637371809516654,
-              "CM_y": 0.004890056631567115
+              "CL": 0.32062799219461807,
+              "CL_gamma": 0.31242579115496016,
+              "CDi": 0.006230411120263864,
+              "CD_pressure": 0.007637371809520684,
+              "CM_y": 0.004890056631544052,
+              "seconds": 0.12203769996995106
             },
             "alpha4_vspaero": {
               "alpha_deg": 4.0,
@@ -952,45 +1112,51 @@
               "CDi_surf": 0.005009653373,
               "CMiy": 0.006612955799
             },
-            "alpha4_e_dpanel": 0.9887244281209565,
+            "alpha4_e_dpanel": 0.988724428120684,
             "alpha4_e_vspaero": 1.8288611129174086,
-            "alpha4_CL_rel_diff": 0.03932561589066852,
-            "alpha4_CDi_rel_diff": 0.8971409988380252,
-            "alpha4_CM_y_diff": -0.0017228991674328852,
+            "alpha4_CL_rel_diff": 0.039325615890648535,
+            "alpha4_CDi_rel_diff": 0.8971409988384782,
+            "alpha4_CM_y_diff": -0.0017228991674559484,
             "dpanel_polar": [
               {
                 "alpha_deg": 0.0,
-                "CL": -0.0011818471272839822,
-                "CL_gamma": -0.0012542381606997248,
-                "CDi": 6.244272210207212e-07,
-                "CD_pressure": -0.005509402437109691,
-                "CM_y": 0.0002486752437425506
+                "CL": -0.0011818471271823347,
+                "CL_gamma": -0.0012542381606002644,
+                "CDi": 6.244272207460352e-07,
+                "CD_pressure": -0.00550940243710944,
+                "CM_y": 0.00024867524371529904,
+                "seconds": 0.48074869997799397
               },
               {
                 "alpha_deg": 2.0,
-                "CL": 0.16013873579351381,
-                "CL_gamma": 0.15569905704469172,
-                "CDi": 0.0015480783182475347,
-                "CD_pressure": -0.0021540000658549943,
-                "CM_y": 0.002555177582159125
+                "CL": 0.16013873579210205,
+                "CL_gamma": 0.15569905704332185,
+                "CDi": 0.0015480783182185306,
+                "CD_pressure": -0.0021540000658994375,
+                "CM_y": 0.0025551775825558456,
+                "seconds": 0.12592530000256374
               },
               {
                 "alpha_deg": 4.0,
-                "CL": 0.32062799219462423,
-                "CL_gamma": 0.31242579115496594,
-                "CDi": 0.006230411120262376,
-                "CD_pressure": 0.007637371809516654,
-                "CM_y": 0.004890056631567115
+                "CL": 0.32062799219461807,
+                "CL_gamma": 0.31242579115496016,
+                "CDi": 0.006230411120263864,
+                "CD_pressure": 0.007637371809520684,
+                "CM_y": 0.004890056631544052,
+                "seconds": 0.12203769996995106
               },
               {
                 "alpha_deg": 6.0,
-                "CL": 0.47989298930712704,
-                "CL_gamma": 0.46905219253507746,
-                "CDi": 0.01404109153461459,
-                "CD_pressure": 0.023774004596595816,
-                "CM_y": 0.007203004418197568
+                "CL": 0.4798929893071463,
+                "CL_gamma": 0.46905219253509484,
+                "CDi": 0.014041091534615458,
+                "CD_pressure": 0.023774004596597148,
+                "CM_y": 0.007203004418195192,
+                "seconds": 0.13268550002248958
               }
             ],
+            "dpanel_free_polar": null,
+            "dpanel_free_seconds": null,
             "vspaero_polar": [
               {
                 "alpha_deg": 0.0,
@@ -1025,33 +1191,34 @@
                 "CMiy": 0.009265689686
               }
             ],
-            "dpanel_mach_gain": 1.0803405236127548,
+            "dpanel_mach_gain": 1.0803405236134263,
             "vspaero_mach_gain": 1.064756619140068,
-            "mach_gain_rel_diff": 0.01463611889567118
+            "mach_gain_rel_diff": 0.014636118896301786
           }
         ]
       },
       "swept30_sym": {
         "sref": 4.0,
         "cref": 1.0,
-        "dpanel_faces": 1200,
+        "dpanel_faces": 1240,
         "vspaero_panels": 680,
         "mach_rows": [
           {
             "mach": 0.0,
             "beta": 1.0,
-            "dpanel_seconds": 0.3954055999929551,
-            "vspaero_seconds": 1.3232169999973848,
-            "dpanel_slope_per_deg": 0.06368373757729531,
+            "dpanel_seconds": 0.44705509999766946,
+            "vspaero_seconds": 1.5192210999666713,
+            "dpanel_slope_per_deg": 0.06336847738499225,
             "vspaero_slope_per_deg": 0.06079548880575,
-            "slope_rel_diff": 0.04750761657289515,
+            "slope_rel_diff": 0.04232203128530321,
             "alpha4_dpanel": {
               "alpha_deg": 4.0,
-              "CL": 0.25542592383706697,
-              "CL_gamma": 0.25683421476078794,
-              "CDi": 0.005668820033920824,
-              "CD_pressure": 0.005810368420110885,
-              "CM_y": -0.13240665399120768
+              "CL": 0.25417513079462556,
+              "CL_gamma": 0.25539377439697686,
+              "CDi": 0.005537517473829612,
+              "CD_pressure": 0.0054030466070311665,
+              "CM_y": -0.1302258887094201,
+              "seconds": 0.00868369999807328
             },
             "alpha4_vspaero": {
               "alpha_deg": 4.0,
@@ -1061,45 +1228,92 @@
               "CDi_surf": -0.003893199325,
               "CMiy": -0.113703484769
             },
-            "alpha4_e_dpanel": 0.9259834480605272,
+            "alpha4_e_dpanel": 0.9373367383661398,
             "alpha4_e_vspaero": 0.8702273944735153,
-            "alpha4_CL_rel_diff": 0.05473743422036548,
-            "alpha4_CDi_rel_diff": 0.057046418046103886,
-            "alpha4_CM_y_diff": -0.01870316922220769,
+            "alpha4_CL_rel_diff": 0.04957249941458253,
+            "alpha4_CDi_rel_diff": 0.03256285709440743,
+            "alpha4_CM_y_diff": -0.016522403940420094,
             "dpanel_polar": [
               {
                 "alpha_deg": 0.0,
-                "CL": -2.5042738378907355e-05,
-                "CL_gamma": 6.0774696338296765e-06,
-                "CDi": 2.8385998411202555e-09,
-                "CD_pressure": 0.0002387922398261129,
-                "CM_y": 3.767430488939641e-07
+                "CL": 3.790197322661726e-14,
+                "CL_gamma": 3.6938045215132817e-14,
+                "CDi": 1.6820424685889192e-27,
+                "CD_pressure": -2.4728480386445315e-05,
+                "CM_y": -2.5684315785312606e-14,
+                "seconds": 0.04430990002583712
               },
               {
                 "alpha_deg": 2.0,
-                "CL": 0.12792505034913274,
-                "CL_gamma": 0.1284985849985121,
-                "CDi": 0.001419355829409799,
-                "CD_pressure": 0.0016340686939773958,
-                "CM_y": -0.06636385192433782
+                "CL": 0.1273073819699792,
+                "CL_gamma": 0.1277747126595013,
+                "CDi": 0.0013860671841109745,
+                "CD_pressure": 0.0013363576694001714,
+                "CM_y": -0.0652719359804947,
+                "seconds": 0.011226299975533038
               },
               {
                 "alpha_deg": 4.0,
-                "CL": 0.25542592383706697,
-                "CL_gamma": 0.25683421476078794,
-                "CDi": 0.005668820033920824,
-                "CD_pressure": 0.005810368420110885,
-                "CM_y": -0.13240665399120768
+                "CL": 0.25417513079462556,
+                "CL_gamma": 0.25539377439697686,
+                "CDi": 0.005537517473829612,
+                "CD_pressure": 0.0054030466070311665,
+                "CM_y": -0.1302258887094201,
+                "seconds": 0.00868369999807328
               },
               {
                 "alpha_deg": 6.0,
-                "CL": 0.3820329166142783,
-                "CL_gamma": 0.3848565711375327,
-                "CDi": 0.012727640296406443,
-                "CD_pressure": 0.012716684621947857,
-                "CM_y": -0.1978062415104911
+                "CL": 0.3801672662917708,
+                "CL_gamma": 0.38270172423858495,
+                "CDi": 0.012434129999139959,
+                "CD_pressure": 0.012125813361365683,
+                "CM_y": -0.19454542419440957,
+                "seconds": 0.01292840001406148
               }
             ],
+            "dpanel_free_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": 3.352569957759677e-14,
+                "CL_gamma": 3.202068240189723e-14,
+                "CD_pressure": -2.4728480386483533e-05,
+                "CM_y": -3.6157275090653584e-14,
+                "seconds": 1.0169600999797694,
+                "converged": true,
+                "iterations": 3
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.12740261247701878,
+                "CL_gamma": 0.1278450674822439,
+                "CD_pressure": 0.0013435344834211447,
+                "CM_y": -0.06533623011145888,
+                "seconds": 1.2673084000125527,
+                "converged": true,
+                "iterations": 4
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.25455451587617495,
+                "CL_gamma": 0.25557423190117257,
+                "CD_pressure": 0.005442347879119243,
+                "CM_y": -0.13055169344739928,
+                "seconds": 1.6159385000355542,
+                "converged": true,
+                "iterations": 6
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.38120092743426304,
+                "CL_gamma": 0.3830680759227716,
+                "CD_pressure": 0.01225353104765503,
+                "CM_y": -0.19551974836700364,
+                "seconds": 1.877450999978464,
+                "converged": true,
+                "iterations": 7
+              }
+            ],
+            "dpanel_free_seconds": 5.790426200022921,
             "vspaero_polar": [
               {
                 "alpha_deg": 0.0,
@@ -1141,18 +1355,19 @@
           {
             "mach": 0.3,
             "beta": 0.9539392014169457,
-            "dpanel_seconds": 0.37044820000301115,
-            "vspaero_seconds": 1.4767758999951184,
-            "dpanel_slope_per_deg": 0.06510175390991839,
+            "dpanel_seconds": 0.38948130002245307,
+            "vspaero_seconds": 1.4642837999854237,
+            "dpanel_slope_per_deg": 0.06479004700063294,
             "vspaero_slope_per_deg": 0.061857336412400016,
-            "slope_rel_diff": 0.05245000327670102,
+            "slope_rel_diff": 0.047410877323922795,
             "alpha4_dpanel": {
               "alpha_deg": 4.0,
-              "CL": 0.2609872672947768,
-              "CL_gamma": 0.26221465631139174,
-              "CDi": 0.005902603692455714,
-              "CD_pressure": 0.006026199438829592,
-              "CM_y": -0.13507057495781172
+              "CL": 0.25975461730653493,
+              "CL_gamma": 0.26078057603351207,
+              "CDi": 0.005768945425963897,
+              "CD_pressure": 0.005595608453255954,
+              "CM_y": -0.13287903423551117,
+              "seconds": 0.008509700011927634
             },
             "alpha4_vspaero": {
               "alpha_deg": 4.0,
@@ -1162,45 +1377,92 @@
               "CDi_surf": -0.004783779162,
               "CMiy": -0.114275532497
             },
-            "alpha4_e_dpanel": 0.9269588092324588,
+            "alpha4_e_dpanel": 0.9380893078844267,
             "alpha4_e_vspaero": 0.8659734305742938,
-            "alpha4_CL_rel_diff": 0.06028797296200983,
-            "alpha4_CDi_rel_diff": 0.06014943629717995,
-            "alpha4_CM_y_diff": -0.020795042460811722,
+            "alpha4_CL_rel_diff": 0.05528020392043276,
+            "alpha4_CDi_rel_diff": 0.036143464820750815,
+            "alpha4_CM_y_diff": -0.018603501738511177,
             "dpanel_polar": [
               {
                 "alpha_deg": 0.0,
-                "CL": -2.8404195464196757e-05,
-                "CL_gamma": 4.777995940960116e-06,
-                "CDi": 3.2119095707997028e-09,
-                "CD_pressure": 0.00016993390938535425,
-                "CM_y": 1.8416037018655822e-06
+                "CL": 3.90405210329986e-14,
+                "CL_gamma": 3.77750334065455e-14,
+                "CDi": 3.409609668454723e-27,
+                "CD_pressure": -0.00011447312975009663,
+                "CM_y": -4.127340830217818e-14,
+                "seconds": 0.050019800022710115
               },
               {
                 "alpha_deg": 2.0,
-                "CL": 0.13067020475917407,
-                "CL_gamma": 0.13116825193724468,
-                "CDi": 0.0014774013197348171,
-                "CD_pressure": 0.0016358321036925075,
-                "CM_y": -0.06767598877678992
+                "CL": 0.13006350501927724,
+                "CL_gamma": 0.1304483340015522,
+                "CDi": 0.001443520602402706,
+                "CD_pressure": 0.0013169348309554202,
+                "CM_y": -0.06657987960420607,
+                "seconds": 0.009471400000620633
               },
               {
                 "alpha_deg": 4.0,
-                "CL": 0.2609872672947768,
-                "CL_gamma": 0.26221465631139174,
-                "CDi": 0.005902603692455714,
-                "CD_pressure": 0.006026199438829592,
-                "CM_y": -0.13507057495781172
+                "CL": 0.25975461730653493,
+                "CL_gamma": 0.26078057603351207,
+                "CDi": 0.005768945425963897,
+                "CD_pressure": 0.005595608453255954,
+                "CM_y": -0.13287903423551117,
+                "seconds": 0.008509700011927634
               },
               {
                 "alpha_deg": 6.0,
-                "CL": 0.39054426769212414,
-                "CL_gamma": 0.393026946625062,
-                "CDi": 0.01325978163151421,
-                "CD_pressure": 0.013293159537468692,
-                "CM_y": -0.2018971335868903
+                "CL": 0.38870327590850606,
+                "CL_gamma": 0.3908803766676946,
+                "CDi": 0.012960857886590708,
+                "CD_pressure": 0.012675016308426646,
+                "CM_y": -0.1986173521525323,
+                "seconds": 0.009864300023764372
               }
             ],
+            "dpanel_free_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": 5.085725406344527e-14,
+                "CL_gamma": 4.9792282629136484e-14,
+                "CD_pressure": -0.00011447312975018137,
+                "CM_y": -4.822246660145246e-14,
+                "seconds": 1.0180227999808267,
+                "converged": true,
+                "iterations": 3
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.1301533496279869,
+                "CL_gamma": 0.1305148472471574,
+                "CD_pressure": 0.0013236803910433505,
+                "CM_y": -0.066640580386875,
+                "seconds": 1.229499900015071,
+                "converged": true,
+                "iterations": 4
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.2601100434077143,
+                "CL_gamma": 0.2609495604617379,
+                "CD_pressure": 0.005632555014932654,
+                "CM_y": -0.1331858710228159,
+                "seconds": 1.6015835999860428,
+                "converged": true,
+                "iterations": 6
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.38966948187313394,
+                "CL_gamma": 0.3912208088394207,
+                "CD_pressure": 0.012795163341729206,
+                "CM_y": -0.19953523127984138,
+                "seconds": 1.8001918999943882,
+                "converged": true,
+                "iterations": 7
+              }
+            ],
+            "dpanel_free_seconds": 5.663162599958014,
             "vspaero_polar": [
               {
                 "alpha_deg": 0.0,
@@ -1235,25 +1497,26 @@
                 "CMiy": -0.173035590678
               }
             ],
-            "dpanel_mach_gain": 1.0222665375269782,
+            "dpanel_mach_gain": 1.0224333876132767,
             "vspaero_mach_gain": 1.017465894715359,
-            "mach_gain_rel_diff": 0.004718234622461015
+            "mach_gain_rel_diff": 0.004882220547851812
           },
           {
             "mach": 0.5,
             "beta": 0.8660254037844386,
-            "dpanel_seconds": 0.37793810000584926,
-            "vspaero_seconds": 1.6279838000045856,
-            "dpanel_slope_per_deg": 0.06798643536061934,
+            "dpanel_seconds": 0.3851458000135608,
+            "vspaero_seconds": 1.5341609999886714,
+            "dpanel_slope_per_deg": 0.0676837997184006,
             "vspaero_slope_per_deg": 0.06424437791660002,
-            "slope_rel_diff": 0.05824723602860837,
+            "slope_rel_diff": 0.05353654145839082,
             "alpha4_dpanel": {
               "alpha_deg": 4.0,
-              "CL": 0.2723221358395817,
-              "CL_gamma": 0.2731484065590283,
-              "CDi": 0.006391526577513583,
-              "CD_pressure": 0.00645103435589923,
-              "CM_y": -0.14048119838408146
+              "CL": 0.2711330559363913,
+              "CL_gamma": 0.2717310547759414,
+              "CDi": 0.006253312908800609,
+              "CD_pressure": 0.005969141977499268,
+              "CM_y": -0.1382755992303552,
+              "seconds": 0.00915779999922961
             },
             "alpha4_vspaero": {
               "alpha_deg": 4.0,
@@ -1263,45 +1526,92 @@
               "CDi_surf": -0.006475937418,
               "CMiy": -0.115442828342
             },
-            "alpha4_e_dpanel": 0.9289297663904661,
+            "alpha4_e_dpanel": 0.9396335700599387,
             "alpha4_e_vspaero": 0.8532315708999149,
-            "alpha4_CL_rel_diff": 0.068322154280124,
-            "alpha4_CDi_rel_diff": 0.05467817711789458,
-            "alpha4_CM_y_diff": -0.025038370042081468,
+            "alpha4_CL_rel_diff": 0.06365738327327541,
+            "alpha4_CDi_rel_diff": 0.03187127200639561,
+            "alpha4_CM_y_diff": -0.02283277088835521,
             "dpanel_polar": [
               {
                 "alpha_deg": 0.0,
-                "CL": -3.468083396842229e-05,
-                "CL_gamma": 2.8330586172082385e-06,
-                "CDi": 4.0242590957217475e-09,
-                "CD_pressure": -1.8901488489296167e-05,
-                "CM_y": 4.726064935626844e-06
+                "CL": -7.421241897918873e-15,
+                "CL_gamma": -8.295833156226855e-15,
+                "CDi": 3.1757347309153762e-27,
+                "CD_pressure": -0.00035035375857551184,
+                "CM_y": 5.289524243959343e-15,
+                "seconds": 0.04567479999968782
               },
               {
                 "alpha_deg": 2.0,
-                "CL": 0.13627236901016582,
-                "CL_gamma": 0.136596669668754,
-                "CDi": 0.0015988393379666984,
-                "CD_pressure": 0.0015992331777778088,
-                "CM_y": -0.07034422085837805
+                "CL": 0.13569099194174147,
+                "CL_gamma": 0.13588630878396113,
+                "CDi": 0.0015638063939088756,
+                "CD_pressure": 0.0012328971522764048,
+                "CM_y": -0.06924339431336733,
+                "seconds": 0.009438100038096309
               },
               {
                 "alpha_deg": 4.0,
-                "CL": 0.2723221358395817,
-                "CL_gamma": 0.2731484065590283,
-                "CDi": 0.006391526577513583,
-                "CD_pressure": 0.00645103435589923,
-                "CM_y": -0.14048119838408146
+                "CL": 0.2711330559363913,
+                "CL_gamma": 0.2717310547759414,
+                "CDi": 0.006253312908800609,
+                "CD_pressure": 0.005969141977499268,
+                "CM_y": -0.1382755992303552,
+                "seconds": 0.00915779999922961
               },
               {
                 "alpha_deg": 6.0,
-                "CL": 0.4078582992936885,
-                "CL_gamma": 0.4096154667694116,
-                "CDi": 0.014372094794672923,
-                "CD_pressure": 0.014494918656243666,
-                "CM_y": -0.21019093105135853
+                "CL": 0.40607797679111324,
+                "CL_gamma": 0.4074919309616196,
+                "CDi": 0.01406273164966195,
+                "CD_pressure": 0.013817877350122592,
+                "CM_y": -0.20688476100515887,
+                "seconds": 0.007621500000823289
               }
             ],
+            "dpanel_free_polar": [
+              {
+                "alpha_deg": 0.0,
+                "CL": -1.8360692740498896e-15,
+                "CL_gamma": -1.7208456881689974e-15,
+                "CD_pressure": -0.0003503537585743453,
+                "CM_y": -8.18523851128794e-15,
+                "seconds": 0.9949211999773979,
+                "converged": true,
+                "iterations": 3
+              },
+              {
+                "alpha_deg": 2.0,
+                "CL": 0.1357705289755461,
+                "CL_gamma": 0.13594546041510136,
+                "CD_pressure": 0.0012386673956274674,
+                "CM_y": -0.06929719694733184,
+                "seconds": 1.2405450000078417,
+                "converged": true,
+                "iterations": 4
+              },
+              {
+                "alpha_deg": 4.0,
+                "CL": 0.27144284767287624,
+                "CL_gamma": 0.27187824774178626,
+                "CD_pressure": 0.0060009560630055305,
+                "CM_y": -0.13854580903125677,
+                "seconds": 1.4492743000155315,
+                "converged": true,
+                "iterations": 5
+              },
+              {
+                "alpha_deg": 6.0,
+                "CL": 0.40691654023014007,
+                "CL_gamma": 0.40778427648100657,
+                "CD_pressure": 0.013922119010328096,
+                "CM_y": -0.20769409999093374,
+                "seconds": 1.680965000006836,
+                "converged": true,
+                "iterations": 6
+              }
+            ],
+            "dpanel_free_seconds": 5.377184799988754,
             "vspaero_polar": [
               {
                 "alpha_deg": 0.0,
@@ -1336,9 +1646,9 @@
                 "CMiy": -0.175155392365
               }
             ],
-            "dpanel_mach_gain": 1.0675635248025712,
+            "dpanel_mach_gain": 1.0680988799397975,
             "vspaero_mach_gain": 1.056729359013293,
-            "mach_gain_rel_diff": 0.01025254545723464
+            "mach_gain_rel_diff": 0.010759160639882914
           }
         ]
       }
@@ -1357,12 +1667,12 @@
           "tier": "screen",
           "panels": 444,
           "sheets": 1,
-          "seconds": 0.050570699997479096,
-          "CL": 0.2617481506186037,
-          "CL_gamma": 0.2509029745225045,
-          "CDi": 0.0051042759542035895,
-          "CD_pressure": 0.005478146960390355,
-          "CM_y": -0.17939728154907356,
+          "seconds": 0.051252499979455024,
+          "CL": 0.261748150618576,
+          "CL_gamma": 0.25090297452247823,
+          "CDi": 0.005104275954202555,
+          "CD_pressure": 0.005478146960389022,
+          "CM_y": -0.1793972815490451,
           "drag_guidance": {
             "primary_induced_drag": "CDi",
             "cd_pressure_recommended_tiers": [
@@ -1374,21 +1684,21 @@
             "detail": "\u5f53\u524d\u7f51\u683c\u504f\u7c97\uff08screen / <800 \u9762\uff09\uff0c\u8868\u9762\u538b\u529b\u79ef\u5206\u963b\u529b CD_pressure \u542b\u660e\u663e\u79bb\u6563\u8bef\u5dee\uff0c\u8bf7\u4ee5 Trefftz CDi \u8bc4\u4f30\u8bf1\u5bfc\u963b\u529b\u3002"
           },
           "success": true,
-          "CL_rel_vs_check": 0.0009113398089981573,
-          "CDi_rel_vs_check": -0.052044399824658694,
-          "CD_pressure_rel_vs_check": -0.13248884574796427,
-          "CD_pressure_minus_CDi_counts": 3.7387100618676508
+          "CL_rel_vs_check": 0.0009113398087243763,
+          "CDi_rel_vs_check": -0.05204439982517306,
+          "CD_pressure_rel_vs_check": -0.1324888457484108,
+          "CD_pressure_minus_CDi_counts": 3.738710061864676
         },
         {
           "tier": "design",
           "panels": 1020,
           "sheets": 1,
-          "seconds": 0.1628418999898713,
-          "CL": 0.26200312292879524,
-          "CL_gamma": 0.25644134857540085,
-          "CDi": 0.005295257839310915,
-          "CD_pressure": 0.006232874383894053,
-          "CM_y": -0.18050512211382266,
+          "seconds": 0.14854490000288934,
+          "CL": 0.26200312292878736,
+          "CL_gamma": 0.25644134857539297,
+          "CDi": 0.005295257839310606,
+          "CD_pressure": 0.006232874383893187,
+          "CM_y": -0.18050512211381547,
           "drag_guidance": {
             "primary_induced_drag": "CDi",
             "cd_pressure_recommended_tiers": [
@@ -1400,21 +1710,21 @@
             "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
           },
           "success": true,
-          "CL_rel_vs_check": 0.0018863406867690724,
-          "CDi_rel_vs_check": -0.01657563811508911,
-          "CD_pressure_rel_vs_check": -0.012971340459514646,
-          "CD_pressure_minus_CDi_counts": 9.376165445831377
+          "CL_rel_vs_check": 0.0018863406865707866,
+          "CDi_rel_vs_check": -0.016575638115480906,
+          "CD_pressure_rel_vs_check": -0.012971340459919656,
+          "CD_pressure_minus_CDi_counts": 9.376165445825817
         },
         {
           "tier": "check",
           "panels": 1908,
           "sheets": 1,
-          "seconds": 0.45496709999861196,
-          "CL": 0.26150982630344916,
-          "CL_gamma": 0.2590448625024389,
-          "CDi": 0.005384509520550818,
-          "CD_pressure": 0.00631478561807495,
-          "CM_y": -0.18064700773686737,
+          "seconds": 0.4582727999659255,
+          "CL": 0.261509826303493,
+          "CL_gamma": 0.25904486250248177,
+          "CDi": 0.005384509520552648,
+          "CD_pressure": 0.006314785618076664,
+          "CM_y": -0.18064700773691533,
           "drag_guidance": {
             "primary_induced_drag": "CDi",
             "cd_pressure_recommended_tiers": [
@@ -1429,7 +1739,7 @@
           "CL_rel_vs_check": 0.0,
           "CDi_rel_vs_check": 0.0,
           "CD_pressure_rel_vs_check": 0.0,
-          "CD_pressure_minus_CDi_counts": 9.302760975241318
+          "CD_pressure_minus_CDi_counts": 9.302760975240165
         }
       ],
       "crm": [
@@ -1437,12 +1747,12 @@
           "tier": "screen",
           "panels": 1392,
           "sheets": 2,
-          "seconds": 0.22060410000267439,
-          "CL": 0.24402937593710095,
-          "CL_gamma": 0.23690719434547886,
-          "CDi": 0.0029074567659028616,
-          "CD_pressure": 0.0014249800487093414,
-          "CM_y": -0.7280786955382864,
+          "seconds": 0.22625999996671453,
+          "CL": 0.24402937606553332,
+          "CL_gamma": 0.23690719453825076,
+          "CDi": 0.0029074567820511956,
+          "CD_pressure": 0.0014249800566098498,
+          "CM_y": -0.7280786956658254,
           "drag_guidance": {
             "primary_induced_drag": "CDi",
             "cd_pressure_recommended_tiers": [
@@ -1454,21 +1764,21 @@
             "detail": "\u5f53\u524d\u7f51\u683c\u504f\u7c97\uff08screen / <800 \u9762\uff09\uff0c\u8868\u9762\u538b\u529b\u79ef\u5206\u963b\u529b CD_pressure \u542b\u660e\u663e\u79bb\u6563\u8bef\u5dee\uff0c\u8bf7\u4ee5 Trefftz CDi \u8bc4\u4f30\u8bf1\u5bfc\u963b\u529b\u3002"
           },
           "success": true,
-          "CL_rel_vs_check": -0.014729490480285712,
-          "CDi_rel_vs_check": -0.06836695940594972,
-          "CD_pressure_rel_vs_check": -0.5283932860298379,
-          "CD_pressure_minus_CDi_counts": -14.824767171935202
+          "CL_rel_vs_check": -0.014729489961151865,
+          "CDi_rel_vs_check": -0.06836695422992489,
+          "CD_pressure_rel_vs_check": -0.5283932834132341,
+          "CD_pressure_minus_CDi_counts": -14.824767254413459
         },
         {
           "tier": "design",
           "panels": 3236,
           "sheets": 2,
-          "seconds": 1.0735691000008956,
-          "CL": 0.2470098901042536,
-          "CL_gamma": 0.24386412773255361,
-          "CDi": 0.003038465242676767,
-          "CD_pressure": 0.0026481922406891064,
-          "CM_y": -0.7366024868334904,
+          "seconds": 1.093070800008718,
+          "CL": 0.2470098906024539,
+          "CL_gamma": 0.24386412830492246,
+          "CDi": 0.003038465270732676,
+          "CD_pressure": 0.0026481922586488772,
+          "CM_y": -0.73660248788936,
           "drag_guidance": {
             "primary_induced_drag": "CDi",
             "cd_pressure_recommended_tiers": [
@@ -1480,21 +1790,21 @@
             "detail": "\u56fa\u5b9a\u5c3e\u8ff9\u8bf1\u5bfc\u963b\u529b\u4ee5 Trefftz CDi \u4e3a\u4e3b\u53e3\u5f84\uff1b\u5f53\u524d\u7f51\u683c\u8fbe\u5230\u5de5\u7a0b\u53c2\u8003\u6863\u4f4d\uff0cCD_pressure \u53ef\u4f5c\u8fd1\u573a\u538b\u529b\u963b\u529b\u6821\u6838\u3002"
           },
           "success": true,
-          "CL_rel_vs_check": -0.0026956412733029067,
-          "CDi_rel_vs_check": -0.02638806328208343,
-          "CD_pressure_rel_vs_check": -0.12356299884770239,
-          "CD_pressure_minus_CDi_counts": -3.902730019876605
+          "CL_rel_vs_check": -0.00269563926122085,
+          "CDi_rel_vs_check": -0.02638805429045432,
+          "CD_pressure_rel_vs_check": -0.1235629929003067,
+          "CD_pressure_minus_CDi_counts": -3.902730120837988
         },
         {
           "tier": "check",
           "panels": 6664,
           "sheets": 2,
-          "seconds": 4.440120300001581,
-          "CL": 0.247677539903287,
-          "CL_gamma": 0.24724343456569123,
-          "CDi": 0.0031208175743197546,
-          "CD_pressure": 0.003021543176757017,
-          "CM_y": -0.7393727009549393,
+          "seconds": 4.463526299980003,
+          "CL": 0.2476775399031394,
+          "CL_gamma": 0.24724343456553796,
+          "CDi": 0.0031208175743142855,
+          "CD_pressure": 0.0030215431767449882,
+          "CM_y": -0.7393727009544968,
           "drag_guidance": {
             "primary_induced_drag": "CDi",
             "cd_pressure_recommended_tiers": [
@@ -1509,7 +1819,7 @@
           "CL_rel_vs_check": 0.0,
           "CDi_rel_vs_check": 0.0,
           "CD_pressure_rel_vs_check": 0.0,
-          "CD_pressure_minus_CDi_counts": -0.9927439756273783
+          "CD_pressure_minus_CDi_counts": -0.9927439756929726
         }
       ]
     }

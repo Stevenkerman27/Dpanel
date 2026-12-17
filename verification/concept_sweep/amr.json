@@ -1,6 +1,7 @@
 {
   "alpha": 8.0,
   "device": "cuda",
+  "device_name": "NVIDIA GeForce RTX 5060",
   "results": {
     "taper10_fixed": {
       "uniform": [
@@ -10,13 +11,13 @@
           },
           "faces": 444,
           "wake_faces": 320,
-          "CL": 0.5174311427192184,
-          "CD_pressure": 0.039532700823257425,
+          "CL": 0.5174311427192231,
+          "CD_pressure": 0.03953270082325766,
           "iterations": 0,
           "converged": true,
-          "seconds": 15.352746400007163,
-          "error_CL": 0.010340641409374518,
-          "error_CD_pressure": 0.0015959274379690747
+          "seconds": 1.1766217999975197,
+          "error_CL": 0.010340641409697815,
+          "error_CD_pressure": 0.0015959274379490629
         },
         {
           "groups": {
@@ -24,13 +25,13 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5233735719677977,
-          "CD_pressure": 0.04121909747503097,
+          "CL": 0.5233735719678005,
+          "CD_pressure": 0.041219097475031545,
           "iterations": 0,
           "converged": true,
-          "seconds": 15.591300800006138,
-          "error_CL": 0.016283070657953758,
-          "error_CD_pressure": 9.046921380446993e-05
+          "seconds": 1.354796300001908,
+          "error_CL": 0.016283070658275278,
+          "error_CD_pressure": 9.04692138248217e-05
         },
         {
           "groups": {
@@ -38,13 +39,13 @@
           },
           "faces": 1532,
           "wake_faces": 320,
-          "CL": 0.5131944540347247,
-          "CD_pressure": 0.040151253995200586,
+          "CL": 0.5131944540350921,
+          "CD_pressure": 0.0401512539952262,
           "iterations": 0,
           "converged": true,
-          "seconds": 16.122155000004568,
-          "error_CL": 0.006103952724880846,
-          "error_CD_pressure": 0.0009773742660259127
+          "seconds": 1.7327409000135958,
+          "error_CL": 0.006103952725566852,
+          "error_CD_pressure": 0.0009773742659805254
         },
         {
           "groups": {
@@ -52,11 +53,11 @@
           },
           "faces": 2832,
           "wake_faces": 320,
-          "CL": 0.5070905013098439,
-          "CD_pressure": 0.0411286282612265,
+          "CL": 0.5070905013095253,
+          "CD_pressure": 0.04112862826120672,
           "iterations": 0,
           "converged": true,
-          "seconds": 17.541055800000322,
+          "seconds": 2.7541143000125885,
           "error_CL": 0.0,
           "error_CD_pressure": 0.0
         }
@@ -68,13 +69,13 @@
           },
           "faces": 444,
           "wake_faces": 320,
-          "CL": 0.5174311427192121,
-          "CD_pressure": 0.03953270082325669,
+          "CL": 0.5174311427192045,
+          "CD_pressure": 0.03953270082325571,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.06867579999379814,
-          "error_CL": 0.01034064140936819,
-          "error_CD_pressure": 0.0015959274379698102
+          "seconds": 0.06671189999906346,
+          "error_CL": 0.010340641409679274,
+          "error_CD_pressure": 0.0015959274379510127
         },
         {
           "groups": {
@@ -82,13 +83,13 @@
           },
           "faces": 576,
           "wake_faces": 320,
-          "CL": 0.5167804004195459,
-          "CD_pressure": 0.039886125568039346,
+          "CL": 0.5167804004195333,
+          "CD_pressure": 0.039886125568037875,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.22223610000219196,
-          "error_CL": 0.009689899109701972,
-          "error_CD_pressure": 0.001242502693187153
+          "seconds": 0.1808655000058934,
+          "error_CL": 0.00968989911000806,
+          "error_CD_pressure": 0.0012425026931688482
         },
         {
           "groups": {
@@ -96,13 +97,13 @@
           },
           "faces": 748,
           "wake_faces": 320,
-          "CL": 0.5113705314121728,
-          "CD_pressure": 0.039326184545733944,
+          "CL": 0.5113705314121532,
+          "CD_pressure": 0.03932618454573171,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.4145546999934595,
-          "error_CL": 0.004280030102328913,
-          "error_CD_pressure": 0.0018024437154925549
+          "seconds": 0.33065620000706986,
+          "error_CL": 0.004280030102627896,
+          "error_CD_pressure": 0.0018024437154750134
         }
       ],
       "adjoint": [
@@ -112,13 +113,13 @@
           },
           "faces": 444,
           "wake_faces": 320,
-          "CL": 0.5174311427192161,
-          "CD_pressure": 0.03953270082325687,
+          "CL": 0.5174311427192194,
+          "CD_pressure": 0.03953270082325716,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.06649260000267532,
-          "error_CL": 0.010340641409372187,
-          "error_CD_pressure": 0.0015959274379696298
+          "seconds": 0.050411100033670664,
+          "error_CL": 0.010340641409694151,
+          "error_CD_pressure": 0.0015959274379495625
         },
         {
           "groups": {
@@ -126,13 +127,13 @@
           },
           "faces": 532,
           "wake_faces": 320,
-          "CL": 0.5168002293718581,
-          "CD_pressure": 0.03982390969454584,
+          "CL": 0.5168002293718459,
+          "CD_pressure": 0.03982390969454443,
           "iterations": 0,
           "converged": true,
-          "seconds": 1.0620840000046883,
-          "error_CL": 0.0097097280620142,
-          "error_CD_pressure": 0.0013047185666806571
+          "seconds": 1.0325441000168212,
+          "error_CL": 0.009709728062320622,
+          "error_CD_pressure": 0.0013047185666622899
         },
         {
           "groups": {
@@ -140,13 +141,13 @@
           },
           "faces": 636,
           "wake_faces": 320,
-          "CL": 0.5111643530503921,
-          "CD_pressure": 0.03832753934200145,
+          "CL": 0.5111643530503995,
+          "CD_pressure": 0.0383275393420025,
           "iterations": 0,
           "converged": true,
-          "seconds": 1.7271129000000656,
-          "error_CL": 0.0040738517405481955,
-          "error_CD_pressure": 0.0028010889192250504
+          "seconds": 1.7053806000039913,
+          "error_CL": 0.004073851740874268,
+          "error_CD_pressure": 0.00280108891920422
         }
       ],
       "uniform_medium_0.35": [
@@ -156,13 +157,13 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5233735719674852,
-          "CD_pressure": 0.04121909747501289,
+          "CL": 0.5233735719674564,
+          "CD_pressure": 0.041219097475009354,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.13663330000417773,
-          "error_CL": 0.01628307065764134,
-          "error_CD_pressure": 9.046921378639411e-05
+          "seconds": 0.10645510000176728,
+          "error_CL": 0.01628307065793111,
+          "error_CD_pressure": 9.046921380263112e-05
         },
         {
           "groups": {
@@ -170,13 +171,13 @@
           },
           "faces": 1160,
           "wake_faces": 320,
-          "CL": 0.52028609652792,
-          "CD_pressure": 0.04134883688947661,
+          "CL": 0.5202860965278879,
+          "CD_pressure": 0.04134883688947494,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.4810155000013765,
-          "error_CL": 0.013195595218076117,
-          "error_CD_pressure": 0.00022020862825011117
+          "seconds": 0.357364299998153,
+          "error_CL": 0.013195595218362666,
+          "error_CD_pressure": 0.00022020862826821475
         }
       ],
       "uniform_medium_0.45": [
@@ -186,13 +187,13 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5233735719674635,
-          "CD_pressure": 0.04121909747501024,
+          "CL": 0.5233735719674604,
+          "CD_pressure": 0.041219097475009875,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.14264369999000337,
-          "error_CL": 0.01628307065761958,
-          "error_CD_pressure": 9.046921378374345e-05
+          "seconds": 0.10913679999066517,
+          "error_CL": 0.016283070657935106,
+          "error_CD_pressure": 9.046921380315154e-05
         },
         {
           "groups": {
@@ -200,13 +201,13 @@
           },
           "faces": 1244,
           "wake_faces": 320,
-          "CL": 0.5194442609197353,
-          "CD_pressure": 0.041348336467598654,
+          "CL": 0.5194442609194176,
+          "CD_pressure": 0.041348336467579724,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.5093876000028104,
-          "error_CL": 0.01235375960989138,
-          "error_CD_pressure": 0.0002197082063721545
+          "seconds": 0.3985337999765761,
+          "error_CL": 0.012353759609892379,
+          "error_CD_pressure": 0.00021970820637300104
         }
       ],
       "uniform_medium_0.55": [
@@ -216,13 +217,13 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5233735719674283,
-          "CD_pressure": 0.04121909747500763,
+          "CL": 0.5233735719674679,
+          "CD_pressure": 0.04121909747501085,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.13862240000162274,
-          "error_CL": 0.016283070657584386,
-          "error_CD_pressure": 9.046921378112749e-05
+          "seconds": 0.11312409996753559,
+          "error_CL": 0.016283070657942655,
+          "error_CD_pressure": 9.046921380412992e-05
         },
         {
           "groups": {
@@ -230,13 +231,13 @@
           },
           "faces": 1332,
           "wake_faces": 320,
-          "CL": 0.5166471862019392,
-          "CD_pressure": 0.04073125481450526,
+          "CL": 0.5166471862019554,
+          "CD_pressure": 0.04073125481450661,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.5395218999910867,
-          "error_CL": 0.009556684892095269,
-          "error_CD_pressure": 0.00039737344672123587
+          "seconds": 0.4625631999806501,
+          "error_CL": 0.009556684892430112,
+          "error_CD_pressure": 0.0003973734467001139
         }
       ],
       "recovery_medium_0.35": [
@@ -246,13 +247,13 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.523373571967795,
-          "CD_pressure": 0.04121909747503097,
+          "CL": 0.5233735719677974,
+          "CD_pressure": 0.04121909747503088,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.13962729999911971,
-          "error_CL": 0.016283070657951093,
-          "error_CD_pressure": 9.046921380446993e-05
+          "seconds": 0.1223520000348799,
+          "error_CL": 0.01628307065827217,
+          "error_CD_pressure": 9.046921382415557e-05
         },
         {
           "groups": {
@@ -260,13 +261,13 @@
           },
           "faces": 1160,
           "wake_faces": 320,
-          "CL": 0.5169973305797179,
-          "CD_pressure": 0.04102649253484876,
+          "CL": 0.5169973305811084,
+          "CD_pressure": 0.04102649253499398,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.47932159999618307,
-          "error_CL": 0.009906829269873962,
-          "error_CD_pressure": 0.00010213572637773893
+          "seconds": 0.3820082999882288,
+          "error_CL": 0.00990682927158315,
+          "error_CD_pressure": 0.00010213572621274591
         }
       ],
       "recovery_medium_0.45": [
@@ -276,13 +277,13 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5233735719675003,
-          "CD_pressure": 0.04121909747501417,
+          "CL": 0.5233735719678102,
+          "CD_pressure": 0.041219097475032045,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.13888939999742433,
-          "error_CL": 0.01628307065765644,
-          "error_CD_pressure": 9.046921378767087e-05
+          "seconds": 0.10793800000101328,
+          "error_CL": 0.016283070658284937,
+          "error_CD_pressure": 9.04692138253213e-05
         },
         {
           "groups": {
@@ -290,13 +291,13 @@
           },
           "faces": 1244,
           "wake_faces": 320,
-          "CL": 0.5166382319495882,
-          "CD_pressure": 0.04106103389633643,
+          "CL": 0.5166382319495791,
+          "CD_pressure": 0.041061033896335315,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.5005166999908397,
-          "error_CL": 0.009547730639744345,
-          "error_CD_pressure": 6.759436489006676e-05
+          "seconds": 0.5018721999949776,
+          "error_CL": 0.009547730640053875,
+          "error_CD_pressure": 6.759436487140807e-05
         }
       ],
       "recovery_medium_0.55": [
@@ -306,13 +307,13 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.523373571967452,
-          "CD_pressure": 0.04121909747500957,
+          "CL": 0.5233735719677939,
+          "CD_pressure": 0.04121909747503062,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.1388535000005504,
-          "error_CL": 0.016283070657608145,
-          "error_CD_pressure": 9.046921378307038e-05
+          "seconds": 0.11144799995236099,
+          "error_CL": 0.016283070658268617,
+          "error_CD_pressure": 9.046921382389883e-05
         },
         {
           "groups": {
@@ -320,13 +321,13 @@
           },
           "faces": 1332,
           "wake_faces": 320,
-          "CL": 0.5164520368774012,
-          "CD_pressure": 0.04105513916095846,
+          "CL": 0.5164520368779402,
+          "CD_pressure": 0.041055139161020236,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.5378836000018055,
-          "error_CL": 0.009361535567557255,
-          "error_CD_pressure": 7.34891002680399e-05
+          "seconds": 0.41939860000275075,
+          "error_CL": 0.009361535568414903,
+          "error_CD_pressure": 7.348910018648708e-05
         }
       ],
       "adjoint_medium_0.35": [
@@ -336,13 +337,13 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5233735719674685,
-          "CD_pressure": 0.041219097475010874,
+          "CL": 0.5233735719674565,
+          "CD_pressure": 0.041219097475009715,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.13983630000439007,
-          "error_CL": 0.016283070657624577,
-          "error_CD_pressure": 9.046921378437489e-05
+          "seconds": 0.12885109998751432,
+          "error_CL": 0.01628307065793122,
+          "error_CD_pressure": 9.046921380299194e-05
         },
         {
           "groups": {
@@ -350,13 +351,13 @@
           },
           "faces": 1160,
           "wake_faces": 320,
-          "CL": 0.5166039607368255,
-          "CD_pressure": 0.04093214023561861,
+          "CL": 0.5166039607380845,
+          "CD_pressure": 0.04093214023574809,
           "iterations": 0,
           "converged": true,
-          "seconds": 1.568825199996354,
-          "error_CL": 0.009513459426981563,
-          "error_CD_pressure": 0.00019648802560789241
+          "seconds": 1.4601285999524407,
+          "error_CL": 0.00951345942855919,
+          "error_CD_pressure": 0.00019648802545862987
         }
       ],
       "adjoint_medium_0.45": [
@@ -366,13 +367,13 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5233735719675107,
-          "CD_pressure": 0.041219097475014885,
+          "CL": 0.5233735719674567,
+          "CD_pressure": 0.04121909747500959,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.1374682000023313,
-          "error_CL": 0.016283070657666765,
-          "error_CD_pressure": 9.046921378838557e-05
+          "seconds": 0.1123344000079669,
+          "error_CL": 0.016283070657931442,
+          "error_CD_pressure": 9.046921380286704e-05
         },
         {
           "groups": {
@@ -380,13 +381,13 @@
           },
           "faces": 1244,
           "wake_faces": 320,
-          "CL": 0.5167687514086776,
-          "CD_pressure": 0.04100025921636668,
+          "CL": 0.5167687514086726,
+          "CD_pressure": 0.04100025921636639,
           "iterations": 0,
           "converged": true,
-          "seconds": 1.5904951999982586,
-          "error_CL": 0.009678250098833718,
-          "error_CD_pressure": 0.00012836904485982042
+          "seconds": 1.410340600006748,
+          "error_CL": 0.009678250099147356,
+          "error_CD_pressure": 0.000128369044840336
         }
       ],
       "adjoint_medium_0.55": [
@@ -396,13 +397,13 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5233735719674126,
-          "CD_pressure": 0.041219097475005365,
+          "CL": 0.5233735719674756,
+          "CD_pressure": 0.04121909747501168,
           "iterations": 0,
           "converged": true,
-          "seconds": 0.14203160000033677,
-          "error_CL": 0.016283070657568732,
-          "error_CD_pressure": 9.046921377886541e-05
+          "seconds": 0.12008960003731772,
+          "error_CL": 0.016283070657950316,
+          "error_CD_pressure": 9.046921380495565e-05
         },
         {
           "groups": {
@@ -410,13 +411,13 @@
           },
           "faces": 1332,
           "wake_faces": 320,
-          "CL": 0.516669468846457,
-          "CD_pressure": 0.04101676668601732,
+          "CL": 0.5166694688464528,
+          "CD_pressure": 0.041016766686016656,
           "iterations": 0,
           "converged": true,
-          "seconds": 1.6501381999987643,
-          "error_CL": 0.009578967536613137,
-          "error_CD_pressure": 0.00011186157520917672
+          "seconds": 1.423377100029029,
+          "error_CL": 0.009578967536927552,
+          "error_CD_pressure": 0.00011186157519006701
         }
       ]
     },
@@ -428,19 +429,19 @@
           },
           "faces": 444,
           "wake_faces": 320,
-          "CL": 0.5253128683645973,
-          "CD_pressure": 0.040708401828545175,
+          "CL": 0.5253128683646043,
+          "CD_pressure": 0.040708401828545945,
           "iterations": 5,
           "converged": true,
-          "seconds": 1.407442199997604,
+          "seconds": 0.810284800012596,
           "insertions": {
             "ridge_0": [
               6,
               7
             ]
           },
-          "error_CL": 0.010406930448994767,
-          "error_CD_pressure": 0.0015652145641431095
+          "error_CL": 0.010406930449039842,
+          "error_CD_pressure": 0.001565214564144074
         },
         {
           "groups": {
@@ -448,19 +449,19 @@
           },
           "faces": 860,
           "wake_faces": 400,
-          "CL": 0.5313887839193567,
-          "CD_pressure": 0.04240972598442587,
+          "CL": 0.5313887839193739,
+          "CD_pressure": 0.04240972598441786,
           "iterations": 3,
           "converged": true,
-          "seconds": 2.789928099999088,
+          "seconds": 1.637925399991218,
           "insertions": {
             "ridge_0": [
               5,
               4
             ]
           },
-          "error_CL": 0.01648284600375416,
-          "error_CD_pressure": 0.00013610959173758486
+          "error_CL": 0.016482846003809448,
+          "error_CD_pressure": 0.00013610959172784265
         },
         {
           "groups": {
@@ -468,19 +469,19 @@
           },
           "faces": 1532,
           "wake_faces": 480,
-          "CL": 0.521085236151085,
-          "CD_pressure": 0.04130266844145424,
+          "CL": 0.5210852361510209,
+          "CD_pressure": 0.04130266844144893,
           "iterations": 3,
           "converged": true,
-          "seconds": 5.077282800004468,
+          "seconds": 3.0898500999901444,
           "insertions": {
             "ridge_0": [
               3,
               2
             ]
           },
-          "error_CL": 0.006179298235482467,
-          "error_CD_pressure": 0.0009709479512340427
+          "error_CL": 0.006179298235456376,
+          "error_CD_pressure": 0.0009709479512410926
         },
         {
           "groups": {
@@ -488,11 +489,11 @@
           },
           "faces": 2832,
           "wake_faces": 560,
-          "CL": 0.5149059379156026,
-          "CD_pressure": 0.042273616392688285,
+          "CL": 0.5149059379155645,
+          "CD_pressure": 0.04227361639269002,
           "iterations": 3,
           "converged": true,
-          "seconds": 10.27242410001054,
+          "seconds": 6.102247699978761,
           "error_CL": 0.0,
           "error_CD_pressure": 0.0
         }
@@ -504,19 +505,19 @@
           },
           "faces": 444,
           "wake_faces": 320,
-          "CL": 0.5253128683646088,
-          "CD_pressure": 0.040708401828545286,
+          "CL": 0.525312868364619,
+          "CD_pressure": 0.04070840182854781,
           "iterations": 5,
           "converged": true,
-          "seconds": 1.2944450999930268,
+          "seconds": 0.5340711000026204,
           "insertions": {
             "ridge_0": [
               6,
               7
             ]
           },
-          "error_CL": 0.010406930449006202,
-          "error_CD_pressure": 0.0015652145641429985
+          "error_CL": 0.010406930449054497,
+          "error_CD_pressure": 0.0015652145641422074
         },
         {
           "groups": {
@@ -524,19 +525,19 @@
           },
           "faces": 576,
           "wake_faces": 400,
-          "CL": 0.5246542297363948,
-          "CD_pressure": 0.04106405616743821,
+          "CL": 0.5246542297363787,
+          "CD_pressure": 0.041064056167437336,
           "iterations": 3,
           "converged": true,
-          "seconds": 2.3980781999998726,
+          "seconds": 1.1252783000236377,
           "insertions": {
             "ridge_0": [
               5,
               4
             ]
           },
-          "error_CL": 0.009748291820792176,
-          "error_CD_pressure": 0.001209560225250074
+          "error_CL": 0.009748291820814159,
+          "error_CD_pressure": 0.001209560225252683
         },
         {
           "groups": {
@@ -544,13 +545,13 @@
           },
           "faces": 748,
           "wake_faces": 480,
-          "CL": 0.5192264023509571,
-          "CD_pressure": 0.04048518955804746,
+          "CL": 0.519226402351038,
+          "CD_pressure": 0.04048518955805277,
           "iterations": 3,
           "converged": true,
-          "seconds": 3.803148399994825,
-          "error_CL": 0.0043204644353544985,
-          "error_CD_pressure": 0.0017884268346408244
+          "seconds": 1.9398336000158451,
+          "error_CL": 0.0043204644354735144,
+          "error_CD_pressure": 0.0017884268346372509
         }
       ],
       "adjoint": [
@@ -560,19 +561,19 @@
           },
           "faces": 444,
           "wake_faces": 320,
-          "CL": 0.5253128683646021,
-          "CD_pressure": 0.04070840182854626,
+          "CL": 0.5253128683645554,
+          "CD_pressure": 0.040708401828541074,
           "iterations": 5,
           "converged": true,
-          "seconds": 1.3058672999904957,
+          "seconds": 0.574681399972178,
           "insertions": {
             "ridge_0": [
               1,
               0
             ]
           },
-          "error_CL": 0.01040693044899954,
-          "error_CD_pressure": 0.001565214564142027
+          "error_CL": 0.010406930448990881,
+          "error_CD_pressure": 0.0015652145641489451
         },
         {
           "groups": {
@@ -580,19 +581,19 @@
           },
           "faces": 532,
           "wake_faces": 400,
-          "CL": 0.5241801512887095,
-          "CD_pressure": 0.040996483679696806,
+          "CL": 0.5241801512886923,
+          "CD_pressure": 0.04099648367969586,
           "iterations": 3,
           "converged": true,
-          "seconds": 2.973532599993632,
+          "seconds": 1.6886803999659605,
           "insertions": {
             "ridge_0": [
               1,
               0
             ]
           },
-          "error_CL": 0.009274213373106965,
-          "error_CD_pressure": 0.0012771327129914786
+          "error_CL": 0.009274213373127838,
+          "error_CD_pressure": 0.001277132712994157
         },
         {
           "groups": {
@@ -600,13 +601,13 @@
           },
           "faces": 636,
           "wake_faces": 480,
-          "CL": 0.5179719321842954,
-          "CD_pressure": 0.03960581831417765,
+          "CL": 0.517971932184317,
+          "CD_pressure": 0.039605818314169906,
           "iterations": 4,
           "converged": true,
-          "seconds": 6.040824600000633,
-          "error_CL": 0.0030659942686928066,
-          "error_CD_pressure": 0.0026677980785106345
+          "seconds": 3.4995749999652617,
+          "error_CL": 0.0030659942687525366,
+          "error_CD_pressure": 0.002667798078520113
         }
       ],
       "uniform_medium_0.35": [
@@ -616,19 +617,19 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5313883972203893,
-          "CD_pressure": 0.04240932157231429,
+          "CL": 0.5313883972203567,
+          "CD_pressure": 0.042409321572311906,
           "iterations": 5,
           "converged": true,
-          "seconds": 1.6726229000050807,
+          "seconds": 0.8446850999607705,
           "insertions": {
             "ridge_0": [
               7,
               6
             ]
           },
-          "error_CL": 0.016482459304786756,
-          "error_CD_pressure": 0.00013570517962600837
+          "error_CL": 0.016482459304792196,
+          "error_CD_pressure": 0.00013570517962188666
         },
         {
           "groups": {
@@ -636,13 +637,13 @@
           },
           "faces": 1160,
           "wake_faces": 400,
-          "CL": 0.5282636572700202,
-          "CD_pressure": 0.042529234257569354,
+          "CL": 0.5282636572700001,
+          "CD_pressure": 0.042529234257565496,
           "iterations": 3,
           "converged": true,
-          "seconds": 3.3088661000074353,
-          "error_CL": 0.013357719354417652,
-          "error_CD_pressure": 0.0002556178648810692
+          "seconds": 1.8269169999985024,
+          "error_CL": 0.013357719354435638,
+          "error_CD_pressure": 0.00025561786487547644
         }
       ],
       "uniform_medium_0.45": [
@@ -652,19 +653,19 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5313883972203814,
-          "CD_pressure": 0.04240932157231241,
+          "CL": 0.5313883972203649,
+          "CD_pressure": 0.04240932157231308,
           "iterations": 5,
           "converged": true,
-          "seconds": 1.6777983000065433,
+          "seconds": 0.827817999990657,
           "insertions": {
             "ridge_0": [
               7,
               6
             ]
           },
-          "error_CL": 0.016482459304778874,
-          "error_CD_pressure": 0.00013570517962412793
+          "error_CL": 0.016482459304800412,
+          "error_CD_pressure": 0.00013570517962305934
         },
         {
           "groups": {
@@ -672,13 +673,13 @@
           },
           "faces": 1244,
           "wake_faces": 400,
-          "CL": 0.5274129889335586,
-          "CD_pressure": 0.042524589421688574,
+          "CL": 0.5274129889335778,
+          "CD_pressure": 0.04252458942168699,
           "iterations": 3,
           "converged": true,
-          "seconds": 3.374674899998354,
-          "error_CL": 0.012507051017956017,
-          "error_CD_pressure": 0.00025097302900028984
+          "seconds": 1.877921300008893,
+          "error_CL": 0.012507051018013304,
+          "error_CD_pressure": 0.00025097302899697305
         }
       ],
       "uniform_medium_0.55": [
@@ -688,19 +689,19 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5313883972203917,
-          "CD_pressure": 0.04240932157231528,
+          "CL": 0.5313883972203932,
+          "CD_pressure": 0.0424093215723127,
           "iterations": 5,
           "converged": true,
-          "seconds": 1.6690061999979662,
+          "seconds": 0.9031899999827147,
           "insertions": {
             "ridge_0": [
               7,
               6
             ]
           },
-          "error_CL": 0.016482459304789088,
-          "error_CD_pressure": 0.0001357051796269937
+          "error_CL": 0.016482459304828723,
+          "error_CD_pressure": 0.0001357051796226777
         },
         {
           "groups": {
@@ -708,13 +709,13 @@
           },
           "faces": 1332,
           "wake_faces": 400,
-          "CL": 0.5245804348904319,
-          "CD_pressure": 0.041896780923496885,
+          "CL": 0.5245804348904057,
+          "CD_pressure": 0.04189678092349601,
           "iterations": 3,
           "converged": true,
-          "seconds": 3.496766700001899,
-          "error_CL": 0.00967449697482936,
-          "error_CD_pressure": 0.0003768354691914
+          "seconds": 2.0702096999739297,
+          "error_CL": 0.00967449697484124,
+          "error_CD_pressure": 0.000376835469194009
         }
       ],
       "recovery_medium_0.35": [
@@ -724,19 +725,19 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.531388397220399,
-          "CD_pressure": 0.042409321572311684,
+          "CL": 0.5313883972203844,
+          "CD_pressure": 0.04240932157231476,
           "iterations": 5,
           "converged": true,
-          "seconds": 1.6804622000054223,
+          "seconds": 0.757238199992571,
           "insertions": {
             "ridge_0": [
               7,
               6
             ]
           },
-          "error_CL": 0.016482459304796415,
-          "error_CD_pressure": 0.00013570517962339934
+          "error_CL": 0.016482459304819952,
+          "error_CD_pressure": 0.00013570517962473855
         },
         {
           "groups": {
@@ -744,13 +745,13 @@
           },
           "faces": 1160,
           "wake_faces": 400,
-          "CL": 0.5249548577107863,
-          "CD_pressure": 0.04219864973153573,
+          "CL": 0.5249548577107951,
+          "CD_pressure": 0.04219864973154163,
           "iterations": 3,
           "converged": true,
-          "seconds": 3.3456151000136742,
-          "error_CL": 0.010048919795183742,
-          "error_CD_pressure": 7.496666115255207e-05
+          "seconds": 1.7050223000114784,
+          "error_CL": 0.010048919795230593,
+          "error_CD_pressure": 7.496666114838874e-05
         }
       ],
       "recovery_medium_0.45": [
@@ -760,19 +761,19 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5313883972203707,
-          "CD_pressure": 0.04240932157231093,
+          "CL": 0.5313883972203869,
+          "CD_pressure": 0.04240932157231091,
           "iterations": 5,
           "converged": true,
-          "seconds": 1.6582743999897502,
+          "seconds": 0.7628567999927327,
           "insertions": {
             "ridge_0": [
               7,
               6
             ]
           },
-          "error_CL": 0.016482459304768105,
-          "error_CD_pressure": 0.000135705179622643
+          "error_CL": 0.016482459304822394,
+          "error_CD_pressure": 0.00013570517962088746
         },
         {
           "groups": {
@@ -780,13 +781,13 @@
           },
           "faces": 1244,
           "wake_faces": 400,
-          "CL": 0.524598793237863,
-          "CD_pressure": 0.04223264876973003,
+          "CL": 0.5245987932379106,
+          "CD_pressure": 0.042232648769732865,
           "iterations": 3,
           "converged": true,
-          "seconds": 3.394484399992507,
-          "error_CL": 0.009692855322260385,
-          "error_CD_pressure": 4.096762295825729e-05
+          "seconds": 1.7815349000156857,
+          "error_CL": 0.009692855322346094,
+          "error_CD_pressure": 4.0967622957154004e-05
         }
       ],
       "recovery_medium_0.55": [
@@ -796,19 +797,19 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5313883972203856,
-          "CD_pressure": 0.042409321572313495,
+          "CL": 0.5313883972203939,
+          "CD_pressure": 0.04240932157231262,
           "iterations": 5,
           "converged": true,
-          "seconds": 1.6732690000062576,
+          "seconds": 0.7997976000187919,
           "insertions": {
             "ridge_0": [
               7,
               6
             ]
           },
-          "error_CL": 0.01648245930478298,
-          "error_CD_pressure": 0.0001357051796252104
+          "error_CL": 0.01648245930482939,
+          "error_CD_pressure": 0.00013570517962260137
         },
         {
           "groups": {
@@ -816,13 +817,13 @@
           },
           "faces": 1332,
           "wake_faces": 400,
-          "CL": 0.5244117011126316,
-          "CD_pressure": 0.042225705515808655,
+          "CL": 0.5244117011125645,
+          "CD_pressure": 0.042225705515804075,
           "iterations": 3,
           "converged": true,
-          "seconds": 3.5297949999949196,
-          "error_CL": 0.009505763197029005,
-          "error_CD_pressure": 4.791087687962964e-05
+          "seconds": 1.9075989000266418,
+          "error_CL": 0.009505763197000028,
+          "error_CD_pressure": 4.791087688594403e-05
         }
       ],
       "adjoint_medium_0.35": [
@@ -832,19 +833,19 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5313883972204028,
-          "CD_pressure": 0.04240932157231434,
+          "CL": 0.53138839722039,
+          "CD_pressure": 0.042409321572317686,
           "iterations": 5,
           "converged": true,
-          "seconds": 1.6768479999882402,
+          "seconds": 0.7807112999726087,
           "insertions": {
             "ridge_0": [
               1,
               0
             ]
           },
-          "error_CL": 0.01648245930480019,
-          "error_CD_pressure": 0.00013570517962605694
+          "error_CL": 0.016482459304825503,
+          "error_CD_pressure": 0.00013570517962766676
         },
         {
           "groups": {
@@ -852,13 +853,13 @@
           },
           "faces": 1160,
           "wake_faces": 400,
-          "CL": 0.5239406222816426,
-          "CD_pressure": 0.042086072162082024,
+          "CL": 0.5239406222817038,
+          "CD_pressure": 0.04208607216209876,
           "iterations": 4,
           "converged": true,
-          "seconds": 5.107184199994663,
-          "error_CL": 0.009034684366040047,
-          "error_CD_pressure": 0.00018754423060626108
+          "seconds": 3.2184135999996215,
+          "error_CL": 0.0090346843661393,
+          "error_CD_pressure": 0.0001875442305912592
         }
       ],
       "adjoint_medium_0.45": [
@@ -868,19 +869,19 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5313883972204109,
-          "CD_pressure": 0.04240932157231571,
+          "CL": 0.5313883972203741,
+          "CD_pressure": 0.04240932157231117,
           "iterations": 5,
           "converged": true,
-          "seconds": 1.6672071999928448,
+          "seconds": 0.7779704999993555,
           "insertions": {
             "ridge_0": [
               1,
               0
             ]
           },
-          "error_CL": 0.016482459304808295,
-          "error_CD_pressure": 0.0001357051796274239
+          "error_CL": 0.016482459304809627,
+          "error_CD_pressure": 0.00013570517962115114
         },
         {
           "groups": {
@@ -888,13 +889,13 @@
           },
           "faces": 1244,
           "wake_faces": 400,
-          "CL": 0.5240901869821998,
-          "CD_pressure": 0.04215169926331218,
+          "CL": 0.5240901869826589,
+          "CD_pressure": 0.042151699263336846,
           "iterations": 4,
           "converged": true,
-          "seconds": 5.131389200003468,
-          "error_CL": 0.009184249066597205,
-          "error_CD_pressure": 0.00012191712937610621
+          "seconds": 3.22663469996769,
+          "error_CL": 0.009184249067094363,
+          "error_CD_pressure": 0.00012191712935317317
         }
       ],
       "adjoint_medium_0.55": [
@@ -904,19 +905,19 @@
           },
           "faces": 860,
           "wake_faces": 320,
-          "CL": 0.5313883972203829,
-          "CD_pressure": 0.04240932157231343,
+          "CL": 0.5313883972203189,
+          "CD_pressure": 0.04240932157230652,
           "iterations": 5,
           "converged": true,
-          "seconds": 1.6829466000053799,
+          "seconds": 0.7623504000366665,
           "insertions": {
             "ridge_0": [
               1,
               0
             ]
           },
-          "error_CL": 0.016482459304780317,
-          "error_CD_pressure": 0.00013570517962514794
+          "error_CL": 0.01648245930475445,
+          "error_CD_pressure": 0.00013570517961650208
         },
         {
           "groups": {
@@ -924,13 +925,13 @@
           },
           "faces": 1332,
           "wake_faces": 400,
-          "CL": 0.5239588288948992,
-          "CD_pressure": 0.04216481378984548,
+          "CL": 0.5239588288950148,
+          "CD_pressure": 0.04216481378984808,
           "iterations": 4,
           "converged": true,
-          "seconds": 5.281837100003031,
-          "error_CL": 0.009052890979296624,
-          "error_CD_pressure": 0.00010880260284280158
+          "seconds": 3.3199598000501283,
+          "error_CL": 0.009052890979450279,
+          "error_CD_pressure": 0.00010880260284194115
         }
       ]
     },
@@ -938,16 +939,16 @@
       "uniform": [
         {
           "groups": {
-            "ridge_0": 180,
-            "ridge_1": 180
+            "ridge_0": 192,
+            "ridge_1": 192
           },
-          "faces": 360,
+          "faces": 384,
           "wake_faces": 256,
-          "CL": 0.806595346169065,
-          "CD_pressure": 0.04857688515057261,
+          "CL": 0.805271256380139,
+          "CD_pressure": 0.04749932340765861,
           "iterations": 7,
           "converged": true,
-          "seconds": 2.0938569999998435,
+          "seconds": 0.7510670999763533,
           "insertions": {
             "ridge_0": [
               7,
@@ -958,21 +959,21 @@
               6
             ]
           },
-          "error_CL": 0.003921868419337282,
-          "error_CD_pressure": 0.013087400711025411
+          "error_CL": 0.0009050813735728136,
+          "error_CD_pressure": 0.015772152197698702
         },
         {
           "groups": {
-            "ridge_0": 348,
-            "ridge_1": 348
+            "ridge_0": 376,
+            "ridge_1": 376
           },
-          "faces": 696,
+          "faces": 752,
           "wake_faces": 320,
-          "CL": 0.8128508399632872,
-          "CD_pressure": 0.0621315382746332,
+          "CL": 0.8115056173370304,
+          "CD_pressure": 0.061763904562795575,
           "iterations": 5,
           "converged": true,
-          "seconds": 4.435202099994058,
+          "seconds": 1.7149329999811016,
           "insertions": {
             "ridge_0": [
               5,
@@ -983,24 +984,24 @@
               4
             ]
           },
-          "error_CL": 0.010177362213559471,
-          "error_CD_pressure": 0.00046725241303517684
+          "error_CL": 0.007139442330464263,
+          "error_CD_pressure": 0.001507571042561738
         },
         {
           "groups": {
-            "ridge_0": 596,
-            "ridge_1": 596
+            "ridge_0": 632,
+            "ridge_1": 632
           },
-          "faces": 1192,
+          "faces": 1264,
           "wake_faces": 384,
-          "CL": 0.8057085819564549,
-          "CD_pressure": 0.06401662465337309,
+          "CL": 0.805417513427393,
+          "CD_pressure": 0.06380779096201158,
           "iterations": 3,
           "converged": true,
-          "seconds": 6.5894743999961065,
+          "seconds": 2.847983599989675,
           "insertions": {
             "ridge_0": [
-              0,
+              1,
               3
             ],
             "ridge_1": [
@@ -1008,21 +1009,21 @@
               2
             ]
           },
-          "error_CL": 0.003035104206727146,
-          "error_CD_pressure": 0.0023523387917750646
+          "error_CL": 0.0010513384208268306,
+          "error_CD_pressure": 0.0005363153566542711
         },
         {
           "groups": {
-            "ridge_0": 1104,
-            "ridge_1": 1104
+            "ridge_0": 1160,
+            "ridge_1": 1160
           },
-          "faces": 2208,
+          "faces": 2320,
           "wake_faces": 448,
-          "CL": 0.8026734777497277,
-          "CD_pressure": 0.06166428586159802,
-          "iterations": 4,
+          "CL": 0.8043661750065662,
+          "CD_pressure": 0.06327147560535731,
+          "iterations": 3,
           "converged": true,
-          "seconds": 11.969259699995746,
+          "seconds": 5.053288600000087,
           "error_CL": 0.0,
           "error_CD_pressure": 0.0
         }
@@ -1030,16 +1031,16 @@
       "recovery": [
         {
           "groups": {
-            "ridge_0": 180,
-            "ridge_1": 180
+            "ridge_0": 192,
+            "ridge_1": 192
           },
-          "faces": 360,
+          "faces": 384,
           "wake_faces": 256,
-          "CL": 0.8065953461692459,
-          "CD_pressure": 0.04857688515058867,
+          "CL": 0.8052712563798213,
+          "CD_pressure": 0.047499323407635505,
           "iterations": 7,
           "converged": true,
-          "seconds": 2.086175699994783,
+          "seconds": 0.793826499953866,
           "insertions": {
             "ridge_0": [
               7,
@@ -1050,63 +1051,63 @@
               6
             ]
           },
-          "error_CL": 0.0039218684195181375,
-          "error_CD_pressure": 0.013087400711009355
+          "error_CL": 0.0009050813732551788,
+          "error_CD_pressure": 0.01577215219772181
         },
         {
           "groups": {
-            "ridge_0": 236,
-            "ridge_1": 232
+            "ridge_0": 252,
+            "ridge_1": 244
           },
-          "faces": 468,
+          "faces": 496,
           "wake_faces": 320,
-          "CL": 0.8004774715052014,
-          "CD_pressure": 0.051124238332242514,
-          "iterations": 4,
-          "converged": true,
-          "seconds": 3.621736700006295,
-          "insertions": {
-            "ridge_0": [
-              5,
-              4
-            ],
-            "ridge_1": [
-              5,
-              4
-            ]
-          },
-          "error_CL": 0.002196006244526316,
-          "error_CD_pressure": 0.010540047529355508
-        },
-        {
-          "groups": {
-            "ridge_0": 312,
-            "ridge_1": 296
-          },
-          "faces": 608,
-          "wake_faces": 384,
-          "CL": 0.7898642247889835,
-          "CD_pressure": 0.050893094628008076,
+          "CL": 0.7931735680453819,
+          "CD_pressure": 0.04951669687052094,
           "iterations": 3,
           "converged": true,
-          "seconds": 5.125174000000698,
-          "error_CL": 0.0128092529607442,
-          "error_CD_pressure": 0.010771191233589945
+          "seconds": 1.362695799965877,
+          "insertions": {
+            "ridge_0": [
+              5,
+              4
+            ],
+            "ridge_1": [
+              5,
+              4
+            ]
+          },
+          "error_CL": 0.011192606961184293,
+          "error_CD_pressure": 0.013754778734836375
+        },
+        {
+          "groups": {
+            "ridge_0": 332,
+            "ridge_1": 312
+          },
+          "faces": 644,
+          "wake_faces": 384,
+          "CL": 0.7997862788166487,
+          "CD_pressure": 0.04899833673584546,
+          "iterations": 5,
+          "converged": true,
+          "seconds": 2.3569489999790676,
+          "error_CL": 0.004579896189917498,
+          "error_CD_pressure": 0.014273138869511856
         }
       ],
       "adjoint": [
         {
           "groups": {
-            "ridge_0": 180,
-            "ridge_1": 180
+            "ridge_0": 192,
+            "ridge_1": 192
           },
-          "faces": 360,
+          "faces": 384,
           "wake_faces": 256,
-          "CL": 0.8065953461692227,
-          "CD_pressure": 0.04857688515058138,
+          "CL": 0.8052712563800651,
+          "CD_pressure": 0.04749932340764855,
           "iterations": 7,
           "converged": true,
-          "seconds": 2.0934962000028463,
+          "seconds": 0.7492705999757163,
           "insertions": {
             "ridge_0": [
               1,
@@ -1117,21 +1118,21 @@
               0
             ]
           },
-          "error_CL": 0.003921868419494934,
-          "error_CD_pressure": 0.01308740071101664
+          "error_CL": 0.0009050813734989838,
+          "error_CD_pressure": 0.015772152197708764
         },
         {
           "groups": {
-            "ridge_0": 224,
-            "ridge_1": 208
+            "ridge_0": 240,
+            "ridge_1": 220
           },
-          "faces": 432,
+          "faces": 460,
           "wake_faces": 320,
-          "CL": 0.7934892622344304,
-          "CD_pressure": 0.048974945425817616,
+          "CL": 0.795514533414788,
+          "CD_pressure": 0.051289421712308665,
           "iterations": 3,
           "converged": true,
-          "seconds": 3.56555370001297,
+          "seconds": 1.6833082999801263,
           "insertions": {
             "ridge_0": [
               1,
@@ -1142,38 +1143,38 @@
               0
             ]
           },
-          "error_CL": 0.009184215515297356,
-          "error_CD_pressure": 0.012689340435780405
+          "error_CL": 0.008851641591778203,
+          "error_CD_pressure": 0.011982053893048648
         },
         {
           "groups": {
-            "ridge_0": 272,
-            "ridge_1": 244
+            "ridge_0": 292,
+            "ridge_1": 260
           },
-          "faces": 516,
+          "faces": 552,
           "wake_faces": 384,
-          "CL": 0.7858659473295402,
-          "CD_pressure": 0.04739129517665671,
-          "iterations": 5,
+          "CL": 0.7846020149962945,
+          "CD_pressure": 0.048953146820082026,
+          "iterations": 4,
           "converged": true,
-          "seconds": 6.249387500007288,
-          "error_CL": 0.016807530420187566,
-          "error_CD_pressure": 0.014272990684941311
+          "seconds": 2.965362599992659,
+          "error_CL": 0.019764160010271703,
+          "error_CD_pressure": 0.014318328785275287
         }
       ],
       "uniform_medium_0.35": [
         {
           "groups": {
-            "ridge_0": 348,
-            "ridge_1": 348
+            "ridge_0": 376,
+            "ridge_1": 376
           },
-          "faces": 696,
+          "faces": 752,
           "wake_faces": 256,
-          "CL": 0.8128491853463179,
-          "CD_pressure": 0.06213128788757754,
+          "CL": 0.8115044128394867,
+          "CD_pressure": 0.06176371364257207,
           "iterations": 7,
           "converged": true,
-          "seconds": 2.565159499994479,
+          "seconds": 0.9406037000007927,
           "insertions": {
             "ridge_0": [
               7,
@@ -1184,38 +1185,38 @@
               6
             ]
           },
-          "error_CL": 0.010175707596590144,
-          "error_CD_pressure": 0.00046700202597951823
+          "error_CL": 0.007138237832920558,
+          "error_CD_pressure": 0.0015077619627852437
         },
         {
           "groups": {
-            "ridge_0": 444,
-            "ridge_1": 492
+            "ridge_0": 492,
+            "ridge_1": 520
           },
-          "faces": 936,
+          "faces": 1012,
           "wake_faces": 320,
-          "CL": 0.8105259566301537,
-          "CD_pressure": 0.0627344898824563,
+          "CL": 0.8094820413741827,
+          "CD_pressure": 0.062378849983339875,
           "iterations": 3,
           "converged": true,
-          "seconds": 4.250415999995312,
-          "error_CL": 0.00785247888042595,
-          "error_CD_pressure": 0.0010702040208582855
+          "seconds": 1.8832358999643475,
+          "error_CL": 0.005115866367616517,
+          "error_CD_pressure": 0.0008926256220174386
         }
       ],
       "uniform_medium_0.45": [
         {
           "groups": {
-            "ridge_0": 348,
-            "ridge_1": 348
+            "ridge_0": 376,
+            "ridge_1": 376
           },
-          "faces": 696,
+          "faces": 752,
           "wake_faces": 256,
-          "CL": 0.812849185376968,
-          "CD_pressure": 0.06213128789109465,
+          "CL": 0.8115044128394194,
+          "CD_pressure": 0.0617637136425711,
           "iterations": 7,
           "converged": true,
-          "seconds": 2.555596600010176,
+          "seconds": 1.0236679000081494,
           "insertions": {
             "ridge_0": [
               7,
@@ -1226,38 +1227,38 @@
               6
             ]
           },
-          "error_CL": 0.010175707627240294,
-          "error_CD_pressure": 0.00046700202949662845
+          "error_CL": 0.007138237832853278,
+          "error_CD_pressure": 0.0015077619627862152
         },
         {
           "groups": {
-            "ridge_0": 508,
-            "ridge_1": 500
+            "ridge_0": 536,
+            "ridge_1": 552
           },
-          "faces": 1008,
+          "faces": 1088,
           "wake_faces": 320,
-          "CL": 0.8060603714925517,
-          "CD_pressure": 0.06298947093337068,
+          "CL": 0.8062314297994374,
+          "CD_pressure": 0.06282434323140597,
           "iterations": 3,
           "converged": true,
-          "seconds": 4.290791400009766,
-          "error_CL": 0.003386893742823971,
-          "error_CD_pressure": 0.0013251850717726568
+          "seconds": 1.9466122000012547,
+          "error_CL": 0.0018652547928712515,
+          "error_CD_pressure": 0.000447132373951345
         }
       ],
       "uniform_medium_0.55": [
         {
           "groups": {
-            "ridge_0": 348,
-            "ridge_1": 348
+            "ridge_0": 376,
+            "ridge_1": 376
           },
-          "faces": 696,
+          "faces": 752,
           "wake_faces": 256,
-          "CL": 0.8128491853776795,
-          "CD_pressure": 0.062131287891209294,
+          "CL": 0.8115044128396268,
+          "CD_pressure": 0.06176371364258044,
           "iterations": 7,
           "converged": true,
-          "seconds": 2.58910540000943,
+          "seconds": 1.0021780999959446,
           "insertions": {
             "ridge_0": [
               7,
@@ -1268,38 +1269,38 @@
               6
             ]
           },
-          "error_CL": 0.010175707627951724,
-          "error_CD_pressure": 0.00046700202961127285
+          "error_CL": 0.007138237833060668,
+          "error_CD_pressure": 0.0015077619627768754
         },
         {
           "groups": {
-            "ridge_0": 536,
-            "ridge_1": 540
+            "ridge_0": 576,
+            "ridge_1": 588
           },
-          "faces": 1076,
+          "faces": 1164,
           "wake_faces": 320,
-          "CL": 0.8062433764847273,
-          "CD_pressure": 0.06318075247298456,
+          "CL": 0.8058319208502956,
+          "CD_pressure": 0.06298593066186262,
           "iterations": 3,
           "converged": true,
-          "seconds": 4.377573899997515,
-          "error_CL": 0.003569898734999577,
-          "error_CD_pressure": 0.0015164666113865397
+          "seconds": 1.9689467999851331,
+          "error_CL": 0.0014657458437294935,
+          "error_CD_pressure": 0.0002855449434946977
         }
       ],
       "recovery_medium_0.35": [
         {
           "groups": {
-            "ridge_0": 348,
-            "ridge_1": 348
+            "ridge_0": 376,
+            "ridge_1": 376
           },
-          "faces": 696,
+          "faces": 752,
           "wake_faces": 256,
-          "CL": 0.8128491853466587,
-          "CD_pressure": 0.06213128788759054,
+          "CL": 0.8115044128394147,
+          "CD_pressure": 0.06176371364256557,
           "iterations": 7,
           "converged": true,
-          "seconds": 2.5256039000087185,
+          "seconds": 1.0002563000307418,
           "insertions": {
             "ridge_0": [
               7,
@@ -1310,38 +1311,38 @@
               6
             ]
           },
-          "error_CL": 0.010175707596930983,
-          "error_CD_pressure": 0.0004670020259925217
+          "error_CL": 0.007138237832848504,
+          "error_CD_pressure": 0.0015077619627917455
         },
         {
           "groups": {
-            "ridge_0": 476,
-            "ridge_1": 460
+            "ridge_0": 516,
+            "ridge_1": 496
           },
-          "faces": 936,
+          "faces": 1012,
           "wake_faces": 320,
-          "CL": 0.8060310166656843,
-          "CD_pressure": 0.06307341055792146,
+          "CL": 0.8054222473388644,
+          "CD_pressure": 0.06307314885158882,
           "iterations": 3,
           "converged": true,
-          "seconds": 4.163791400002083,
-          "error_CL": 0.0033575389159565816,
-          "error_CD_pressure": 0.0014091246963234341
+          "seconds": 1.8725482000154443,
+          "error_CL": 0.001056072332298208,
+          "error_CD_pressure": 0.00019832675376849074
         }
       ],
       "recovery_medium_0.45": [
         {
           "groups": {
-            "ridge_0": 348,
-            "ridge_1": 348
+            "ridge_0": 376,
+            "ridge_1": 376
           },
-          "faces": 696,
+          "faces": 752,
           "wake_faces": 256,
-          "CL": 0.812849185347122,
-          "CD_pressure": 0.062131287887681345,
+          "CL": 0.8115044128394387,
+          "CD_pressure": 0.06176371364257547,
           "iterations": 7,
           "converged": true,
-          "seconds": 2.5219968000019435,
+          "seconds": 0.972435100004077,
           "insertions": {
             "ridge_0": [
               7,
@@ -1352,38 +1353,38 @@
               6
             ]
           },
-          "error_CL": 0.010175707597394279,
-          "error_CD_pressure": 0.0004670020260833241
+          "error_CL": 0.007138237832872596,
+          "error_CD_pressure": 0.0015077619627818437
         },
         {
           "groups": {
-            "ridge_0": 508,
-            "ridge_1": 500
+            "ridge_0": 544,
+            "ridge_1": 544
           },
-          "faces": 1008,
+          "faces": 1088,
           "wake_faces": 320,
-          "CL": 0.8051994787074945,
-          "CD_pressure": 0.06360927392726592,
+          "CL": 0.805337773729045,
+          "CD_pressure": 0.06351280837908196,
           "iterations": 3,
           "converged": true,
-          "seconds": 4.218408000000636,
-          "error_CL": 0.002526000957766783,
-          "error_CD_pressure": 0.0019449880656679033
+          "seconds": 1.9024808999965899,
+          "error_CL": 0.0009715987224788725,
+          "error_CD_pressure": 0.00024133277372465067
         }
       ],
       "recovery_medium_0.55": [
         {
           "groups": {
-            "ridge_0": 348,
-            "ridge_1": 348
+            "ridge_0": 376,
+            "ridge_1": 376
           },
-          "faces": 696,
+          "faces": 752,
           "wake_faces": 256,
-          "CL": 0.8128491853777016,
-          "CD_pressure": 0.06213128789120301,
+          "CL": 0.8115044128394289,
+          "CD_pressure": 0.06176371364257036,
           "iterations": 7,
           "converged": true,
-          "seconds": 2.565765300008934,
+          "seconds": 1.0405891999835148,
           "insertions": {
             "ridge_0": [
               7,
@@ -1394,38 +1395,38 @@
               6
             ]
           },
-          "error_CL": 0.010175707627973818,
-          "error_CD_pressure": 0.0004670020296049862
+          "error_CL": 0.007138237832862715,
+          "error_CD_pressure": 0.0015077619627869507
         },
         {
           "groups": {
-            "ridge_0": 536,
-            "ridge_1": 540
+            "ridge_0": 588,
+            "ridge_1": 576
           },
-          "faces": 1076,
+          "faces": 1164,
           "wake_faces": 320,
-          "CL": 0.8044708446039146,
-          "CD_pressure": 0.0637646633409083,
+          "CL": 0.8040614665533354,
+          "CD_pressure": 0.06358451511054039,
           "iterations": 3,
           "converged": true,
-          "seconds": 4.374265100006596,
-          "error_CL": 0.0017973668541868548,
-          "error_CD_pressure": 0.0021003774793102795
+          "seconds": 2.0526721000205725,
+          "error_CL": 0.0003047084532307176,
+          "error_CD_pressure": 0.000313039505183077
         }
       ],
       "adjoint_medium_0.35": [
         {
           "groups": {
-            "ridge_0": 348,
-            "ridge_1": 348
+            "ridge_0": 376,
+            "ridge_1": 376
           },
-          "faces": 696,
+          "faces": 752,
           "wake_faces": 256,
-          "CL": 0.8128491853472749,
-          "CD_pressure": 0.06213128788766906,
+          "CL": 0.8115044128394545,
+          "CD_pressure": 0.06176371364257719,
           "iterations": 7,
           "converged": true,
-          "seconds": 2.580152399998042,
+          "seconds": 1.013520399981644,
           "insertions": {
             "ridge_0": [
               1,
@@ -1436,38 +1437,38 @@
               0
             ]
           },
-          "error_CL": 0.010175707597547157,
-          "error_CD_pressure": 0.0004670020260710353
+          "error_CL": 0.007138237832888361,
+          "error_CD_pressure": 0.0015077619627801228
         },
         {
           "groups": {
-            "ridge_0": 476,
-            "ridge_1": 460
+            "ridge_0": 512,
+            "ridge_1": 500
           },
-          "faces": 936,
+          "faces": 1012,
           "wake_faces": 320,
-          "CL": 0.8036182696206345,
-          "CD_pressure": 0.06319666552951168,
+          "CL": 0.8025491371889114,
+          "CD_pressure": 0.06316191662805883,
           "iterations": 5,
           "converged": true,
-          "seconds": 6.07372359999863,
-          "error_CL": 0.0009447918709067915,
-          "error_CD_pressure": 0.0015323796679136623
+          "seconds": 3.2678783999872394,
+          "error_CL": 0.001817037817654743,
+          "error_CD_pressure": 0.00010955897729848785
         }
       ],
       "adjoint_medium_0.45": [
         {
           "groups": {
-            "ridge_0": 348,
-            "ridge_1": 348
+            "ridge_0": 376,
+            "ridge_1": 376
           },
-          "faces": 696,
+          "faces": 752,
           "wake_faces": 256,
-          "CL": 0.8128491853463208,
-          "CD_pressure": 0.062131287887566604,
+          "CL": 0.8115044128394246,
+          "CD_pressure": 0.06176371364257609,
           "iterations": 7,
           "converged": true,
-          "seconds": 2.5615892999921925,
+          "seconds": 1.0329928999999538,
           "insertions": {
             "ridge_0": [
               1,
@@ -1478,38 +1479,38 @@
               0
             ]
           },
-          "error_CL": 0.010175707596593031,
-          "error_CD_pressure": 0.00046700202596858253
+          "error_CL": 0.007138237832858496,
+          "error_CD_pressure": 0.001507761962781226
         },
         {
           "groups": {
-            "ridge_0": 504,
-            "ridge_1": 504
+            "ridge_0": 544,
+            "ridge_1": 544
           },
-          "faces": 1008,
+          "faces": 1088,
           "wake_faces": 320,
-          "CL": 0.8039161397449236,
-          "CD_pressure": 0.06337283934226906,
+          "CL": 0.8036039196032572,
+          "CD_pressure": 0.06317117183103776,
           "iterations": 5,
           "converged": true,
-          "seconds": 5.725006599997869,
-          "error_CL": 0.0012426619951958484,
-          "error_CD_pressure": 0.0017085534806710392
+          "seconds": 3.2566716999863274,
+          "error_CL": 0.0007622554033089868,
+          "error_CD_pressure": 0.00010030377431954896
         }
       ],
       "adjoint_medium_0.55": [
         {
           "groups": {
-            "ridge_0": 348,
-            "ridge_1": 348
+            "ridge_0": 376,
+            "ridge_1": 376
           },
-          "faces": 696,
+          "faces": 752,
           "wake_faces": 256,
-          "CL": 0.8128491853773975,
-          "CD_pressure": 0.062131287891168535,
+          "CL": 0.8115044128393899,
+          "CD_pressure": 0.0617637136425658,
           "iterations": 7,
           "converged": true,
-          "seconds": 2.000859899999341,
+          "seconds": 1.07923660002416,
           "insertions": {
             "ridge_0": [
               1,
@@ -1520,23 +1521,23 @@
               0
             ]
           },
-          "error_CL": 0.010175707627669728,
-          "error_CD_pressure": 0.0004670020295705138
+          "error_CL": 0.007138237832823746,
+          "error_CD_pressure": 0.0015077619627915165
         },
         {
           "groups": {
-            "ridge_0": 520,
-            "ridge_1": 556
+            "ridge_0": 568,
+            "ridge_1": 596
           },
-          "faces": 1076,
+          "faces": 1164,
           "wake_faces": 320,
-          "CL": 0.8045583844280667,
-          "CD_pressure": 0.06366780823233734,
+          "CL": 0.8048035258694234,
+          "CD_pressure": 0.06357559541010852,
           "iterations": 5,
           "converged": true,
-          "seconds": 4.758660299994517,
-          "error_CL": 0.00188490667833896,
-          "error_CD_pressure": 0.002003522370739315
+          "seconds": 3.3521365000051446,
+          "error_CL": 0.0004373508628572331,
+          "error_CD_pressure": 0.0003041198047512017
         }
       ]
     }

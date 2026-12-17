@@ -15,6 +15,7 @@ import tempfile
 import time
 
 import numpy as np
+import torch
 
 from panel.actuator_disk import ActuatorDisk, expand_disks
 from panel.automatic_wake import candidate_mesh
@@ -22,9 +23,14 @@ from panel.p1_filament_free_wake import solve_filament_free_wake
 from panel.p1_lifting_g1 import make_wing
 from panel.p1_lifting_g2 import FixedWakePolarSolver
 from panel.p1_symmetry import mirror_faces
+from tools.web.compute_devices import device_metadata
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_VSP_ROOT = REPO_ROOT / "OpenVSP-3.57.1-win64"
+DEFAULT_VSP_ROOT = (
+    REPO_ROOT / "OpenVSP-3.57.1-win64"
+    if (REPO_ROOT / "OpenVSP-3.57.1-win64").is_dir()
+    else Path("D:/3D/Projects/OpenVSP-3.57.1-win64")
+)
 
 
 def _import_openvsp(vsp_root: Path):
@@ -363,6 +369,7 @@ def run_benchmark(vsp_root: Path, device: str = "cpu") -> dict:
 
     return dict(
         schema="dpanel.prop_wing_benchmark.v1",
+        **device_metadata(device),
         wing=dict(airfoil="NACA0012", span=4.0, chord=1.0, aspect_ratio=4.0, sref=4.0),
         alphas_deg=alphas,
         dpanel_fixed_panels=len(mesh_fixed.faces),
@@ -377,7 +384,7 @@ def run_benchmark(vsp_root: Path, device: str = "cpu") -> dict:
 def main():
     parser = argparse.ArgumentParser(description="Prop-wing benchmark: DPanel vs OpenVSP/VSPAERO")
     parser.add_argument("--vsp-root", type=Path, default=DEFAULT_VSP_ROOT)
-    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "verification/concept_sweep/prop_wing.json")
     args = parser.parse_args()
     data = run_benchmark(args.vsp_root, device=args.device)

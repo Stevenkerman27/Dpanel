@@ -20,6 +20,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+import time
 import urllib.request
 import zipfile
 
@@ -32,6 +33,7 @@ from panel.p1_filament_free_wake import solve_filament_free_wake
 from panel.p1_lifting_g1 import make_wing
 from panel.p1_lifting_g2 import FixedWakePolarSolver
 from panel.p1_symmetry import mirror_faces
+from tools.web.compute_devices import device_metadata
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATASET_URL = (
@@ -225,13 +227,16 @@ def run_validation(data_dir: Path, device: str = "cpu") -> dict:
 
         clean_rows = []
         for a in alphas:
+            t0 = time.perf_counter()
             st = polar.solve(a, disks=())
+            dt = time.perf_counter() - t0
             ex = _interp_exp(exp_data["prop_off"], a)
             clean_rows.append(dict(
                 alpha_deg=a,
                 exp_CL=ex["CL"], exp_CD=ex["CD"],
                 dp_CL=float(st["CL"]), dp_CDp=float(st["CD_pressure"]),
                 dp_CL_gamma=float(st["CL_gamma"]),
+                seconds=float(dt),
             ))
         clean_by_a = {r["alpha_deg"]: r for r in clean_rows}
 
@@ -245,8 +250,12 @@ def run_validation(data_dir: Path, device: str = "cpu") -> dict:
             for a in alphas:
                 ex = _interp_exp(exp_rows, a)
                 ex_off = clean_by_a[a]
+                t1 = time.perf_counter()
                 s1 = polar.solve(a, disks=[disk_1w])
+                dt1 = time.perf_counter() - t1
+                t2 = time.perf_counter()
                 s2 = polar.solve(a, disks=[disk_2w])
+                dt2 = time.perf_counter() - t2
                 p1 = s1["propulsion"]
                 p2 = s2["propulsion"]
                 rows_out.append(dict(
@@ -264,6 +273,7 @@ def run_validation(data_dir: Path, device: str = "cpu") -> dict:
                     dp_1w_CD_airframe=float(s1["CD_pressure"]),
                     dp_1w_CD_sys=float(p1["CD_total"]),
                     dp_1w_dCD_sys=float(p1["CD_total"]) - ex_off["dp_CDp"],
+                    dp_1w_seconds=float(dt1),
                     dp_2w_CL_airframe=float(s2["CL"]),
                     dp_2w_CL_sys=float(p2["CL_total"]),
                     dp_2w_dCL_sys=float(p2["CL_total"]) - ex_off["dp_CL"],
@@ -273,44 +283,107 @@ def run_validation(data_dir: Path, device: str = "cpu") -> dict:
                     dp_2w_J_eff=float(p2["disks"][0]["J_eff"]),
                     dp_2w_u_axial_in=float(p2["disks"][0]["u_axial_in"]),
                     dp_2w_iters=int(p2["coupling_iterations"]),
+                    dp_2w_seconds=float(dt2),
                 ))
             powered[j_key] = rows_out
 
-        # Free-wake filament spot check at alpha = 4 deg, J = 0.8 (both 1-way & 2-way).
+        # Full free-wake filament sweep across all J in {0.9, 0.8, 0.7} and alpha in {-4, 0, 2, 4, 6, 8}.
+        print(f"[PROWIM] Free-wake sweep {cfg_name}...", flush=True)
         mesh_fw = _build_model_ii_wing(semi_span, chord_panels=6, span_panels=18, wake_panels=6, wake_length=4.5)
-        j8 = float(np.mean([r["J"] for r in exp_data["J08"] if r["J"] is not None]))
-        fw_clean = solve_filament_free_wake(
-            mesh_fw, 4.0, iterations=16, relaxation=0.45,
-            stop_at_engineering=True, intersection_guard=True,
-            assembly_device=device, solve_device=device,
-        )
-        fw_1w = solve_filament_free_wake(
-            mesh_fw, 4.0, iterations=20, relaxation=0.4,
-            stop_at_engineering=True, intersection_guard=True,
-            assembly_device=device, solve_device=device,
-            disks=[_make_prowim_disk(y_prop, j8, coupling="one_way", spin=-1)],
-        )
-        fw_2w = solve_filament_free_wake(
-            mesh_fw, 4.0, iterations=20, relaxation=0.4,
-            stop_at_engineering=True, intersection_guard=True,
-            assembly_device=device, solve_device=device,
-            disks=[_make_prowim_disk(y_prop, j8, coupling="two_way", spin=-1)],
-        )
+        solve_dev = "cuda" if device == "cuda" else "cpu"
+        clean_fw_rows = []
+        for a in alphas:
+            fw_c = solve_filament_free_wake(
+                mesh_fw, float(a), iterations=20, relaxation=0.45,
+                stop_at_engineering=True, intersection_guard=True,
+                assembly_device=device, solve_device=solve_dev,
+            )
+            st_c = fw_c["state"]
+            ex = _interp_exp(exp_data["prop_off"], a)
+            clean_fw_rows.append(dict(
+                alpha_deg=a,
+                exp_CL=ex["CL"], exp_CD=ex["CD"],
+                dp_CL=float(st_c["CL"]), dp_CDp=float(st_c["CD_pressure"]),
+                dp_CL_gamma=float(st_c["CL_gamma"]),
+                seconds=float(fw_c["seconds"]),
+                converged=bool(fw_c["converged"]),
+                status=fw_c["status"],
+                iterations=int(fw_c["iterations"]),
+            ))
+        clean_fw_by_a = {r["alpha_deg"]: r for r in clean_fw_rows}
+
+        powered_free = {}
+        for j_key in j_keys:
+            exp_rows = exp_data[j_key]
+            j_mean = float(np.mean([r["J"] for r in exp_rows if r["J"] is not None]))
+            disk_1w = _make_prowim_disk(y_prop, j_mean, coupling="one_way", spin=-1)
+            disk_2w = _make_prowim_disk(y_prop, j_mean, coupling="two_way", spin=-1)
+            fw_rows_out = []
+            for a in alphas:
+                ex = _interp_exp(exp_rows, a)
+                ex_off = clean_fw_by_a[a]
+                fw_1w = solve_filament_free_wake(
+                    mesh_fw, float(a), iterations=20, relaxation=0.4,
+                    stop_at_engineering=True, intersection_guard=True,
+                    assembly_device=device, solve_device=solve_dev, disks=[disk_1w],
+                )
+                fw_2w = solve_filament_free_wake(
+                    mesh_fw, float(a), iterations=20, relaxation=0.4,
+                    stop_at_engineering=True, intersection_guard=True,
+                    assembly_device=device, solve_device=solve_dev, disks=[disk_2w],
+                )
+                s1, s2 = fw_1w["state"], fw_2w["state"]
+                p1, p2 = s1["propulsion"], s2["propulsion"]
+                fw_rows_out.append(dict(
+                    alpha_deg=a,
+                    J=j_mean,
+                    exp_CL_sys=ex["CL"],
+                    exp_CD_sys=ex["CD"],
+                    exp_dCL_sys=ex["CL"] - ex_off["exp_CL"],
+                    exp_dCD_sys=ex["CD"] - ex_off["exp_CD"],
+                    dp_1w_CL_airframe=float(s1["CL"]),
+                    dp_1w_CL_sys=float(p1["CL_total"]),
+                    dp_1w_dCL_sys=float(p1["CL_total"]) - ex_off["dp_CL"],
+                    dp_1w_CD_airframe=float(s1["CD_pressure"]),
+                    dp_1w_CD_sys=float(p1["CD_total"]),
+                    dp_1w_dCD_sys=float(p1["CD_total"]) - ex_off["dp_CDp"],
+                    dp_1w_seconds=float(fw_1w["seconds"]),
+                    dp_1w_converged=bool(fw_1w["converged"]),
+                    dp_1w_status=fw_1w["status"],
+                    dp_1w_iters=int(fw_1w["iterations"]),
+                    dp_2w_CL_airframe=float(s2["CL"]),
+                    dp_2w_CL_sys=float(p2["CL_total"]),
+                    dp_2w_dCL_sys=float(p2["CL_total"]) - ex_off["dp_CL"],
+                    dp_2w_CD_sys=float(p2["CD_total"]),
+                    dp_2w_dCD_sys=float(p2["CD_total"]) - ex_off["dp_CDp"],
+                    dp_2w_CT_eff=float(p2["disks"][0]["CT"]),
+                    dp_2w_J_eff=float(p2["disks"][0]["J_eff"]),
+                    dp_2w_u_axial_in=float(p2["disks"][0]["u_axial_in"]),
+                    dp_2w_coupling_iters=int(p2["coupling_iterations"]),
+                    dp_2w_seconds=float(fw_2w["seconds"]),
+                    dp_2w_converged=bool(fw_2w["converged"]),
+                    dp_2w_status=fw_2w["status"],
+                    dp_2w_iters=int(fw_2w["iterations"]),
+                ))
+            powered_free[j_key] = fw_rows_out
+
+        fw_j8_a4 = next(r for r in powered_free["J08"] if r["alpha_deg"] == 4.0)
+        fw_c_a4 = clean_fw_by_a[4.0]
         free_check = dict(
-            alpha_deg=4.0, J=j8,
-            clean_CL=float(fw_clean["state"]["CL"]),
-            clean_converged=bool(fw_clean["converged"]),
-            one_way_CL_airframe=float(fw_1w["state"]["CL"]),
-            one_way_CL_sys=float(fw_1w["state"]["propulsion"]["CL_total"]),
-            one_way_dCL_sys=float(fw_1w["state"]["propulsion"]["CL_total"] - fw_clean["state"]["CL"]),
-            one_way_converged=bool(fw_1w["converged"]),
-            one_way_status=fw_1w["status"],
-            two_way_CL_airframe=float(fw_2w["state"]["CL"]),
-            two_way_CL_sys=float(fw_2w["state"]["propulsion"]["CL_total"]),
-            two_way_dCL_sys=float(fw_2w["state"]["propulsion"]["CL_total"] - fw_clean["state"]["CL"]),
-            two_way_CT_eff=float(fw_2w["state"]["propulsion"]["disks"][0]["CT"]),
-            two_way_converged=bool(fw_2w["converged"]),
-            two_way_status=fw_2w["status"],
+            alpha_deg=4.0, J=float(fw_j8_a4["J"]),
+            clean_CL=float(fw_c_a4["dp_CL"]),
+            clean_converged=bool(fw_c_a4["converged"]),
+            one_way_CL_airframe=float(fw_j8_a4["dp_1w_CL_airframe"]),
+            one_way_CL_sys=float(fw_j8_a4["dp_1w_CL_sys"]),
+            one_way_dCL_sys=float(fw_j8_a4["dp_1w_dCL_sys"]),
+            one_way_converged=bool(fw_j8_a4["dp_1w_converged"]),
+            one_way_status=fw_j8_a4["dp_1w_status"],
+            two_way_CL_airframe=float(fw_j8_a4["dp_2w_CL_airframe"]),
+            two_way_CL_sys=float(fw_j8_a4["dp_2w_CL_sys"]),
+            two_way_dCL_sys=float(fw_j8_a4["dp_2w_dCL_sys"]),
+            two_way_CT_eff=float(fw_j8_a4["dp_2w_CT_eff"]),
+            two_way_converged=bool(fw_j8_a4["dp_2w_converged"]),
+            two_way_status=fw_j8_a4["dp_2w_status"],
         )
 
         results[cfg_name] = dict(
@@ -320,6 +393,8 @@ def run_validation(data_dir: Path, device: str = "cpu") -> dict:
             panels_free=len(mesh_fw.faces),
             prop_off=clean_rows,
             powered=powered,
+            prop_off_free=clean_fw_rows,
+            powered_free=powered_free,
             free_wake_J08_a4=free_check,
         )
 
@@ -338,11 +413,28 @@ def run_validation(data_dir: Path, device: str = "cpu") -> dict:
                     cl_sys_err_1w.append(abs(r["dp_1w_CL_sys"] - r["exp_CL_sys"]))
         # Highlight J=0.7 at alpha=4 deg
         r_j07_a4 = next(r for r in results[cfg_name]["powered"]["J07"] if r["alpha_deg"] == 4.0)
+        fw_dcl_1w, fw_dcl_2w, fw_dcd_1w, fw_dcd_2w = [], [], [], []
+        fw_conv, fw_tot = 0, 0
+        for jk in ("J09", "J08", "J07"):
+            for r in results[cfg_name]["powered_free"][jk]:
+                fw_tot += 2
+                fw_conv += int(r["dp_1w_converged"]) + int(r["dp_2w_converged"])
+                if r["alpha_deg"] in (0.0, 4.0, 8.0):
+                    fw_dcl_1w.append(abs(r["dp_1w_dCL_sys"] - r["exp_dCL_sys"]))
+                    fw_dcl_2w.append(abs(r["dp_2w_dCL_sys"] - r["exp_dCL_sys"]))
+                    fw_dcd_1w.append(abs(r["dp_1w_dCD_sys"] - r["exp_dCD_sys"]))
+                    fw_dcd_2w.append(abs(r["dp_2w_dCD_sys"] - r["exp_dCD_sys"]))
         summary[cfg_name] = dict(
             mae_dCL_sys_1way=float(np.mean(dcl_err_1w)),
             mae_dCL_sys_2way=float(np.mean(dcl_err_2w)),
             mae_dCD_sys_1way=float(np.mean(dcd_err_1w)),
             mae_CL_sys_1way=float(np.mean(cl_sys_err_1w)),
+            mae_fw_dCL_sys_1way=float(np.mean(fw_dcl_1w)),
+            mae_fw_dCL_sys_2way=float(np.mean(fw_dcl_2w)),
+            mae_fw_dCD_sys_1way=float(np.mean(fw_dcd_1w)),
+            mae_fw_dCD_sys_2way=float(np.mean(fw_dcd_2w)),
+            free_converged_count=int(fw_conv),
+            free_total_count=int(fw_tot),
             J07_alpha4=dict(
                 exp_CL_sys=r_j07_a4["exp_CL_sys"],
                 dp_1w_CL_sys=r_j07_a4["dp_1w_CL_sys"],
@@ -367,6 +459,7 @@ def run_validation(data_dir: Path, device: str = "cpu") -> dict:
 
     return dict(
         schema="dpanel.prowim_validation.v1",
+        **device_metadata(device),
         dataset=dict(
             name="TUD-PROWIM-CAMB (Model II, Re_D=640,000)",
             doi=DATASET_DOI,
@@ -381,7 +474,7 @@ def run_validation(data_dir: Path, device: str = "cpu") -> dict:
 def main():
     parser = argparse.ArgumentParser(description="Validate DPanel actuator disk against TU Delft TUD-PROWIM-CAMB")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
-    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "verification/concept_sweep/prowim_validation.json")
     args = parser.parse_args()
     data = run_validation(args.data_dir, device=args.device)

@@ -36,6 +36,7 @@ import torch
 
 from panel.compressibility import fixed_wake_drag_guidance, validate_mach
 from panel.loft_mesh import PRESETS
+from panel.p1_filament_free_wake import solve_filament_free_wake
 from panel.p1_lifting_g1 import make_wing
 from panel.p1_lifting_g2 import FixedWakePolarSolver, combine_wings, solve_multi
 from panel.trefftz_energy_exact import exact_trefftz_piecewise_linear
@@ -43,6 +44,7 @@ from tools.concept_sweep import tapered_wing
 from tools.design_library import design_mesh
 from tools.euler_span_efficiency import ideal_parallel_drag, planform
 from tools.euler_tapered_wing import baseline_mesh
+from tools.web.compute_devices import device_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
 EULER_TAPER_REF = ROOT / "benchmarks" / "euler_tapered_wing" / "reference.json"
@@ -347,7 +349,9 @@ def run_vspaero_alignment(vsp_root: Path, device: str, work_root: Path) -> dict:
             solver = FixedWakePolarSolver(mesh, kutta="pressure", assembly_device=device, mach=mach)
             dp_polar = []
             for a in alphas:
+                ta0 = time.perf_counter()
                 st = solver.solve(a)
+                ta_dt = time.perf_counter() - ta0
                 cdi = _trefftz_sum(st, float(spec["sref"]))
                 dp_polar.append(
                     dict(
@@ -357,9 +361,34 @@ def run_vspaero_alignment(vsp_root: Path, device: str, work_root: Path) -> dict:
                         CDi=float(cdi),
                         CD_pressure=float(st["CD_pressure"]) * area_scale,
                         CM_y=float(st["CM_y"]) * area_scale,
+                        seconds=float(ta_dt),
                     )
                 )
             dp_dt = time.perf_counter() - t0
+            dp_free_polar = []
+            dp_free_dt = None
+            if name in ("rect", "swept30_sym"):
+                tf0 = time.perf_counter()
+                for a in alphas:
+                    fres = solve_filament_free_wake(
+                        mesh, float(a), mach=mach, iterations=20, relaxation=0.5,
+                        stop_at_engineering=True, intersection_guard=True,
+                        assembly_device=device,
+                    )
+                    fst = fres["state"]
+                    dp_free_polar.append(
+                        dict(
+                            alpha_deg=a,
+                            CL=float(fst["CL"]) * area_scale,
+                            CL_gamma=float(fst["CL_gamma"]) * area_scale,
+                            CD_pressure=float(fst["CD_pressure"]) * area_scale,
+                            CM_y=float(fst["CM_y"]) * area_scale,
+                            seconds=float(fres["seconds"]),
+                            converged=bool(fres["converged"]),
+                            iterations=int(fres["iterations"]),
+                        )
+                    )
+                dp_free_dt = float(time.perf_counter() - tf0)
             vsp_polar = vsp_data["by_mach"][mach]["polar"]
             dp_slope = float(np.polyfit(alphas, [r["CL"] for r in dp_polar], 1)[0])
             vsp_slope = float(np.polyfit(alphas, [r["CLwtot"] for r in vsp_polar], 1)[0])
@@ -384,6 +413,8 @@ def run_vspaero_alignment(vsp_root: Path, device: str, work_root: Path) -> dict:
                 alpha4_CDi_rel_diff=float(dp4["CDi"] / vsp4["CDiw"] - 1.0),
                 alpha4_CM_y_diff=float(dp4["CM_y"] - vsp4["CMiy"]),
                 dpanel_polar=dp_polar,
+                dpanel_free_polar=dp_free_polar or None,
+                dpanel_free_seconds=dp_free_dt,
                 vspaero_polar=vsp_polar,
             )
             mach_rows.append(row)
@@ -540,7 +571,7 @@ def main(argv=None):
 
     report = dict(
         schema="dpanel.p2_1.fixed_wake_envelope.v1",
-        device=args.device,
+        **device_metadata(args.device),
         torch=str(torch.__version__),
         total_seconds=float(time.perf_counter() - t_start),
         envelope_summary=build_envelope_summary(euler_taper, euler_eff, vsp_report, tiers),

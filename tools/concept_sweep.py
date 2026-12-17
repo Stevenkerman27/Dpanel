@@ -9,6 +9,7 @@ from panel.p1_galerkin_wall import assemble_galerkin_multi
 from panel.p1_lifting_g2 import FixedWakePolarSolver, solve_multi
 from .wing_body_gradient import exterior
 from .material_equilibrium import DEVICE
+from .web.compute_devices import device_metadata
 
 
 ANGLES = range(-5, 21)
@@ -286,7 +287,8 @@ CASES = dict(engineering=engineering, roots=roots, biplanes=biplanes, configurat
 
 def study(case, out=None):
     results = CASES[case]()
-    report = dict(case=case, results=results, assembly_device=DEVICE, symmetry=True)
+    dev_meta = device_metadata(DEVICE)
+    report = dict(case=case, results=results, assembly_device=DEVICE, **dev_meta, symmetry=True)
     if case == "roots":
         report.update(rankings(results))
     if case == "junctions":

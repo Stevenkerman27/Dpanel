@@ -8,6 +8,7 @@ from panel.adaptive_mesh import bisect_wall
 import numpy as np
 from panel.loft_mesh import PRESETS
 from .concept_sweep import tapered_wing, configuration_meshes
+from .web.compute_devices import device_metadata
 
 
 def study(case, out, alpha=8., device="cuda"):
@@ -36,7 +37,7 @@ def study(case, out, alpha=8., device="cuda"):
                         row["error_"+key] = abs(row[key]-ref[key])
                 print(name,mode,strategy,[(l["faces"],round(l["CL"],6),round(l["CD_pressure"],6),
                                            l["converged"]) for l in r["levels"]],flush=True)
-                out.write_text(json.dumps(dict(alpha=alpha, device=device, results=results),indent=2)+"\n")
+                out.write_text(json.dumps(dict(alpha=alpha, **device_metadata(device), results=results),indent=2)+"\n")
                 if not r["converged"]:
                     raise RuntimeError("unconverged refinement level")
 

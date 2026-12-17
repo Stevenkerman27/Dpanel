@@ -65,6 +65,23 @@ def test_load_benchmark_job_populates_geometry_mesh_cp_and_readonly(tmp_path, mo
     res = record["result"]
     assert res["benchmark_id"] == bench_id
     assert res["readonly"] is True
+    assert res.get("device_label")
+    assert res.get("options", {}).get("device_used")
+    assert float(res.get("seconds") or 0.0) > 0.0
+    if bench_id in (
+        "design_crm", "design_bwb", "design_joined_wing", "design_box_wing", "design_twin_tail",
+        "amr_taper10", "amr_tandem", "euler_tapered_round_free_m25", "euler_tapered_round_free_m0",
+        "eng_tandem", "eng_swept30", "eng_canard", "eng_crm_design", "eng_taper10",
+    ):
+        assert res["mode"] == "free"
+        assert res["wake_method"] == "filament"
+    elif bench_id in ("vspaero_rect", "vspaero_swept30", "prop_prowim_conv", "prop_prowim_tip"):
+        assert res["mode"] == "free_polar"
+        assert res["wake_method"] == "filament"
+    elif bench_id in ("vspaero_elliptic", "prop_vspaero_tractor"):
+        assert res["mode"] == "fixed_polar"
+    else:
+        assert res["mode"] == "fixed"
     assert ("convergence" in res) or ("reference_polars" in res)
     assert res["field"] is not None
     assert len(res["field"]["cp"]) == len(res["field"]["faces"]) > 0

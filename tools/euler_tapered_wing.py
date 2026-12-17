@@ -11,6 +11,7 @@ from panel.p1_filament_free_wake import solve_filament_free_wake
 from panel.p1_lifting_g1 import make_wing
 from panel.p1_lifting_g2 import combine_wings, solve_multi
 from tools.euler_span_efficiency import ideal_parallel_drag
+from tools.web.compute_devices import device_metadata
 
 
 def baseline_mesh(ref, nc, ns, *, tip_cap="flat", cap_panels=4, wake_panels=4, wake_length=20.):
@@ -142,7 +143,7 @@ def run_round_cap_study(ref, device: str, *, cap_panels: int = 6, field_callback
 
     return dict(
         schema="dpanel.euler_tapered_round_cap.v1",
-        device=device,
+        **device_metadata(device),
         cap_panels=cap_panels,
         reference=ref,
         fixed_rows=fixed_rows,

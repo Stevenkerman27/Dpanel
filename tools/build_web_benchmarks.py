@@ -36,6 +36,7 @@ from tools.concept_sweep import ANGLES, FREE_ANGLES, configuration_meshes, tail_
 from tools.design_library import DESIGNS, design_mesh
 from tools.euler_span_efficiency import ideal_parallel_drag, planform
 from tools.web import benchmarks as wb
+from tools.web.compute_devices import device_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DESIGN = ROOT / "verification" / "concept_sweep" / "design_convergence.json"
@@ -169,6 +170,50 @@ def build_design_library_suite(device: str, store: dict[str, np.ndarray]) -> dic
                 )
             polars[tier] = p_rows
 
+        tiers_free = []
+        if name != "downstream_body":
+            extra_kw = dict(bridge_width=1.5) if name == "crm" else {}
+            for tier in tiers:
+                cfg = PRESETS[tier]
+                mesh_fw = design_mesh(name, config=tier, wake_panels=4, wake_chords=4.0)
+                estats_fw = _edge_stats(mesh_fw)
+                fres = solve_filament_free_wake(
+                    mesh_fw, 4.0, iterations=20, relaxation=0.5, initial_alpha=0.0,
+                    stop_at_engineering=True, intersection_guard=True,
+                    core_radius=0.035, diffusion=0.04, assembly_device=device,
+                    **extra_kw,
+                )
+                fmodel = fres["mesh"]
+                fst = fres["state"]
+                _save_field(store, f"design_{name}__free__{tier}", fmodel, fst)
+                tiers_free.append(
+                    dict(
+                        tier=tier,
+                        grid_label=f"{cfg.chord}x{cfg.span} (body {cfg.half_body})",
+                        size_label=f"{cfg.chord}×{cfg.span} · h̄={estats_fw['edge_median']:.3f}m",
+                        panels=int(len(fmodel.faces)),
+                        wake_panels=int(sum(len(g.wake_faces) for g in fmodel.groups)),
+                        sheets=int(len(fmodel.groups)),
+                        vertices=int(len(fmodel.xyz)),
+                        **estats_fw,
+                        alpha=4.0,
+                        CL=float(fst["CL"]),
+                        CL_gamma=float(fst["CL_gamma"]),
+                        CD_pressure=float(fst["CD_pressure"]),
+                        CM_y=float(fst["CM_y"]),
+                        residual=float(fst["wall_dual_rms"]),
+                        unknowns=int(len(fst["mu"]) + len(fst["gamma"])),
+                        seconds=float(fres["seconds"]),
+                        iterations=int(fres["iterations"]),
+                        converged=bool(fres["converged"]),
+                        status=str(fres["status"]),
+                    )
+                )
+            finest_f = tiers_free[-1]
+            for r in tiers_free:
+                r["CL_rel_vs_check"] = float(r["CL"] / finest_f["CL"] - 1.0)
+                r["CDp_rel_vs_check"] = float(r["CD_pressure"] / finest_f["CD_pressure"] - 1.0) if finest_f["CD_pressure"] else None
+
         finest = tier_rows[-1]
         for r in tier_rows:
             r["CL_rel_vs_check"] = float(r["CL"] / finest["CL"] - 1.0)
@@ -178,16 +223,18 @@ def build_design_library_suite(device: str, store: dict[str, np.ndarray]) -> dic
             name=name,
             alpha_deg=4.0,
             tiers=tier_rows,
+            tiers_free=tiers_free or None,
             polars=polars,
             total_seconds=float(time.perf_counter() - t0_case),
         )
         cdi_str = f"{finest['CDi']:.5f}" if finest["CDi"] is not None else "n/a"
+        free_note = f" | free check CL={tiers_free[-1]['CL']:.4f} conv={tiers_free[-1]['converged']}" if tiers_free else ""
         print(
             f"[Design {name:16s}] screen={tier_rows[0]['panels']}f CL={tier_rows[0]['CL']:.4f} -> "
-            f"check={finest['panels']}f CL={finest['CL']:.4f} CDi={cdi_str} CDp={finest['CD_pressure']:.5f} ({out_cases[name]['total_seconds']:.1f}s)",
+            f"check={finest['panels']}f CL={finest['CL']:.4f} CDi={cdi_str} CDp={finest['CD_pressure']:.5f}{free_note} ({out_cases[name]['total_seconds']:.1f}s)",
             flush=True,
         )
-    return dict(schema="dpanel.design_convergence.v1", device=device, cases=out_cases)
+    return dict(schema="dpanel.design_convergence.v1", **device_metadata(device), cases=out_cases)
 
 
 def build_euler_fields(device: str, store: dict[str, np.ndarray]) -> dict:
@@ -240,15 +287,24 @@ def build_euler_fields(device: str, store: dict[str, np.ndarray]) -> dict:
 
 
 def build_vspaero_fields(device: str, store: dict[str, np.ndarray]):
-    """Compute M=0.5 Cp fields for VSPAERO matched wings across alpha in {0, 2, 4, 6}."""
+    """Compute M=0.5 Cp & wake fields for VSPAERO matched wings across alpha in {0, 2, 4, 6}."""
     alphas = [0.0, 2.0, 4.0, 6.0]
     for bench_id in ("vspaero_rect", "vspaero_elliptic", "vspaero_swept30"):
         mesh, _ = wb.build_benchmark_mesh(bench_id, None)
-        solver = FixedWakePolarSolver(mesh, kutta="pressure", assembly_device=device, mach=0.5)
-        for a in alphas:
-            st = solver.solve(a)
-            _save_field(store, f"{bench_id}__a{int(a)}", mesh, st)
-        print(f"[VSPAERO {bench_id:15s}] M=0.5 Cp captured for {alphas}", flush=True)
+        if bench_id in ("vspaero_rect", "vspaero_swept30"):
+            for a in alphas:
+                fres = solve_filament_free_wake(
+                    mesh, float(a), mach=0.5, iterations=20, relaxation=0.5,
+                    stop_at_engineering=True, intersection_guard=True, assembly_device=device,
+                )
+                _save_field(store, f"{bench_id}__a{int(a)}", fres["mesh"], fres["state"])
+            print(f"[VSPAERO {bench_id:15s}] M=0.5 free-wake Cp + wake captured for {alphas}", flush=True)
+        else:
+            solver = FixedWakePolarSolver(mesh, kutta="pressure", assembly_device=device, mach=0.5)
+            for a in alphas:
+                st = solver.solve(a)
+                _save_field(store, f"{bench_id}__a{int(a)}", mesh, st)
+            print(f"[VSPAERO {bench_id:15s}] M=0.5 fixed-wake Cp captured for {alphas}", flush=True)
 
 
 def build_tier_taper10_fields(device: str, store: dict[str, np.ndarray]) -> list[dict]:
@@ -276,9 +332,9 @@ def build_tier_taper10_fields(device: str, store: dict[str, np.ndarray]) -> list
 
 
 def build_amr_fields(device: str, store: dict[str, np.ndarray]):
-    """Capture finest adjoint AMR mesh, Cp, and refined flags for amr_taper10 and amr_tandem."""
+    """Capture finest adjoint free-filament AMR mesh, Cp, and refined flags for amr_taper10 and amr_tandem."""
     for bench_id, mesh_fn, wake_mode, w_rows in (
-        ("amr_taper10", lambda: tapered_wing(PRESETS["screen"]), "fixed", 0),
+        ("amr_taper10", lambda: tapered_wing(PRESETS["screen"]), "free_filament", 2),
         ("amr_tandem", lambda: dict(configuration_meshes(engineering=True))["tandem"], "free_filament", 2),
     ):
         base = mesh_fn()
@@ -350,20 +406,30 @@ def build_prop_fields(device: str, store: dict[str, np.ndarray]):
     from panel.actuator_disk import coerce_disks
 
     cases = [
-        ("prop_vspaero_tractor", [0.0, 4.0, 8.0]),
-        ("prop_prowim_conv", [-4.0, 0.0, 2.0, 4.0, 6.0, 8.0]),
-        ("prop_prowim_tip", [-4.0, 0.0, 2.0, 4.0, 6.0, 8.0]),
+        ("prop_vspaero_tractor", [0.0, 4.0, 8.0], False),
+        ("prop_prowim_conv", [-4.0, 0.0, 2.0, 4.0, 6.0, 8.0], True),
+        ("prop_prowim_tip", [-4.0, 0.0, 2.0, 4.0, 6.0, 8.0], True),
     ]
-    for bench_id, alphas in cases:
+    solve_dev = "cuda" if device == "cuda" else "cpu"
+    for bench_id, alphas, is_free in cases:
         t0 = time.perf_counter()
         mesh, meta = wb.build_benchmark_mesh(bench_id, None)
         disks = coerce_disks(meta.get("default_disks") or ())
-        polar = FixedWakePolarSolver(mesh, symmetry=bool(mesh.symmetry), kutta="pressure",
-                                     assembly_device=device, device=device)
-        for a in alphas:
-            st = polar.solve(float(a), disks=disks)
-            _save_field(store, f"{bench_id}__a{int(round(a))}", mesh, st)
-        print(f"[Prop {bench_id:20s}] {len(alphas)} angles Cp captured ({time.perf_counter()-t0:.1f}s)", flush=True)
+        if is_free:
+            for a in alphas:
+                fres = solve_filament_free_wake(
+                    mesh, float(a), iterations=20, relaxation=0.4,
+                    stop_at_engineering=True, intersection_guard=True,
+                    assembly_device=device, solve_device=solve_dev, disks=disks,
+                )
+                _save_field(store, f"{bench_id}__a{int(round(a))}", fres["mesh"], fres["state"])
+        else:
+            polar = FixedWakePolarSolver(mesh, symmetry=bool(mesh.symmetry), kutta="pressure",
+                                         assembly_device=device, device=device)
+            for a in alphas:
+                st = polar.solve(float(a), disks=disks)
+                _save_field(store, f"{bench_id}__a{int(round(a))}", mesh, st)
+        print(f"[Prop {bench_id:20s}] {len(alphas)} angles {'free' if is_free else 'fixed'} Cp captured ({time.perf_counter()-t0:.1f}s)", flush=True)
 
 
 def build_euler_round_fields(device: str, store: dict[str, np.ndarray]):

@@ -486,7 +486,8 @@ def load_benchmark(job, options):
 
     res = dict(result_dict)
     res["readonly"] = True
-    res_opts = dict(
+    res_opts = dict(result_dict.get("options") or {})
+    res_opts.update(dict(
         alpha=default_alpha,
         wake=res.get("mode", "fixed") if res.get("mode") in ("fixed", "free") else "fixed",
         mach=float(res.get("mach", 0.0)),
@@ -496,7 +497,7 @@ def load_benchmark(job, options):
             alpha=meta.get("default_alpha", str(default_alpha)),
             mach=float(meta.get("default_mach", res.get("mach", 0.0))),
         ),
-    )
+    ))
     if default_disks:
         res_opts["disks"] = default_disks
     if res.get("wake_method") == "filament":
@@ -983,15 +984,24 @@ def run_job(job, options):
                 result["reference_polars"] = dict(title="多密度网格极曲线对比", x_key="alpha", series=polar_series)
             job.say("网格收敛批算完成：%d 档，最细 %d 面" % (len(density_rows), finest_pt["panels"]))
 
+        raw_used = str(result.get("assembly_device", device))
+        gpu_name = result.get("compute_gpu_name")
+        if raw_used == "cuda" and gpu_name:
+            device_used = f"cuda ({compute_devices._short_gpu_name(gpu_name)})"
+        else:
+            device_used = raw_used
+        dev_label = compute_devices.short_device_label(device_used, gpu_name=gpu_name)
+        if dev_label:
+            result["device_label"] = dev_label
         result["options"] = dict(alpha=alpha, wake=wake, wall_formulation="galerkin",
                                  alphas=alphas, mach=mach, disks=disks_cfg, kutta=kutta, anderson_m=m, core_radius=radius, diffusion=diffusion,
                                  size=raw_size, sizes=specs, iterations=iterations, amr=amr,
                                  ncpu=ncpu,
                                  sensitivity=bool(options.get("sensitivity")), device_requested=device,
-                                 device_used=result.get("assembly_device", device),
+                                 device_used=device_used,
                                  solve_device=result.get("solve_device", "cpu"),
                                  compute_host=result.get("compute_host"),
-                                 compute_gpu_name=result.get("compute_gpu_name"),
+                                 compute_gpu_name=gpu_name,
                                  compute_gpu_index=result.get("compute_gpu_index"))
         result["mesh_info"] = mesh_info
         result["alpha"] = alpha

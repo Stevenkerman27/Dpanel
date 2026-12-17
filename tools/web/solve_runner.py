@@ -636,6 +636,10 @@ def main(argv=None):
     result["ncpu"] = args.ncpu
     result["assembly_device"] = args.assembly_device
     result["solve_device"] = args.solve_device
+    if "cuda" in (args.assembly_device, args.solve_device):
+        import torch
+        if torch.cuda.is_available():
+            result["compute_gpu_name"] = torch.cuda.get_device_name(0)
     (out / "result.json").write_text(json.dumps(_plain(result)), encoding="utf-8")
     if args.alphas:
         print(f"求解完成: {len(args.alphas)} 个迎角", flush=True)
