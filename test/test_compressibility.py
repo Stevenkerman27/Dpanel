@@ -184,3 +184,46 @@ def test_filament_free_wake_gothert_compressibility():
     assert r25["state"]["CL"] > r0["state"]["CL"]
     assert r25["mesh"].xyz.shape == mesh.xyz.shape
     assert np.allclose(r25["mesh"].xyz, mesh.xyz)
+
+
+def test_compressible_free_wake_l1_uses_physical_loads_and_matches_history():
+    from panel.compressibility import apply_gothert_loads
+    from panel.p1_filament_free_wake import solve_filament_free_wake
+    from panel.p1_lifting_g1 import make_wing
+    from panel.p1_lifting_g2 import combine_wings
+
+    mesh = combine_wings([make_wing(chord_panels=3, span_panels=6, wake_panels=3, wake_length=3.0)])
+    seen = []
+
+    def cb(i, phys_mesh, phys_state, record):
+        # Callback receives physical mesh, physical state, and physical record;
+        # apply_gothert_loads must also be idempotent on an already-physical state.
+        assert np.allclose(phys_mesh.xyz, mesh.xyz)
+        idem = apply_gothert_loads(mesh, phys_state, 0.7, 18.0)
+        for k in ("CL", "CD_pressure", "CM_y"):
+            assert abs(phys_state[k] - record[k]) < 1e-14
+            assert abs(idem[k] - phys_state[k]) < 1e-14
+        seen.append({k: phys_state[k] for k in ("CL", "CD_pressure", "CM_y")})
+
+    run = solve_filament_free_wake(
+        mesh, 18.0, mach=0.7, relaxation=0.5, intersection_guard=True,
+        stop_at_engineering=True, save_callback=cb,
+    )
+    assert run["converged"] is True
+    last = run["history"][-1]
+    assert last["coordinate_space"] == "physical"
+    for k in ("CL", "CD_pressure", "CM_y"):
+        assert abs(last[k] - run["state"][k]) < 1e-14
+    span = {k: float(np.ptp([row[k] for row in seen[-4:]])) for k in ("CL", "CD_pressure", "CM_y")}
+    for k, tol in (("CL", 1e-3), ("CD_pressure", 1e-4), ("CM_y", 5e-4)):
+        assert abs(last["load_window_span"][k] - span[k]) < 1e-14
+        assert span[k] < tol
+
+    # Incompressible M=0 control stays exact identity.
+    r0 = solve_filament_free_wake(
+        mesh, 6.0, mach=0.0, iterations=4, relaxation=0.5,
+        intersection_guard=True, stop_at_engineering=True,
+    )
+    for k in ("CL", "CD_pressure", "CM_y"):
+        assert abs(r0["history"][-1][k] - r0["state"][k]) < 1e-14
+

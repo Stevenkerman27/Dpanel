@@ -80,8 +80,17 @@ def gothert_transform_mesh(mesh, mach: float):
 
 
 def apply_gothert_loads(physical_mesh, state: dict, mach: float, alpha_deg: float) -> dict:
-    """Map an incompressible Gothert-space solution back to physical compressible loads."""
+    """Map an incompressible Gothert-space solution back to physical compressible loads.
+
+    Idempotent when called on a state that has already been transformed to the
+    same physical ``(mach, alpha_deg)``.
+    """
     m, beta = validate_mach(mach)
+    if (m > 0.0
+            and state.get("compressibility") == "gothert_prandtl_glauert"
+            and abs(float(state.get("mach", -1.0)) - m) <= 1e-12
+            and abs(float(state.get("alpha_deg", float("nan"))) - float(alpha_deg)) <= 1e-12):
+        return dict(state)
     out = dict(state)
     out["mach"] = m
     out["beta"] = beta

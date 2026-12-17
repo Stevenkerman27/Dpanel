@@ -806,9 +806,18 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     if str(assembly_device).startswith("cuda"):
         from .p1_batched_influence import source_invariants
         cached_wall_source = source_invariants(cached_wall.triangles, device=assembly_device)
+    inv_scale = np.array([1.0, 1.0 / beta_val, 1.0 / beta_val], dtype=float) if mach_val > 0.0 else None
+
+    def _to_physical_mesh(mesh_state):
+        if inv_scale is None:
+            return mesh_state
+        wake_coords = {g.name: np.asarray(g.wake_xyz, float) * inv_scale for g in mesh_state.groups}
+        return with_wake_xyz(physical_mesh, wake_coords)
+
     disk_ctx = init_two_way_disks(disks, cached_wall, alpha_deg, effective_symmetry, solve_device)
     current=mesh;history=[];status="completed"
     stop = None
+    physical_state = None
     for iteration in range(iterations+1):
         ops=static if iteration==0 else reassemble_wake_only(wall(current),static)
         state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,
@@ -817,6 +826,10 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                           coupling_iterations=iteration if disk_ctx["use_two_way"] else 0,
                           coupling_residual=disk_ctx["coupling_res"])
         step_two_way_disks(current, disk_ctx, state, effective_symmetry, solve_device)
+        if mach_val > 0.0:
+            physical_state = apply_gothert_loads(physical_mesh, state, mach_val, physical_alpha)
+        else:
+            physical_state = dict(state, mach=0.0, beta=1.0, compressibility="incompressible")
         midpoints=[(g.wake_xyz[grids[g.name]][:-1]
                     +g.wake_xyz[grids[g.name]][1:]).reshape(-1,3)/2
                    for g in current.groups]
@@ -892,11 +905,13 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             min_projection=min(min_projection,float(np.min(
                 np.einsum("fi,fi->f",cross,ref_n)/np.einsum("fi,fi->f",ref_n,ref_n))))
         slip_rms=float(np.sqrt(np.mean(np.asarray(slips)**2)))
-        record=dict(iteration=iteration,CL=state["CL"],CL_gamma=state["CL_gamma"], groups=state["group_results"],
-                    CD_pressure=state["CD_pressure"],CM_y=state["CM_y"],
+        record=dict(iteration=iteration,CL=physical_state["CL"],CL_gamma=physical_state["CL_gamma"],
+                    groups=physical_state["group_results"],
+                    CD_pressure=physical_state["CD_pressure"],CM_y=physical_state["CM_y"],
+                    coordinate_space="physical",
                     elapsed_seconds=time.perf_counter()-start,
-                    wall_dual_rms=state["wall_dual_rms"],jump_rms=state["jump_rms"],
-                    pressure_kutta_rms=state["pressure_kutta_rms"],
+                    wall_dual_rms=physical_state["wall_dual_rms"],jump_rms=physical_state["jump_rms"],
+                    pressure_kutta_rms=physical_state["pressure_kutta_rms"],
                     map_rms=map_rms,raw_map_residual=map_error,direction_residual=direction_error,
                     normal_slip_rms=slip_rms,minimum_area_ratio=min_area,
                     minimum_projection_ratio=min_projection,
@@ -906,7 +921,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         prev_record = history[-2] if iteration > 0 else {}
         not_collapsed = (iteration == 0) or (prev_record.get("backtracking_factor", 1.0) >= min_backtrack_factor)
         eng_checks_step, span = evaluate_l1_checks(
-            history, state, map_rms,
+            history, physical_state, map_rms,
             geometry_tol=geometry_tol, load_cl_tol=load_cl_tol,
             load_cd_tol=load_cd_tol, load_cm_tol=load_cm_tol,
             load_window=load_window, not_collapsed=not_collapsed,
@@ -929,7 +944,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         record["load_window_span"] = span
         record["engineering_checks"] = eng_checks_step
         if save_callback:
-            save_callback(iteration,current,state,record)
+            save_callback(iteration,_to_physical_mesh(current),physical_state,record)
         if stop_at_engineering and stop is None and all(record["engineering_checks"].values()):
             stop = iteration + continue_steps
         if iteration==iterations or iteration == stop:
@@ -1028,7 +1043,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         core_radius=core_radius, diffusion=diffusion,
         disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
         symmetry=effective_symmetry)
-    balance = aggregate_balance_diagnostics(wakes, state["CL"])
+    balance = aggregate_balance_diagnostics(wakes, physical_state["CL"])
     balance.update(filament_direction_residual=direction_error,
                    filament_normal_slip_rms=slip_rms)
     eng_checks = dict(record["engineering_checks"], geometry=(status == "completed"))
@@ -1056,13 +1071,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     record.update(wakes=wakes, engineering_checks=eng_checks,
                   balance_diagnostics=balance, balance_checks=balance_checks,
                   equilibrium_checks=checks)
-    if mach_val > 0.0:
-        inv_scale = np.array([1.0, 1.0 / beta_val, 1.0 / beta_val], dtype=float)
-        wake_coords = {g.name: np.asarray(g.wake_xyz, float) * inv_scale for g in current.groups}
-        current = with_wake_xyz(physical_mesh, wake_coords)
-        state = apply_gothert_loads(current, state, mach_val, physical_alpha)
-    else:
-        state = dict(state, mach=0.0, beta=1.0, compressibility="incompressible")
+    current = _to_physical_mesh(current)
+    state = physical_state
     return dict(mesh=current,state=state,history=history,status=status,
                 iterations=len(history)-1,
                 converged=engineering_converged,
