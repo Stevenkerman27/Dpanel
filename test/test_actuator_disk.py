@@ -604,6 +604,74 @@ def test_symmetry_compatibility_guard_and_full_domain_fallback():
     assert np.max(np.abs(fw_auto["state"]["cp"] - fw_ref["state"]["cp"])) < 1e-10
 
 
+def test_wakeless_closed_body_differentiable_branch_includes_actuator_disks():
+    """Closed bodies without wakes must couple actuator disks in fixed_candidate_loads and autograd."""
+    from panel.automatic_wake import fixed_candidate_loads
+    from panel.face_sensitivity import face_sensitivity
+    from panel.run_p1_closed import icosphere
+
+    xyz, faces = icosphere(level=1, radius=1.0)
+    body = candidate_mesh(xyz, faces, reference_area=math.pi, reference_chord=2.0, symmetry=False)
+    assert not body.groups
+
+    # 1. Zero thrust matches unpowered closed-body solve.
+    d_zero = ActuatorDisk(center=(-1.5, 0.0, 0.4), diameter=2.0, Tc=0.0, swirl=False, coupling="one_way")
+    fwd_zero = solve_multi(body, 0.0, disks=[d_zero])
+    diff_zero, info_zero = fixed_candidate_loads(body, torch.as_tensor(xyz, dtype=torch.float64), 0.0, disks=[d_zero])
+    assert info_zero["kutta"] == "none"
+    np.testing.assert_allclose(diff_zero.detach().numpy(), [fwd_zero["CL"], fwd_zero["CD_pressure"]], atol=1e-12)
+
+    # 2. Offset thrusted disk matches solve_multi forward loads and central-difference gradients.
+    prop = ActuatorDisk(center=(-1.5, 0.0, 0.4), diameter=2.0, Tc=1.0, swirl=False, coupling="one_way")
+    fwd = solve_multi(body, 0.0, disks=[prop])
+    xyz_t = torch.tensor(xyz, dtype=torch.float64, requires_grad=True)
+    tc_t = torch.tensor(prop.Tc, dtype=torch.float64, requires_grad=True)
+    center_t = torch.tensor(prop.center, dtype=torch.float64, requires_grad=True)
+    loads, _ = fixed_candidate_loads(
+        body, xyz_t, 0.0, disks=[prop],
+        disk_params={"Tc": tc_t, "center": center_t},
+    )
+    np.testing.assert_allclose(loads.detach().numpy(), [fwd["CL"], fwd["CD_pressure"]], atol=1e-11)
+    assert abs(float(loads[0].detach())) > 0.25 and abs(float(loads[1].detach())) > 0.10
+
+    obj = loads[0] + 2.0 * loads[1]
+    g_xyz, g_tc, g_center = torch.autograd.grad(obj, (xyz_t, tc_t, center_t))
+
+    def eval_obj(x_np, tc_val, c_val):
+        with torch.no_grad():
+            res, _ = fixed_candidate_loads(
+                body, torch.tensor(x_np, dtype=torch.float64), 0.0, disks=[prop],
+                disk_params={
+                    "Tc": torch.tensor(tc_val, dtype=torch.float64),
+                    "center": torch.tensor(c_val, dtype=torch.float64),
+                },
+            )
+            return float((res[0] + 2.0 * res[1]).item())
+
+    eps = 1e-5
+    fd_tc = (eval_obj(xyz, prop.Tc + eps, prop.center) - eval_obj(xyz, prop.Tc - eps, prop.center)) / (2.0 * eps)
+    np.testing.assert_allclose(float(g_tc), fd_tc, rtol=1e-5, atol=1e-7)
+    for ax in range(3):
+        cp = list(prop.center); cp[ax] += eps
+        cm = list(prop.center); cm[ax] -= eps
+        fd_c = (eval_obj(xyz, prop.Tc, cp) - eval_obj(xyz, prop.Tc, cm)) / (2.0 * eps)
+        np.testing.assert_allclose(float(g_center[ax]), fd_c, rtol=1e-5, atol=1e-7)
+
+    rng = np.random.default_rng(11)
+    direction = rng.standard_normal(xyz.shape)
+    direction /= np.linalg.norm(direction)
+    ad_dir = float((g_xyz.numpy() * direction).sum())
+    fd_dir = (eval_obj(xyz + eps * direction, prop.Tc, prop.center)
+              - eval_obj(xyz - eps * direction, prop.Tc, prop.center)) / (2.0 * eps)
+    np.testing.assert_allclose(ad_dir, fd_dir, rtol=1e-5, atol=1e-7)
+
+    # 3. face_sensitivity on powered closed body also matches forward loads.
+    fs_loads, fs_fields = face_sensitivity(body, 0.0, disks=[prop])
+    np.testing.assert_allclose(fs_loads, [fwd["CL"], fwd["CD_pressure"]], atol=1e-11)
+    assert np.isfinite(fs_fields["dCL_dn"]).all()
+
+
+
 
 
 

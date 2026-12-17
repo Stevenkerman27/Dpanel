@@ -336,6 +336,7 @@ def fixed_candidate_loads(mesh, wall_xyz, alpha_deg, *, reference_area=None,
         wall_xyz = .5*(wall_xyz + wall_xyz[partner]*wall_xyz.new_tensor([1., -1., 1.]))
 
     if not mesh.groups:
+        from .actuator_disk import coerce_disks, evaluate_disk_field, weak_source_rhs
         from .p1_assembly_torch import cuda_assembly_chunks, mesh_kernel, weak_doublet_matrix
         from .p1_galerkin_wall import _duffy_rule
 
@@ -347,19 +348,65 @@ def fixed_candidate_loads(mesh, wall_xyz, alpha_deg, *, reference_area=None,
         bary, weights = (wx.new_tensor(a) for a in _duffy_rule(3))
         points = torch.einsum("qi,fij->fqj", bary, geometry["triangles"])
         tests = 2*geometry["areas"][:, None, None]*weights[None, :, None]*bary
-        face_chunk, target_chunk = cuda_assembly_chunks(asm_dev, for_grad=wx.requires_grad)
-        operator = weak_doublet_matrix(geometry["triangles"], points, tests, faces, faces,
+        disk_tuple = coerce_disks(disks)
+        overrides_arg = None
+        if disk_params is not None:
+            param_list = [disk_params] if isinstance(disk_params, dict) else list(disk_params)
+            if len(param_list) != len(disk_tuple):
+                raise ValueError("disk_params length must match disks length")
+            overrides_arg = [
+                ({k: (v.to(device=work_dev) if torch.is_tensor(v)
+                      else torch.as_tensor(v, dtype=wx.dtype, device=work_dev))
+                  for k, v in mapping.items()} if mapping else None)
+                for mapping in param_list
+            ]
+        need_grad = wx.requires_grad or any(
+            torch.is_tensor(v) and v.requires_grad
+            for ov in (overrides_arg or ()) if ov for v in ov.values()
+        )
+        face_chunk, target_chunk = cuda_assembly_chunks(asm_dev, for_grad=need_grad)
+        operator = weak_doublet_matrix(geometry["triangles"].to(device=asm_dev),
+                                       points.to(device=asm_dev), tests.to(device=asm_dev),
+                                       faces.to(device=asm_dev), faces.to(device=asm_dev),
                                        len(wx), len(wx), self_faces=True,
                                        face_chunk=face_chunk, target_chunk=target_chunk,
-                                       device=asm_dev)
+                                       device=asm_dev).to(device=work_dev)
         angle = np.deg2rad(alpha_deg)
         flow = wx.new_tensor([np.cos(angle), 0., np.sin(angle)])
         lift = wx.new_tensor([-np.sin(angle), 0., np.cos(angle)])
         rhs = wx.new_zeros(len(wx)).index_add(
             0, faces.flatten(), -torch.einsum("fqk,fq->fk", tests, points @ flow).flatten())
+        v_disk_tan = None
+        dcp0_face = None
+        if disk_tuple:
+            inflows_t = (
+                None if disk_inflows is None else [
+                    None if v is None else torch.as_tensor(v, dtype=wx.dtype, device=work_dev)
+                    for v in disk_inflows
+                ]
+            )
+            v_disk_face, dcp0_face = evaluate_disk_field(
+                disk_tuple, geometry["centers"], flow,
+                symmetry=False, inflows=inflows_t, param_overrides=overrides_arg,
+            )
+            sigma_disk = (v_disk_face * geometry["normals"]).sum(dim=1)
+            v_disk_tan = v_disk_face - sigma_disk[:, None] * geometry["normals"]
+            rhs_disk = weak_source_rhs(
+                geometry["triangles"].to(device=asm_dev), sigma_disk.to(device=asm_dev),
+                points.to(device=asm_dev), tests.to(device=asm_dev),
+                faces.to(device=asm_dev), len(wx),
+                self_faces=True, target_face_offset=0,
+                face_chunk=face_chunk, target_chunk=target_chunk,
+                device=asm_dev, checkpoint_blocks=False,
+            ).to(device=work_dev)
+            rhs = rhs - rhs_disk
         mu = torch.linalg.solve(operator, rhs)
         velocity = torch.einsum("fi,fij->fj", mu[faces], geometry["basis_gradients"])
-        pressure = 1.-velocity.square().sum(dim=1)
+        if disk_tuple:
+            velocity = velocity + v_disk_tan
+            pressure = 1. - velocity.square().sum(dim=1) + dcp0_face
+        else:
+            pressure = 1. - velocity.square().sum(dim=1)
         force = -((pressure*geometry["areas"])[:, None]*geometry["normals"]).sum(dim=0)
         area = mesh.reference_area if reference_area is None else reference_area.to(device=work_dev) if torch.is_tensor(reference_area) else reference_area
         return (torch.stack((force @ lift, force @ flow))/area).to(device=wall_xyz.device), dict(kutta="none")
