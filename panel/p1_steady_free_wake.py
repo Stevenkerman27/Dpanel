@@ -1122,6 +1122,7 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
         history[-1]["equilibrium_checks"]["contacts"] = c_ok
     engineering_converged=bool(not blocked_geometry and all(history[-1]["engineering_checks"].values()))
     physical_equilibrium=bool(not blocked_geometry and all(history[-1]["equilibrium_checks"].values()))
+    current = replace(current, wake_operator_mode=("free_sheet" if core_radius is not None else "fixed"))
     return dict(mesh=current,state=state,history=history,face_velocity=panel_velocity,
                 iterations=len(history)-1,seconds=time.perf_counter()-t0,
                 converged=engineering_converged,

@@ -65,7 +65,7 @@ def load_p1_model(surface, data, reference):
     return model, wing
 
 
-def _sensitivity(field, model, state, device, solve_device=None, disks=()):
+def _sensitivity(field, model, state, device, solve_device=None, disks=(), wake_mode=None):
     import numpy as np
     from panel.face_sensitivity import face_sensitivity
     print("计算面元法向敏感性：CL / CD", flush=True)
@@ -76,7 +76,7 @@ def _sensitivity(field, model, state, device, solve_device=None, disks=()):
     loads, fields = face_sensitivity(
         model, state["alpha_deg"], kutta=state["kutta"],
         device=device, solve_device=solve_device, disks=disks,
-        disk_inflows=disk_inflows,
+        disk_inflows=disk_inflows, wake_mode=wake_mode,
     )
     if not np.allclose(loads, [state["CL"], state["CD_pressure"]], atol=2e-6, rtol=2e-5):
         raise ValueError("伴随解与当前载荷不一致，无法显示敏感性")
@@ -481,7 +481,10 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
     if final.get("propulsion"):
         field["disks"] = final["propulsion"]["disks"]
     if sensitivity:
-        _sensitivity(field, value["mesh"], final, assembly_device, solve_device=solve_device, disks=disks)
+        sens_mode = ("free_filament" if wake_method == "filament"
+                     else ("free_sheet" if core_radius is not None else "fixed"))
+        _sensitivity(field, value["mesh"], final, assembly_device, solve_device=solve_device,
+                     disks=disks, wake_mode=sens_mode)
     last = history[-1] if history else {}
     from panel.wake_far_field import EXTENSION
     out = dict(mode="free", extension_chords=EXTENSION, wake_method=wake_method, wake_method_requested=requested_method,

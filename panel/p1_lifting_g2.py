@@ -56,6 +56,7 @@ class MultiLiftingMesh:
     reference_chord: float
     reference_point: np.ndarray
     symmetry: bool = False
+    wake_operator_mode: str | None = None
 
 
 def from_grouped_half_surface(data, reference=None):

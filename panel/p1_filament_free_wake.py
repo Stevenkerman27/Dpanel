@@ -1071,7 +1071,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     record.update(wakes=wakes, engineering_checks=eng_checks,
                   balance_diagnostics=balance, balance_checks=balance_checks,
                   equilibrium_checks=checks)
-    current = _to_physical_mesh(current)
+    current = replace(_to_physical_mesh(current), wake_operator_mode="free_filament")
     state = physical_state
     return dict(mesh=current,state=state,history=history,status=status,
                 iterations=len(history)-1,
