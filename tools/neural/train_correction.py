@@ -36,12 +36,21 @@ from panel.neural import (
 
 def _load_shards(shard_dir: Path, *, only_converged: bool = False) -> list[dict]:
     records: list[dict] = []
+    skipped_bad = 0
     for p in sorted(shard_dir.glob("shard_*.pt")):
         items = torch.load(p, map_location="cpu", weights_only=False)
         for rec in items:
             if only_converged and not rec.get("converged", True):
                 continue
+            if not all(
+                bool(torch.isfinite(rec[k]).all())
+                for k in ("cp_panel", "u_e_panel", "cp_rans", "cf_rans", "loads_rans")
+            ):
+                skipped_bad += 1
+                continue
             records.append(rec)
+    if skipped_bad:
+        print(f"[_load_shards] Skipped {skipped_bad} non-finite records from {shard_dir}", flush=True)
     return records
 
 

@@ -187,6 +187,19 @@ def precompute_split(
                 solve_device=device,
             )
             solve_s = time.perf_counter() - t0
+            cp_p = outlet.cp[0].detach().cpu().to(torch.float32)
+            ue_p = outlet.u_e[0].detach().cpu().to(torch.float32)
+            if (
+                not bool(torch.isfinite(cp_p).all())
+                or not bool(torch.isfinite(ue_p).all())
+                or not bool(np.isfinite(cp_rans).all())
+                or not bool(np.isfinite(cf_rans).all())
+                or not bool(np.isfinite([st["CL"], st["CD_pressure"], st["CM_y"]]).all())
+                or float(cp_p.abs().max()) > 500.0
+            ):
+                raise RuntimeError(
+                    f"Non-finite or blown-up outlet (max|cp|={float(cp_p.abs().max()):.1f}, CL={st['CL']})"
+                )
             conv = bool(st.get("converged", True))
             n_solved += 1
             if conv:
@@ -204,8 +217,8 @@ def precompute_split(
                 "faces": torch.from_numpy(faces.astype(np.int32)),
                 "neighbors": nbr.to(torch.int32),
                 "neighbor_mask": nmask.to(torch.bool),
-                "cp_panel": outlet.cp[0].detach().cpu().to(torch.float32),
-                "u_e_panel": outlet.u_e[0].detach().cpu().to(torch.float32),
+                "cp_panel": cp_p,
+                "u_e_panel": ue_p,
                 "cp_rans": torch.from_numpy(cp_rans.astype(np.float32)),
                 "cf_rans": torch.from_numpy(cf_rans.astype(np.float32)),
                 "loads_rans": torch.tensor([c.cl, c.cd, c.cmy], dtype=torch.float32),
@@ -213,6 +226,7 @@ def precompute_split(
                 "loads_panel": torch.tensor([st["CL"], st["CD_pressure"], st["CM_y"]], dtype=torch.float32),
                 "n_wake_groups": int(len(pmesh.groups)),
                 "converged": conv,
+                "free_wake_status": str(st.get("free_wake_status", "ok")),
                 "free_wake_iterations": int(st.get("free_wake_iterations", 0)),
                 "solve_seconds": float(solve_s),
             }
