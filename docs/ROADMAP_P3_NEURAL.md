@@ -1,6 +1,6 @@
 # P3 路线图：可微智能增广三维面元求解器（亚声速可压缩、黏性与失速）
 
-> **状态**：设计方案定稿待审阅（2026-12-18，经 `/grill-me` 全分支对齐）  
+> **状态**：原型已审计，正式验收未通过；见 [复核与复现实验](../verification/neural/README.md)。
 > **前置基线**：P1 自由尾迹闭环、P2-Polar、P2-1 亚声速 3D Göthert 压缩性与 P2-Prop 物理审计 #1–#8 已全部验收（见 [STATUS.md](../STATUS.md)）。  
 > **理论依据**：[Literature-Vault 势流与可微伴随技术路线综述](file:///D:/Literature-Vault/Literature/04-势流与可微伴随/智能增广势流与面元求解器技术路线综述.md)（APHYNITY、No-Token Transolver / ANO、B-GNN、PG-RANS-GNN、VortexNet、SATO、NeuralFoil）。
 
@@ -48,11 +48,11 @@ flowchart LR
     DER --> GUARD["在线护栏\nmax(M_loc)<0.95 + 马氏距离置信度"]
 ```
 
-### 为什么这套双模结构能兼顾说服力与速度
+### 双模式的用途与待验证假设
 
-1. **精确模式（$F_p^{\text{exact}} + F_a$）是唯一权威物理定义**：公开 RANS 数据总计约万量级，在 `.58` 双 RTX PRO 6000 上离线跑完全部精确 DPanel 涡线自由尾迹只需数小时。$F_a$ 严格在**真实 DPanel 输出**上以 APHYNITY 最小范数约束训练与验证，**论文精度验收、单机伴随优化、生成器外环复算审计 100% 走真物理求解器**，不存在“代理套代理”的科学硬伤。
-2. **高速模式（$\hat{F}_p + F_a$）专为生成器内环服务**：$\hat{F}_p$ 不消耗任何 RANS 算力，可由 DPanel 在数万随机多翼/BWB/翼身几何上生成无限免费真值（并叠加几何微扰差分 / VJP 方向导数监督）训至极高精度；推理时将 $F_p^{\text{exact}}$ 无缝替换为 $\hat{F}_p$，下游派生层与冻结的 $F_a$ **原封不动**。
-3. **跨模切换鲁棒性**：在 $F_a$ 后期微调可选加入极小幅度接口噪声（匹配 $\hat{F}_p - F_p^{\text{exact}}$ 的典型误差量级），消除插拔切换时的微小分布漂移；生成器交替训练外环定期切回 $F_p^{\text{exact}} + F_a$ 审计并微调 $\hat{F}_p$。
+1. **真实面元模式**：用 L1 通过的 DPanel 出口训练修正头，作模式切换的对照。准确度和优化收益须用独立高保真数据验收。
+2. **高速模式**：代理学习 DPanel 的场与冻结尾迹导数，推理时复用修正头。只有当未见几何上的最终载荷、场和设计梯度都合格时才接入生成器。
+3. **跨模切换鲁棒性**：对比冻结修正、真实/代理配对训练与最终场蒸馏；分别校准两种模式的护栏，并计入回退成本。
 
 ### 速度预算对照（批量 64–256 架，RTX PRO 6000，FP32）
 
@@ -62,7 +62,7 @@ flowchart LR
 | **$\hat{F}_p$（面板基线代理）** | 纯 No-Token Transolver（2 层, `W=96–128`, 4 head, `slices=[16,8]`） | `~0.85–1.0×` |
 | **$F_a$（APHYNITY 修正头）** | No-Token Transolver（± $K=3$ 邻边残差，2 层, `W=96`, 4 head, `slices=[16,8]`） | `~0.75–0.95×` |
 | **几何/派生层共享开销** | 稀疏面梯度 + 解析 $M_{\text{loc}} / \mathbf{C}_f^{\text{base}}$ + $K=3$ 邻接预建 | `~0.05–0.10×` |
-| **高速模式总计（$\hat{F}_p + F_a$）** | 双模块串联共享几何编码 | **`~1.65–2.0×`（吞吐 $\ge 50\%$，达标）** |
+| **高速模式总计（$\hat{F}_p + F_a$）** | 双模块串联共享几何编码 | **`~1.65–2.0×`（吞吐 $\ge 50\%$，待实测）** |
 
 ---
 
@@ -261,30 +261,33 @@ test/
 
 ### 8.2 分阶段任务清单与硬验收门禁
 
-#### Phase 0：核心基础设施与合成闭环验证（本机 RTX 5060，已完成）
+#### Phase 0：核心基础设施与合成闭环验证
 - [x] 实现 `features.py`（4 通道出口契约、$K=3$ 邻接、`∇sCp`、$M_{\text{loc}}$、$Re_x$、解析平板 $\mathbf{C}_f^{\text{base}}$），单测验证平移/尺度不变性与解析梯度误差 `< 1e-5`；
-- [x] 实现 `sensors.py`（`surface` / `taps` / `integral` 虚拟传感器 + 掩码机制 + 面积守恒投影），验证投影前后全局 $(C_L, C_D, C_M)$ 守恒；
+- [x] 实现 `sensors.py` 的三类观测、掩码与面积加权映射，验证等面积平面上的通道积分。
+- [ ] 验证异网格曲面真实载荷和力矩闭合，统一摩阻切向监督；补齐 FP32 出口测试。
 - [x] 实现 `backbones.py`（Arm A 纯 No-Token Transolver、Arm B 混合 $K=3$ 邻边残差，`bmm` 融合与因子化边滤波）与 `aphynity.py`（表面 $H^1$ 范数 + 自适应增广拉格朗日）；
 - [x] 实现 `exact_bridge.py` 并将精确模式（$M=0 / 0.4$ 固定尾迹与 $M=0.3$ 冻结涡线自由尾迹）与高速模式（Arm A/B）全几何 VJP 梯度用中心有限差分验证通过（相对误差 `< 1e-4`）；
-- [x] 合成玩具测试（用 DPanel + 人工解析可压缩/黏性/失速扰动场构造混合 `surface` + 仅 `integral` 数据），验证 APHYNITY 在附着区残差自动趋零、失速区准确拟合且欠定积分样本无棋盘格震荡；本机 RTX 5060 批吞吐基准（`B=64, N=2000`，前向+几何 VJP）Arm A `1.20 ms/架`（`1.58×`）、Arm B `1.39 ms/架`（`1.82×`），双双满足 `≤ 2.0×` 速度门禁（见 [phase0_speed_rtx5060.json](../verification/neural/phase0_speed_rtx5060.json)）。
+- [x] 合成玩具测试（用 DPanel + 人工解析可压缩/黏性/失速扰动场构造混合 `surface` + 仅 `integral` 数据），验证 APHYNITY 在附着区残差自动趋零、失速区准确拟合且欠定积分样本无棋盘格震荡。
+- [x] 完成随机面心微基准与 [真实顶点快模式复核](../verification/neural/README.md)；同任务 GRASS 速度验收见 Phase 3。
 
 #### Phase 1：公开数据拉取、筛选与离线 DPanel 基线批算（`.58` 双 RTX PRO 6000）
 - [x] 在 `.58` 完成仿 GRASS 建仓（裸仓 `/mnt/sda/zyx/dpanel.git`、工作树 `/mnt/sda/zyx/Dpanel`、数据目录 `/mnt/sda/zyx/Dpanel/data/{blendednet,shift_wing,wind_tunnel}`，`/mnt/sda` 余量 8.7 TB，GPU 0 空闲 95.6 GB，代理 `192.168.3.43:7890` 可达）及 **BlendedNet / SHIFT-Wing / MF-VortexNet** 摸底：
-  - **BlendedNet（免登直下，9,700 例 = train 8,830 / 1,000 构型 + test 870 / 100 构型）**：100% 亚声速无激波（$M\in[0.05, 0.50], \alpha\in[-10^\circ, 20^\circ]$），VTK 5.1 二进制全纯三角**严格封闭流形**，含完整 `cp + cf_x/cf_y/cf_z`（与 `case_data.dat` 六位小数积分对齐 `<1.3e-5`）与原始 **`model.vsp3 + geom_params.ini`**；**必避格式坑**：① `case_data.dat` 统一用 `S_ref=1.0 m², c_ref=1.0 m, origin=(0,0,0)` 无量纲化；② `model.vsp3`/`geom_params.ini` 为 `mm` 而 `.vtk` 为 `m`（差 `1000×`）；③ 剔除 `train/vtk` 2 个孤儿文件（`case_4229`/`case_4639`），以 ZIP 内 `case_data.dat` 为准；④ 压缩包 22.96 GiB 支持 HTTP Range，8 线程并发约 3.4 小时（或先 15 分钟拉 `test` 870 例做原型联调）。
+  - **BlendedNet（免登直下，9,700 例 = train 8,830 / 999 个有记录构型 + test 870 / 100 构型）**：来流亚声速，局部无激波条件待核验（$M\in[0.05, 0.50], \alpha\in[-10^\circ, 20^\circ]$），VTK 5.1 二进制全纯三角**严格封闭流形**，含完整 `cp + cf_x/cf_y/cf_z`（与 `case_data.dat` 六位小数积分对齐 `<1.3e-5`）与原始 **`model.vsp3 + geom_params.ini`**；**必避格式坑**：① `case_data.dat` 统一用 `S_ref=1.0 m², c_ref=1.0 m, origin=(0,0,0)` 无量纲化；② `model.vsp3`/`geom_params.ini` 为 `mm` 而 `.vtk` 为 `m`（差 `1000×`）；③ 剔除 `train/vtk` 2 个孤儿文件（`case_4229`/`case_4639`），以 ZIP 内 `case_data.dat` 为准。
   - **SHIFT-Wing（`luminary-shift/Wing-sample` 自动审批、`luminary-shift/WING` 人工审批，需配置 `HF_TOKEN`）**：全库 10,384 例含体网格达 **9.21 TB**（禁止整库克隆）；待配 `HF_TOKEN` 后仅拉 `.json`（41 MB）筛选 $M_\infty \le 0.68$ 无激波子集（估 4,000–5,000 例），并仅用 `allow_patterns` 拉 `merged_surfaces.vtp + merged_surfaces_onshape_200k.stl`（~0.95–1.2 TB）。
   - **备选 `yiren6/MF-VortexNet`**：GitHub LFS 公开免登直连，`dataset/portable/` 仅 2.18 GB（$M\in[0.36, 0.49], \alpha\in[1^\circ, 18^\circ]$，含 `cp/cf/cl/cd/cm`）。
-- [ ] 在 `.58` 后台并发拉取 BlendedNet 全量（已启动 16 并发 Range 后台拉取，24.66 GiB 约 ~2.0–2.1 MiB/s 进行中），待 SHIFT-Wing 审批后补拉亚声速无激波切片，整理风洞极曲线/测压点（含本地已有 PROWIM 洁净翼）；
-- [x] 打通 `model.vsp3 + geom_params.ini`（复用 `.58` 已有 OpenVSP `vspscript` 批导出 + 尖后缘闭合 + 移除 OpenVSP 极点 792 根针状翼尖面片改用镜像对称中弧线条带封盖 + `TECluster=1.0`，`F=1484` 闭表面）→ 6D 法向感知面积守恒 FUN3D `(cp, cf)` 投影（`test/case_000` 投影 `ΔCL = -0.0013` / `-0.7%`，无修正前 DPanel 自由尾迹相对 FUN3D `Cp_rmse = 0.1029`、`CL = 0.1810 vs 0.1827` 差 `-0.9%`，3 步收敛）；
-- [ ] 在 `.58` GPU 0 断点续跑全部样本的 DPanel 涡线自由尾迹（内置 3D Göthert）基线，统计 L1 收敛率并导出统一分片数据集（已配置 `tools/neural/run_blendednet_pipeline.sh` 在全量解压后自动衔接 GPU 0 预计算 → Phase 2 Arm A/B 与异构传感器消融 → Phase 3 `F̂_p` 与双模切换验收）。
+- [x] BlendedNet 已下载并解压，记录 4 个损坏 VTK；载荷表与可用表面样本分别计数。
+- [ ] 补充高亚声速、跨拓扑及固定 Re/M 的扫角数据。
+- [x] 打通 `model.vsp3 + geom_params.ini`（复用 `.58` 已有 OpenVSP `vspscript` 批导出 + 尖后缘闭合 + 移除 OpenVSP 极点 792 根针状翼尖面片改用镜像对称中弧线条带封盖 + `TECluster=1.0`，`F=1484` 闭表面）→ 6D 法向感知面积加权 FUN3D `(cp, cf)` 投影（`test/case_000` 投影 `ΔCL = -0.0013` / `-0.7%`，无修正前 DPanel 自由尾迹相对 FUN3D `Cp_rmse = 0.1029`、`CL = 0.1810 vs 0.1827` 差 `-0.9%`，3 步收敛）；
+- [ ] 先建立配置指纹、失败样本隔离与覆盖率报告，验证重跑和 VJP 补算，再批算有效物理基线。
 
 #### Phase 2：APHYNITY 修正头训练、主干消融与虚拟传感器验证（`.58`）
-- [ ] 在精确 DPanel 基线上执行 **Arm A（纯 No-Token Transolver）vs Arm B（混合 $K=3$ 邻边）** 同参数/同数据/同调度受控消融；
+- [ ] 先在相同几何留出集上比较直接 RANS 场预测、固定尾迹修正、自由尾迹修正与快模式；检查每项载荷、表面场及域外覆盖，再选 Arm A/B 并锁定盲测。
 - [ ] 执行**虚拟传感器消融实验**：对比「纯表面监督」vs「混合表面 + 仅 $C_L/C_D$ 积分 + 稀疏测压点监督」，验证加入纯积分/测压数据可稳定降低跨构型误差且不破坏表面场光滑性；
 - [ ] 输出分工况误差报告（低马赫附着流、$M=0.4\sim 0.65$ 高亚声速非线性压缩、近失速与失速后 $C_{L,\max}$ 及俯仰力矩拐折），验收目标：测试集未见几何附着区 $C_L$ MAE `< 0.015`、$C_D$ MAE `< 15–25 counts`、失速峰 $C_{L,\max}$ 趋势准确还原。
 
 #### Phase 3：免费 DPanel 大规模预训练快代理 $\hat{F}_p$ 与速度/双模切换验收（`.58`）
 - [ ] 用 DPanel 离线合成覆盖 BWB + 翼身 + 1–3 翼多翼构型（兼容 `GRASS-plane` CST 放样）的 2–5 万例自由尾迹基线及成对几何微扰；
-- [ ] 训练纯 No-Token Transolver 面板代理 $\hat{F}_p$（含切向速度硬投影 + 几何微扰差分 / VJP 监督）；
+- [ ] 对比 No-Token 与 K=3 + VJP 代理，显式启用训练配置、核对标签覆盖率，按端到端切换误差和梯度选模。
 - [ ] **硬门禁验收**：
   1. **速度门禁**：批量 64/256 架前向 + 全几何 VJP 耗时 **$\le 2.0\times$** `GRASS-plane` `B-no-token` Transolver；
   2. **双模切换一致性**：将 $F_p^{\text{exact}}$ 切换为 $\hat{F}_p$ 后，端到端 $(C_L, C_D, C_M)$ 增量偏差显著小于总 RANS 误差，且表面梯度方向余弦相似度高。
