@@ -1,0 +1,1699 @@
+{
+  "schema": "dpanel_p3_stage2_bwb_audit_v1",
+  "device": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition (.58 GPU 0)",
+  "geoms": [
+    "geom_000",
+    "geom_001",
+    "geom_002",
+    "geom_003",
+    "geom_004",
+    "geom_005"
+  ],
+  "n_cases": 56,
+  "projection": {
+    "w25": {
+      "label": "TessW25_OutCluster025",
+      "faces": 1484,
+      "n_cases": 56,
+      "vtk_vs_table": {
+        "n": 56,
+        "mae": [
+          1e-05,
+          1.10248,
+          1e-05
+        ],
+        "p95": [
+          1e-05,
+          2.57384,
+          3e-05
+        ],
+        "max": [
+          2e-05,
+          3.78645,
+          5e-05
+        ],
+        "cd_gt5": 0,
+        "cd_gt25": 0
+      },
+      "raw_proj_vs_vtk": {
+        "n": 56,
+        "mae": [
+          0.0034,
+          8.74653,
+          0.00144
+        ],
+        "p95": [
+          0.00642,
+          24.01468,
+          0.00291
+        ],
+        "max": [
+          0.00973,
+          34.97887,
+          0.00411
+        ],
+        "cd_gt5": 29,
+        "cd_gt25": 3
+      },
+      "raw_proj_vs_table": {
+        "all": {
+          "n": 56,
+          "mae": [
+            0.0034,
+            9.52453,
+            0.00145
+          ],
+          "p95": [
+            0.00643,
+            25.3213,
+            0.00293
+          ],
+          "max": [
+            0.00972,
+            36.90706,
+            0.00413
+          ],
+          "cd_gt5": 31,
+          "cd_gt25": 3
+        },
+        "low_alpha": {
+          "n": 28,
+          "mae": [
+            0.00205,
+            3.71705,
+            0.00091
+          ],
+          "p95": [
+            0.00446,
+            11.97511,
+            0.00197
+          ],
+          "max": [
+            0.00459,
+            16.15846,
+            0.00199
+          ],
+          "cd_gt5": 6,
+          "cd_gt25": 0
+        },
+        "high_alpha": {
+          "n": 15,
+          "mae": [
+            0.00478,
+            20.81715,
+            0.00195
+          ],
+          "p95": [
+            0.00855,
+            32.17691,
+            0.00378
+          ],
+          "max": [
+            0.00972,
+            36.90706,
+            0.00413
+          ],
+          "cd_gt5": 15,
+          "cd_gt25": 3
+        },
+        "cd_pressure_mae_cts": 9.323,
+        "cd_friction_mae_cts": 0.809
+      },
+      "cons_proj_vs_vtk": {
+        "n": 56,
+        "mae": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "p95": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "max": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "cd_gt5": 0,
+        "cd_gt25": 0
+      },
+      "cons_proj_vs_table": {
+        "all": {
+          "n": 56,
+          "mae": [
+            1e-05,
+            1.10248,
+            1e-05
+          ],
+          "p95": [
+            1e-05,
+            2.57384,
+            3e-05
+          ],
+          "max": [
+            2e-05,
+            3.78645,
+            5e-05
+          ],
+          "cd_gt5": 0,
+          "cd_gt25": 0
+        },
+        "high_alpha": {
+          "n": 15,
+          "mae": [
+            0.0,
+            1.33819,
+            2e-05
+          ],
+          "p95": [
+            1e-05,
+            2.98493,
+            4e-05
+          ],
+          "max": [
+            1e-05,
+            3.78645,
+            5e-05
+          ],
+          "cd_gt5": 0,
+          "cd_gt25": 0
+        }
+      },
+      "surface_distortion": {
+        "dcp_rms_mean": 0.00519,
+        "dcp_rms_p95": 0.00969,
+        "dcp_max_mean": 0.01527,
+        "dcp_max_p95": 0.03278,
+        "dcf_rms_mean": 5.8e-05,
+        "cf_dropped_normal_rms_mean": 0.000319,
+        "unhit_faces_max": 4,
+        "area_rel_diff_mean": 0.00353
+      }
+    },
+    "w33": {
+      "label": "TessW33_OutCluster025",
+      "faces": 1980,
+      "n_cases": 56,
+      "vtk_vs_table": {
+        "n": 56,
+        "mae": [
+          1e-05,
+          1.10248,
+          1e-05
+        ],
+        "p95": [
+          1e-05,
+          2.57384,
+          3e-05
+        ],
+        "max": [
+          2e-05,
+          3.78645,
+          5e-05
+        ],
+        "cd_gt5": 0,
+        "cd_gt25": 0
+      },
+      "raw_proj_vs_vtk": {
+        "n": 56,
+        "mae": [
+          0.00324,
+          7.85602,
+          0.00147
+        ],
+        "p95": [
+          0.00662,
+          22.62654,
+          0.00306
+        ],
+        "max": [
+          0.00932,
+          26.20144,
+          0.00414
+        ],
+        "cd_gt5": 29,
+        "cd_gt25": 2
+      },
+      "raw_proj_vs_table": {
+        "all": {
+          "n": 56,
+          "mae": [
+            0.00325,
+            8.60139,
+            0.00148
+          ],
+          "p95": [
+            0.00662,
+            23.77646,
+            0.00308
+          ],
+          "max": [
+            0.00931,
+            28.12963,
+            0.00416
+          ],
+          "cd_gt5": 32,
+          "cd_gt25": 3
+        },
+        "low_alpha": {
+          "n": 28,
+          "mae": [
+            0.00197,
+            3.84241,
+            0.00093
+          ],
+          "p95": [
+            0.00431,
+            13.6686,
+            0.00204
+          ],
+          "max": [
+            0.00485,
+            16.4357,
+            0.00211
+          ],
+          "cd_gt5": 8,
+          "cd_gt25": 0
+        },
+        "high_alpha": {
+          "n": 15,
+          "mae": [
+            0.00447,
+            18.11447,
+            0.00199
+          ],
+          "p95": [
+            0.0081,
+            26.72098,
+            0.00379
+          ],
+          "max": [
+            0.00931,
+            28.12963,
+            0.00416
+          ],
+          "cd_gt5": 15,
+          "cd_gt25": 3
+        },
+        "cd_pressure_mae_cts": 8.389,
+        "cd_friction_mae_cts": 0.802
+      },
+      "cons_proj_vs_vtk": {
+        "n": 56,
+        "mae": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "p95": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "max": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "cd_gt5": 0,
+        "cd_gt25": 0
+      },
+      "cons_proj_vs_table": {
+        "all": {
+          "n": 56,
+          "mae": [
+            1e-05,
+            1.10248,
+            1e-05
+          ],
+          "p95": [
+            1e-05,
+            2.57384,
+            3e-05
+          ],
+          "max": [
+            2e-05,
+            3.78645,
+            5e-05
+          ],
+          "cd_gt5": 0,
+          "cd_gt25": 0
+        },
+        "high_alpha": {
+          "n": 15,
+          "mae": [
+            0.0,
+            1.33819,
+            2e-05
+          ],
+          "p95": [
+            1e-05,
+            2.98493,
+            4e-05
+          ],
+          "max": [
+            1e-05,
+            3.78645,
+            5e-05
+          ],
+          "cd_gt5": 0,
+          "cd_gt25": 0
+        }
+      },
+      "surface_distortion": {
+        "dcp_rms_mean": 0.00469,
+        "dcp_rms_p95": 0.00963,
+        "dcp_max_mean": 0.01333,
+        "dcp_max_p95": 0.03236,
+        "dcf_rms_mean": 5.8e-05,
+        "cf_dropped_normal_rms_mean": 0.000347,
+        "unhit_faces_max": 12,
+        "area_rel_diff_mean": 0.003492
+      }
+    }
+  },
+  "free_wake_before_area_gate_fix": [
+    {
+      "label": "W25_oc025_it12_c005",
+      "params": {
+        "iterations": 12,
+        "core_radius": 0.05,
+        "wake_panels": 4,
+        "wake_chords": 4.0,
+        "initial_alpha": null
+      },
+      "convergence": {
+        "all": {
+          "ok": 43,
+          "total": 56,
+          "pct": 76.8
+        },
+        "low_alpha": {
+          "ok": 25,
+          "total": 28,
+          "pct": 89.3
+        },
+        "mid_alpha": {
+          "ok": 8,
+          "total": 13,
+          "pct": 61.5
+        },
+        "high_alpha": {
+          "ok": 10,
+          "total": 15,
+          "pct": 66.7
+        }
+      },
+      "status_counts": {
+        "completed": 54,
+        "invalid_self_intersection": 2
+      },
+      "failed_check_counts": {
+        "inner": 5,
+        "step": 3,
+        "loads": 2,
+        "contacts": 10,
+        "geometry": 2,
+        "map": 1
+      },
+      "timing_s": {
+        "median": 1.296,
+        "p95": 10.176,
+        "mean": 2.94,
+        "mean_iters": 6.52
+      },
+      "valid_vjp": {
+        "passed": 0,
+        "tested_valid_l1": 0,
+        "total_cases": 56,
+        "mean_vjp_s": 0.0
+      },
+      "baseline_err_low_alpha_valid": {
+        "n": 25,
+        "mae": [
+          0.00342,
+          60.37349,
+          0.00199
+        ],
+        "p95": [
+          0.01296,
+          163.92223,
+          0.00482
+        ],
+        "max": [
+          0.0144,
+          176.06158,
+          0.00594
+        ],
+        "cd_gt5": 25,
+        "cd_gt25": 19
+      },
+      "baseline_err_all_valid": {
+        "n": 43,
+        "mae": [
+          0.01776,
+          118.56057,
+          0.00679
+        ],
+        "p95": [
+          0.09954,
+          315.35102,
+          0.04059
+        ],
+        "max": [
+          0.14413,
+          555.36379,
+          0.04552
+        ],
+        "cd_gt5": 43,
+        "cd_gt25": 37
+      },
+      "failed_cases": [
+        {
+          "case_name": "case_0002",
+          "geom_name": "geom_000",
+          "alpha_deg": 10.01,
+          "mach": 0.4318,
+          "status": "completed",
+          "iters": 12,
+          "failed_checks": [
+            "inner"
+          ]
+        },
+        {
+          "case_name": "case_0003",
+          "geom_name": "geom_000",
+          "alpha_deg": 11.76,
+          "mach": 0.2187,
+          "status": "completed",
+          "iters": 12,
+          "failed_checks": [
+            "inner",
+            "step",
+            "loads"
+          ]
+        },
+        {
+          "case_name": "case_0004",
+          "geom_name": "geom_000",
+          "alpha_deg": -9.075,
+          "mach": 0.1428,
+          "status": "completed",
+          "iters": 12,
+          "failed_checks": [
+            "inner"
+          ]
+        },
+        {
+          "case_name": "case_0007",
+          "geom_name": "geom_000",
+          "alpha_deg": 19.92,
+          "mach": 0.3201,
+          "status": "invalid_self_intersection",
+          "iters": 12,
+          "failed_checks": [
+            "inner",
+            "step",
+            "contacts",
+            "geometry"
+          ]
+        },
+        {
+          "case_name": "case_0008",
+          "geom_name": "geom_000",
+          "alpha_deg": 16.17,
+          "mach": 0.2943,
+          "status": "invalid_self_intersection",
+          "iters": 12,
+          "failed_checks": [
+            "inner",
+            "map",
+            "step",
+            "loads",
+            "contacts",
+            "geometry"
+          ]
+        },
+        {
+          "case_name": "case_0010",
+          "geom_name": "geom_001",
+          "alpha_deg": -9.764,
+          "mach": 0.1222,
+          "status": "completed",
+          "iters": 12,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0011",
+          "geom_name": "geom_001",
+          "alpha_deg": 3.826,
+          "mach": 0.3878,
+          "status": "completed",
+          "iters": 12,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0013",
+          "geom_name": "geom_001",
+          "alpha_deg": -5.451,
+          "mach": 0.4444,
+          "status": "completed",
+          "iters": 12,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0014",
+          "geom_name": "geom_001",
+          "alpha_deg": 15.55,
+          "mach": 0.2818,
+          "status": "completed",
+          "iters": 12,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0016",
+          "geom_name": "geom_001",
+          "alpha_deg": -3.94,
+          "mach": 0.3547,
+          "status": "completed",
+          "iters": 12,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0017",
+          "geom_name": "geom_001",
+          "alpha_deg": 13.46,
+          "mach": 0.08578,
+          "status": "completed",
+          "iters": 12,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0018",
+          "geom_name": "geom_001",
+          "alpha_deg": 8.996,
+          "mach": 0.2403,
+          "status": "completed",
+          "iters": 12,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0019",
+          "geom_name": "geom_001",
+          "alpha_deg": 19.89,
+          "mach": 0.1443,
+          "status": "completed",
+          "iters": 12,
+          "failed_checks": [
+            "contacts"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "W25_oc025_it24_c005",
+      "params": {
+        "iterations": 24,
+        "core_radius": 0.05,
+        "wake_panels": 4,
+        "wake_chords": 4.0,
+        "initial_alpha": null
+      },
+      "convergence": {
+        "all": {
+          "ok": 43,
+          "total": 56,
+          "pct": 76.8
+        },
+        "low_alpha": {
+          "ok": 25,
+          "total": 28,
+          "pct": 89.3
+        },
+        "mid_alpha": {
+          "ok": 8,
+          "total": 13,
+          "pct": 61.5
+        },
+        "high_alpha": {
+          "ok": 10,
+          "total": 15,
+          "pct": 66.7
+        }
+      },
+      "status_counts": {
+        "completed": 54,
+        "invalid_self_intersection": 2
+      },
+      "failed_check_counts": {
+        "inner": 5,
+        "contacts": 10,
+        "geometry": 2
+      },
+      "timing_s": {
+        "median": 1.746,
+        "p95": 15.212,
+        "mean": 3.84,
+        "mean_iters": 9.3
+      },
+      "valid_vjp": {
+        "passed": 0,
+        "tested_valid_l1": 0,
+        "total_cases": 56,
+        "mean_vjp_s": 0.0
+      },
+      "baseline_err_low_alpha_valid": {
+        "n": 25,
+        "mae": [
+          0.00342,
+          60.37349,
+          0.00199
+        ],
+        "p95": [
+          0.01296,
+          163.92223,
+          0.00482
+        ],
+        "max": [
+          0.0144,
+          176.06158,
+          0.00594
+        ],
+        "cd_gt5": 25,
+        "cd_gt25": 19
+      },
+      "baseline_err_all_valid": {
+        "n": 43,
+        "mae": [
+          0.01776,
+          118.56057,
+          0.00679
+        ],
+        "p95": [
+          0.09954,
+          315.35102,
+          0.04059
+        ],
+        "max": [
+          0.14413,
+          555.36379,
+          0.04552
+        ],
+        "cd_gt5": 43,
+        "cd_gt25": 37
+      },
+      "failed_cases": [
+        {
+          "case_name": "case_0002",
+          "geom_name": "geom_000",
+          "alpha_deg": 10.01,
+          "mach": 0.4318,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "inner"
+          ]
+        },
+        {
+          "case_name": "case_0003",
+          "geom_name": "geom_000",
+          "alpha_deg": 11.76,
+          "mach": 0.2187,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "inner"
+          ]
+        },
+        {
+          "case_name": "case_0004",
+          "geom_name": "geom_000",
+          "alpha_deg": -9.075,
+          "mach": 0.1428,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "inner"
+          ]
+        },
+        {
+          "case_name": "case_0007",
+          "geom_name": "geom_000",
+          "alpha_deg": 19.92,
+          "mach": 0.3201,
+          "status": "invalid_self_intersection",
+          "iters": 24,
+          "failed_checks": [
+            "inner",
+            "contacts",
+            "geometry"
+          ]
+        },
+        {
+          "case_name": "case_0008",
+          "geom_name": "geom_000",
+          "alpha_deg": 16.17,
+          "mach": 0.2943,
+          "status": "invalid_self_intersection",
+          "iters": 24,
+          "failed_checks": [
+            "inner",
+            "contacts",
+            "geometry"
+          ]
+        },
+        {
+          "case_name": "case_0010",
+          "geom_name": "geom_001",
+          "alpha_deg": -9.764,
+          "mach": 0.1222,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0011",
+          "geom_name": "geom_001",
+          "alpha_deg": 3.826,
+          "mach": 0.3878,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0013",
+          "geom_name": "geom_001",
+          "alpha_deg": -5.451,
+          "mach": 0.4444,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0014",
+          "geom_name": "geom_001",
+          "alpha_deg": 15.55,
+          "mach": 0.2818,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0016",
+          "geom_name": "geom_001",
+          "alpha_deg": -3.94,
+          "mach": 0.3547,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0017",
+          "geom_name": "geom_001",
+          "alpha_deg": 13.46,
+          "mach": 0.08578,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0018",
+          "geom_name": "geom_001",
+          "alpha_deg": 8.996,
+          "mach": 0.2403,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0019",
+          "geom_name": "geom_001",
+          "alpha_deg": 19.89,
+          "mach": 0.1443,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "W25_oc025_it24_c008",
+      "params": {
+        "iterations": 24,
+        "core_radius": 0.08,
+        "wake_panels": 4,
+        "wake_chords": 4.0,
+        "initial_alpha": null
+      },
+      "convergence": {
+        "all": {
+          "ok": 44,
+          "total": 56,
+          "pct": 78.6
+        },
+        "low_alpha": {
+          "ok": 25,
+          "total": 28,
+          "pct": 89.3
+        },
+        "mid_alpha": {
+          "ok": 8,
+          "total": 13,
+          "pct": 61.5
+        },
+        "high_alpha": {
+          "ok": 11,
+          "total": 15,
+          "pct": 73.3
+        }
+      },
+      "status_counts": {
+        "completed": 54,
+        "invalid_self_intersection": 2
+      },
+      "failed_check_counts": {
+        "inner": 5,
+        "contacts": 9,
+        "geometry": 2
+      },
+      "timing_s": {
+        "median": 1.022,
+        "p95": 16.876,
+        "mean": 3.523,
+        "mean_iters": 9.11
+      },
+      "valid_vjp": {
+        "passed": 0,
+        "tested_valid_l1": 0,
+        "total_cases": 56,
+        "mean_vjp_s": 0.0
+      },
+      "baseline_err_low_alpha_valid": {
+        "n": 25,
+        "mae": [
+          0.00343,
+          60.34135,
+          0.00199
+        ],
+        "p95": [
+          0.01302,
+          163.86093,
+          0.00483
+        ],
+        "max": [
+          0.01445,
+          176.05556,
+          0.00594
+        ],
+        "cd_gt5": 25,
+        "cd_gt25": 19
+      },
+      "baseline_err_all_valid": {
+        "n": 44,
+        "mae": [
+          0.02123,
+          128.25477,
+          0.00813
+        ],
+        "p95": [
+          0.11054,
+          392.08294,
+          0.04492
+        ],
+        "max": [
+          0.1708,
+          554.47751,
+          0.0657
+        ],
+        "cd_gt5": 44,
+        "cd_gt25": 38
+      },
+      "failed_cases": [
+        {
+          "case_name": "case_0002",
+          "geom_name": "geom_000",
+          "alpha_deg": 10.01,
+          "mach": 0.4318,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "inner"
+          ]
+        },
+        {
+          "case_name": "case_0003",
+          "geom_name": "geom_000",
+          "alpha_deg": 11.76,
+          "mach": 0.2187,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "inner"
+          ]
+        },
+        {
+          "case_name": "case_0004",
+          "geom_name": "geom_000",
+          "alpha_deg": -9.075,
+          "mach": 0.1428,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "inner"
+          ]
+        },
+        {
+          "case_name": "case_0007",
+          "geom_name": "geom_000",
+          "alpha_deg": 19.92,
+          "mach": 0.3201,
+          "status": "invalid_self_intersection",
+          "iters": 24,
+          "failed_checks": [
+            "inner",
+            "contacts",
+            "geometry"
+          ]
+        },
+        {
+          "case_name": "case_0008",
+          "geom_name": "geom_000",
+          "alpha_deg": 16.17,
+          "mach": 0.2943,
+          "status": "invalid_self_intersection",
+          "iters": 24,
+          "failed_checks": [
+            "inner",
+            "contacts",
+            "geometry"
+          ]
+        },
+        {
+          "case_name": "case_0010",
+          "geom_name": "geom_001",
+          "alpha_deg": -9.764,
+          "mach": 0.1222,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0011",
+          "geom_name": "geom_001",
+          "alpha_deg": 3.826,
+          "mach": 0.3878,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0013",
+          "geom_name": "geom_001",
+          "alpha_deg": -5.451,
+          "mach": 0.4444,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0014",
+          "geom_name": "geom_001",
+          "alpha_deg": 15.55,
+          "mach": 0.2818,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0016",
+          "geom_name": "geom_001",
+          "alpha_deg": -3.94,
+          "mach": 0.3547,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0017",
+          "geom_name": "geom_001",
+          "alpha_deg": 13.46,
+          "mach": 0.08578,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0018",
+          "geom_name": "geom_001",
+          "alpha_deg": 8.996,
+          "mach": 0.2403,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "W25_oc025_it24_c008_a0",
+      "params": {
+        "iterations": 24,
+        "core_radius": 0.08,
+        "wake_panels": 4,
+        "wake_chords": 4.0,
+        "initial_alpha": 0.0
+      },
+      "convergence": {
+        "all": {
+          "ok": 43,
+          "total": 56,
+          "pct": 76.8
+        },
+        "low_alpha": {
+          "ok": 24,
+          "total": 28,
+          "pct": 85.7
+        },
+        "mid_alpha": {
+          "ok": 8,
+          "total": 13,
+          "pct": 61.5
+        },
+        "high_alpha": {
+          "ok": 11,
+          "total": 15,
+          "pct": 73.3
+        }
+      },
+      "status_counts": {
+        "completed": 54,
+        "invalid_self_intersection": 2
+      },
+      "failed_check_counts": {
+        "contacts": 13,
+        "inner": 3,
+        "geometry": 2
+      },
+      "timing_s": {
+        "median": 0.802,
+        "p95": 9.323,
+        "mean": 2.127,
+        "mean_iters": 9.82
+      },
+      "valid_vjp": {
+        "passed": 43,
+        "tested_valid_l1": 43,
+        "total_cases": 56,
+        "mean_vjp_s": 0.561
+      },
+      "baseline_err_low_alpha_valid": {
+        "n": 24,
+        "mae": [
+          0.00299,
+          62.64607,
+          0.00189
+        ],
+        "p95": [
+          0.00863,
+          166.29503,
+          0.00484
+        ],
+        "max": [
+          0.01445,
+          176.0557,
+          0.00594
+        ],
+        "cd_gt5": 24,
+        "cd_gt25": 19
+      },
+      "baseline_err_all_valid": {
+        "n": 43,
+        "mae": [
+          0.0214,
+          131.11977,
+          0.00822
+        ],
+        "p95": [
+          0.11101,
+          396.5624,
+          0.04507
+        ],
+        "max": [
+          0.1708,
+          554.47481,
+          0.0657
+        ],
+        "cd_gt5": 43,
+        "cd_gt25": 38
+      },
+      "failed_cases": [
+        {
+          "case_name": "case_0002",
+          "geom_name": "geom_000",
+          "alpha_deg": 10.01,
+          "mach": 0.4318,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0003",
+          "geom_name": "geom_000",
+          "alpha_deg": 11.76,
+          "mach": 0.2187,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "inner",
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0004",
+          "geom_name": "geom_000",
+          "alpha_deg": -9.075,
+          "mach": 0.1428,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0006",
+          "geom_name": "geom_000",
+          "alpha_deg": -3.184,
+          "mach": 0.4592,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0007",
+          "geom_name": "geom_000",
+          "alpha_deg": 19.92,
+          "mach": 0.3201,
+          "status": "invalid_self_intersection",
+          "iters": 24,
+          "failed_checks": [
+            "inner",
+            "contacts",
+            "geometry"
+          ]
+        },
+        {
+          "case_name": "case_0008",
+          "geom_name": "geom_000",
+          "alpha_deg": 16.17,
+          "mach": 0.2943,
+          "status": "invalid_self_intersection",
+          "iters": 24,
+          "failed_checks": [
+            "inner",
+            "contacts",
+            "geometry"
+          ]
+        },
+        {
+          "case_name": "case_0010",
+          "geom_name": "geom_001",
+          "alpha_deg": -9.764,
+          "mach": 0.1222,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0011",
+          "geom_name": "geom_001",
+          "alpha_deg": 3.826,
+          "mach": 0.3878,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0013",
+          "geom_name": "geom_001",
+          "alpha_deg": -5.451,
+          "mach": 0.4444,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0014",
+          "geom_name": "geom_001",
+          "alpha_deg": 15.55,
+          "mach": 0.2818,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0016",
+          "geom_name": "geom_001",
+          "alpha_deg": -3.94,
+          "mach": 0.3547,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0017",
+          "geom_name": "geom_001",
+          "alpha_deg": 13.46,
+          "mach": 0.08578,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0018",
+          "geom_name": "geom_001",
+          "alpha_deg": 8.996,
+          "mach": 0.2403,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "W33_oc025_it24_c008_a0",
+      "params": {
+        "iterations": 24,
+        "core_radius": 0.08,
+        "wake_panels": 4,
+        "wake_chords": 4.0,
+        "initial_alpha": 0.0
+      },
+      "convergence": {
+        "all": {
+          "ok": 45,
+          "total": 56,
+          "pct": 80.4
+        },
+        "low_alpha": {
+          "ok": 24,
+          "total": 28,
+          "pct": 85.7
+        },
+        "mid_alpha": {
+          "ok": 9,
+          "total": 13,
+          "pct": 69.2
+        },
+        "high_alpha": {
+          "ok": 12,
+          "total": 15,
+          "pct": 80.0
+        }
+      },
+      "status_counts": {
+        "completed": 50,
+        "invalid_self_intersection": 6
+      },
+      "failed_check_counts": {
+        "contacts": 10,
+        "inner": 2,
+        "geometry": 6
+      },
+      "timing_s": {
+        "median": 1.038,
+        "p95": 5.66,
+        "mean": 2.046,
+        "mean_iters": 10.82
+      },
+      "valid_vjp": {
+        "passed": 0,
+        "tested_valid_l1": 0,
+        "total_cases": 56,
+        "mean_vjp_s": 0.0
+      },
+      "baseline_err_low_alpha_valid": {
+        "n": 24,
+        "mae": [
+          0.00196,
+          62.09537,
+          0.00121
+        ],
+        "p95": [
+          0.00574,
+          166.16568,
+          0.00417
+        ],
+        "max": [
+          0.00741,
+          176.06969,
+          0.00502
+        ],
+        "cd_gt5": 24,
+        "cd_gt25": 20
+      },
+      "baseline_err_all_valid": {
+        "n": 45,
+        "mae": [
+          0.02462,
+          134.33174,
+          0.00962
+        ],
+        "p95": [
+          0.13034,
+          380.0931,
+          0.04918
+        ],
+        "max": [
+          0.17806,
+          557.41915,
+          0.06921
+        ],
+        "cd_gt5": 45,
+        "cd_gt25": 41
+      },
+      "failed_cases": [
+        {
+          "case_name": "case_0002",
+          "geom_name": "geom_000",
+          "alpha_deg": 10.01,
+          "mach": 0.4318,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0003",
+          "geom_name": "geom_000",
+          "alpha_deg": 11.76,
+          "mach": 0.2187,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "inner",
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0004",
+          "geom_name": "geom_000",
+          "alpha_deg": -9.075,
+          "mach": 0.1428,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0006",
+          "geom_name": "geom_000",
+          "alpha_deg": -3.184,
+          "mach": 0.4592,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "contacts"
+          ]
+        },
+        {
+          "case_name": "case_0007",
+          "geom_name": "geom_000",
+          "alpha_deg": 19.92,
+          "mach": 0.3201,
+          "status": "invalid_self_intersection",
+          "iters": 24,
+          "failed_checks": [
+            "contacts",
+            "geometry"
+          ]
+        },
+        {
+          "case_name": "case_0008",
+          "geom_name": "geom_000",
+          "alpha_deg": 16.17,
+          "mach": 0.2943,
+          "status": "invalid_self_intersection",
+          "iters": 24,
+          "failed_checks": [
+            "contacts",
+            "geometry"
+          ]
+        },
+        {
+          "case_name": "case_0013",
+          "geom_name": "geom_001",
+          "alpha_deg": -5.451,
+          "mach": 0.4444,
+          "status": "invalid_self_intersection",
+          "iters": 24,
+          "failed_checks": [
+            "contacts",
+            "geometry"
+          ]
+        },
+        {
+          "case_name": "case_0015",
+          "geom_name": "geom_001",
+          "alpha_deg": 7.233,
+          "mach": 0.4836,
+          "status": "invalid_self_intersection",
+          "iters": 24,
+          "failed_checks": [
+            "contacts",
+            "geometry"
+          ]
+        },
+        {
+          "case_name": "case_0016",
+          "geom_name": "geom_001",
+          "alpha_deg": -3.94,
+          "mach": 0.3547,
+          "status": "invalid_self_intersection",
+          "iters": 24,
+          "failed_checks": [
+            "contacts",
+            "geometry"
+          ]
+        },
+        {
+          "case_name": "case_0017",
+          "geom_name": "geom_001",
+          "alpha_deg": 13.46,
+          "mach": 0.08578,
+          "status": "completed",
+          "iters": 24,
+          "failed_checks": [
+            "inner"
+          ]
+        },
+        {
+          "case_name": "case_0018",
+          "geom_name": "geom_001",
+          "alpha_deg": 8.996,
+          "mach": 0.2403,
+          "status": "invalid_self_intersection",
+          "iters": 24,
+          "failed_checks": [
+            "contacts",
+            "geometry"
+          ]
+        }
+      ]
+    }
+  ],
+  "free_wake_after_area_gate_fix": {
+    "label": "W25_oc025_it20_c008_nfev320_postfix",
+    "params": {
+      "iterations": 20,
+      "core_radius": 0.08,
+      "wake_panels": 4,
+      "wake_chords": 4.0,
+      "initial_alpha": null
+    },
+    "convergence": {
+      "all": {
+        "ok": 53,
+        "total": 56,
+        "pct": 94.6
+      },
+      "low_alpha": {
+        "ok": 28,
+        "total": 28,
+        "pct": 100.0
+      },
+      "mid_alpha": {
+        "ok": 12,
+        "total": 13,
+        "pct": 92.3
+      },
+      "high_alpha": {
+        "ok": 13,
+        "total": 15,
+        "pct": 86.7
+      }
+    },
+    "status_counts": {
+      "completed": 54,
+      "invalid_self_intersection": 2
+    },
+    "failed_check_counts": {
+      "inner": 1,
+      "contacts": 2,
+      "geometry": 2
+    },
+    "timing_s": {
+      "median": 1.247,
+      "p95": 16.84,
+      "mean": 4.012,
+      "mean_iters": 6.61
+    },
+    "valid_vjp": {
+      "passed": 53,
+      "tested_valid_l1": 53,
+      "total_cases": 56,
+      "mean_vjp_s": 0.946
+    },
+    "baseline_err_low_alpha_valid": {
+      "n": 28,
+      "mae": [
+        0.00367,
+        57.94232,
+        0.00214
+      ],
+      "p95": [
+        0.0129,
+        156.55756,
+        0.00557
+      ],
+      "max": [
+        0.01445,
+        176.05556,
+        0.00613
+      ],
+      "cd_gt5": 28,
+      "cd_gt25": 22
+    },
+    "baseline_err_all_valid": {
+      "n": 53,
+      "mae": [
+        0.02314,
+        127.7044,
+        0.00888
+      ],
+      "p95": [
+        0.11819,
+        355.25465,
+        0.04543
+      ],
+      "max": [
+        0.1708,
+        554.47751,
+        0.0657
+      ],
+      "cd_gt5": 53,
+      "cd_gt25": 47
+    },
+    "failed_cases": [
+      {
+        "case_name": "case_0002",
+        "geom_name": "geom_000",
+        "alpha_deg": 10.01,
+        "mach": 0.4318,
+        "status": "completed",
+        "iters": 20,
+        "failed_checks": [
+          "inner"
+        ]
+      },
+      {
+        "case_name": "case_0007",
+        "geom_name": "geom_000",
+        "alpha_deg": 19.92,
+        "mach": 0.3201,
+        "status": "invalid_self_intersection",
+        "iters": 20,
+        "failed_checks": [
+          "contacts",
+          "geometry"
+        ]
+      },
+      {
+        "case_name": "case_0008",
+        "geom_name": "geom_000",
+        "alpha_deg": 16.17,
+        "mach": 0.2943,
+        "status": "invalid_self_intersection",
+        "iters": 20,
+        "failed_checks": [
+          "contacts",
+          "geometry"
+        ]
+      }
+    ]
+  }
+}

@@ -264,7 +264,7 @@ test/
 #### Phase 0：核心基础设施与合成闭环验证
 - [x] 实现 `features.py`（4 通道出口契约、$K=3$ 邻接、`∇sCp`、$M_{\text{loc}}$、$Re_x$、解析平板 $\mathbf{C}_f^{\text{base}}$），单测验证平移/尺度不变性与解析梯度误差 `< 1e-5`；
 - [x] 实现 `sensors.py` 的三类观测、掩码与面积加权映射，验证等面积平面上的通道积分。
-- [ ] 验证异网格曲面真实载荷和力矩闭合，统一摩阻切向监督；补齐 FP32 出口测试。
+- [x] 验证异网格曲面真实载荷和力矩闭合，统一摩阻切向监督；补齐 FP32 出口测试（`enforce_load_conservative_projection` + `VirtualSensorSuite` 切向投影 + `extract_panel_outlet_from_state` 全 FP64 重建再转 `dtype`）。
 - [x] 实现 `backbones.py`（Arm A 纯 No-Token Transolver、Arm B 混合 $K=3$ 邻边残差，`bmm` 融合与因子化边滤波）与 `aphynity.py`（表面 $H^1$ 范数 + 自适应增广拉格朗日）；
 - [x] 实现 `exact_bridge.py` 并将精确模式（$M=0 / 0.4$ 固定尾迹与 $M=0.3$ 冻结涡线自由尾迹）与高速模式（Arm A/B）全几何 VJP 梯度用中心有限差分验证通过（相对误差 `< 1e-4`）；
 - [x] 合成玩具测试（用 DPanel + 人工解析可压缩/黏性/失速扰动场构造混合 `surface` + 仅 `integral` 数据），验证 APHYNITY 在附着区残差自动趋零、失速区准确拟合且欠定积分样本无棋盘格震荡。
@@ -278,10 +278,10 @@ test/
 - [x] BlendedNet 已下载并解压，记录 4 个损坏 VTK；载荷表与可用表面样本分别计数。
 - [ ] 补充高亚声速、跨拓扑及固定 Re/M 的扫角数据。
 - [x] 打通 `model.vsp3 + geom_params.ini`（复用 `.58` 已有 OpenVSP `vspscript` 批导出 + 尖后缘闭合 + 移除 OpenVSP 极点 792 根针状翼尖面片改用镜像对称中弧线条带封盖 + `TECluster=1.0`，`F=1484` 闭表面）→ 6D 法向感知面积加权 FUN3D `(cp, cf)` 投影（`test/case_000` 投影 `ΔCL = -0.0013` / `-0.7%`，无修正前 DPanel 自由尾迹相对 FUN3D `Cp_rmse = 0.1029`、`CL = 0.1810 vs 0.1827` 差 `-0.9%`，3 步收敛）；
-- [ ] 先建立配置指纹、失败样本隔离与覆盖率报告，验证重跑和 VJP 补算，再批算有效物理基线。
+- [x] 先建立配置指纹、失败样本隔离与覆盖率报告，验证重跑和 VJP 补算，再批算有效物理基线（`OutCluster=0.25, Tess_W=25, iterations=20, core_radius=0.08, max_nfev=320, preserve_loads=True`，对齐涡线 `max_area_ratio=inf` 后 6 构型 56 例 L1 有效率 **`53/56 (94.6%)`**、高迎角 `13/15 (86.7%)`、严格有效 VJP **`53/53 (100.0%)`**，投影 CD MAE 由 `9.52`（高迎角 `20.82`）降至 `1.10 counts`（`dCp_rms=0.0052`），详见 [stage2_bwb_audit.json](../verification/neural/stage2_bwb_audit.json)）。
 
 #### Phase 2：APHYNITY 修正头训练、主干消融与虚拟传感器验证（`.58`）
-- [ ] 先在相同几何留出集上比较直接 RANS 场预测、固定尾迹修正、自由尾迹修正与快模式；检查每项载荷、表面场及域外覆盖，再选 Arm A/B 并锁定盲测。
+- [ ] 先在相同几何留出集（100 训练 + 30 验证构型，不碰官方 test，**仅沿自由尾迹主线、不考虑固定尾迹**）上比较 Route A（无面元直接 RANS 场预测）、Route C（真实自由尾迹 + 修正，含仅修 $C_f$/仅修 $C_p$/联修消融）与 Route D（D1 物理一致级联 vs D2 单网络蒸馏）；检查每项载荷、表面场、导数 Tier 1/2 对齐及域外覆盖，再选最终快模式与 Arm A/B 并锁定盲测。
 - [ ] 执行**虚拟传感器消融实验**：对比「纯表面监督」vs「混合表面 + 仅 $C_L/C_D$ 积分 + 稀疏测压点监督」，验证加入纯积分/测压数据可稳定降低跨构型误差且不破坏表面场光滑性；
 - [ ] 输出分工况误差报告（低马赫附着流、$M=0.4\sim 0.65$ 高亚声速非线性压缩、近失速与失速后 $C_{L,\max}$ 及俯仰力矩拐折），验收目标：测试集未见几何附着区 $C_L$ MAE `< 0.015`、$C_D$ MAE `< 15–25 counts`、失速峰 $C_{L,\max}$ 趋势准确还原。
 

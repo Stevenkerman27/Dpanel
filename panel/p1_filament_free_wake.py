@@ -758,7 +758,11 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     def _ensure_audit_ctx():
         if not audit_ctx:
             from .p1_geometry_contact import GeometryGates, geometry_audit as _geom_audit, wake_wall_attachments
-            gates_local = GeometryGates(max_step_fraction=float('inf'))
+            # Match p1_steady_free_wake: vortex roll-up stretches/compresses far-wake panels
+            # without violating tangency or contact; degenerate/zero-area triangles are still
+            # rejected by triangle_data(), while wall contacts, folding, and self-intersections
+            # remain strictly enforced.
+            gates_local = GeometryGates(max_step_fraction=float('inf'), max_area_ratio=float('inf'))
             audit_ctx["geometry_audit"] = _geom_audit
             audit_ctx["materials"] = {g.name: prepare_wake_material(g) for g in mesh.groups}
             audit_ctx["gates"] = gates_local

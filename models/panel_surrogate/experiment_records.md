@@ -4,8 +4,8 @@
 
 ## 当前状态与选型
 
-- **推荐主干**：**No-Token Transolver + $K=3$ 几何局部边残差**（`use_local_k3=True, width=92, edge_width=24, heads=4, layers=2, slices=[16, 8], ffn_ratio=2`，`152,084` 参数，仅较纯 No-Token 增 `6.8%`，硬壁面切向投影 $\mathbf{u}_e \cdot \mathbf{n} = 0$）。
-- **阶段结论**：已完成 Phase 0 速度基准（RTX PRO 6000 单模型 `10.75 ms/batch`，与 Arm B 串联前向+随机面心 VJP 仅 `0.413 ms/架`；接入 `use_local_k3=True` 在无干扰本机 RTX 5060 仅增加 `~0.28×` 相对开销，PRO 6000 串联预计 `~1.75× <= 2.0×`）、**精确 DPanel VJP 覆盖率闭环（`44% → 100%`, `16/16`）**及 **1,000 步三臂 16 例 BlendedNet 过拟合对比**；尚未启动全量多构型预训练。
+- **推荐主干**：**No-Token Transolver + $K=3$ 折痕感知局部边残差**（`use_local_k3=True, include_normal_dot=True, width=92, edge_width=24, heads=4, layers=2, slices=[16, 8], ffn_ratio=2`，`152,180` 参数，硬壁面切向投影 $\mathbf{u}_e \cdot \mathbf{n} = 0$）。
+- **阶段结论**：已完成阶段 1 真实顶点 VJP 同口径基准（PRO 6000 `B=64` 真实 BWB `1,484` 面：`single_net_k3_distill` **`0.277 ms/架` / `1.15×`**, 级联 `fast_mode_arm_a/b` `0.505/0.562 ms/架` / `2.10×/2.34×`，见 [vertex_vjp_pro6000.json](../../verification/neural/vertex_vjp_pro6000.json)）及阶段 2 严格有效解 VJP 覆核（`53/53 = 100%` of valid L1，占总 56 例 `94.6%`）；下一步在阶段 3 100+30 构型留出集上正面对比 D1（物理一致级联）与 D2（单网蒸馏）。
 
 ---
 

@@ -4,8 +4,8 @@
 
 ## 当前正式选型候选
 
-- **暂定主干**：`Arm B (hybrid_k3)` + **v2 零初始化 Kirchhoff 乘加输出头**（`width=64, edge_width=24, heads=4, layers=2, slices=[16, 8]`，`81,236` 参数，FP32）
-- **状态**：已完成 Phase 0 速度微基准（RTX PRO 6000 随机面心反传串联 `0.413 ms/架`，`1.49×` 仓内替身 `A-no-token`）及 **28 例 BlendedNet 真实数据集过拟合诊断**；尚未启动全量泛化训练。
+- **暂定主干**：`Arm B (hybrid_k3)` + **v2 零初始化乘加输出头**（`width=64, edge_width=24, heads=4, layers=2, slices=[16, 8], include_normal_dot=True`，`81,397` 参数，FP32）
+- **状态**：已完成阶段 1 全部 P0-A/B/C 修复（目标 $C_f$ 切向化、约束最小二乘保载荷投影、严格 L1 有效解过滤、折痕去耦 `grad_cp` 与多指标复合选模）及阶段 2 BWB 自由尾迹/投影闭合攻关（`53/56 = 94.6%` L1 有效率，投影 CD MAE `1.10 counts`）；待启动阶段 3（100+30 构型留出集 Route A/C/D 对照与仅修 $C_f$/$C_p$/联修消融）。
 
 ---
 

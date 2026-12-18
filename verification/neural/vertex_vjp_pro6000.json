@@ -1,0 +1,145 @@
+{
+  "schema": "dpanel_p3_vertex_vjp_benchmark_v2",
+  "device": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+  "torch_version": "2.13.0+cu130",
+  "mesh_verts": 744,
+  "mesh_faces": 1484,
+  "mesh_source": "/mnt/sda/zyx/Dpanel/runs/p3_stage2/meshes_w25_oc025/geom_000.npz",
+  "widths": {
+    "grass_b_no_token_ref": 128,
+    "panel_surrogate": 92,
+    "surrogate_k3": true,
+    "correction_head": 64,
+    "edge_width": 24
+  },
+  "params": {
+    "grass_b_no_token_ref": 272484,
+    "single_net_k3_distill": 152180,
+    "panel_surrogate": 152180,
+    "correction_arm_a": 74373,
+    "correction_arm_b": 81397,
+    "fast_mode_arm_b_total": 233577
+  },
+  "benchmarks": {
+    "B1": {
+      "forward": {
+        "grass_b_no_token_ref": {
+          "p50_ms": 4.648,
+          "p95_ms": 4.841,
+          "peak_vram_mb": 41.8,
+          "ms_per_aircraft": 4.648
+        },
+        "single_net_k3_distill": {
+          "p50_ms": 5.554,
+          "p95_ms": 5.922,
+          "peak_vram_mb": 72.5,
+          "ms_per_aircraft": 5.554
+        },
+        "fast_mode_arm_a": {
+          "p50_ms": 12.366,
+          "p95_ms": 15.739,
+          "peak_vram_mb": 72.5,
+          "ms_per_aircraft": 12.366
+        },
+        "fast_mode_arm_b": {
+          "p50_ms": 10.389,
+          "p95_ms": 15.81,
+          "peak_vram_mb": 72.5,
+          "ms_per_aircraft": 10.389
+        }
+      },
+      "vertex_vjp": {
+        "grass_b_no_token_ref": {
+          "p50_ms": 14.51,
+          "p95_ms": 19.674,
+          "peak_vram_mb": 82.9,
+          "ms_per_aircraft": 14.51
+        },
+        "single_net_k3_distill": {
+          "p50_ms": 17.37,
+          "p95_ms": 25.231,
+          "peak_vram_mb": 82.1,
+          "ms_per_aircraft": 17.37
+        },
+        "fast_mode_arm_a": {
+          "p50_ms": 37.114,
+          "p95_ms": 83.403,
+          "peak_vram_mb": 88.4,
+          "ms_per_aircraft": 37.114
+        },
+        "fast_mode_arm_b": {
+          "p50_ms": 35.099,
+          "p95_ms": 66.901,
+          "peak_vram_mb": 91.1,
+          "ms_per_aircraft": 35.099
+        }
+      },
+      "ratio_vs_grass_vjp": {
+        "grass_b_no_token_ref": 1.0,
+        "single_net_k3_distill": 1.197,
+        "fast_mode_arm_a": 2.558,
+        "fast_mode_arm_b": 2.419
+      }
+    },
+    "B64": {
+      "forward": {
+        "grass_b_no_token_ref": {
+          "p50_ms": 4.803,
+          "p95_ms": 5.071,
+          "peak_vram_mb": 504.8,
+          "ms_per_aircraft": 0.075
+        },
+        "single_net_k3_distill": {
+          "p50_ms": 5.447,
+          "p95_ms": 5.697,
+          "peak_vram_mb": 426.2,
+          "ms_per_aircraft": 0.0851
+        },
+        "fast_mode_arm_a": {
+          "p50_ms": 10.021,
+          "p95_ms": 10.256,
+          "peak_vram_mb": 427.2,
+          "ms_per_aircraft": 0.1566
+        },
+        "fast_mode_arm_b": {
+          "p50_ms": 11.491,
+          "p95_ms": 12.065,
+          "peak_vram_mb": 427.2,
+          "ms_per_aircraft": 0.1795
+        }
+      },
+      "vertex_vjp": {
+        "grass_b_no_token_ref": {
+          "p50_ms": 15.408,
+          "p95_ms": 23.203,
+          "peak_vram_mb": 1084.6,
+          "ms_per_aircraft": 0.2407
+        },
+        "single_net_k3_distill": {
+          "p50_ms": 17.75,
+          "p95_ms": 21.796,
+          "peak_vram_mb": 1033.0,
+          "ms_per_aircraft": 0.2773
+        },
+        "fast_mode_arm_a": {
+          "p50_ms": 32.316,
+          "p95_ms": 41.897,
+          "peak_vram_mb": 1438.4,
+          "ms_per_aircraft": 0.5049
+        },
+        "fast_mode_arm_b": {
+          "p50_ms": 35.992,
+          "p95_ms": 45.765,
+          "peak_vram_mb": 1619.4,
+          "ms_per_aircraft": 0.5624
+        }
+      },
+      "ratio_vs_grass_vjp": {
+        "grass_b_no_token_ref": 1.0,
+        "single_net_k3_distill": 1.152,
+        "fast_mode_arm_a": 2.097,
+        "fast_mode_arm_b": 2.336
+      }
+    }
+  }
+}

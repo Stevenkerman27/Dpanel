@@ -43,8 +43,8 @@ ${PY} -u -m tools.neural.precompute_blendednet \
     --device cuda \
     --wake-mode free_filament \
     --iterations 20 \
-    --max-nfev 160 \
-    --core-radius 0.05 \
+    --max-nfev 320 \
+    --core-radius 0.08 \
     --out-cluster 0.25 \
     --compute-vjp \
     --vsp-workers 16

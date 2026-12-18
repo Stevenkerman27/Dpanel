@@ -108,8 +108,8 @@ def precompute_split(
     device: str = "cuda",
     wake_mode: str = "free_filament",
     iterations: int = 20,
-    max_nfev: int = 160,
-    core_radius: float = 0.05,
+    max_nfev: int = 320,
+    core_radius: float = 0.08,
     wake_panels: int = 4,
     wake_chords: float = 4.0,
     shard_size: int = 64,
@@ -120,7 +120,7 @@ def precompute_split(
     tess_w: int = 25,
     sect_tess_u: tuple[int, int, int, int] = (1, 6, 2, 10),
     out_cluster: float = 0.25,
-    preserve_loads: bool = False,
+    preserve_loads: bool = True,
     overwrite_stale_meshes: bool = False,
     vsp_workers: int = 12,
     mesh_cache_root: Path | None = None,
@@ -436,13 +436,13 @@ def main() -> None:
     parser.add_argument("--device", type=str, default="cuda")
     parser.add_argument("--wake-mode", choices=("free_filament", "fixed"), default="free_filament")
     parser.add_argument("--iterations", type=int, default=20)
-    parser.add_argument("--max-nfev", type=int, default=160)
-    parser.add_argument("--core-radius", type=float, default=0.05)
+    parser.add_argument("--max-nfev", type=int, default=320)
+    parser.add_argument("--core-radius", type=float, default=0.08)
     parser.add_argument("--wake-panels", type=int, default=4)
     parser.add_argument("--wake-chords", type=float, default=4.0)
     parser.add_argument("--tess-w", type=int, default=25)
     parser.add_argument("--out-cluster", type=float, default=0.25)
-    parser.add_argument("--preserve-loads", action="store_true", help="Apply constrained LS load-conservative projection")
+    parser.add_argument("--no-preserve-loads", action="store_true", help="Disable constrained LS load-conservative projection (ablation only)")
     parser.add_argument("--overwrite-stale-meshes", action="store_true")
     parser.add_argument("--shard-size", type=int, default=64)
     parser.add_argument("--max-cases", type=int, default=0)
@@ -494,7 +494,7 @@ def main() -> None:
             vsp_lib_dir=args.vsp_lib_dir,
             tess_w=args.tess_w,
             out_cluster=args.out_cluster,
-            preserve_loads=args.preserve_loads,
+            preserve_loads=(not args.no_preserve_loads),
             overwrite_stale_meshes=args.overwrite_stale_meshes,
             vsp_workers=args.vsp_workers,
             mesh_cache_root=mesh_cache_root,

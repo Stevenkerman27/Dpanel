@@ -366,11 +366,10 @@ def main() -> None:
     # Free-wake convergence sweep on Tess_W=25 OutCluster=0.25 (+ check Tess_W=33 on best config).
     sweeps = []
     configs = [
-        ("W25_oc025_it12_c005", mesh_w25, dict(iterations=12, core_radius=0.05, wake_panels=4, wake_chords=4.0, initial_alpha=None, check_vjp=False)),
-        ("W25_oc025_it24_c005", mesh_w25, dict(iterations=24, core_radius=0.05, wake_panels=4, wake_chords=4.0, initial_alpha=None, check_vjp=False)),
-        ("W25_oc025_it24_c008", mesh_w25, dict(iterations=24, core_radius=0.08, wake_panels=4, wake_chords=4.0, initial_alpha=None, check_vjp=False)),
-        ("W25_oc025_it24_c008_a0", mesh_w25, dict(iterations=24, core_radius=0.08, wake_panels=4, wake_chords=4.0, initial_alpha=0.0, check_vjp=True)),
-        ("W33_oc025_it24_c008_a0", mesh_w33, dict(iterations=24, core_radius=0.08, wake_panels=4, wake_chords=4.0, initial_alpha=0.0, check_vjp=False)),
+        ("W25_oc025_it12_c005", mesh_w25, dict(iterations=12, core_radius=0.05, max_nfev=160, wake_panels=4, wake_chords=4.0, initial_alpha=None, check_vjp=False)),
+        ("W25_oc025_it20_c008_nfev320", mesh_w25, dict(iterations=20, core_radius=0.08, max_nfev=320, wake_panels=4, wake_chords=4.0, initial_alpha=None, check_vjp=True)),
+        ("W25_oc025_it24_c008_a0", mesh_w25, dict(iterations=24, core_radius=0.08, max_nfev=320, wake_panels=4, wake_chords=4.0, initial_alpha=0.0, check_vjp=False)),
+        ("W33_oc025_it20_c008_nfev320", mesh_w33, dict(iterations=20, core_radius=0.08, max_nfev=320, wake_panels=4, wake_chords=4.0, initial_alpha=None, check_vjp=False)),
     ]
     for label, mpaths, kw in configs:
         print(f"[stage2] Running free-wake sweep: {label} ...", flush=True)
