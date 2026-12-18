@@ -393,6 +393,8 @@ def main() -> None:
         raise RuntimeError(f"No precomputed train shards found in {pre_root / 'train'}")
 
     train_recs, val_recs = _split_by_geometry(train_all, val_fraction=0.12, seed=args.seed)
+    if not val_recs:
+        val_recs = test_recs if test_recs else train_recs
     train_geoms = sorted({r["geom_name"] for r in train_recs})
     rng = random.Random(args.seed + 1)
     rng.shuffle(train_geoms)

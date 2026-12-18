@@ -68,12 +68,16 @@ def precompute_split(
     device: str = "cuda",
     wake_mode: str = "free_filament",
     iterations: int = 12,
+    max_nfev: int = 160,
+    core_radius: float = 0.05,
     shard_size: int = 64,
     max_cases: int = 0,
     vsp_root: str = DEFAULT_VSP_ROOT_REMOTE,
     vsp_lib_dir: str = DEFAULT_VSP_LIB_REMOTE,
     tess_w: int = 25,
-    sect_tess_u: tuple[int, int, int, int] = (2, 5, 4, 8),
+    sect_tess_u: tuple[int, int, int, int] = (2, 5, 2, 8),
+    vsp_workers: int = 12,
+    mesh_cache_root: Path | None = None,
 ) -> dict:
     cases = load_blendednet_cases(data_root, split, only_existing_vtk=True)
     if max_cases > 0:
@@ -86,9 +90,9 @@ def precompute_split(
     all_geom_params = load_blendednet_geom_params(data_root, split)
     sub_geom_params = {g: all_geom_params[g] for g in needed_geoms if g in all_geom_params}
 
-    mesh_cache_dir = out_dir / "vsp_meshes" / split
+    mesh_cache_dir = (mesh_cache_root if mesh_cache_root is not None else out_dir / "vsp_meshes") / split
     print(
-        f"[precompute:{split}] Exporting/loading {len(sub_geom_params)} sharp-TE OpenVSP meshes ...",
+        f"[precompute:{split}] Exporting/loading {len(sub_geom_params)} sharp-TE OpenVSP meshes (workers={vsp_workers}) ...",
         flush=True,
     )
     mesh_paths = export_blendednet_vsp_meshes(
@@ -99,6 +103,7 @@ def precompute_split(
         vsp_lib_dir=vsp_lib_dir,
         tess_w=tess_w,
         sect_tess_u=sect_tess_u,
+        workers=vsp_workers,
     )
 
     split_dir = out_dir / "shards" / split
@@ -176,6 +181,8 @@ def precompute_split(
                 mach=c.mach,
                 wake_mode=wake_mode,
                 iterations=iterations,
+                max_nfev=max_nfev,
+                core_radius=core_radius,
                 assembly_device=device,
                 solve_device=device,
             )
@@ -249,14 +256,35 @@ def main() -> None:
     parser.add_argument("--device", type=str, default="cuda")
     parser.add_argument("--wake-mode", choices=("free_filament", "fixed"), default="free_filament")
     parser.add_argument("--iterations", type=int, default=12)
+    parser.add_argument("--max-nfev", type=int, default=160)
+    parser.add_argument("--core-radius", type=float, default=0.05)
     parser.add_argument("--shard-size", type=int, default=64)
     parser.add_argument("--max-cases", type=int, default=0)
+    parser.add_argument("--vsp-workers", type=int, default=12)
+    parser.add_argument("--mesh-cache", type=str, default="")
+    parser.add_argument("--export-meshes-only", action="store_true")
     parser.add_argument("--vsp-root", type=str, default=DEFAULT_VSP_ROOT_REMOTE)
     parser.add_argument("--vsp-lib-dir", type=str, default=DEFAULT_VSP_LIB_REMOTE)
     args = parser.parse_args()
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    mesh_cache_root = Path(args.mesh_cache) if args.mesh_cache else None
+
+    if args.export_meshes_only:
+        data_root = Path(args.data_root)
+        for sp in args.splits:
+            gparams = load_blendednet_geom_params(data_root, sp)
+            t0 = time.perf_counter()
+            mcache = (mesh_cache_root if mesh_cache_root is not None else out_dir / "vsp_meshes") / sp
+            export_blendednet_vsp_meshes(
+                data_root / "model.vsp3", gparams, mcache,
+                vsp_root=args.vsp_root, vsp_lib_dir=args.vsp_lib_dir,
+                workers=args.vsp_workers,
+            )
+            print(f"[export_meshes:{sp}] exported/verified {len(gparams)} meshes in {time.perf_counter()-t0:.1f}s -> {mcache}", flush=True)
+        return
+
     manifest = {"data_root": args.data_root, "wake_mode": args.wake_mode, "splits": {}}
     for sp in args.splits:
         manifest["splits"][sp] = precompute_split(
@@ -266,10 +294,14 @@ def main() -> None:
             device=args.device,
             wake_mode=args.wake_mode,
             iterations=args.iterations,
+            max_nfev=args.max_nfev,
+            core_radius=args.core_radius,
             shard_size=args.shard_size,
             max_cases=args.max_cases,
             vsp_root=args.vsp_root,
             vsp_lib_dir=args.vsp_lib_dir,
+            vsp_workers=args.vsp_workers,
+            mesh_cache_root=mesh_cache_root,
         )
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 

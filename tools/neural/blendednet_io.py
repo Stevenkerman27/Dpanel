@@ -235,10 +235,17 @@ def export_blendednet_vsp_meshes(
     vsp_root: str = DEFAULT_VSP_ROOT_REMOTE,
     vsp_lib_dir: str = DEFAULT_VSP_LIB_REMOTE,
     tess_w: int = 25,
-    sect_tess_u: tuple[int, int, int, int] = (2, 5, 4, 8),
-    batch_size: int = 64,
+    sect_tess_u: tuple[int, int, int, int] = (2, 5, 2, 8),
+    batch_size: int = 16,
+    workers: int = 8,
 ) -> dict[str, Path]:
-    """Batch-export sharp-TE watertight closed BWB meshes (``.npz``) via OpenVSP ``vspscript``."""
+    """Parallel batch-export sharp-TE watertight closed BWB meshes (``.npz``) via OpenVSP ``vspscript``.
+
+    Calls ``ClearVSPModel(); ReadVSPFile(...); SetParmValUpdate(...)`` inside a local
+    AngelScript scope per geometry so OpenVSP ``LinkMgr`` always fires for every geometry.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
     cache_p = Path(cache_dir)
     cache_p.mkdir(parents=True, exist_ok=True)
     out_paths: dict[str, Path] = {}
@@ -260,33 +267,40 @@ def export_blendednet_vsp_meshes(
     if vsp_lib_dir and os.name != "nt":
         env["LD_LIBRARY_PATH"] = f"{vsp_lib_dir}:{env.get('LD_LIBRARY_PATH', '')}"
 
-    with tempfile.TemporaryDirectory() as td_str:
-        td = Path(td_str)
-        sharp_vsp = td / "model_sharp.vsp3"
-        _write_sharp_te_vsp3(Path(model_vsp3), sharp_vsp)
+    chunks = [missing[s : s + batch_size] for s in range(0, len(missing), batch_size)]
 
-        for start in range(0, len(missing), batch_size):
-            chunk = missing[start : start + batch_size]
-            script = td / f"batch_{start}.vspscript"
-            lines = [
-                "void main() {",
-                f'  ReadVSPFile("{sharp_vsp.as_posix()}");',
-                '  string uc = FindContainer("UserParms", 0);',
-                '  array<string> geoms = FindGeomsWithName("WingGeom1");',
-                "  string wid = geoms[0];",
-                f'  SetParmVal(wid, "Tess_W", "Shape", {int(tess_w)});',
-            ]
-            for s_idx, u_val in enumerate(sect_tess_u):
-                lines.append(f'  SetParmVal(wid, "SectTess_U", "XSec_{s_idx}", {int(u_val)});')
-
+    def _run_chunk(chunk_idx: int, chunk: list[tuple[str, dict[str, float]]]) -> int:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            sharp_vsp = td / "model_sharp.vsp3"
+            _write_sharp_te_vsp3(Path(model_vsp3), sharp_vsp)
+            script = td / f"batch_{chunk_idx}.vspscript"
+            lines = ["void main() {"]
             stl_targets: list[tuple[str, Path]] = []
             for gname, params in chunk:
                 stl_path = td / f"{gname}.stl"
                 stl_targets.append((gname, stl_path))
+                lines += [
+                    "  {",
+                    "    ClearVSPModel();",
+                    f'    ReadVSPFile("{sharp_vsp.as_posix()}");',
+                    '    string uc = FindContainer("UserParms", 0);',
+                ]
                 for k, v in params.items():
-                    lines.append(f'  SetParmVal(FindParm(uc, "{k}", "Planform"), {float(v):.6f});')
-                lines.append("  Update();")
-                lines.append(f'  ExportFile("{stl_path.as_posix()}", SET_ALL, EXPORT_STL);')
+                    lines.append(f'    SetParmValUpdate(FindParm(uc, "{k}", "Planform"), {float(v):.6f});')
+                lines += [
+                    "    Update();",
+                    '    array<string> geoms = FindGeomsWithName("WingGeom1");',
+                    "    string wid = geoms[0];",
+                    f'    SetParmVal(wid, "Tess_W", "Shape", {int(tess_w)});',
+                ]
+                for s_idx, u_val in enumerate(sect_tess_u):
+                    lines.append(f'    SetParmVal(wid, "SectTess_U", "XSec_{s_idx}", {int(u_val)});')
+                lines += [
+                    "    Update();",
+                    f'    ExportFile("{stl_path.as_posix()}", SET_ALL, EXPORT_STL);',
+                    "  }",
+                ]
             lines.append("}")
             script.write_text("\n".join(lines), encoding="utf-8")
 
@@ -297,7 +311,7 @@ def export_blendednet_vsp_meshes(
                 text=True,
             )
             if res.returncode != 0:
-                raise RuntimeError(f"vspscript failed (rc={res.returncode}): {res.stdout}\n{res.stderr}")
+                raise RuntimeError(f"vspscript chunk {chunk_idx} failed (rc={res.returncode}): {res.stdout}\n{res.stderr}")
 
             for gname, stl_path in stl_targets:
                 xyz, faces = _read_and_weld_ascii_stl(stl_path, scale=1e-3)
@@ -305,6 +319,17 @@ def export_blendednet_vsp_meshes(
                 tmp = npz_path.with_suffix(".tmp.npz")
                 np.savez(tmp, xyz=xyz, faces=faces)
                 os.replace(tmp, npz_path)
+            return len(chunk)
+
+    n_workers = max(1, min(int(workers), len(chunks)))
+    if n_workers == 1:
+        for i, ch in enumerate(chunks):
+            _run_chunk(i, ch)
+    else:
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            futs = [pool.submit(_run_chunk, i, ch) for i, ch in enumerate(chunks)]
+            for fut in futs:
+                fut.result()
 
     return out_paths
 
@@ -313,7 +338,7 @@ def build_blendednet_panel_mesh(
     xyz: np.ndarray,
     faces: np.ndarray,
     *,
-    wake_panels: int = 6,
+    wake_panels: int = 4,
     wake_chords: float = 4.0,
     max_wedge_deg: float = 75.0,
     min_downstream: float = 0.02,
