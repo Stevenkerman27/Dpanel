@@ -1,0 +1,248 @@
+"""Exact-mode bridge connecting DPanel filament free-wake + frozen-wake implicit adjoint to P3.
+
+Provides:
+  1. ``extract_panel_outlet_from_state``: reconstructs the exact 4-channel physical
+     ``PanelOutlet(cp, u_e)`` from any converged DPanel solver state (zero re-solve).
+  2. ``solve_exact_panel_outlet``: runs DPanel filament free wake (with built-in 3D
+     Gothert compressibility) or fixed wake and returns ``(mesh, state, geom, outlet)``.
+  3. ``differentiable_exact_panel_outlet``: exact end-to-end differentiable forward +
+     frozen-wake implicit adjoint mapping physical vertices ``xyz`` -> ``(geom, outlet)``
+     for both incompressible (M=0) and compressible 3D Gothert (M in [0, 0.7]) flow.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import torch
+
+from ..compressibility import gothert_alpha_deg, gothert_transform_mesh, validate_mach
+from ..face_sensitivity import _prepare_operator_mesh, wall_coordinates
+from ..p1_assembly_torch import mesh_kernel
+from ..p1_cst_gradient import fixed_wake_geometry
+from ..p1_lifting_g2 import MultiLiftingMesh, combine_wings
+from .features import PanelOutlet, SurfaceGeometry, surface_geometry_from_xyz
+
+
+def _coerce_multi_mesh(mesh) -> MultiLiftingMesh:
+    if isinstance(mesh, MultiLiftingMesh):
+        return mesh
+    return combine_wings([mesh])
+
+
+def _gothert_velocity_to_physical(
+    u_g: torch.Tensor,
+    phys_normals: torch.Tensor,
+    alpha_deg: float,
+    mach: float,
+) -> torch.Tensor:
+    """Map Gothert-space inviscid surface velocity u_g back to physical tangential u_e.
+
+    Under 3D Gothert scaling phi(x,y,z) = phi'(x, beta*y, beta*z) / beta^2:
+      du_x = du'_x / beta^2, du_y = du'_y / beta, du_z = du'_z / beta.
+    Projecting onto the physical surface normal enforces exact tangency u_e · n = 0
+    and reduces identically to u_e = u_g at M = 0 (beta = 1).
+    """
+    m_val, beta = validate_mach(mach)
+    if m_val == 0.0:
+        return u_g - (u_g * phys_normals).sum(dim=-1, keepdim=True) * phys_normals
+
+    alpha_rad = math.radians(float(alpha_deg))
+    alpha_g_rad = math.radians(gothert_alpha_deg(alpha_deg, m_val))
+    u_inf_phys = u_g.new_tensor([math.cos(alpha_rad), 0.0, math.sin(alpha_rad)])
+    u_inf_g = u_g.new_tensor([math.cos(alpha_g_rad), 0.0, math.sin(alpha_g_rad)])
+
+    du_g = u_g - u_inf_g
+    scale = u_g.new_tensor([1.0 / (beta * beta), 1.0 / beta, 1.0 / beta])
+    u_phys = u_inf_phys + du_g * scale
+    return u_phys - (u_phys * phys_normals).sum(dim=-1, keepdim=True) * phys_normals
+
+
+def extract_panel_outlet_from_state(
+    physical_mesh,
+    state: dict,
+    *,
+    alpha_deg: float | None = None,
+    mach: float | None = None,
+    dtype: torch.dtype = torch.float64,
+    device: str | torch.device = "cpu",
+) -> tuple[SurfaceGeometry, PanelOutlet]:
+    """Reconstruct exact physical ``SurfaceGeometry`` and 4-channel ``PanelOutlet`` from a solved state."""
+    model = _coerce_multi_mesh(physical_mesh)
+    a_deg = float(state["alpha_deg"] if alpha_deg is None else alpha_deg)
+    m_val, beta = validate_mach(float(state.get("mach", 0.0) if mach is None else mach))
+
+    xyz = torch.as_tensor(model.xyz, dtype=dtype, device=device)
+    faces = torch.as_tensor(model.faces, dtype=torch.long, device=device)
+    geom = surface_geometry_from_xyz(
+        xyz,
+        faces,
+        ref_area=float(model.reference_area),
+        ref_chord=float(model.reference_chord),
+        ref_length=float(model.reference_chord),
+        ref_point=tuple(float(v) for v in model.reference_point),
+    )
+
+    scale = torch.tensor([1.0, beta, beta], dtype=dtype, device=device)
+    xyz_g = xyz * scale
+    mk_g = mesh_kernel(xyz_g, faces)
+    dofs = torch.as_tensor(model.dof_face, dtype=torch.long, device=device)
+    mu = torch.as_tensor(state["mu"], dtype=dtype, device=device)
+    u_g = torch.einsum("fki,fk->fi", mk_g["basis_gradients"], mu[dofs])
+    u_e_phys = _gothert_velocity_to_physical(u_g, geom.normals[0], a_deg, m_val)
+
+    cp_phys = torch.as_tensor(state["cp"], dtype=dtype, device=device)
+    outlet = PanelOutlet(cp=cp_phys.unsqueeze(0), u_e=u_e_phys.unsqueeze(0))
+    return geom, outlet
+
+
+def solve_exact_panel_outlet(
+    mesh,
+    alpha_deg: float,
+    *,
+    mach: float = 0.0,
+    wake_mode: str = "free_filament",
+    kutta: str = "pressure",
+    assembly_device: str = "cpu",
+    solve_device: str = "cpu",
+    iterations: int = 16,
+    core_radius: float = 0.035,
+    dtype: torch.dtype = torch.float64,
+    out_device: str | torch.device = "cpu",
+):
+    """Run exact DPanel solver (filament free wake or fixed wake) and return ``(final_mesh, state, geom, outlet)``."""
+    model = _coerce_multi_mesh(mesh)
+    m_val, _ = validate_mach(mach)
+    if wake_mode == "free_filament":
+        from ..p1_filament_free_wake import solve_filament_free_wake
+
+        fw_res = solve_filament_free_wake(
+            model,
+            alpha_deg,
+            iterations=iterations,
+            kutta=kutta,
+            core_radius=core_radius,
+            stop_at_engineering=True,
+            assembly_device=assembly_device,
+            solve_device=solve_device,
+            mach=m_val,
+        )
+        final_mesh = fw_res["mesh"]
+        state = dict(fw_res["state"])
+        state["converged"] = bool(fw_res["converged"])
+        state["free_wake_iterations"] = int(fw_res["iterations"])
+        state["free_wake_status"] = fw_res["status"]
+    elif wake_mode == "fixed":
+        from ..p1_lifting_g2 import solve_multi
+
+        state = solve_multi(
+            model,
+            alpha_deg,
+            kutta=kutta,
+            assembly_device=assembly_device,
+            device=solve_device,
+            mach=m_val,
+        )
+        final_mesh = model
+    else:
+        raise ValueError(f"Unsupported wake_mode {wake_mode!r}; expected 'free_filament' or 'fixed'")
+
+    geom, outlet = extract_panel_outlet_from_state(
+        final_mesh, state, alpha_deg=alpha_deg, mach=m_val, dtype=dtype, device=out_device
+    )
+    return final_mesh, state, geom, outlet
+
+
+def differentiable_exact_panel_outlet(
+    mesh,
+    xyz: torch.Tensor,
+    alpha_deg: float,
+    *,
+    mach: float = 0.0,
+    wake_mode: str | None = None,
+    kutta: str = "pressure",
+    max_nfev: int = 160,
+    assembly_device: str | None = None,
+    solve_device: str | None = None,
+) -> tuple[SurfaceGeometry, PanelOutlet, dict]:
+    """Differentiable Exact-Mode bridge ``xyz [V, 3] -> (SurfaceGeometry, PanelOutlet, info)``.
+
+    Uses DPanel's frozen-wake implicit adjoint (``fixed_wake_geometry(..., include_state=True)``)
+    with exact 3D Gothert compressibility transform so downstream neural corrections F_a
+    backpropagate exact shape gradients dJ/dX through both the neural head and the panel solver.
+    """
+    if kutta != "pressure":
+        raise ValueError("Differentiable exact panel outlet requires kutta='pressure'")
+    model = _coerce_multi_mesh(mesh)
+    m_val, beta = validate_mach(mach)
+
+    if xyz.ndim != 2 or xyz.shape[1] != 3:
+        raise ValueError(f"Expected physical vertices xyz [V, 3], got {tuple(xyz.shape)}")
+    xyz_64 = xyz.to(dtype=torch.float64)
+    device = xyz_64.device
+
+    # Apply 3D Gothert scaling BEFORE _prepare_operator_mesh so the 24c far-wake
+    # extension matches solve_filament_free_wake(..., mach=M) to machine precision.
+    scale = torch.tensor([1.0, beta, beta], dtype=torch.float64, device=device)
+    xyz_g = xyz_64 * scale
+    alpha_g = gothert_alpha_deg(alpha_deg, m_val)
+    model_g = gothert_transform_mesh(model, m_val)
+    op_mesh_g, resolved_mode = _prepare_operator_mesh(model_g, alpha_g, wake_mode)
+
+    faces = torch.as_tensor(op_mesh_g.faces, dtype=torch.long, device=device)
+    dofs = torch.as_tensor(op_mesh_g.dof_face, dtype=torch.long, device=device)
+
+    geom = surface_geometry_from_xyz(
+        xyz_64,
+        faces,
+        ref_area=float(model.reference_area),
+        ref_chord=float(model.reference_chord),
+        ref_length=float(model.reference_chord),
+        ref_point=tuple(float(v) for v in model.reference_point),
+    )
+
+    wake_g = (
+        wall_coordinates(op_mesh_g, xyz_g.cpu()).to(device=device)
+        if op_mesh_g.groups
+        else torch.zeros(0, dtype=torch.float64, device=device)
+    )
+    ref_area_g = torch.tensor(float(op_mesh_g.reference_area), dtype=torch.float64, device=device)
+
+    out_vec, info = fixed_wake_geometry(
+        op_mesh_g,
+        xyz_g,
+        wake_g,
+        ref_area_g,
+        alpha_g,
+        max_nfev,
+        kutta="pressure",
+        include_state=True,
+        assembly_device=assembly_device,
+        solve_device=solve_device,
+    )
+    state_phys = out_vec[2:]  # [mu; gamma] with exact implicit adjoint
+
+    mk_g = mesh_kernel(xyz_g, faces)
+    u_g = torch.einsum("fkj,fk->fj", mk_g["basis_gradients"], state_phys[dofs])
+    cp_g = 1.0 - (u_g * u_g).sum(dim=1)
+
+    cp_phys = cp_g / (beta * beta)
+    u_e_phys = _gothert_velocity_to_physical(u_g, geom.normals[0], alpha_deg, m_val)
+
+    outlet = PanelOutlet(
+        cp=cp_phys.to(dtype=xyz.dtype).unsqueeze(0),
+        u_e=u_e_phys.to(dtype=xyz.dtype).unsqueeze(0),
+    )
+    if xyz.dtype != torch.float64:
+        geom = surface_geometry_from_xyz(
+            xyz,
+            faces,
+            neighbors=geom.neighbors[0],
+            neighbor_mask=geom.neighbor_mask[0],
+            ref_area=float(model.reference_area),
+            ref_chord=float(model.reference_chord),
+            ref_length=float(model.reference_chord),
+            ref_point=tuple(float(v) for v in model.reference_point),
+        )
+    info = dict(info, wake_mode=resolved_mode, mach=m_val, beta=beta)
+    return geom, outlet, info

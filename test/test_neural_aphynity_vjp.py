@@ -1,0 +1,277 @@
+"""Phase 0 tests: Arm A/B backbones, APHYNITY H^1/AL loop, and Exact/Fast full geometry VJP."""
+from __future__ import annotations
+
+import pytest
+import torch
+
+from panel.p1_lifting_g1 import make_wing
+from panel.neural import (
+    AphynityAugmentedLagrangian,
+    AphynityCorrectionNet,
+    HybridAeroModel,
+    PanelOutlet,
+    PanelSurrogateNet,
+    VirtualSensorSuite,
+    build_derived_features,
+    count_parameters,
+    differentiable_exact_panel_outlet,
+    solve_exact_panel_outlet,
+    surface_geometry_from_xyz,
+    surface_h1_norm,
+)
+
+
+def _small_wing():
+    return make_wing(chord_panels=4, span_panels=4, span=4.0, wake_panels=2)
+
+
+@pytest.mark.parametrize("backbone", ["no_token", "hybrid_k3"])
+def test_zero_init_reduces_to_pure_physics_and_backbones_run(backbone):
+    wing = _small_wing()
+    _, _, geom, outlet = solve_exact_panel_outlet(
+        wing, alpha_deg=4.0, mach=0.3, wake_mode="fixed"
+    )
+    surrogate = PanelSurrogateNet(width=32, heads=4, layers=2, slices=(8, 4)).double()
+    corr = AphynityCorrectionNet(backbone=backbone, width=32, heads=4, layers=2, slices=(8, 4)).double()
+    assert count_parameters(corr) > 0
+
+    model = HybridAeroModel(corr, panel_surrogate=surrogate)
+    # Exact mode at epoch 0: delta_cp == 0, delta_cf == 0 identically.
+    out_exact = model(geom, alpha_deg=4.0, mach=0.3, reynolds=2e6, panel_outlet=outlet, return_balance=True)
+    assert out_exact["mode"] == "exact"
+    assert torch.allclose(out_exact["delta_cp"], torch.zeros_like(out_exact["delta_cp"]), atol=1e-15)
+    assert torch.allclose(out_exact["delta_cf"], torch.zeros_like(out_exact["delta_cf"]), atol=1e-15)
+    assert torch.allclose(out_exact["cp"], out_exact["cp_panel"], atol=1e-15)
+    assert torch.allclose(out_exact["cf"], out_exact["cf_base"], atol=1e-15)
+
+    # Fast mode: PanelSurrogateNet produces strictly tangential u_e and valid loads.
+    out_fast = model(geom, alpha_deg=4.0, mach=0.3, reynolds=2e6, panel_outlet=None, return_balance=True)
+    assert out_fast["mode"] == "fast"
+    assert float((out_fast["u_e_panel"] * geom.normals).sum(dim=-1).abs().max().detach()) < 1e-12
+    assert torch.isfinite(out_fast["loads"]).all()
+
+
+@pytest.mark.parametrize("backbone", ["no_token", "hybrid_k3"])
+def test_fast_mode_geometry_vjp_matches_central_finite_difference(backbone):
+    torch.manual_seed(7)
+    wing = _small_wing()
+    xyz0 = torch.tensor(wing.xyz, dtype=torch.float64)
+    faces = torch.tensor(wing.faces, dtype=torch.long)
+
+    surrogate = PanelSurrogateNet(width=24, heads=4, layers=2, slices=(6, 4)).double().eval()
+    corr = AphynityCorrectionNet(backbone=backbone, width=24, heads=4, layers=2, slices=(6, 4)).double().eval()
+    # Non-zero output head weights so both F_hat_p and F_a actively contribute to gradients.
+    with torch.no_grad():
+        corr.out_head.weight.normal_(0.0, 0.05)
+        corr.out_head.bias.normal_(0.0, 0.01)
+    model = HybridAeroModel(corr, panel_surrogate=surrogate).eval()
+
+    def eval_objective(xyz_in: torch.Tensor) -> torch.Tensor:
+        geom = surface_geometry_from_xyz(
+            xyz_in, faces, ref_area=wing.reference_area, ref_chord=wing.chord
+        )
+        out = model(geom, alpha_deg=6.0, mach=0.4, reynolds=3e6, panel_outlet=None)
+        return out["CL"][0] - 2.5 * out["CD"][0] + 0.7 * out["CM_y"][0]
+
+    xyz_req = xyz0.clone().requires_grad_(True)
+    val = eval_objective(xyz_req)
+    grad = torch.autograd.grad(val, xyz_req)[0]
+    assert torch.isfinite(grad).all()
+
+    # Smooth physical thickness/camber perturbation direction.
+    direction = torch.zeros_like(xyz0)
+    direction[:, 2] = 0.05 * torch.sin(3.14159 * xyz0[:, 0]) * torch.cos(0.5 * xyz0[:, 1])
+    direction[:, 0] = 0.02 * xyz0[:, 2]
+    ad_dir = float((grad * direction).sum())
+
+    eps = 1e-6
+    with torch.no_grad():
+        fd_dir = float((eval_objective(xyz0 + eps * direction) - eval_objective(xyz0 - eps * direction)) / (2.0 * eps))
+    rel_err = abs(ad_dir - fd_dir) / max(abs(fd_dir), 1e-8)
+    assert rel_err < 1e-5, f"Fast-mode {backbone} VJP mismatch: ad={ad_dir:.8e}, fd={fd_dir:.8e}, rel={rel_err:.3e}"
+
+
+@pytest.mark.parametrize("mach", [0.0, 0.4])
+def test_exact_mode_implicit_adjoint_plus_neural_vjp_matches_fd(mach):
+    torch.manual_seed(11)
+    wing = _small_wing()
+    xyz0 = torch.tensor(wing.xyz, dtype=torch.float64)
+
+    corr = AphynityCorrectionNet(backbone="hybrid_k3", width=24, heads=4, layers=2, slices=(6, 4)).double().eval()
+    with torch.no_grad():
+        corr.out_head.weight.normal_(0.0, 0.05)
+        corr.out_head.bias.normal_(0.0, 0.01)
+    model = HybridAeroModel(corr).eval()
+
+    def eval_exact(xyz_in: torch.Tensor) -> torch.Tensor:
+        geom, outlet, _ = differentiable_exact_panel_outlet(
+            wing, xyz_in, alpha_deg=5.0, mach=mach, wake_mode="fixed"
+        )
+        out = model(geom, alpha_deg=5.0, mach=mach, reynolds=2e6, panel_outlet=outlet)
+        return out["CL"][0] + 1.5 * out["CD"][0] - 0.8 * out["CM_y"][0]
+
+    xyz_req = xyz0.clone().requires_grad_(True)
+    val = eval_exact(xyz_req)
+    grad = torch.autograd.grad(val, xyz_req)[0]
+    assert torch.isfinite(grad).all()
+
+    # Symmetric smooth camber perturbation (preserves spanwise symmetry & valid geometry).
+    direction = torch.zeros_like(xyz0)
+    direction[:, 2] = 0.04 * (xyz0[:, 0] * (1.0 - xyz0[:, 0]))
+    ad_dir = float((grad * direction).sum())
+
+    eps = 1e-5
+    with torch.no_grad():
+        fd_dir = float((eval_exact(xyz0 + eps * direction) - eval_exact(xyz0 - eps * direction)) / (2.0 * eps))
+    rel_err = abs(ad_dir - fd_dir) / max(abs(fd_dir), 1e-8)
+    assert rel_err < 1e-4, f"Exact-mode M={mach} VJP mismatch: ad={ad_dir:.8e}, fd={fd_dir:.8e}, rel={rel_err:.3e}"
+
+
+def test_exact_mode_frozen_filament_free_wake_parity_and_vjp():
+    torch.manual_seed(19)
+    wing = _small_wing()
+    final_mesh, state, geom_fwd, outlet_fwd = solve_exact_panel_outlet(
+        wing, alpha_deg=6.0, mach=0.3, wake_mode="free_filament", iterations=4
+    )
+    assert state["converged"] or state["CL"] > 0.2
+
+    xyz0 = torch.tensor(final_mesh.xyz, dtype=torch.float64)
+    geom_ad, outlet_ad, info = differentiable_exact_panel_outlet(
+        final_mesh, xyz0, alpha_deg=6.0, mach=0.3, wake_mode="free_filament"
+    )
+    assert info["wake_mode"] == "free_filament"
+    assert torch.allclose(outlet_ad.cp, outlet_fwd.cp, atol=1e-10, rtol=1e-10)
+    assert torch.allclose(outlet_ad.u_e, outlet_fwd.u_e, atol=1e-10, rtol=1e-10)
+
+    corr = AphynityCorrectionNet(backbone="no_token", width=16, heads=4, layers=1, slices=(6,)).double().eval()
+    with torch.no_grad():
+        corr.out_head.weight.normal_(0.0, 0.04)
+    model = HybridAeroModel(corr).eval()
+
+    def eval_obj(xyz_in: torch.Tensor) -> torch.Tensor:
+        g, o, _ = differentiable_exact_panel_outlet(
+            final_mesh, xyz_in, alpha_deg=6.0, mach=0.3, wake_mode="free_filament"
+        )
+        out = model(g, alpha_deg=6.0, mach=0.3, reynolds=2e6, panel_outlet=o)
+        return out["CL"][0] + 0.5 * out["CM_y"][0]
+
+    xyz_req = xyz0.clone().requires_grad_(True)
+    grad = torch.autograd.grad(eval_obj(xyz_req), xyz_req)[0]
+    direction = torch.zeros_like(xyz0)
+    direction[:, 2] = 0.03 * (xyz0[:, 0] * (1.0 - xyz0[:, 0]))
+    ad_dir = float((grad * direction).sum())
+    eps = 1e-5
+    with torch.no_grad():
+        fd_dir = float((eval_obj(xyz0 + eps * direction) - eval_obj(xyz0 - eps * direction)) / (2.0 * eps))
+    rel_err = abs(ad_dir - fd_dir) / max(abs(fd_dir), 1e-8)
+    assert rel_err < 1e-4, f"Frozen free-wake VJP mismatch: ad={ad_dir:.8e}, fd={fd_dir:.8e}, rel={rel_err:.3e}"
+
+
+def test_synthetic_aphynity_virtual_sensor_mixed_supervision_loop():
+    """Verify APHYNITY H^1 + AL with mixed surface + integral-only synthetic RANS data."""
+    torch.manual_seed(123)
+    wing = _small_wing()
+    # 3 operating points on the same wing:
+    #   case 0: attached low-M (2 deg, M=0.15) -> true residual == 0 (surface + integral)
+    #   case 1: high-alpha stall + compressibility (14 deg, M=0.50) -> smooth suction loss & Cf drop (surface + integral)
+    #   case 2: mid-alpha (10 deg, M=0.35) -> supervised ONLY by integral (CL, CD) virtual sensor!
+    conds = [(2.0, 0.15, 3e6), (14.0, 0.50, 3e6), (10.0, 0.35, 3e6)]
+    geoms, outlets = [], []
+    for alpha, mach, _ in conds:
+        _, _, g, o = solve_exact_panel_outlet(wing, alpha_deg=alpha, mach=mach, wake_mode="fixed")
+        geoms.append(g)
+        outlets.append(o)
+
+    # Stack into a single batch of B=3.
+    batch_geom = surface_geometry_from_xyz(
+        torch.tensor(wing.xyz, dtype=torch.float64).unsqueeze(0).expand(3, -1, -1).contiguous(),
+        torch.tensor(wing.faces, dtype=torch.long),
+        ref_area=wing.reference_area,
+        ref_chord=wing.chord,
+    )
+    batch_outlet = PanelOutlet(
+        cp=torch.cat([o.cp for o in outlets], dim=0),
+        u_e=torch.cat([o.u_e for o in outlets], dim=0),
+    )
+    alphas = torch.tensor([c[0] for c in conds], dtype=torch.float64)
+    machs = torch.tensor([c[1] for c in conds], dtype=torch.float64)
+    res_re = torch.tensor([c[2] for c in conds], dtype=torch.float64)
+
+    derived0 = build_derived_features(batch_geom, batch_outlet, alphas, machs, res_re)
+    # Synthetic ground-truth residual: 0 for case 0; smooth suction-side separation for cases 1 & 2.
+    upper_mask = (batch_geom.normals[..., 2] > 0.0).to(dtype=torch.float64)
+    x_coord = batch_geom.centers[..., 0].clamp(0.0, 1.0)
+    stall_strength = torch.tensor([0.0, 1.0, 0.45], dtype=torch.float64)[:, None]
+    true_dcp = stall_strength * upper_mask * (0.45 * (1.0 - x_coord).square() + 0.15 * x_coord)
+    true_dcf = -0.6 * stall_strength.unsqueeze(-1) * upper_mask.unsqueeze(-1) * derived0.cf_base
+
+    true_cp = derived0.cp_panel + true_dcp
+    true_cf = derived0.cf_base + true_dcf
+
+    from panel.neural.sensors import integrate_surface_loads
+
+    true_loads = integrate_surface_loads(true_cp, true_cf, batch_geom, alphas)["loads"]
+    targets = {
+        "surface_cp": true_cp,
+        "has_surface_cp": torch.tensor([True, True, False]),   # case 2 has NO surface Cp!
+        "surface_cf": true_cf,
+        "has_surface_cf": torch.tensor([True, True, False]),   # case 2 has NO surface Cf!
+        "integral_loads": true_loads,
+        "integral_mask": torch.tensor([[True, True, True], [True, True, True], [True, True, False]]),
+    }
+
+    corr = AphynityCorrectionNet(backbone="hybrid_k3", width=32, heads=4, layers=2, slices=(8, 4)).double()
+    model = HybridAeroModel(corr)
+    sensors = VirtualSensorSuite()
+    al = AphynityAugmentedLagrangian(
+        tolerances={"surface_cp": 5e-4, "surface_cf": 5e-3, "integral": 5e-4},
+        init_lambda=25.0,
+        rho=40.0,
+    )
+    opt = torch.optim.Adam(corr.parameters(), lr=3e-3)
+
+    init_out = model(batch_geom, alphas, machs, res_re, panel_outlet=batch_outlet)
+    init_err_cl = float((init_out["CL"] - true_loads[:, 0]).abs().max().detach())
+
+    for step in range(140):
+        opt.zero_grad()
+        out = model(batch_geom, alphas, machs, res_re, panel_outlet=batch_outlet, return_balance=True)
+        sens = sensors.evaluate(out["cp"], out["cf"], batch_geom, alphas, targets)
+        h1 = surface_h1_norm(out["delta_cp"], out["delta_cf"], batch_geom, gamma_smooth=0.05)
+        obj = al.compute_objective(h1["h1"], sens["losses"], sens["active"], slice_balance=out["slice_balance"])
+        obj["total"].backward()
+        opt.step()
+        if (step + 1) % 20 == 0:
+            al.dual_step({k: float(v.detach()) for k, v in sens["losses"].items() if sens["active"].get(k)})
+
+    with torch.no_grad():
+        final = model(batch_geom, alphas, machs, res_re, panel_outlet=batch_outlet)
+        final_err_cl = float((final["CL"] - true_loads[:, 0]).abs().max())
+        case2_cl_err = float((final["CL"][2] - true_loads[2, 0]).abs())
+        case2_cd_err = float((final["CD"][2] - true_loads[2, 1]).abs())
+
+        # Attached case 0 residual must remain far smaller than stall case 1 residual (APHYNITY!).
+        att_norm = float(final["delta_cp"][0].square().mean().sqrt())
+        stall_norm = float(final["delta_cp"][1].square().mean().sqrt())
+
+        # Integral-only case 2 surface residual must stay spatially smooth (no checkerboard).
+        h1_case2 = surface_h1_norm(
+            final["delta_cp"][2:3], final["delta_cf"][2:3],
+            surface_geometry_from_xyz(
+                torch.tensor(wing.xyz, dtype=torch.float64),
+                torch.tensor(wing.faces, dtype=torch.long),
+                ref_area=wing.reference_area, ref_chord=wing.chord,
+            ),
+        )
+
+    assert final_err_cl < 0.25 * init_err_cl, f"CL error failed to drop: {init_err_cl:.4f} -> {final_err_cl:.4f}"
+    assert case2_cl_err < 0.02 and case2_cd_err < 0.01
+    assert att_norm < 0.35 * stall_norm, f"APHYNITY minimal-action failed: att={att_norm:.4f}, stall={stall_norm:.4f}"
+    assert torch.isfinite(h1_case2["grad"]) and float(h1_case2["grad"]) < 5.0
+
+    # Verify dual_step raises multiplier above tolerance and lowers below tolerance.
+    lam_before = al.lambdas["integral"]
+    al.dual_step({"integral": 0.1})
+    assert al.lambdas["integral"] > lam_before
+    al.dual_step({"integral": 0.0})
+    assert al.lambdas["integral"] < 1e4

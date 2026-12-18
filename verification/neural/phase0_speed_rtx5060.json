@@ -1,0 +1,32 @@
+{
+  "device": "NVIDIA GeForce RTX 5060",
+  "batch": 64,
+  "faces": 2000,
+  "widths": {
+    "grass_a_ref": 128,
+    "panel_surrogate": 92,
+    "correction_head": 64,
+    "edge_width": 24
+  },
+  "params": {
+    "grass_a_ref": 272484,
+    "panel_surrogate": 142452,
+    "correction_arm_a": 74308,
+    "correction_arm_b": 81236
+  },
+  "ms_per_batch": {
+    "grass_a_no_token_ref": 48.749,
+    "single_panel_surrogate": 38.221,
+    "fast_mode_arm_a": 76.987,
+    "fast_mode_arm_b": 88.84
+  },
+  "ms_per_aircraft": {
+    "grass_a_no_token_ref": 0.7617,
+    "fast_mode_arm_a": 1.2029,
+    "fast_mode_arm_b": 1.3881
+  },
+  "ratio_vs_grass_ref": {
+    "fast_mode_arm_a": 1.579,
+    "fast_mode_arm_b": 1.822
+  }
+}

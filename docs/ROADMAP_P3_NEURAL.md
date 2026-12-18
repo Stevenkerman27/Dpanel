@@ -246,12 +246,12 @@ test/
 
 ### 8.2 分阶段任务清单与硬验收门禁
 
-#### Phase 0：核心基础设施与合成闭环验证（本机 RTX 5060）
-- [ ] 实现 `features.py`（4 通道出口契约、$K=3$ 邻接、`∇sCp`、$M_{\text{loc}}$、$Re_x$、解析平板 $\mathbf{C}_f^{\text{base}}$），单测验证平移/尺度不变性与解析梯度误差 `< 1e-5`；
-- [ ] 实现 `sensors.py`（`surface` / `taps` / `integral` 虚拟传感器 + 掩码机制 + 面积守恒投影），验证投影前后全局 $(C_L, C_D, C_M)$ 守恒；
-- [ ] 实现 `backbones.py`（Arm A 纯 No-Token Transolver、Arm B 混合 $K=3$ 邻边残差）与 `aphynity.py`（表面 $H^1$ 范数 + 自适应增广拉格朗日）；
-- [ ] 实现 `exact_bridge.py` 并将精确模式与高速模式全几何 VJP 梯度用中心有限差分验证通过（相对误差 `< 1e-4`）；
-- [ ] 合成玩具测试（用 DPanel + 人工解析可压缩/黏性/失速扰动场构造混合 `surface` + 仅 `integral` 数据），验证 APHYNITY 在附着区残差自动趋零、失速区准确拟合且欠定积分样本无棋盘格震荡。
+#### Phase 0：核心基础设施与合成闭环验证（本机 RTX 5060，已完成）
+- [x] 实现 `features.py`（4 通道出口契约、$K=3$ 邻接、`∇sCp`、$M_{\text{loc}}$、$Re_x$、解析平板 $\mathbf{C}_f^{\text{base}}$），单测验证平移/尺度不变性与解析梯度误差 `< 1e-5`；
+- [x] 实现 `sensors.py`（`surface` / `taps` / `integral` 虚拟传感器 + 掩码机制 + 面积守恒投影），验证投影前后全局 $(C_L, C_D, C_M)$ 守恒；
+- [x] 实现 `backbones.py`（Arm A 纯 No-Token Transolver、Arm B 混合 $K=3$ 邻边残差，`bmm` 融合与因子化边滤波）与 `aphynity.py`（表面 $H^1$ 范数 + 自适应增广拉格朗日）；
+- [x] 实现 `exact_bridge.py` 并将精确模式（$M=0 / 0.4$ 固定尾迹与 $M=0.3$ 冻结涡线自由尾迹）与高速模式（Arm A/B）全几何 VJP 梯度用中心有限差分验证通过（相对误差 `< 1e-4`）；
+- [x] 合成玩具测试（用 DPanel + 人工解析可压缩/黏性/失速扰动场构造混合 `surface` + 仅 `integral` 数据），验证 APHYNITY 在附着区残差自动趋零、失速区准确拟合且欠定积分样本无棋盘格震荡；本机 RTX 5060 批吞吐基准（`B=64, N=2000`，前向+几何 VJP）Arm A `1.20 ms/架`（`1.58×`）、Arm B `1.39 ms/架`（`1.82×`），双双满足 `≤ 2.0×` 速度门禁（见 [phase0_speed_rtx5060.json](../verification/neural/phase0_speed_rtx5060.json)）。
 
 #### Phase 1：公开数据拉取、筛选与离线 DPanel 基线批算（`.58` 双 RTX PRO 6000）
 - [ ] 在 `.58` 验证并拉取 **BlendedNet**（`10.7910/DVN/VJT9EP`）与 **SHIFT-Wing** 无激波亚声速切片（$M_\infty \le 0.68, \max M_{\text{loc}} < 0.95$），整理少量风洞极曲线/测压点（含本地已有 PROWIM 洁净翼）；

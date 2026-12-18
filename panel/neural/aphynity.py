@@ -1,0 +1,275 @@
+"""APHYNITY H^1 minimal-norm decomposition, adaptive augmented Lagrangian, and HybridAeroModel."""
+from __future__ import annotations
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from .backbones import AphynityCorrectionNet, PanelSurrogateNet
+from .features import (
+    GLOBAL_COND_DIM,
+    PHYS_FEATURE_DIM,
+    PanelOutlet,
+    SurfaceGeometry,
+    _gather_neighbors,
+    build_derived_features,
+    build_geometry_features,
+)
+from .guards import MahalanobisTrustMonitor, pool_trust_summary, shock_onset_guard
+from .sensors import integrate_surface_loads
+
+
+def surface_h1_norm(
+    delta_cp: torch.Tensor,
+    delta_cf: torch.Tensor,
+    geom: SurfaceGeometry,
+    *,
+    cp_scale: float = 1.0,
+    cf_scale: float = 0.01,
+    gamma_smooth: float = 0.05,
+    eps_h: float = 1e-4,
+) -> dict[str, torch.Tensor]:
+    """Area-weighted surface H^1 minimal-norm penalty for APHYNITY.
+
+    Combines normalized L^2 amplitude and K=3 surface-neighbor Dirichlet smoothness
+    so underdetermined integral-only (CL/CD) virtual sensors have a unique smooth
+    minimum-norm surface residual without checkerboard oscillations.
+    """
+    dtype = delta_cp.dtype
+    valid_f = geom.valid.to(dtype=dtype)
+    w_area = geom.areas * valid_f
+    area_norm = w_area / w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)  # [B, N]
+
+    p_norm = delta_cp / float(cp_scale)
+    f_norm = delta_cf / float(cf_scale)
+    l2_face = p_norm.square() + f_norm.square().sum(dim=-1)
+    l2_term = (l2_face * area_norm).sum(dim=1).mean()
+
+    if gamma_smooth > 0.0:
+        p_nbr = _gather_neighbors(p_norm, geom.neighbors)      # [B, N, 3]
+        f_nbr = _gather_neighbors(f_norm, geom.neighbors)      # [B, N, 3, 3]
+        c_nbr = _gather_neighbors(geom.centers, geom.neighbors)
+        inv_l = (1.0 / geom.ref_length.clamp_min(1e-12))[:, None, None, None]
+        d2 = ((c_nbr - geom.centers.unsqueeze(2)) * inv_l).square().sum(dim=-1) + float(eps_h)
+
+        dp2 = (p_nbr - p_norm.unsqueeze(2)).square()
+        df2 = (f_nbr - f_norm.unsqueeze(2)).square().sum(dim=-1)
+        mask_f = geom.neighbor_mask.to(dtype=dtype)
+        denom = mask_f.sum(dim=-1).clamp_min(1.0)
+        grad_face = (((dp2 + df2) / d2) * mask_f).sum(dim=-1) / denom
+        h1_grad = (grad_face * area_norm).sum(dim=1).mean()
+    else:
+        h1_grad = l2_term.new_zeros(())
+
+    total = l2_term + float(gamma_smooth) * h1_grad
+    return {"h1": total, "l2": l2_term, "grad": h1_grad}
+
+
+class AphynityAugmentedLagrangian:
+    """Adaptive Augmented Lagrangian enforcing L_k(H_k(F_p + F_a), z_k) <= eps_k while minimizing ||F_a||_{H^1}.
+
+    Faithful to Yin et al. (ICLR 2021) APHYNITY, extended with per-sensor-type
+    tolerances and dual multipliers for heterogeneous Virtual Sensors.
+    """
+
+    def __init__(
+        self,
+        tolerances: dict[str, float] | None = None,
+        *,
+        init_lambda: float = 10.0,
+        rho: float | dict[str, float] = 20.0,
+        lambda_min: float = 0.5,
+        lambda_max: float = 1e4,
+        slice_balance_weight: float = 2e-3,
+    ) -> None:
+        self.tolerances: dict[str, float] = dict(
+            tolerances
+            if tolerances is not None
+            else {
+                "surface_cp": 1e-3,
+                "surface_cf": 2e-2,
+                "taps": 1e-3,
+                "integral": 1e-3,
+            }
+        )
+        self.lambdas: dict[str, float] = {k: float(init_lambda) for k in self.tolerances}
+        if isinstance(rho, dict):
+            self.rhos = {k: float(rho.get(k, 20.0)) for k in self.tolerances}
+        else:
+            self.rhos = {k: float(rho) for k in self.tolerances}
+        self.lambda_min = float(lambda_min)
+        self.lambda_max = float(lambda_max)
+        self.slice_balance_weight = float(slice_balance_weight)
+
+    def _ensure_key(self, key: str) -> None:
+        if key not in self.tolerances:
+            self.tolerances[key] = 1e-3
+            self.lambdas[key] = 10.0
+            self.rhos[key] = 20.0
+
+    def compute_objective(
+        self,
+        h1_norm: torch.Tensor,
+        sensor_losses: dict[str, torch.Tensor],
+        sensor_active: dict[str, bool],
+        *,
+        slice_balance: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        """Build differentiable APHYNITY augmented Lagrangian objective for one batch."""
+        data_term = h1_norm.new_zeros(())
+        for key, loss_val in sensor_losses.items():
+            if not sensor_active.get(key, False):
+                continue
+            self._ensure_key(key)
+            eps_k = self.tolerances[key]
+            lam_k = self.lambdas[key]
+            rho_k = self.rhos[key]
+            violation = loss_val - eps_k
+            # Keep linear gradient lambda_k * dL_k + quadratic penalty when L_k > eps_k.
+            data_term = data_term + lam_k * loss_val + 0.5 * rho_k * F.relu(violation).square()
+
+        total = h1_norm + data_term
+        bal_term = h1_norm.new_zeros(())
+        if slice_balance is not None and self.slice_balance_weight > 0.0:
+            bal_term = self.slice_balance_weight * slice_balance
+            total = total + bal_term
+
+        return {
+            "total": total,
+            "h1": h1_norm,
+            "data_al": data_term,
+            "balance": bal_term,
+        }
+
+    def dual_step(self, mean_sensor_losses: dict[str, float]) -> dict[str, float]:
+        """Perform one outer dual-ascent update on per-sensor multipliers."""
+        updated = {}
+        for key, mean_val in mean_sensor_losses.items():
+            self._ensure_key(key)
+            eps_k = self.tolerances[key]
+            rho_k = self.rhos[key]
+            new_lam = self.lambdas[key] + rho_k * (float(mean_val) - eps_k)
+            new_lam = min(max(new_lam, self.lambda_min), self.lambda_max)
+            self.lambdas[key] = new_lam
+            updated[key] = new_lam
+        return updated
+
+    def state_dict(self) -> dict[str, object]:
+        return {
+            "tolerances": dict(self.tolerances),
+            "lambdas": dict(self.lambdas),
+            "rhos": dict(self.rhos),
+            "lambda_min": self.lambda_min,
+            "lambda_max": self.lambda_max,
+            "slice_balance_weight": self.slice_balance_weight,
+        }
+
+    def load_state_dict(self, state: dict[str, object]) -> None:
+        self.tolerances = {k: float(v) for k, v in state["tolerances"].items()}
+        self.lambdas = {k: float(v) for k, v in state["lambdas"].items()}
+        self.rhos = {k: float(v) for k, v in state["rhos"].items()}
+        self.lambda_min = float(state["lambda_min"])
+        self.lambda_max = float(state["lambda_max"])
+        self.slice_balance_weight = float(state["slice_balance_weight"])
+
+
+class HybridAeroModel(nn.Module):
+    """Dual-mode swappable physics + shared APHYNITY aerodynamic model.
+
+    - Exact Mode: caller supplies ``panel_outlet`` from ``exact_bridge`` (real DPanel
+      vortex-filament free wake + 3D Gothert).
+    - Fast Mode: ``panel_outlet=None`` invokes the lightweight No-Token Transolver
+      ``panel_surrogate`` F_hat_p feeding the exact same derived features and shared F_a.
+    """
+
+    def __init__(
+        self,
+        correction_head: AphynityCorrectionNet,
+        *,
+        panel_surrogate: PanelSurrogateNet | None = None,
+        trust_monitor: MahalanobisTrustMonitor | None = None,
+        shock_threshold: float = 0.95,
+    ) -> None:
+        super().__init__()
+        self.correction_head = correction_head
+        self.panel_surrogate = panel_surrogate
+        self.trust_monitor = (
+            trust_monitor
+            if trust_monitor is not None
+            else MahalanobisTrustMonitor(2 * PHYS_FEATURE_DIM + GLOBAL_COND_DIM)
+        )
+        self.shock_threshold = float(shock_threshold)
+
+    def forward(
+        self,
+        geom: SurfaceGeometry,
+        alpha_deg: float | torch.Tensor,
+        mach: float | torch.Tensor,
+        reynolds: float | torch.Tensor,
+        *,
+        panel_outlet: PanelOutlet | None = None,
+        symmetry_factor: float = 1.0,
+        return_balance: bool = False,
+    ) -> dict[str, object]:
+        surrogate_balance = None
+        precomputed_geom = build_geometry_features(geom, alpha_deg, mach, reynolds)
+        if panel_outlet is None:
+            if self.panel_surrogate is None:
+                raise ValueError("Fast Mode requires panel_surrogate, or supply exact panel_outlet")
+            mode = "fast"
+            if return_balance:
+                panel_outlet, surrogate_balance = self.panel_surrogate(
+                    geom, alpha_deg, mach, precomputed_geom=precomputed_geom, return_balance=True
+                )
+            else:
+                panel_outlet = self.panel_surrogate(
+                    geom, alpha_deg, mach, precomputed_geom=precomputed_geom, return_balance=False
+                )
+        else:
+            mode = "exact"
+
+        derived = build_derived_features(
+            geom, panel_outlet, alpha_deg, mach, reynolds, precomputed_geom=precomputed_geom
+        )
+        if return_balance:
+            delta_cp, delta_cf, corr_balance = self.correction_head(geom, derived, return_balance=True)
+        else:
+            delta_cp, delta_cf = self.correction_head(geom, derived, return_balance=False)
+            corr_balance = None
+
+        cp_hat = derived.cp_panel + delta_cp
+        cf_hat = derived.cf_base + delta_cf
+        loads_dict = integrate_surface_loads(
+            cp_hat, cf_hat, geom, alpha_deg, symmetry_factor=symmetry_factor
+        )
+
+        guards = shock_onset_guard(derived.m_loc, geom.valid, threshold=self.shock_threshold)
+        if bool(self.trust_monitor.fitted):
+            summary = pool_trust_summary(
+                derived.phys_features, derived.global_cond, geom.areas, geom.valid
+            )
+            guards.update(self.trust_monitor(summary))
+
+        out: dict[str, object] = {
+            "mode": mode,
+            "cp": cp_hat,
+            "cf": cf_hat,
+            "delta_cp": delta_cp,
+            "delta_cf": delta_cf,
+            "cp_panel": derived.cp_panel,
+            "u_e_panel": derived.u_e_tan,
+            "cf_base": derived.cf_base,
+            "loads": loads_dict["loads"],
+            "CL": loads_dict["CL"],
+            "CD": loads_dict["CD"],
+            "CM_y": loads_dict["CM_y"],
+            "CD_pressure": loads_dict["CD_pressure"],
+            "CD_friction": loads_dict["CD_friction"],
+            "derived": derived,
+            "guards": guards,
+        }
+        if return_balance:
+            out["slice_balance"] = (
+                corr_balance if surrogate_balance is None else 0.5 * (corr_balance + surrogate_balance)
+            )
+        return out

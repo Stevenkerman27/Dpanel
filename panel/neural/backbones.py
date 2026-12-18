@@ -1,0 +1,452 @@
+"""Neural backbones for DPanel P3: No-Token Transolver (Arm A / F_hat_p) and Hybrid K=3 (Arm B).
+
+All activations are C^inf smooth (SiLU) for high-fidelity geometry gradients d/dX.
+No-Token Physics-Slice provides O(N) global elliptic coupling across arbitrary 3D
+closed meshes and disconnected multi-wing assemblies without dynamic graph clustering
+or non-differentiable spatial sorting.
+"""
+from __future__ import annotations
+
+import math
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from .features import (
+    GEOM_FEATURE_DIM,
+    GLOBAL_COND_DIM,
+    PHYS_FEATURE_DIM,
+    DerivedPanelFeatures,
+    PanelOutlet,
+    SurfaceGeometry,
+    _gather_neighbors,
+    build_geometry_features,
+)
+
+
+class NoTokenPhysicsSlice(nn.Module):
+    """Area-weighted Physics-Slice global mixing without token-to-token self-attention."""
+
+    def __init__(self, width: int, heads: int, slices: int, dropout: float = 0.0) -> None:
+        super().__init__()
+        if min(width, heads, slices) < 1 or width % heads != 0:
+            raise ValueError("Invalid NoTokenPhysicsSlice dimensions")
+        self.width = int(width)
+        self.heads = int(heads)
+        self.slices = int(slices)
+        self.head_width = self.width // self.heads
+        self.dropout = float(dropout)
+
+        self.in_project = nn.Linear(self.width, 2 * self.width)
+        self.assignment = nn.Linear(self.head_width, self.slices)
+        self.log_temperature = nn.Parameter(torch.full((1, self.heads, 1, 1), math.log(0.5)))
+        self.token_map = nn.Linear(self.head_width, self.head_width)
+        self.output = nn.Linear(self.width, self.width)
+
+    def _slice_weights(self, hidden: torch.Tensor) -> torch.Tensor:
+        batch, n_pts, _ = hidden.shape
+        geom_w = self.in_project.weight[self.width:].reshape(self.heads, self.head_width, self.width)
+        geom_b = self.in_project.bias[self.width:].reshape(self.heads, self.head_width)
+        fused_w = torch.einsum("md,hdc->hmc", self.assignment.weight, geom_w).reshape(
+            self.heads * self.slices, self.width
+        )
+        fused_b = F.linear(geom_b, self.assignment.weight, self.assignment.bias).reshape(
+            1, 1, self.heads, self.slices
+        )
+        # Single dense GEMM [B*N, C] @ [C, H*S] is much faster on GPU than 4D einsum.
+        logits = F.linear(hidden, fused_w).reshape(batch, n_pts, self.heads, self.slices) + fused_b
+        logits = logits.permute(0, 2, 1, 3)  # [B, H, N, S]
+        temp = self.log_temperature.exp().clamp_min(1e-4)
+        return torch.softmax(logits / temp, dim=-1)
+
+    @staticmethod
+    def _slice_balance(weights: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
+        mask = valid[:, None, :, None]
+        count = valid.sum().clamp_min(1)
+        mean_p = weights.masked_fill(~mask, 0.0).sum(dim=(0, 2)) / count
+        return (weights.shape[-1] * mean_p.square().sum(dim=-1) - 1.0).mean()
+
+    def forward(
+        self,
+        hidden: torch.Tensor,
+        areas: torch.Tensor,
+        valid: torch.Tensor,
+        *,
+        return_balance: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        batch, n_pts, _ = hidden.shape
+        valid_f = valid.to(dtype=hidden.dtype)
+        h_masked = hidden * valid_f.unsqueeze(-1)
+        weights = self._slice_weights(h_masked)  # [B, H, N, S]
+
+        area_valid = (areas * valid_f)[:, None, :, None]
+        weighted = weights * area_valid  # [B, H, N, S]
+        # Batched GEMM: [B, H*S, N] @ [B, N, C] -> [B, H, S, C].
+        w_flat = weighted.permute(0, 1, 3, 2).reshape(batch, self.heads * self.slices, n_pts)
+        numerator = torch.bmm(w_flat, h_masked).reshape(batch, self.heads, self.slices, self.width)
+        mass = weighted.sum(dim=2)  # [B, H, S]
+
+        cutoff = mass.sum(dim=-1, keepdim=True) * torch.finfo(mass.dtype).eps
+        active = (mass > cutoff).unsqueeze(-1)
+        denom = torch.where(active, mass.unsqueeze(-1), torch.ones_like(mass.unsqueeze(-1)))
+        raw = torch.where(active, numerator / denom, torch.zeros_like(numerator))
+
+        val_w = self.in_project.weight[:self.width].reshape(self.heads, self.head_width, self.width)
+        val_b = self.in_project.bias[:self.width].reshape(self.heads, self.head_width)
+        tokens = torch.einsum("bhmc,hdc->bhmd", raw, val_w) + val_b[None, :, None, :]
+        states = self.token_map(tokens)
+        out_w = self.output.weight.reshape(self.width, self.heads, self.head_width)
+        projected = torch.einsum("bhmd,chd->bhmc", states, out_w).reshape(
+            batch, self.heads * self.slices, self.width
+        )
+
+        # Deslice via single batched GEMM: [B, N, H*S] @ [B, H*S, C] -> [B, N, C].
+        w_deslice = weights.permute(0, 2, 1, 3).reshape(batch, n_pts, self.heads * self.slices)
+        out = torch.bmm(w_deslice, projected) + self.output.bias
+        out = F.dropout(out, self.dropout, self.training) * valid_f.unsqueeze(-1)
+        if return_balance:
+            return out, self._slice_balance(weights, valid)
+        return out
+
+
+def precompute_k3_edge_geom(
+    geom: SurfaceGeometry,
+    cp_panel: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Precompute layer-invariant K=3 relative geometry & Cp-jump tensor ``[B, N, 3, 4]``."""
+    c_nbr = _gather_neighbors(geom.centers, geom.neighbors)
+    inv_l = (1.0 / geom.ref_length.clamp_min(1e-12))[:, None, None, None]
+    dx = (c_nbr - geom.centers.unsqueeze(2)) * inv_l  # [B, N, 3, 3]
+    if cp_panel is None:
+        dcp = dx.new_zeros(dx.shape[:-1] + (1,))
+    else:
+        cp_nbr = _gather_neighbors(cp_panel, geom.neighbors)
+        dcp = (cp_nbr - cp_panel.unsqueeze(2)).unsqueeze(-1)
+    return torch.cat((dx, dcp), dim=-1)
+
+
+class LocalK3EdgeResidual(nn.Module):
+    """Fixed-width K=3 closed-triangle 1-hop anisotropic edge residual (dense gather, zero CSR).
+
+    Factorizes edge conditioning on the 4-channel ``(dx, dCp)`` into multiplicative
+    filter weights + bias modulating ``z_nbr - z``, moving nonlinearities to the
+    node-level ``[B, N, E]`` tensor (3x fewer rows than edge-level 2-layer MLPs).
+    """
+
+    def __init__(self, width: int, edge_width: int | None = None, *, include_cp_diff: bool = True) -> None:
+        super().__init__()
+        self.width = int(width)
+        self.edge_width = int(edge_width if edge_width is not None else max(16, width // 3))
+        self.include_cp_diff = bool(include_cp_diff)
+        geom_in = 4 if self.include_cp_diff else 3
+
+        self.proj_in = nn.Linear(self.width, self.edge_width)
+        self.geom_filter = nn.Linear(geom_in, 2 * self.edge_width)
+        self.node_act = nn.SiLU()
+        self.proj_out = nn.Linear(self.edge_width, self.width)
+        self.gate = nn.Parameter(torch.full((1, 1, self.width), 0.1))
+
+    def forward(
+        self,
+        hidden: torch.Tensor,
+        geom: SurfaceGeometry,
+        cp_panel: torch.Tensor | None = None,
+        edge_geom: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        z = self.proj_in(hidden)  # [B, N, E]
+        z_nbr = _gather_neighbors(z, geom.neighbors)  # [B, N, 3, E]
+        dz = z_nbr - z.unsqueeze(2)
+
+        if edge_geom is None:
+            edge_geom = precompute_k3_edge_geom(geom, cp_panel if self.include_cp_diff else None)
+        eg = edge_geom if self.include_cp_diff else edge_geom[..., :3]
+        filt = self.geom_filter(eg)
+        scale, bias = filt.chunk(2, dim=-1)
+        msg = dz * (1.0 + scale) + bias
+
+        mask_f = geom.neighbor_mask.to(dtype=hidden.dtype).unsqueeze(-1)
+        count = mask_f.sum(dim=2).clamp_min(1.0)
+        agg = self.node_act((msg * mask_f).sum(dim=2) / count)
+        valid_f = geom.valid.to(dtype=hidden.dtype).unsqueeze(-1)
+        return (self.gate * self.proj_out(agg)) * valid_f
+
+
+class SurfaceOperatorBlock(nn.Module):
+    """No-Token Physics-Slice block with optional K=3 local edge residual & PGML physics skip."""
+
+    def __init__(
+        self,
+        width: int,
+        heads: int,
+        slices: int,
+        ffn_width: int,
+        *,
+        dropout: float = 0.0,
+        use_local_k3: bool = False,
+        edge_width: int | None = None,
+        phys_skip_dim: int = 0,
+    ) -> None:
+        super().__init__()
+        self.norm1 = nn.LayerNorm(width)
+        self.norm2 = nn.LayerNorm(width)
+        self.slice_op = NoTokenPhysicsSlice(width, heads, slices, dropout=dropout)
+        self.local_k3 = (
+            LocalK3EdgeResidual(width, edge_width=edge_width, include_cp_diff=(phys_skip_dim > 0))
+            if use_local_k3
+            else None
+        )
+        self.phys_skip = nn.Linear(phys_skip_dim, width) if phys_skip_dim > 0 else None
+        self.ffn = nn.Sequential(
+            nn.Linear(width, ffn_width),
+            nn.SiLU(),
+            nn.Linear(ffn_width, width),
+        )
+
+    def forward(
+        self,
+        hidden: torch.Tensor,
+        geom: SurfaceGeometry,
+        *,
+        phys_features: torch.Tensor | None = None,
+        cp_panel: torch.Tensor | None = None,
+        edge_geom: torch.Tensor | None = None,
+        return_balance: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        valid_f = geom.valid.to(dtype=hidden.dtype).unsqueeze(-1)
+        normed = self.norm1(hidden)
+        if return_balance:
+            delta_global, balance = self.slice_op(normed, geom.areas, geom.valid, return_balance=True)
+        else:
+            delta_global = self.slice_op(normed, geom.areas, geom.valid, return_balance=False)
+            balance = None
+
+        if self.local_k3 is not None:
+            delta_local = self.local_k3(normed, geom, cp_panel=cp_panel, edge_geom=edge_geom)
+            hidden = hidden + delta_global + delta_local
+        else:
+            hidden = hidden + delta_global
+
+        if self.phys_skip is not None and phys_features is not None:
+            hidden = hidden + self.phys_skip(phys_features) * valid_f
+
+        hidden = (hidden + self.ffn(self.norm2(hidden))) * valid_f
+        if return_balance:
+            return hidden, balance
+        return hidden
+
+
+def _init_linear_weights(module: nn.Module) -> None:
+    for m in module.modules():
+        if isinstance(m, nn.Linear):
+            nn.init.trunc_normal_(m.weight, std=0.02)
+            if m.bias is not None:
+                nn.init.zeros_(m.bias)
+
+
+class PanelSurrogateNet(nn.Module):
+    """Fast No-Token Transolver panel surrogate F_hat_p -> 4-channel PanelOutlet(cp, u_e).
+
+    Strictly Reynolds-independent (inviscid compressible potential flow depends only on
+    geometry, alpha, and Mach) and enforces exact surface tangency ``u_e · n = 0``.
+    """
+
+    def __init__(
+        self,
+        *,
+        width: int = 96,
+        heads: int = 4,
+        layers: int = 2,
+        slices: tuple[int, ...] | int = (16, 8),
+        ffn_ratio: int = 2,
+        dropout: float = 0.0,
+    ) -> None:
+        super().__init__()
+        slice_list = [slices] * layers if isinstance(slices, int) else list(slices)
+        if len(slice_list) != layers:
+            raise ValueError("slices length must match layers")
+        self.config = dict(
+            width=int(width), heads=int(heads), layers=int(layers),
+            slices=list(slice_list), ffn_ratio=int(ffn_ratio), dropout=float(dropout),
+        )
+        in_dim = GEOM_FEATURE_DIM + 4  # geom[10] + (sin a, cos a, M, beta)
+        self.preprocess = nn.Sequential(
+            nn.Linear(in_dim, 2 * width),
+            nn.SiLU(),
+            nn.Linear(2 * width, width),
+        )
+        self.placeholder = nn.Parameter(torch.zeros(width))
+        self.blocks = nn.ModuleList(
+            [
+                SurfaceOperatorBlock(
+                    width, heads, s, width * ffn_ratio,
+                    dropout=dropout, use_local_k3=False, phys_skip_dim=0,
+                )
+                for s in slice_list
+            ]
+        )
+        self.head = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 4))
+        self.register_buffer("in_mean", torch.zeros(in_dim))
+        self.register_buffer("in_std", torch.ones(in_dim))
+        self.register_buffer("out_mean", torch.zeros(4))
+        self.register_buffer("out_std", torch.ones(4))
+        _init_linear_weights(self)
+
+    def forward(
+        self,
+        geom: SurfaceGeometry,
+        alpha_deg: float | torch.Tensor,
+        mach: float | torch.Tensor,
+        *,
+        precomputed_geom: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+        return_balance: bool = False,
+    ) -> PanelOutlet | tuple[PanelOutlet, torch.Tensor]:
+        if precomputed_geom is None:
+            geom_feat, global_cond, _, _ = build_geometry_features(geom, alpha_deg, mach, reynolds=1e6)
+        else:
+            geom_feat, global_cond, _, _ = precomputed_geom
+        inviscid_cond = global_cond[:, :4]  # (sin a, cos a, M, beta)
+        cond_exp = inviscid_cond[:, None, :].expand(-1, geom_feat.shape[1], -1)
+        x_raw = torch.cat((geom_feat, cond_exp), dim=-1)
+        x = (x_raw - self.in_mean.to(x_raw)) / self.in_std.to(x_raw).clamp_min(1e-6)
+
+        valid_f = geom.valid.to(dtype=x.dtype).unsqueeze(-1)
+        hidden = (self.preprocess(x) + self.placeholder.to(x)) * valid_f
+        balances = []
+        for block in self.blocks:
+            if return_balance:
+                hidden, bal = block(hidden, geom, return_balance=True)
+                balances.append(bal)
+            else:
+                hidden = block(hidden, geom, return_balance=False)
+
+        raw_out = self.head(hidden) * self.out_std.to(hidden) + self.out_mean.to(hidden)
+        cp = raw_out[..., 0] * geom.valid.to(dtype=hidden.dtype)
+        u_raw = raw_out[..., 1:4]
+        u_tan = (u_raw - (u_raw * geom.normals).sum(dim=-1, keepdim=True) * geom.normals) * valid_f
+        outlet = PanelOutlet(cp=cp, u_e=u_tan)
+        if return_balance:
+            return outlet, sum(balances) / len(balances)
+        return outlet
+
+
+class AphynityCorrectionNet(nn.Module):
+    """Shared APHYNITY residual correction head F_a -> (delta_cp, delta_cf).
+
+    Supports controlled backbone ablation:
+      - ``backbone="no_token"`` (Arm A): pure No-Token Transolver + PGML mid-layer skip.
+      - ``backbone="hybrid_k3"`` (Arm B): No-Token Transolver + fixed K=3 surface-edge residual.
+
+    Output head is zero-initialized so epoch 0 reduces identically to pure physics F_p.
+    """
+
+    def __init__(
+        self,
+        *,
+        backbone: str = "hybrid_k3",
+        width: int = 96,
+        heads: int = 4,
+        layers: int = 2,
+        slices: tuple[int, ...] | int = (16, 8),
+        ffn_ratio: int = 2,
+        edge_width: int | None = None,
+        dropout: float = 0.0,
+        cf_output_scale: float = 0.01,
+    ) -> None:
+        super().__init__()
+        if backbone not in ("no_token", "hybrid_k3"):
+            raise ValueError(f"Unsupported backbone {backbone!r}; expected 'no_token' or 'hybrid_k3'")
+        slice_list = [slices] * layers if isinstance(slices, int) else list(slices)
+        if len(slice_list) != layers:
+            raise ValueError("slices length must match layers")
+        self.backbone = backbone
+        self.cf_output_scale = float(cf_output_scale)
+        self.config = dict(
+            backbone=backbone, width=int(width), heads=int(heads), layers=int(layers),
+            slices=list(slice_list), ffn_ratio=int(ffn_ratio), edge_width=edge_width,
+            dropout=float(dropout), cf_output_scale=self.cf_output_scale,
+        )
+
+        in_dim = GEOM_FEATURE_DIM + PHYS_FEATURE_DIM + GLOBAL_COND_DIM
+        self.preprocess = nn.Sequential(
+            nn.Linear(in_dim, 2 * width),
+            nn.SiLU(),
+            nn.Linear(2 * width, width),
+        )
+        self.placeholder = nn.Parameter(torch.zeros(width))
+        use_k3 = backbone == "hybrid_k3"
+        self.blocks = nn.ModuleList(
+            [
+                SurfaceOperatorBlock(
+                    width, heads, s, width * ffn_ratio,
+                    dropout=dropout,
+                    use_local_k3=use_k3,
+                    edge_width=edge_width,
+                    phys_skip_dim=PHYS_FEATURE_DIM,
+                )
+                for s in slice_list
+            ]
+        )
+        self.out_norm = nn.LayerNorm(width)
+        self.out_head = nn.Linear(width, 4)
+
+        self.register_buffer("in_mean", torch.zeros(in_dim))
+        self.register_buffer("in_std", torch.ones(in_dim))
+        self.register_buffer("phys_mean", torch.zeros(PHYS_FEATURE_DIM))
+        self.register_buffer("phys_std", torch.ones(PHYS_FEATURE_DIM))
+
+        _init_linear_weights(self)
+        # Hard zero initialization so training starts at exact physical baseline F_a == 0.
+        nn.init.zeros_(self.out_head.weight)
+        nn.init.zeros_(self.out_head.bias)
+
+    def forward(
+        self,
+        geom: SurfaceGeometry,
+        derived: DerivedPanelFeatures,
+        *,
+        return_balance: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        cond_exp = derived.global_cond[:, None, :].expand(-1, derived.geom_features.shape[1], -1)
+        x_raw = torch.cat((derived.geom_features, derived.phys_features, cond_exp), dim=-1)
+        x = (x_raw - self.in_mean.to(x_raw)) / self.in_std.to(x_raw).clamp_min(1e-6)
+        phys_norm = (
+            (derived.phys_features - self.phys_mean.to(derived.phys_features))
+            / self.phys_std.to(derived.phys_features).clamp_min(1e-6)
+        )
+
+        valid_f = geom.valid.to(dtype=x.dtype).unsqueeze(-1)
+        hidden = (self.preprocess(x) + self.placeholder.to(x)) * valid_f
+        edge_geom = precompute_k3_edge_geom(geom, derived.cp_panel) if self.backbone == "hybrid_k3" else None
+        balances = []
+        for block in self.blocks:
+            if return_balance:
+                hidden, bal = block(
+                    hidden, geom,
+                    phys_features=phys_norm,
+                    cp_panel=derived.cp_panel,
+                    edge_geom=edge_geom,
+                    return_balance=True,
+                )
+                balances.append(bal)
+            else:
+                hidden = block(
+                    hidden, geom,
+                    phys_features=phys_norm,
+                    cp_panel=derived.cp_panel,
+                    edge_geom=edge_geom,
+                    return_balance=False,
+                )
+
+        raw = self.out_head(self.out_norm(hidden))
+        delta_cp = raw[..., 0] * geom.valid.to(dtype=hidden.dtype)
+        dcf_raw = raw[..., 1:4] * self.cf_output_scale
+        # Enforce strict wall tangency on skin-friction correction.
+        delta_cf = (dcf_raw - (dcf_raw * geom.normals).sum(dim=-1, keepdim=True) * geom.normals) * valid_f
+        if return_balance:
+            return delta_cp, delta_cf, sum(balances) / len(balances)
+        return delta_cp, delta_cf
+
+
+def count_parameters(module: nn.Module) -> int:
+    return sum(p.numel() for p in module.parameters() if p.requires_grad)
