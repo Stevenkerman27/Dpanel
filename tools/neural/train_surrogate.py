@@ -196,7 +196,7 @@ def _surrogate_loss(
 
 def evaluate_surrogate(model: PanelSurrogateNet, loader: DataLoader, device: torch.device) -> dict:
     model.eval()
-    cp_rmses, u_rmses, cl_errs, cdp_errs, cm_errs = [], [], [], [], []
+    cp_rmses, cp_main_rmses, u_rmses, cl_errs, cdp_errs, cm_errs = [], [], [], [], [], []
     vjp_cos_all, vjp_rel_all = [], []
     for raw in loader:
         b = _to_device(raw, device)
@@ -236,6 +236,9 @@ def evaluate_surrogate(model: PanelSurrogateNet, loader: DataLoader, device: tor
             w = g_eval.areas * g_eval.valid.float()
             wn = w / w.sum(dim=1, keepdim=True).clamp_min(1e-12)
             cp_rmses.append(torch.sqrt(((pred_cp - tgt.cp).square() * wn).sum(dim=1)).cpu())
+            w_main = g_eval.areas * (g_eval.valid & (tgt.cp.abs() <= 10.0)).float()
+            wn_main = w_main / w_main.sum(dim=1, keepdim=True).clamp_min(1e-12)
+            cp_main_rmses.append(torch.sqrt(((pred_cp - tgt.cp).square() * wn_main).sum(dim=1)).cpu())
             u_rmses.append(torch.sqrt(((pred_ue - tgt.u_e).square().mean(dim=-1) * wn).sum(dim=1)).cpu())
 
             t_l = integrate_surface_loads(tgt.cp, torch.zeros_like(tgt.u_e), g_eval, b["alpha_deg"])
@@ -245,6 +248,7 @@ def evaluate_surrogate(model: PanelSurrogateNet, loader: DataLoader, device: tor
 
     out: dict[str, float] = {
         "cp_rmse": float(torch.cat(cp_rmses).mean()),
+        "cp_main_rmse": float(torch.cat(cp_main_rmses).mean()),
         "u_e_rmse": float(torch.cat(u_rmses).mean()),
         "CL_mae": float(torch.cat(cl_errs).mean()),
         "CDp_counts_mae": float(torch.cat(cdp_errs).mean() * 1e4),
@@ -316,6 +320,8 @@ def main() -> None:
     parser.add_argument("--width", type=int, default=92)
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--layers", type=int, default=2)
+    parser.add_argument("--use-k3", action="store_true", help="Enable K=3 local geometric edge residual in PanelSurrogateNet")
+    parser.add_argument("--edge-width", type=int, default=24)
     parser.add_argument("--epochs", type=int, default=80)
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--lr", type=float, default=2e-3)
@@ -355,7 +361,14 @@ def main() -> None:
     )
 
     slices = (16, 8) if args.layers == 2 else tuple([16] * args.layers)
-    model = PanelSurrogateNet(width=args.width, heads=args.heads, layers=args.layers, slices=slices).to(dev)
+    model = PanelSurrogateNet(
+        width=args.width,
+        heads=args.heads,
+        layers=args.layers,
+        slices=slices,
+        use_local_k3=args.use_k3,
+        edge_width=args.edge_width if args.use_k3 else None,
+    ).to(dev)
     _fit_surrogate_normalizers(model, train_loader, dev)
 
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
@@ -409,7 +422,7 @@ def main() -> None:
                 )
             print(
                 f"ep {epoch:03d}/{args.epochs} ({row['seconds']:.1f}s) | "
-                f"val cp_rmse={vm['cp_rmse']:.4f} u_rmse={vm['u_e_rmse']:.4f} "
+                f"val cp_rmse={vm['cp_rmse']:.4f} (main={vm['cp_main_rmse']:.4f}) u_rmse={vm['u_e_rmse']:.4f} "
                 f"CL_mae={vm['CL_mae']:.4f} CDp={vm['CDp_counts_mae']:.1f}cts{vjp_str}",
                 flush=True,
             )

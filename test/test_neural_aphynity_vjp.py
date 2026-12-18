@@ -277,7 +277,8 @@ def test_synthetic_aphynity_virtual_sensor_mixed_supervision_loop():
     assert al.lambdas["integral"] < 1e4
 
 
-def test_surrogate_sobolev_vjp_double_backward_and_exact_load_gradients():
+@pytest.mark.parametrize("use_k3", [False, True])
+def test_surrogate_sobolev_vjp_double_backward_and_exact_load_gradients(use_k3):
     from panel.neural import compute_exact_panel_load_gradients, face_neighbors_k3
     from tools.neural.train_correction import PrecomputedAeroDataset, _collate_cases
     from tools.neural.train_surrogate import _surrogate_loss, evaluate_surrogate
@@ -313,7 +314,7 @@ def test_surrogate_sobolev_vjp_double_backward_and_exact_load_gradients():
     batch = next(iter(loader))
     assert bool(batch["has_vjp"].all())
 
-    model = PanelSurrogateNet(width=24, heads=4, layers=2, slices=(6, 4))
+    model = PanelSurrogateNet(width=24, heads=4, layers=2, slices=(6, 4), use_local_k3=use_k3, edge_width=12)
     ld = _surrogate_loss(model, batch, vjp_weight=0.25)
     assert torch.isfinite(ld["vjp"]) and float(ld["vjp"].detach()) > 0.0
     ld["total"].backward()
@@ -321,5 +322,5 @@ def test_surrogate_sobolev_vjp_double_backward_and_exact_load_gradients():
     assert grad_norm > 0.0 and all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
 
     metrics = evaluate_surrogate(model, loader, torch.device("cpu"))
-    assert "vjp_cos_CL" in metrics and "vjp_rel_l2" in metrics
+    assert "vjp_cos_CL" in metrics and "vjp_rel_l2" in metrics and "cp_main_rmse" in metrics
     assert -1.0 <= metrics["vjp_cos_CL"] <= 1.0

@@ -260,14 +260,18 @@ class PanelSurrogateNet(nn.Module):
         slices: tuple[int, ...] | int = (16, 8),
         ffn_ratio: int = 2,
         dropout: float = 0.0,
+        use_local_k3: bool = False,
+        edge_width: int | None = None,
     ) -> None:
         super().__init__()
         slice_list = [slices] * layers if isinstance(slices, int) else list(slices)
         if len(slice_list) != layers:
             raise ValueError("slices length must match layers")
+        self.use_local_k3 = bool(use_local_k3)
         self.config = dict(
             width=int(width), heads=int(heads), layers=int(layers),
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), dropout=float(dropout),
+            use_local_k3=self.use_local_k3, edge_width=edge_width,
         )
         in_dim = GEOM_FEATURE_DIM + 4  # geom[10] + (sin a, cos a, M, beta)
         self.preprocess = nn.Sequential(
@@ -280,7 +284,10 @@ class PanelSurrogateNet(nn.Module):
             [
                 SurfaceOperatorBlock(
                     width, heads, s, width * ffn_ratio,
-                    dropout=dropout, use_local_k3=False, phys_skip_dim=0,
+                    dropout=dropout,
+                    use_local_k3=self.use_local_k3,
+                    edge_width=edge_width,
+                    phys_skip_dim=0,
                 )
                 for s in slice_list
             ]
@@ -312,13 +319,14 @@ class PanelSurrogateNet(nn.Module):
 
         valid_f = geom.valid.to(dtype=x.dtype).unsqueeze(-1)
         hidden = (self.preprocess(x) + self.placeholder.to(x)) * valid_f
+        edge_geom = precompute_k3_edge_geom(geom, None) if self.use_local_k3 else None
         balances = []
         for block in self.blocks:
             if return_balance:
-                hidden, bal = block(hidden, geom, return_balance=True)
+                hidden, bal = block(hidden, geom, edge_geom=edge_geom, return_balance=True)
                 balances.append(bal)
             else:
-                hidden = block(hidden, geom, return_balance=False)
+                hidden = block(hidden, geom, edge_geom=edge_geom, return_balance=False)
 
         raw_out = self.head(hidden) * self.out_std.to(hidden) + self.out_mean.to(hidden)
         cp = raw_out[..., 0] * geom.valid.to(dtype=hidden.dtype)

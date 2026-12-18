@@ -493,36 +493,80 @@ class _FixedWakeImplicit(torch.autograd.Function):
                 device=work_dev, pressure_model=pressure)
             reduction = result.reduction
             z = result.reduced
-            state = reduction @ z
-            stationarity = _stationarity(state, B, rhs, reduction, pressure)
-            jac = pressure.jacobian(state) @ reduction
-            # z = R^-1 y turns the full Gauss-Newton term into the identity.
-            # Compute the residual curvature separately in those coordinates.
-            Q, R = torch.linalg.qr(torch.cat((B @ reduction, 5. * jac)), mode="reduced")
-            adjoint_basis = torch.linalg.solve_triangular(R.T, reduction.T, upper=False).T
-            hessian = (torch.eye(len(z), dtype=z.dtype, device=z.device)
-                       + 25. * pressure.reduced_curvature(pressure(state), adjoint_basis))
-            stationarity_inf = float(torch.linalg.vector_norm(stationarity, ord=float("inf")))
-            factor, hessian_status = torch.linalg.cholesky_ex(hessian)
+            BN = B @ reduction
+
+            def _eval_full_newton(z_cur):
+                st_cur = reduction @ z_cur
+                wall_r = B @ st_cur - rhs
+                p_r = pressure(st_cur)
+                cost_cur = 0.5 * float(wall_r @ wall_r + 25. * (p_r @ p_r))
+                p_jac = pressure.jacobian(st_cur)
+                stat_cur = reduction.t() @ (B.t() @ wall_r + 25. * (p_jac.t() @ p_r))
+                jac_cur = p_jac @ reduction
+                # z = R^-1 y turns the full Gauss-Newton term into the identity.
+                # Compute the residual curvature separately in those coordinates.
+                Q_cur, R_cur = torch.linalg.qr(torch.cat((BN, 5. * jac_cur)), mode="reduced")
+                ab_cur = torch.linalg.solve_triangular(R_cur.T, reduction.T, upper=False).T
+                H_cur = (torch.eye(len(z_cur), dtype=z_cur.dtype, device=z_cur.device)
+                         + 25. * pressure.reduced_curvature(p_r, ab_cur))
+                stat_inf_cur = float(torch.linalg.vector_norm(stat_cur, ord=float("inf")))
+                fac_cur, hstat_cur = torch.linalg.cholesky_ex(H_cur)
+                hstat_i = int(hstat_cur)
+                if hstat_i == 0 and bool(torch.isfinite(stat_cur).all()):
+                    scaled_residual = torch.linalg.solve_triangular(
+                        R_cur.T, stat_cur[:, None], upper=False)
+                    scaled_step = torch.cholesky_solve(scaled_residual, fac_cur)
+                    step_cur = torch.linalg.solve_triangular(R_cur, scaled_step, upper=True)[:, 0]
+                    rel_cur = float(step_cur.abs().max()) / max(float(z_cur.abs().max()), 1e-30)
+                else:
+                    step_cur = None
+                    rel_cur = float("inf")
+                return (st_cur, stat_cur, stat_inf_cur, cost_cur, Q_cur, R_cur,
+                        ab_cur, H_cur, fac_cur, hstat_i, step_cur, rel_cur)
+
+            (state, stationarity, stationarity_inf, cost_val, Q, R,
+             adjoint_basis, hessian, factor, hessian_status,
+             step, relative_step) = _eval_full_newton(z)
+            # When Gauss-Newton stops linearly just above 1e-8 (nonzero residual curvature),
+            # run a few exact full-Newton polish steps with backtracking to achieve true
+            # quadratic stationarity rather than relaxing the implicit-gradient gate.
+            newton_polish_steps = 0
+            for _ in range(8):
+                if (hessian_status != 0 or step is None or relative_step <= 1e-8
+                        or not bool(torch.isfinite(step).all())):
+                    break
+                accepted = False
+                for alpha_ls in (1.0, 0.5, 0.25, 0.125, 0.0625):
+                    z_try = z - alpha_ls * step
+                    st_try = reduction @ z_try
+                    wall_try = B @ st_try - rhs
+                    p_try = pressure(st_try)
+                    cost_try = 0.5 * float(wall_try @ wall_try + 25. * (p_try @ p_try))
+                    stat_try = reduction.t() @ (B.t() @ wall_try + 25. * (pressure.jacobian(st_try).t() @ p_try))
+                    stat_try_inf = float(torch.linalg.vector_norm(stat_try, ord=float("inf")))
+                    if (bool(torch.isfinite(stat_try).all())
+                            and cost_try <= cost_val * (1.0 + 1e-12) + 1e-24
+                            and (stat_try_inf < stationarity_inf or cost_try < cost_val)):
+                        z = z_try
+                        (state, stationarity, stationarity_inf, cost_val, Q, R,
+                         adjoint_basis, hessian, factor, hessian_status,
+                         step, relative_step) = _eval_full_newton(z)
+                        newton_polish_steps += 1
+                        accepted = True
+                        break
+                if not accepted or relative_step <= 1e-10:
+                    break
             # Scale-free gate.  |F| alone says nothing about convergence: the reduced
             # Hessian grows like O(faces^2) (8.9e3 at 132 faces, 4.6e7 at 6640), so the
             # same residual implies wildly different Newton steps.  Compare the step.
-            if int(hessian_status) == 0 and bool(torch.isfinite(stationarity).all()):
-                scaled_residual = torch.linalg.solve_triangular(
-                    R.T, stationarity[:, None], upper=False)
-                scaled_step = torch.cholesky_solve(scaled_residual, factor)
-                step = torch.linalg.solve_triangular(R, scaled_step, upper=True)[:, 0]
-                relative_step = float(step.abs().max()) / max(float(z.abs().max()), 1e-30)
-            else:
-                relative_step = float("inf")
             if (not bool(torch.isfinite(stationarity).all())
                     or not bool(torch.isfinite(hessian).all())
-                    or relative_step > 1e-8 or int(hessian_status) != 0):
+                    or relative_step > 1e-8 or hessian_status != 0):
                 raise RuntimeError("pressure Kutta is not stationary; implicit gradient is not valid "
                                    "(status=%s, stationarity_inf=%.3g, relative_step=%.3g, "
                                    "hessian_status=%d)"
                                    % (result.result.status, stationarity_inf, relative_step,
-                                      int(hessian_status)))
+                                      hessian_status))
             L_ref = _length_scale(wing)
             state_phys = state * L_ref
             coefficients = _coefficients(state_phys, mesh, area_w, angle, wing, xyz_w,

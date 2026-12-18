@@ -207,10 +207,45 @@ def download_full_zip(
     if extract:
         dest = out_dir / "extracted"
         dest.mkdir(parents=True, exist_ok=True)
-        print(f"[BlendedNet full] Extracting to {dest} ...", flush=True)
+        print(f"[BlendedNet full] Extracting to {dest} (resumable, upstream-CRC tolerant) ...", flush=True)
+        extracted = 0
+        skipped = 0
+        bad_entries: list[dict] = []
         with zipfile.ZipFile(zip_path, "r") as zf:
-            zf.extractall(dest)
-        print(f"[BlendedNet full] Extraction complete -> {dest}", flush=True)
+            infos = zf.infolist()
+            for idx, info in enumerate(infos):
+                if info.is_dir():
+                    (dest / info.filename).mkdir(parents=True, exist_ok=True)
+                    continue
+                target = dest / info.filename
+                if target.exists() and target.stat().st_size == info.file_size:
+                    skipped += 1
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                tmp = target.with_suffix(target.suffix + ".tmp")
+                try:
+                    with zf.open(info, "r") as src, open(tmp, "wb") as dst:
+                        while buf := src.read(1024 * 1024):
+                            dst.write(buf)
+                    os.replace(tmp, target)
+                    extracted += 1
+                except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
+                    if tmp.exists():
+                        tmp.unlink()
+                    bad_entries.append({"name": info.filename, "offset": info.header_offset, "error": str(exc)})
+                    print(f"[BlendedNet full] WARN skipped corrupted ZIP entry {info.filename}: {exc}", flush=True)
+                if (idx + 1) % 2000 == 0 or idx + 1 == len(infos):
+                    print(
+                        f"[BlendedNet full] extract {idx + 1}/{len(infos)} | extracted={extracted} "
+                        f"skipped={skipped} bad={len(bad_entries)}",
+                        flush=True,
+                    )
+        summary_path = out_dir / "extract_summary.json"
+        summary_path.write_text(
+            json.dumps({"total": len(infos), "extracted": extracted, "skipped": skipped, "bad": bad_entries}, indent=2),
+            encoding="utf-8",
+        )
+        print(f"[BlendedNet full] Extraction complete -> {dest} (bad={len(bad_entries)})", flush=True)
     return zip_path
 
 

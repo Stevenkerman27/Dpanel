@@ -44,6 +44,7 @@ def run_speed_benchmark(
     faces: int = 2000,
     device: str = "cuda",
     surrogate_width: int = 92,
+    surrogate_k3: bool = False,
     correction_width: int = 64,
     grass_ref_width: int = 128,
     edge_width: int = 24,
@@ -66,7 +67,10 @@ def run_speed_benchmark(
     geom = SurfaceGeometry(centers, normals, areas, nbrs, nmask, valid, ref, ref, ref, ref_pt)
 
     grass_ref = PanelSurrogateNet(width=grass_ref_width, heads=4, layers=2, slices=(16, 8)).to(dev).eval()
-    fp_base = PanelSurrogateNet(width=surrogate_width, heads=4, layers=2, slices=(16, 8)).to(dev).eval()
+    fp_base = PanelSurrogateNet(
+        width=surrogate_width, heads=4, layers=2, slices=(16, 8),
+        use_local_k3=surrogate_k3, edge_width=edge_width if surrogate_k3 else None,
+    ).to(dev).eval()
     fa_a = AphynityCorrectionNet(
         backbone="no_token", width=correction_width, heads=4, layers=2, slices=(16, 8)
     ).to(dev).eval()
@@ -94,6 +98,7 @@ def run_speed_benchmark(
         "widths": {
             "grass_a_ref": grass_ref_width,
             "panel_surrogate": surrogate_width,
+            "surrogate_k3": surrogate_k3,
             "correction_head": correction_width,
             "edge_width": edge_width,
         },
@@ -127,6 +132,7 @@ def main() -> None:
     parser.add_argument("--faces", type=int, default=2000)
     parser.add_argument("--device", type=str, default="cuda")
     parser.add_argument("--surrogate-width", type=int, default=92)
+    parser.add_argument("--surrogate-k3", action="store_true")
     parser.add_argument("--correction-width", type=int, default=64)
     parser.add_argument("--grass-ref-width", type=int, default=128)
     parser.add_argument("--edge-width", type=int, default=24)
@@ -137,6 +143,7 @@ def main() -> None:
     result = run_speed_benchmark(
         batch=args.batch, faces=args.faces, device=args.device,
         surrogate_width=args.surrogate_width,
+        surrogate_k3=args.surrogate_k3,
         correction_width=args.correction_width,
         grass_ref_width=args.grass_ref_width,
         edge_width=args.edge_width, iters=args.iters,
