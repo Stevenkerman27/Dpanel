@@ -51,14 +51,20 @@ def surface_h1_norm(
         p_nbr = _gather_neighbors(p_norm, geom.neighbors)      # [B, N, 3]
         f_nbr = _gather_neighbors(f_norm, geom.neighbors)      # [B, N, 3, 3]
         c_nbr = _gather_neighbors(geom.centers, geom.neighbors)
+        n_nbr = _gather_neighbors(geom.normals, geom.neighbors)
         inv_l = (1.0 / geom.ref_length.clamp_min(1e-12))[:, None, None, None]
         d2 = ((c_nbr - geom.centers.unsqueeze(2)) * inv_l).square().sum(dim=-1) + float(eps_h)
 
+        # Piece-wise smooth H^1 weight: decouple smoothness across sharp geometric creases
+        # (sharp trailing edges n_i·n_j ~ -1 and 90° wingtip rims n_i·n_j ~ 0) while
+        # preserving full Dirichlet smoothness along smooth wing/body patches (n_i·n_j ~ 1).
+        cos_n = (geom.normals.unsqueeze(2) * n_nbr).sum(dim=-1).clamp_min(0.0)
+        smooth_w = geom.neighbor_mask.to(dtype=dtype) * (cos_n * cos_n)
+        denom = smooth_w.sum(dim=-1).clamp_min(1.0)
+
         dp2 = (p_nbr - p_norm.unsqueeze(2)).square()
         df2 = (f_nbr - f_norm.unsqueeze(2)).square().sum(dim=-1)
-        mask_f = geom.neighbor_mask.to(dtype=dtype)
-        denom = mask_f.sum(dim=-1).clamp_min(1.0)
-        grad_face = (((dp2 + df2) / d2) * mask_f).sum(dim=-1) / denom
+        grad_face = (((dp2 + df2) / d2) * smooth_w).sum(dim=-1) / denom
         h1_grad = (grad_face * area_norm).sum(dim=1).mean()
     else:
         h1_grad = l2_term.new_zeros(())

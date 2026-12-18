@@ -307,6 +307,7 @@ def export_blendednet_vsp_meshes(
     vsp_lib_dir: str = DEFAULT_VSP_LIB_REMOTE,
     tess_w: int = 25,
     sect_tess_u: tuple[int, int, int, int] = (1, 6, 2, 10),
+    out_cluster: float = 0.25,
     batch_size: int = 16,
     workers: int = 8,
 ) -> dict[str, Path]:
@@ -367,6 +368,8 @@ def export_blendednet_vsp_meshes(
                 ]
                 for s_idx, u_val in enumerate(sect_tess_u):
                     lines.append(f'    SetParmVal(wid, "SectTess_U", "XSec_{s_idx}", {int(u_val)});')
+                if out_cluster is not None and float(out_cluster) > 0.0:
+                    lines.append(f'    SetParmVal(wid, "OutCluster", "XSec_{len(sect_tess_u) - 1}", {float(out_cluster):.6f});')
                 lines += [
                     "    Update();",
                     f'    ExportFile("{stl_path.as_posix()}", SET_ALL, EXPORT_STL);',
