@@ -113,8 +113,18 @@ class NoTokenPhysicsSlice(nn.Module):
 def precompute_k3_edge_geom(
     geom: SurfaceGeometry,
     cp_panel: torch.Tensor | None = None,
+    *,
+    include_normal_dot: bool = False,
 ) -> torch.Tensor:
-    """Precompute layer-invariant K=3 relative geometry & Cp-jump tensor ``[B, N, 3, 4]``."""
+    """Precompute layer-invariant K=3 relative geometry & Cp-jump tensor ``[B, N, 3, D_e]``.
+
+    Channel layout:
+      - ``dx`` (3): dimensionless neighbor displacement ``(c_nbr - c) / L_ref``;
+      - ``dcp`` (1): compressed ``asinh(cp_nbr - cp)`` (zero if ``cp_panel is None``);
+      - ``cos_n`` (1, optional when ``include_normal_dot=True``): ``n_i · n_nbr`` so the
+        edge filter can distinguish smooth wing patches (``~+1``) from sharp TE (``~-1``)
+        and 90° wingtip rim (``~0``) creases.
+    """
     c_nbr = _gather_neighbors(geom.centers, geom.neighbors)
     inv_l = (1.0 / geom.ref_length.clamp_min(1e-12))[:, None, None, None]
     dx = (c_nbr - geom.centers.unsqueeze(2)) * inv_l  # [B, N, 3, 3]
@@ -123,23 +133,35 @@ def precompute_k3_edge_geom(
     else:
         cp_nbr = _gather_neighbors(cp_panel, geom.neighbors)
         dcp = torch.asinh(cp_nbr - cp_panel.unsqueeze(2)).unsqueeze(-1)
+    if include_normal_dot:
+        n_nbr = _gather_neighbors(geom.normals, geom.neighbors)
+        cos_n = (geom.normals.unsqueeze(2) * n_nbr).sum(dim=-1, keepdim=True)
+        return torch.cat((dx, dcp, cos_n), dim=-1)
     return torch.cat((dx, dcp), dim=-1)
 
 
 class LocalK3EdgeResidual(nn.Module):
     """Fixed-width K=3 closed-triangle 1-hop anisotropic edge residual (dense gather, zero CSR).
 
-    Factorizes edge conditioning on the 4-channel ``(dx, dCp)`` into multiplicative
+    Factorizes edge conditioning on ``(dx, [dCp], [n_i·n_j])`` into multiplicative
     filter weights + bias modulating ``z_nbr - z``, moving nonlinearities to the
     node-level ``[B, N, E]`` tensor (3x fewer rows than edge-level 2-layer MLPs).
     """
 
-    def __init__(self, width: int, edge_width: int | None = None, *, include_cp_diff: bool = True) -> None:
+    def __init__(
+        self,
+        width: int,
+        edge_width: int | None = None,
+        *,
+        include_cp_diff: bool = True,
+        include_normal_dot: bool = False,
+    ) -> None:
         super().__init__()
         self.width = int(width)
         self.edge_width = int(edge_width if edge_width is not None else max(16, width // 3))
         self.include_cp_diff = bool(include_cp_diff)
-        geom_in = 4 if self.include_cp_diff else 3
+        self.include_normal_dot = bool(include_normal_dot)
+        geom_in = 3 + (1 if self.include_cp_diff else 0) + (1 if self.include_normal_dot else 0)
 
         self.proj_in = nn.Linear(self.width, self.edge_width)
         self.geom_filter = nn.Linear(geom_in, 2 * self.edge_width)
@@ -159,8 +181,19 @@ class LocalK3EdgeResidual(nn.Module):
         dz = z_nbr - z.unsqueeze(2)
 
         if edge_geom is None:
-            edge_geom = precompute_k3_edge_geom(geom, cp_panel if self.include_cp_diff else None)
-        eg = edge_geom if self.include_cp_diff else edge_geom[..., :3]
+            edge_geom = precompute_k3_edge_geom(
+                geom,
+                cp_panel if self.include_cp_diff else None,
+                include_normal_dot=self.include_normal_dot,
+            )
+        if self.include_cp_diff and self.include_normal_dot:
+            eg = edge_geom[..., :5]
+        elif self.include_cp_diff:
+            eg = edge_geom[..., :4]
+        elif self.include_normal_dot:
+            eg = torch.cat((edge_geom[..., :3], edge_geom[..., 4:5]), dim=-1)
+        else:
+            eg = edge_geom[..., :3]
         filt = self.geom_filter(eg)
         scale, bias = filt.chunk(2, dim=-1)
         msg = dz * (1.0 + scale) + bias
@@ -185,6 +218,7 @@ class SurfaceOperatorBlock(nn.Module):
         dropout: float = 0.0,
         use_local_k3: bool = False,
         edge_width: int | None = None,
+        include_normal_dot: bool = False,
         phys_skip_dim: int = 0,
     ) -> None:
         super().__init__()
@@ -192,7 +226,12 @@ class SurfaceOperatorBlock(nn.Module):
         self.norm2 = nn.LayerNorm(width)
         self.slice_op = NoTokenPhysicsSlice(width, heads, slices, dropout=dropout)
         self.local_k3 = (
-            LocalK3EdgeResidual(width, edge_width=edge_width, include_cp_diff=(phys_skip_dim > 0))
+            LocalK3EdgeResidual(
+                width,
+                edge_width=edge_width,
+                include_cp_diff=(phys_skip_dim > 0),
+                include_normal_dot=include_normal_dot,
+            )
             if use_local_k3
             else None
         )
@@ -262,16 +301,19 @@ class PanelSurrogateNet(nn.Module):
         dropout: float = 0.0,
         use_local_k3: bool = False,
         edge_width: int | None = None,
+        include_normal_dot: bool = False,
     ) -> None:
         super().__init__()
         slice_list = [slices] * layers if isinstance(slices, int) else list(slices)
         if len(slice_list) != layers:
             raise ValueError("slices length must match layers")
         self.use_local_k3 = bool(use_local_k3)
+        self.include_normal_dot = bool(include_normal_dot)
         self.config = dict(
             width=int(width), heads=int(heads), layers=int(layers),
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), dropout=float(dropout),
             use_local_k3=self.use_local_k3, edge_width=edge_width,
+            include_normal_dot=self.include_normal_dot,
         )
         in_dim = GEOM_FEATURE_DIM + 4  # geom[10] + (sin a, cos a, M, beta)
         self.preprocess = nn.Sequential(
@@ -287,6 +329,7 @@ class PanelSurrogateNet(nn.Module):
                     dropout=dropout,
                     use_local_k3=self.use_local_k3,
                     edge_width=edge_width,
+                    include_normal_dot=self.include_normal_dot,
                     phys_skip_dim=0,
                 )
                 for s in slice_list
@@ -319,7 +362,11 @@ class PanelSurrogateNet(nn.Module):
 
         valid_f = geom.valid.to(dtype=x.dtype).unsqueeze(-1)
         hidden = (self.preprocess(x) + self.placeholder.to(x)) * valid_f
-        edge_geom = precompute_k3_edge_geom(geom, None) if self.use_local_k3 else None
+        edge_geom = (
+            precompute_k3_edge_geom(geom, None, include_normal_dot=self.include_normal_dot)
+            if self.use_local_k3
+            else None
+        )
         balances = []
         for block in self.blocks:
             if return_balance:
@@ -358,6 +405,7 @@ class AphynityCorrectionNet(nn.Module):
         slices: tuple[int, ...] | int = (16, 8),
         ffn_ratio: int = 2,
         edge_width: int | None = None,
+        include_normal_dot: bool = False,
         dropout: float = 0.0,
         cf_output_scale: float = 0.01,
     ) -> None:
@@ -368,10 +416,12 @@ class AphynityCorrectionNet(nn.Module):
         if len(slice_list) != layers:
             raise ValueError("slices length must match layers")
         self.backbone = backbone
+        self.include_normal_dot = bool(include_normal_dot)
         self.cf_output_scale = float(cf_output_scale)
         self.config = dict(
             backbone=backbone, width=int(width), heads=int(heads), layers=int(layers),
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), edge_width=edge_width,
+            include_normal_dot=self.include_normal_dot,
             dropout=float(dropout), cf_output_scale=self.cf_output_scale,
         )
 
@@ -390,6 +440,7 @@ class AphynityCorrectionNet(nn.Module):
                     dropout=dropout,
                     use_local_k3=use_k3,
                     edge_width=edge_width,
+                    include_normal_dot=self.include_normal_dot,
                     phys_skip_dim=PHYS_FEATURE_DIM,
                 )
                 for s in slice_list
@@ -429,7 +480,11 @@ class AphynityCorrectionNet(nn.Module):
 
         valid_f = geom.valid.to(dtype=x.dtype).unsqueeze(-1)
         hidden = (self.preprocess(x) + self.placeholder.to(x)) * valid_f
-        edge_geom = precompute_k3_edge_geom(geom, derived.cp_panel) if self.backbone == "hybrid_k3" else None
+        edge_geom = (
+            precompute_k3_edge_geom(geom, derived.cp_panel, include_normal_dot=self.include_normal_dot)
+            if self.backbone == "hybrid_k3"
+            else None
+        )
         balances = []
         for block in self.blocks:
             if return_balance:

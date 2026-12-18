@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import configparser
 from dataclasses import dataclass
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -18,7 +20,13 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 from panel.automatic_wake import candidate_mesh
-from panel.neural.sensors import project_surface_field_conservative
+from panel.neural.sensors import (
+    enforce_load_conservative_projection,
+    project_surface_field_conservative,
+)
+
+MESH_EXPORT_VERSION = "blendednet_vsp_sharp_te_v2"
+PROJECTION_VERSION = "6d_area_weighted_v2"
 
 DEFAULT_VSP_ROOT_REMOTE = "/mnt/sda/zyx/Grass/.runtime/openvsp/opt/OpenVSP"
 DEFAULT_VSP_LIB_REMOTE = "/mnt/sda/zyx/Grass/.runtime/openvsp/usr/lib/x86_64-linux-gnu"
@@ -298,6 +306,30 @@ def cap_open_wingtips_symmetric(xyz: np.ndarray, faces: np.ndarray) -> tuple[np.
     return out_xyz, out_faces
 
 
+def mesh_export_fingerprint(
+    model_vsp3: str | Path,
+    *,
+    tess_w: int,
+    sect_tess_u: tuple[int, ...],
+    out_cluster: float,
+) -> dict[str, object]:
+    """Deterministic fingerprint for sharp-TE OpenVSP BWB mesh caches."""
+    vsp_path = Path(model_vsp3)
+    vsp_sha = hashlib.sha256(vsp_path.read_bytes()).hexdigest()[:16] if vsp_path.exists() else "missing"
+    payload = {
+        "schema": MESH_EXPORT_VERSION,
+        "model_vsp3_sha16": vsp_sha,
+        "tess_w": int(tess_w),
+        "sect_tess_u": [int(v) for v in sect_tess_u],
+        "out_cluster": round(float(out_cluster), 6),
+        "te_cluster": 1.0,
+        "cap_mode": "symmetric_camber_strip",
+    }
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    payload["fingerprint"] = digest
+    return payload
+
+
 def export_blendednet_vsp_meshes(
     model_vsp3: str | Path,
     geom_params: dict[str, dict[str, float]],
@@ -310,16 +342,44 @@ def export_blendednet_vsp_meshes(
     out_cluster: float = 0.25,
     batch_size: int = 16,
     workers: int = 8,
+    overwrite_stale: bool = False,
 ) -> dict[str, Path]:
     """Parallel batch-export sharp-TE watertight closed BWB meshes (``.npz``) via OpenVSP ``vspscript``.
 
     Calls ``ClearVSPModel(); ReadVSPFile(...); SetParmValUpdate(...)`` inside a local
     AngelScript scope per geometry so OpenVSP ``LinkMgr`` always fires for every geometry.
+    Verifies a deterministic mesh configuration fingerprint in ``cache_dir/mesh_fingerprint.json``
+    and refuses to silently mix stale meshes when parameters change unless ``overwrite_stale=True``.
     """
     from concurrent.futures import ThreadPoolExecutor
 
     cache_p = Path(cache_dir)
     cache_p.mkdir(parents=True, exist_ok=True)
+    expected_fp = mesh_export_fingerprint(
+        model_vsp3, tess_w=tess_w, sect_tess_u=sect_tess_u, out_cluster=out_cluster
+    )
+    fp_path = cache_p / "mesh_fingerprint.json"
+    existing_npz = list(cache_p.glob("*.npz"))
+    stale_cache = False
+    if fp_path.exists():
+        saved_fp = json.loads(fp_path.read_text(encoding="utf-8"))
+        if saved_fp.get("fingerprint") != expected_fp["fingerprint"]:
+            stale_cache = True
+    elif existing_npz:
+        stale_cache = True
+
+    if stale_cache:
+        if not overwrite_stale:
+            raise RuntimeError(
+                f"Mesh cache fingerprint mismatch in {cache_p}: expected {expected_fp['fingerprint']} "
+                f"(tess_w={tess_w}, sect_tess_u={sect_tess_u}, out_cluster={out_cluster}). "
+                "Use a fresh cache directory or pass overwrite_stale=True to avoid silently mixing stale meshes."
+            )
+        for old_f in existing_npz:
+            old_f.unlink()
+        if fp_path.exists():
+            fp_path.unlink()
+
     out_paths: dict[str, Path] = {}
     missing: list[tuple[str, dict[str, float]]] = []
 
@@ -330,6 +390,8 @@ def export_blendednet_vsp_meshes(
             missing.append((gname, params))
 
     if not missing:
+        if not fp_path.exists():
+            fp_path.write_text(json.dumps(expected_fp, indent=2), encoding="utf-8")
         return out_paths
 
     vspscript_bin = Path(vsp_root) / ("vspscript.exe" if os.name == "nt" else "vspscript")
@@ -406,6 +468,7 @@ def export_blendednet_vsp_meshes(
             for fut in futs:
                 fut.result()
 
+    fp_path.write_text(json.dumps(expected_fp, indent=2), encoding="utf-8")
     return out_paths
 
 
@@ -437,6 +500,58 @@ def build_blendednet_panel_mesh(
     )
 
 
+def compute_surface_loads_np(
+    centers: np.ndarray,
+    normals: np.ndarray,
+    areas: np.ndarray,
+    cp: np.ndarray,
+    cf: np.ndarray,
+    alpha_deg: float,
+    *,
+    ref_point: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> dict[str, float]:
+    """Integrate 3D surface (cp, cf) into decomposed pressure/friction loads and body forces."""
+    c = np.asarray(centers, dtype=np.float64)
+    n = np.asarray(normals, dtype=np.float64)
+    a = np.asarray(areas, dtype=np.float64)
+    cp_arr = np.asarray(cp, dtype=np.float64)
+    cf_arr = np.asarray(cf, dtype=np.float64)
+    r = c - np.asarray(ref_point, dtype=np.float64)[None, :]
+
+    cf_tan = cf_arr - (cf_arr * n).sum(axis=1, keepdims=True) * n
+    fp = -(cp_arr[:, None] * n) * a[:, None]
+    ff = cf_tan * a[:, None]
+    ft = fp + ff
+
+    net_p = fp.sum(axis=0)
+    net_f = ff.sum(axis=0)
+    net_t = ft.sum(axis=0)
+    mom_p = np.cross(r, fp).sum(axis=0)
+    mom_f = np.cross(r, ff).sum(axis=0)
+    mom_t = mom_p + mom_f
+
+    rad = np.deg2rad(float(alpha_deg))
+    drag_axis = np.array([np.cos(rad), 0.0, np.sin(rad)], dtype=np.float64)
+    lift_axis = np.array([-np.sin(rad), 0.0, np.cos(rad)], dtype=np.float64)
+    return {
+        "CL": float(net_t @ lift_axis),
+        "CD": float(net_t @ drag_axis),
+        "CMy": float(mom_t[1]),
+        "CL_pressure": float(net_p @ lift_axis),
+        "CL_friction": float(net_f @ lift_axis),
+        "CD_pressure": float(net_p @ drag_axis),
+        "CD_friction": float(net_f @ drag_axis),
+        "CMy_pressure": float(mom_p[1]),
+        "CMy_friction": float(mom_f[1]),
+        "Fx_p": float(net_p[0]),
+        "Fz_p": float(net_p[2]),
+        "My_p": float(mom_p[1]),
+        "Fx_f": float(net_f[0]),
+        "Fz_f": float(net_f[2]),
+        "My_f": float(mom_f[1]),
+    }
+
+
 def project_blendednet_rans_to_panel(
     vtk_data: dict[str, np.ndarray],
     panel_xyz: np.ndarray,
@@ -444,8 +559,16 @@ def project_blendednet_rans_to_panel(
     *,
     normal_weight: float = 0.25,
     k_nearest: int = 1,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Conservatively project FUN3D surface ``(cp, cf)`` onto a DPanel mesh with 6D normal awareness."""
+    preserve_loads: bool = False,
+    return_diagnostics: bool = False,
+) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, dict[str, object]]:
+    """Project FUN3D surface ``(cp, cf)`` onto a DPanel mesh with 6D normal awareness.
+
+    When ``preserve_loads=True``, applies area-weighted minimum-L2 constrained
+    adjustment so the destination mesh exactly reproduces the source VTK's integrated
+    pressure and tangential-friction ``(Fx, Fz, My)`` (and hence ``CL, CD_p, CD_f, CMy``),
+    reporting the surface perturbation amplitude in diagnostics.
+    """
     src_vals = np.concatenate((vtk_data["face_cp"][:, None], vtk_data["face_cf"]), axis=1)
     tris = panel_xyz[panel_faces]
     dst_centers = tris.mean(axis=1)
@@ -454,7 +577,7 @@ def project_blendednet_rans_to_panel(
     dst_areas = 0.5 * norm
     dst_normals = cross / np.maximum(norm[:, None], 1e-30)
 
-    proj = project_surface_field_conservative(
+    proj, proj_diag = project_surface_field_conservative(
         vtk_data["face_centers"],
         vtk_data["face_areas"],
         src_vals,
@@ -464,5 +587,38 @@ def project_blendednet_rans_to_panel(
         dst_normals=dst_normals,
         normal_weight=normal_weight,
         k_nearest=k_nearest,
+        return_diagnostics=True,
     )
-    return proj[:, 0].astype(np.float64), proj[:, 1:4].astype(np.float64)
+    cp_out = proj[:, 0].astype(np.float64)
+    cf_out = proj[:, 1:4].astype(np.float64)
+    diag: dict[str, object] = dict(proj_diag)
+    diag["preserve_loads"] = bool(preserve_loads)
+
+    if preserve_loads:
+        src_l = compute_surface_loads_np(
+            vtk_data["face_centers"],
+            vtk_data["face_normals"],
+            vtk_data["face_areas"],
+            vtk_data["face_cp"],
+            vtk_data["face_cf"],
+            alpha_deg=0.0,
+        )
+        cp_out, cf_out, cons_diag = enforce_load_conservative_projection(
+            cp_out,
+            cf_out,
+            dst_centers,
+            dst_normals,
+            dst_areas,
+            target_pressure_fx_fz_my=(src_l["Fx_p"], src_l["Fz_p"], src_l["My_p"]),
+            target_friction_fx_fz_my=(src_l["Fx_f"], src_l["Fz_f"], src_l["My_f"]),
+            ref_point=(0.0, 0.0, 0.0),
+        )
+        diag.update(cons_diag)
+    else:
+        a_sum = max(float(dst_areas.sum()), 1e-30)
+        cf_n = (cf_out * dst_normals).sum(axis=1)
+        diag["cf_dropped_normal_rms"] = float(np.sqrt(np.sum(dst_areas * cf_n * cf_n) / (3.0 * a_sum)))
+
+    if return_diagnostics:
+        return cp_out, cf_out, diag
+    return cp_out, cf_out

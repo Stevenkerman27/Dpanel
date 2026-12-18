@@ -29,15 +29,19 @@ from panel.neural import (
     HybridAeroModel,
     PanelSurrogateNet,
     VirtualSensorSuite,
+    build_derived_features,
     build_geometry_features,
     count_parameters,
     integrate_surface_loads,
+    pool_trust_summary,
+    project_tangential,
     surface_geometry_from_xyz,
     surface_gradient_k3,
 )
 from tools.neural.train_correction import (
     PrecomputedAeroDataset,
     _collate_cases,
+    _geometry_split_hash,
     _load_shards,
     _split_by_geometry,
     _to_device,
@@ -95,6 +99,7 @@ def _build_diff_geom(batch: dict, xyz_req: torch.Tensor):
         ref_length=g.ref_length,
         ref_point=g.ref_point,
         valid=g.valid,
+        component_id=g.component_id,
     )
 
 
@@ -264,14 +269,70 @@ def evaluate_surrogate(model: PanelSurrogateNet, loader: DataLoader, device: tor
     return out
 
 
+def _surrogate_selection_score(vm: dict[str, float]) -> float:
+    """Composite validation score covering Cp, u_e, integrated inviscid loads, and VJP fidelity."""
+    score = (
+        vm["cp_main_rmse"]
+        + 0.25 * vm["cp_rmse"]
+        + 1.5 * vm["u_e_rmse"]
+        + 3.0 * vm["CL_mae"]
+        + 0.01 * vm["CDp_counts_mae"]
+        + 6.0 * vm["CMy_mae"]
+    )
+    if "vjp_rel_l2" in vm:
+        score += 0.5 * vm["vjp_rel_l2"]
+    return float(score)
+
+
 @torch.no_grad()
+def fit_fast_trust_monitor(
+    hybrid: HybridAeroModel,
+    train_loader: DataLoader,
+    device: torch.device,
+    *,
+    val_loader: DataLoader | None = None,
+) -> None:
+    """Fit & calibrate the Fast-Mode Mahalanobis OOD monitor on surrogate-derived physics summaries."""
+    hybrid.eval()
+    train_sums = []
+    for raw in train_loader:
+        b = _to_device(raw, device)
+        outlet_fa = hybrid.panel_surrogate(b["geom"], b["alpha_deg"], b["mach"], return_balance=False)
+        d = build_derived_features(b["geom"], outlet_fa, b["alpha_deg"], b["mach"], b["reynolds"])
+        train_sums.append(pool_trust_summary(d.phys_features, d.global_cond, b["geom"].areas, b["geom"].valid).cpu())
+    val_sums = None
+    if val_loader is not None:
+        vs = []
+        for raw in val_loader:
+            b = _to_device(raw, device)
+            outlet_fa = hybrid.panel_surrogate(b["geom"], b["alpha_deg"], b["mach"], return_balance=False)
+            d = build_derived_features(b["geom"], outlet_fa, b["alpha_deg"], b["mach"], b["reynolds"])
+            vs.append(pool_trust_summary(d.phys_features, d.global_cond, b["geom"].areas, b["geom"].valid).cpu())
+        if vs:
+            val_sums = torch.cat(vs, dim=0)
+    all_train = torch.cat(train_sums, dim=0)
+    if len(all_train) >= 2:
+        hybrid.fast_trust_monitor.fit(
+            all_train.to(device),
+            val_summaries=val_sums.to(device) if val_sums is not None else None,
+        )
+
+
 def verify_dual_mode_swap(
     surrogate: PanelSurrogateNet,
     correction_ckpt_path: Path,
     loader: DataLoader,
     device: torch.device,
+    *,
+    train_loader: DataLoader | None = None,
+    val_loader: DataLoader | None = None,
 ) -> dict:
-    """Measure Exact Mode (F_p^exact + F_a) vs Fast Mode (F_hat_p + F_a) swap delta on test set."""
+    """Measure Exact Mode (F_p^exact + F_a) vs Fast Mode (F_hat_p + F_a) swap delta on eval set.
+
+    Restores the saved Exact trust_monitor, optionally fits an independent Fast-Mode
+    trust_monitor, and reports full loads (CL, CD, P95, CMy), surface fields (Cp, Cf),
+    and guard trigger rates for both modes plus paired swap deltas.
+    """
     ckpt = torch.load(correction_ckpt_path, map_location=device, weights_only=False)
     corr = AphynityCorrectionNet(**ckpt["model_config"]).to(device)
     corr.load_state_dict(ckpt["correction_head"])
@@ -279,32 +340,44 @@ def verify_dual_mode_swap(
     surrogate.eval()
 
     hybrid = HybridAeroModel(corr, panel_surrogate=surrogate).to(device).eval()
+    if "trust_monitor" in ckpt:
+        hybrid.trust_monitor.load_state_dict(ckpt["trust_monitor"])
+    if train_loader is not None:
+        fit_fast_trust_monitor(hybrid, train_loader, device, val_loader=val_loader)
+
     sensors = VirtualSensorSuite()
-    exact_m = evaluate_model(hybrid, loader, sensors, device)
+    exact_m = evaluate_model(hybrid, loader, sensors, device, use_fast_mode=False)
+    fast_m = evaluate_model(hybrid, loader, sensors, device, use_fast_mode=True)
 
-    swap_cl, swap_cd, swap_cm, fast_cl_err, fast_cd_err = [], [], [], [], []
-    for raw in loader:
-        b = _to_device(raw, device)
-        out_ex = hybrid(b["geom"], b["alpha_deg"], b["mach"], b["reynolds"], panel_outlet=b["outlet"])
-        out_fa = hybrid(b["geom"], b["alpha_deg"], b["mach"], b["reynolds"], panel_outlet=None)
-        tgt = b["targets"]["integral_loads"]
-        swap_cl.append((out_fa["CL"] - out_ex["CL"]).abs().cpu())
-        swap_cd.append((out_fa["CD"] - out_ex["CD"]).abs().cpu())
-        swap_cm.append((out_fa["CM_y"] - out_ex["CM_y"]).abs().cpu())
-        fast_cl_err.append((out_fa["CL"] - tgt[:, 0]).abs().cpu())
-        fast_cd_err.append((out_fa["CD"] - tgt[:, 1]).abs().cpu())
+    swap_cl, swap_cd, swap_cm, swap_cp, swap_cf = [], [], [], [], []
+    with torch.no_grad():
+        for raw in loader:
+            b = _to_device(raw, device)
+            out_ex = hybrid(b["geom"], b["alpha_deg"], b["mach"], b["reynolds"], panel_outlet=b["outlet"])
+            out_fa = hybrid(b["geom"], b["alpha_deg"], b["mach"], b["reynolds"], panel_outlet=None)
+            swap_cl.append((out_fa["CL"] - out_ex["CL"]).abs().cpu())
+            swap_cd.append((out_fa["CD"] - out_ex["CD"]).abs().cpu())
+            swap_cm.append((out_fa["CM_y"] - out_ex["CM_y"]).abs().cpu())
+            w = b["geom"].areas * b["geom"].valid.float()
+            wn = w / w.sum(dim=1, keepdim=True).clamp_min(1e-12)
+            swap_cp.append(torch.sqrt(((out_fa["cp"] - out_ex["cp"]).square() * wn).sum(dim=1)).cpu())
+            cf_ex_t = project_tangential(out_ex["cf"], b["geom"].normals)
+            cf_fa_t = project_tangential(out_fa["cf"], b["geom"].normals)
+            swap_cf.append(torch.sqrt(((cf_fa_t - cf_ex_t).square().mean(dim=-1) * wn).sum(dim=1)).cpu())
 
+    scd = torch.cat(swap_cd)
     return {
         "exact_mode": exact_m,
-        "fast_mode_vs_rans": {
-            "CL_mae": float(torch.cat(fast_cl_err).mean()),
-            "CD_counts_mae": float(torch.cat(fast_cd_err).mean() * 1e4),
-        },
+        "fast_mode_vs_rans": fast_m,
         "swap_delta_fast_vs_exact": {
             "CL_mae": float(torch.cat(swap_cl).mean()),
-            "CD_counts_mae": float(torch.cat(swap_cd).mean() * 1e4),
+            "CD_counts_mae": float(scd.mean() * 1e4),
+            "CD_counts_p95": float(torch.quantile(scd.double(), 0.95) * 1e4),
             "CMy_mae": float(torch.cat(swap_cm).mean()),
+            "Cp_rmse": float(torch.cat(swap_cp).mean()),
+            "Cf_rmse": float(torch.cat(swap_cf).mean()),
         },
+        "fast_trust_monitor_fitted": bool(hybrid.fast_trust_monitor.fitted),
     }
 
 
@@ -322,11 +395,14 @@ def main() -> None:
     parser.add_argument("--layers", type=int, default=2)
     parser.add_argument("--use-k3", action="store_true", help="Enable K=3 local geometric edge residual in PanelSurrogateNet")
     parser.add_argument("--edge-width", type=int, default=24)
+    parser.add_argument("--no-normal-dot", action="store_true", help="Disable n_i·n_j crease feature on K=3 edges")
     parser.add_argument("--epochs", type=int, default=80)
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--lr", type=float, default=2e-3)
     parser.add_argument("--vjp-weight", type=float, default=0.0, help="Sobolev VJP weight on exact DPanel d(CL,CDp,CMy)/dxyz")
     parser.add_argument("--max-cases", type=int, default=0)
+    parser.add_argument("--split-file", type=str, default="", help="Optional locked JSON with train_geoms/val_geoms")
+    parser.add_argument("--allow-unconverged", action="store_true", help="Include unconverged free-wake cases (debug only)")
     parser.add_argument("--overfit", action="store_true", help="Train and evaluate on exact same subset for capacity/VJP sanity check")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, default="cuda")
@@ -339,18 +415,39 @@ def main() -> None:
 
     dev = torch.device(args.device if (args.device != "cuda" or torch.cuda.is_available()) else "cpu")
     pre_root = Path(args.precomputed) / "shards"
-    train_all = _load_shards(pre_root / "train")
+    only_conv = not args.allow_unconverged
+    train_all, train_load_stats = _load_shards(
+        pre_root / "train", only_converged=only_conv, require_rans=False, return_stats=True
+    )
     if args.max_cases > 0:
         train_all = train_all[: args.max_cases]
-    test_recs = _load_shards(pre_root / "test") if (pre_root / "test").exists() else []
+    if (pre_root / "test").exists():
+        test_recs, test_load_stats = _load_shards(
+            pre_root / "test", only_converged=only_conv, require_rans=False, return_stats=True
+        )
+    else:
+        test_recs, test_load_stats = [], {}
+    if not train_all:
+        raise RuntimeError(f"No valid precomputed train shards found in {pre_root / 'train'} (only_converged={only_conv})")
+
+    split_path = Path(args.split_file) if args.split_file.strip() else None
     if args.overfit:
         train_recs = train_all
         val_recs = train_all
         test_recs = []
     else:
-        train_recs, val_recs = _split_by_geometry(train_all, val_fraction=0.12, seed=args.seed)
+        train_recs, val_recs = _split_by_geometry(
+            train_all, val_fraction=0.12, seed=args.seed, split_file=split_path
+        )
         if not val_recs:
-            val_recs = test_recs if test_recs else train_recs
+            raise ValueError(
+                "Formal surrogate training requires at least 2 distinct geometries for strict geometry-disjoint "
+                "validation (refusing to fall back to test or train). Pass --overfit only for capacity checks."
+            )
+    train_geoms = sorted({r["geom_name"] for r in train_recs})
+    val_geoms = sorted({r["geom_name"] for r in val_recs})
+    test_geoms = sorted({r["geom_name"] for r in test_recs})
+    split_hash = _geometry_split_hash(train_geoms, val_geoms, test_geoms)
 
     train_loader = DataLoader(PrecomputedAeroDataset(train_recs), batch_size=args.batch, shuffle=True, collate_fn=_collate_cases)
     val_loader = DataLoader(PrecomputedAeroDataset(val_recs), batch_size=args.batch, shuffle=False, collate_fn=_collate_cases)
@@ -368,6 +465,7 @@ def main() -> None:
         slices=slices,
         use_local_k3=args.use_k3,
         edge_width=args.edge_width if args.use_k3 else None,
+        include_normal_dot=(not args.no_normal_dot) if args.use_k3 else False,
     ).to(dev)
     _fit_surrogate_normalizers(model, train_loader, dev)
 
@@ -380,9 +478,14 @@ def main() -> None:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         out_dir = repo_root / "models" / "panel_surrogate" / f"{stamp}_w{args.width}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    print(f"[train_surrogate] params={count_parameters(model):,} train={len(train_recs)} val={len(val_recs)} dev={dev}", flush=True)
+    n_vjp_train = sum(1 for r in train_recs if "load_grad_xyz" in r)
+    print(
+        f"[train_surrogate] params={count_parameters(model):,} train={len(train_recs)} (vjp={n_vjp_train}) "
+        f"val={len(val_recs)} split_hash={split_hash} dev={dev}",
+        flush=True,
+    )
 
-    best_cp = float("inf")
+    best_score = float("inf")
     history = []
     for epoch in range(1, args.epochs + 1):
         t0 = time.perf_counter()
@@ -399,15 +502,23 @@ def main() -> None:
         sched.step()
 
         vm = evaluate_surrogate(model, val_loader, dev)
-        row = {"epoch": epoch, "seconds": round(time.perf_counter() - t0, 2), "train_loss": float(np.mean(losses_ep)), "val": vm}
+        score = _surrogate_selection_score(vm)
+        row = {
+            "epoch": epoch,
+            "seconds": round(time.perf_counter() - t0, 2),
+            "train_loss": float(np.mean(losses_ep)),
+            "val": vm,
+            "score": score,
+        }
         history.append(row)
-        if vm["cp_rmse"] < best_cp:
-            best_cp = vm["cp_rmse"]
+        if score < best_score:
+            best_score = score
             torch.save(
                 {
-                    "schema": "dpanel_p3_surrogate_v1",
+                    "schema": "dpanel_p3_surrogate_v2",
                     "model_config": model.config,
                     "panel_surrogate": model.state_dict(),
+                    "split_hash": split_hash,
                     "best_epoch": epoch,
                     "val_metrics": vm,
                 },
@@ -422,18 +533,47 @@ def main() -> None:
                 )
             print(
                 f"ep {epoch:03d}/{args.epochs} ({row['seconds']:.1f}s) | "
-                f"val cp_rmse={vm['cp_rmse']:.4f} (main={vm['cp_main_rmse']:.4f}) u_rmse={vm['u_e_rmse']:.4f} "
-                f"CL_mae={vm['CL_mae']:.4f} CDp={vm['CDp_counts_mae']:.1f}cts{vjp_str}",
+                f"val cp={vm['cp_rmse']:.4f} (main={vm['cp_main_rmse']:.4f}) u={vm['u_e_rmse']:.4f} "
+                f"CL={vm['CL_mae']:.4f} CDp={vm['CDp_counts_mae']:.1f}cts CMy={vm['CMy_mae']:.4f} "
+                f"score={score:.4f}{vjp_str}",
                 flush=True,
             )
 
-    summary: dict[str, object] = {"args": vars(args), "params": count_parameters(model), "history": history}
+    summary: dict[str, object] = {
+        "args": vars(args),
+        "params": count_parameters(model),
+        "load_stats": {"train": train_load_stats, "test": test_load_stats},
+        "split": {
+            "hash": split_hash,
+            "train_geoms": train_geoms,
+            "val_geoms": val_geoms,
+            "test_geoms": test_geoms,
+        },
+        "best_score": best_score,
+        "history": history,
+    }
+    ckpt = torch.load(out_dir / "best.pt", map_location=dev, weights_only=False)
+    model.load_state_dict(ckpt["panel_surrogate"])
+    if args.correction_ckpt:
+        summary["val_dual_mode_swap"] = verify_dual_mode_swap(
+            model,
+            Path(args.correction_ckpt),
+            val_loader,
+            dev,
+            train_loader=train_loader,
+            val_loader=(None if args.overfit else val_loader),
+        )
     if test_loader is not None:
-        ckpt = torch.load(out_dir / "best.pt", map_location=dev, weights_only=False)
-        model.load_state_dict(ckpt["panel_surrogate"])
         summary["test_surrogate"] = evaluate_surrogate(model, test_loader, dev)
         if args.correction_ckpt:
-            summary["dual_mode_swap"] = verify_dual_mode_swap(model, Path(args.correction_ckpt), test_loader, dev)
+            summary["dual_mode_swap"] = verify_dual_mode_swap(
+                model,
+                Path(args.correction_ckpt),
+                test_loader,
+                dev,
+                train_loader=train_loader,
+                val_loader=(None if args.overfit else val_loader),
+            )
             print("[train_surrogate] SWAP:", json.dumps(summary["dual_mode_swap"], indent=2), flush=True)
     (out_dir / "metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 

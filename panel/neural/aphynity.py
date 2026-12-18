@@ -14,6 +14,7 @@ from .features import (
     _gather_neighbors,
     build_derived_features,
     build_geometry_features,
+    local_isentropic_mach,
 )
 from .guards import MahalanobisTrustMonitor, pool_trust_summary, shock_onset_guard
 from .sensors import integrate_surface_loads
@@ -162,6 +163,14 @@ class AphynityAugmentedLagrangian:
             updated[key] = new_lam
         return updated
 
+    def constraint_violations(self, mean_sensor_losses: dict[str, float]) -> dict[str, float]:
+        """Return signed constraint violations ``L_k - eps_k`` (> 0 means violated)."""
+        out: dict[str, float] = {}
+        for key, mean_val in mean_sensor_losses.items():
+            self._ensure_key(key)
+            out[key] = float(mean_val) - self.tolerances[key]
+        return out
+
     def state_dict(self) -> dict[str, object]:
         return {
             "tolerances": dict(self.tolerances),
@@ -196,6 +205,7 @@ class HybridAeroModel(nn.Module):
         *,
         panel_surrogate: PanelSurrogateNet | None = None,
         trust_monitor: MahalanobisTrustMonitor | None = None,
+        fast_trust_monitor: MahalanobisTrustMonitor | None = None,
         shock_threshold: float = 0.95,
     ) -> None:
         super().__init__()
@@ -204,6 +214,11 @@ class HybridAeroModel(nn.Module):
         self.trust_monitor = (
             trust_monitor
             if trust_monitor is not None
+            else MahalanobisTrustMonitor(2 * PHYS_FEATURE_DIM + GLOBAL_COND_DIM)
+        )
+        self.fast_trust_monitor = (
+            fast_trust_monitor
+            if fast_trust_monitor is not None
             else MahalanobisTrustMonitor(2 * PHYS_FEATURE_DIM + GLOBAL_COND_DIM)
         )
         self.shock_threshold = float(shock_threshold)
@@ -251,12 +266,24 @@ class HybridAeroModel(nn.Module):
             cp_hat, cf_hat, geom, alpha_deg, symmetry_factor=symmetry_factor
         )
 
-        guards = shock_onset_guard(derived.m_loc, geom.valid, threshold=self.shock_threshold)
-        if bool(self.trust_monitor.fitted):
+        # Evaluate transonic shock guard on the corrected physical Cp field (area-quantile filtered)
+        # so inviscid LE/tip spikes do not trigger spurious shock alerts on subsonic cases.
+        mach_b = derived.global_cond[:, 2]
+        m_loc_hat = local_isentropic_mach(cp_hat, mach_b)
+        guards = shock_onset_guard(
+            m_loc_hat, geom.valid, areas=geom.areas, threshold=self.shock_threshold
+        )
+        guards["panel_max_local_mach"] = derived.max_local_mach
+        active_monitor = (
+            self.fast_trust_monitor
+            if (mode == "fast" and bool(self.fast_trust_monitor.fitted))
+            else self.trust_monitor
+        )
+        if bool(active_monitor.fitted):
             summary = pool_trust_summary(
                 derived.phys_features, derived.global_cond, geom.areas, geom.valid
             )
-            guards.update(self.trust_monitor(summary))
+            guards.update(active_monitor(summary))
 
         out: dict[str, object] = {
             "mode": mode,

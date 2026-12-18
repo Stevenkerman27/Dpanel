@@ -326,3 +326,179 @@ def test_cap_open_wingtips_symmetric_watertight_and_mirror_symmetric():
     stbd = centers[centers[:, 1] > 0]
     for p in port_mirrored:
         assert np.min(np.linalg.norm(stbd - p, axis=1)) < 1e-12
+
+
+def test_extract_panel_outlet_fp32_matches_fp64():
+    wing = _small_wing()
+    _, state, geom64, outlet64 = solve_exact_panel_outlet(
+        wing, alpha_deg=5.0, mach=0.35, wake_mode="fixed", dtype=torch.float64
+    )
+    from panel.neural import extract_panel_outlet_from_state
+
+    geom32, outlet32 = extract_panel_outlet_from_state(
+        wing, state, alpha_deg=5.0, mach=0.35, dtype=torch.float32
+    )
+    assert geom32.centers.dtype == torch.float32 and outlet32.cp.dtype == torch.float32
+    assert torch.allclose(outlet32.cp.double(), outlet64.cp, atol=1e-5, rtol=1e-5)
+    assert torch.allclose(outlet32.u_e.double(), outlet64.u_e, atol=1e-5, rtol=1e-5)
+    assert float((outlet32.u_e * geom32.normals).sum(dim=-1).abs().max()) < 1e-5
+
+
+def test_surface_gradient_k3_decouples_sharp_crease_and_multi_component_re_x():
+    from panel.neural import approximate_streamwise_reynolds, face_connected_components
+
+    # 1. Sharp 180-deg crease (two opposing faces sharing an edge): gradient must not leak across crease.
+    xyz_c = torch.tensor(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1.0, 0.0], [0.5, -1.0, 0.0]],
+        dtype=torch.float64,
+    )
+    faces_c = torch.tensor([[0, 1, 2], [0, 1, 3]], dtype=torch.long)  # normals +z and -z
+    geom_c = surface_geometry_from_xyz(xyz_c, faces_c, ref_chord=1.0)
+    assert float((geom_c.normals[0, 0] * geom_c.normals[0, 1]).sum()) < -0.99
+    field = torch.tensor([[-1.0, +1.0]], dtype=torch.float64)
+    g_decoupled = surface_gradient_k3(
+        field, geom_c.centers, geom_c.normals, geom_c.neighbors, geom_c.neighbor_mask,
+        geom_c.ref_length, crease_decouple=True,
+    )
+    assert float(g_decoupled.abs().max()) < 1e-12
+
+    # 2. Disconnected tandem wings: shifting front wing must not change rear wing running length s_tilde.
+    w_front = _small_wing()
+    w_rear = _small_wing()
+    n_vf = len(w_front.xyz)
+    xyz_f0 = torch.tensor(w_front.xyz, dtype=torch.float64)
+    xyz_r = torch.tensor(w_rear.xyz, dtype=torch.float64) + torch.tensor([3.0, 0.0, 0.2], dtype=torch.float64)
+    faces_comb = torch.cat(
+        (torch.tensor(w_front.faces, dtype=torch.long), torch.tensor(w_rear.faces, dtype=torch.long) + n_vf),
+        dim=0,
+    )
+    nbr, nmask = face_neighbors_k3(faces_comb)
+    comp = face_connected_components(nbr, nmask)
+    assert int(comp.max()) == 1
+    n_ff = len(w_front.faces)
+
+    g0 = surface_geometry_from_xyz(
+        torch.cat((xyz_f0, xyz_r), dim=0), faces_comb, neighbors=nbr, neighbor_mask=nmask, component_id=comp
+    )
+    g1 = surface_geometry_from_xyz(
+        torch.cat((xyz_f0 - torch.tensor([5.0, 0.0, 0.0], dtype=torch.float64), xyz_r), dim=0),
+        faces_comb, neighbors=nbr, neighbor_mask=nmask, component_id=comp,
+    )
+    s0, _ = approximate_streamwise_reynolds(
+        g0.centers, g0.areas, g0.valid, torch.tensor([4.0], dtype=torch.float64),
+        torch.tensor([2e6], dtype=torch.float64), g0.ref_length, component_id=g0.component_id,
+    )
+    s1, _ = approximate_streamwise_reynolds(
+        g1.centers, g1.areas, g1.valid, torch.tensor([4.0], dtype=torch.float64),
+        torch.tensor([2e6], dtype=torch.float64), g1.ref_length, component_id=g1.component_id,
+    )
+    assert torch.allclose(s0[:, n_ff:], s1[:, n_ff:], atol=1e-12, rtol=1e-12)
+
+
+def test_load_conservative_projection_and_tangential_cf_sensor():
+    from panel.neural import enforce_load_conservative_projection
+    from tools.neural.blendednet_io import compute_surface_loads_np
+
+    wing = _small_wing()
+    xyz = np.asarray(wing.xyz, dtype=np.float64)
+    faces = np.asarray(wing.faces, dtype=np.int64)
+    tris = xyz[faces]
+    centers = tris.mean(axis=1)
+    cross = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    norm = np.linalg.norm(cross, axis=1)
+    areas = 0.5 * norm
+    normals = cross / norm[:, None]
+
+    cp0 = -0.5 * normals[:, 2] + 0.1 * centers[:, 0]
+    cf0 = np.tile([0.004, 0.0, 0.001], (len(faces), 1))
+    # Target shifted pressure & friction (Fx, Fz, My) representing fine-mesh RANS reference.
+    base_l = compute_surface_loads_np(centers, normals, areas, cp0, cf0, alpha_deg=6.0)
+    tgt_p = (base_l["Fx_p"] + 0.0025, base_l["Fz_p"] + 0.015, base_l["My_p"] - 0.004)
+    tgt_f = (base_l["Fx_f"] + 0.0012, base_l["Fz_f"] - 0.0003, base_l["My_f"] + 0.0005)
+    cp_c, cf_c, diag = enforce_load_conservative_projection(
+        cp0, cf0, centers, normals, areas, tgt_p, tgt_f
+    )
+    post_l = compute_surface_loads_np(centers, normals, areas, cp_c, cf_c, alpha_deg=6.0)
+    assert abs(post_l["Fx_p"] - tgt_p[0]) < 1e-11
+    assert abs(post_l["Fz_p"] - tgt_p[1]) < 1e-11
+    assert abs(post_l["My_p"] - tgt_p[2]) < 1e-11
+    assert abs(post_l["Fx_f"] - tgt_f[0]) < 1e-11
+    assert abs(post_l["Fz_f"] - tgt_f[1]) < 1e-11
+    assert abs(post_l["My_f"] - tgt_f[2]) < 1e-11
+    assert float(np.max(np.abs((cf_c * normals).sum(axis=1)))) < 1e-14
+    assert diag["dcp_rms"] > 0.0
+
+    # VirtualSensorSuite surface_cf loss must be invariant to unreachable normal components in target Cf.
+    geom = surface_geometry_from_xyz(torch.tensor(xyz), torch.tensor(faces, dtype=torch.long))
+    cf_pred = torch.tensor(cf_c, dtype=torch.float64).unsqueeze(0)
+    cp_pred = torch.tensor(cp_c, dtype=torch.float64).unsqueeze(0)
+    cf_with_normal_noise = cf_pred + 0.02 * geom.normals
+    suite = VirtualSensorSuite()
+    l_clean = suite.evaluate(
+        cp_pred, cf_pred, geom, 6.0,
+        {"surface_cf": cf_pred, "has_surface_cf": torch.tensor([True])},
+    )["losses"]["surface_cf"]
+    l_noisy = suite.evaluate(
+        cp_pred, cf_pred, geom, 6.0,
+        {"surface_cf": cf_with_normal_noise, "has_surface_cf": torch.tensor([True])},
+    )["losses"]["surface_cf"]
+    assert float(l_clean) < 1e-24 and float(l_noisy) < 1e-24
+
+
+def test_shard_loader_filtering_taps_mask_and_cache_fingerprint(tmp_path):
+    from tools.neural.blendednet_io import export_blendednet_vsp_meshes
+    from tools.neural.train_correction import PrecomputedAeroDataset, _collate_cases, _load_shards
+
+    wing = _small_wing()
+    nbr, nmask = face_neighbors_k3(wing.faces)
+    n_f = len(wing.faces)
+    base_rec = {
+        "geom_name": "g0",
+        "case_name": "c_ok",
+        "alpha_deg": 4.0,
+        "mach": 0.2,
+        "reynolds": 2e6,
+        "xyz": torch.tensor(wing.xyz, dtype=torch.float32),
+        "faces": torch.tensor(wing.faces, dtype=torch.int32),
+        "neighbors": nbr.to(torch.int32),
+        "neighbor_mask": nmask.to(torch.bool),
+        "cp_panel": torch.zeros(n_f, dtype=torch.float32),
+        "u_e_panel": torch.zeros((n_f, 3), dtype=torch.float32),
+        "converged": True,
+        "free_wake_status": "completed",
+    }
+    rec_unconv = {**base_rec, "case_name": "c_unconv", "converged": False}
+    rec_selfint = {**base_rec, "case_name": "c_selfint", "converged": True, "free_wake_status": "invalid_self_intersection"}
+    rec_with_rans = {
+        **base_rec,
+        "case_name": "c_rans",
+        "cp_rans": torch.zeros(n_f, dtype=torch.float32),
+        "cf_rans": torch.zeros((n_f, 3), dtype=torch.float32),
+        "loads_rans": torch.tensor([0.3, 0.02, -0.04], dtype=torch.float32),
+    }
+    shard_dir = tmp_path / "shards"
+    shard_dir.mkdir()
+    torch.save([base_rec, rec_unconv, rec_selfint, rec_with_rans], shard_dir / "shard_0000.pt")
+
+    # Strict converged filter with require_rans=True keeps only c_rans; require_rans=False keeps c_ok & c_rans.
+    recs_rans, stats_r = _load_shards(shard_dir, only_converged=True, require_rans=True, return_stats=True)
+    assert [r["case_name"] for r in recs_rans] == ["c_rans"]
+    assert stats_r["rejected_unconverged"] == 1 and stats_r["rejected_status"] == 1
+    recs_panel = _load_shards(shard_dir, only_converged=True, require_rans=False)
+    assert [r["case_name"] for r in recs_panel] == ["c_ok", "c_rans"]
+
+    # taps_only must NOT secretly enable integral_mask!
+    ds_taps = PrecomputedAeroDataset([rec_with_rans], taps_only_geoms={"g0"})
+    b_taps = _collate_cases([ds_taps[0]])
+    assert bool(b_taps["targets"]["tap_mask"].any())
+    assert not bool(b_taps["targets"]["integral_mask"].any())
+    assert not bool(b_taps["targets"]["has_surface_cp"].any())
+
+    # Stale mesh cache without matching fingerprint must be rejected unless overwrite_stale=True.
+    cache_dir = tmp_path / "mesh_cache"
+    cache_dir.mkdir()
+    np.savez(cache_dir / "geom_000.npz", xyz=wing.xyz, faces=wing.faces)
+    dummy_vsp = tmp_path / "model.vsp3"
+    dummy_vsp.write_text("<vsp/>", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="fingerprint mismatch"):
+        export_blendednet_vsp_meshes(dummy_vsp, {"geom_000": {}}, cache_dir, out_cluster=0.25)

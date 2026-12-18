@@ -34,6 +34,7 @@ class SurfaceGeometry:
     ref_chord: torch.Tensor      # [B]
     ref_length: torch.Tensor     # [B] canonical scale length (default ref_chord)
     ref_point: torch.Tensor      # [B, 3] moment reference origin
+    component_id: torch.Tensor | None = None  # [B, N] optional int64 connected-component id per face
 
 
 @dataclass
@@ -94,6 +95,36 @@ def face_neighbors_k3(faces: np.ndarray | torch.Tensor) -> tuple[torch.Tensor, t
     return torch.from_numpy(neighbors), torch.from_numpy(mask)
 
 
+def face_connected_components(
+    neighbors: np.ndarray | torch.Tensor,
+    neighbor_mask: np.ndarray | torch.Tensor,
+) -> torch.Tensor:
+    """Label edge-connected surface components ``[N]`` in ``0..C-1`` (for multi-wing Re_x isolation)."""
+    nbr = np.asarray(neighbors.detach().cpu().numpy() if torch.is_tensor(neighbors) else neighbors, dtype=np.int64)
+    mask = np.asarray(
+        neighbor_mask.detach().cpu().numpy() if torch.is_tensor(neighbor_mask) else neighbor_mask, dtype=bool
+    )
+    n_faces = int(nbr.shape[0])
+    comp = np.full(n_faces, -1, dtype=np.int64)
+    cid = 0
+    for start in range(n_faces):
+        if comp[start] >= 0:
+            continue
+        stack = [start]
+        comp[start] = cid
+        while stack:
+            u = stack.pop()
+            for slot in range(nbr.shape[1]):
+                if not mask[u, slot]:
+                    continue
+                v = int(nbr[u, slot])
+                if comp[v] < 0:
+                    comp[v] = cid
+                    stack.append(v)
+        cid += 1
+    return torch.from_numpy(comp)
+
+
 def _as_batch_1d(value: float | torch.Tensor, batch: int, *, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
     if torch.is_tensor(value):
         t = value.to(dtype=dtype, device=device)
@@ -116,6 +147,7 @@ def surface_geometry_from_xyz(
     ref_length: float | torch.Tensor | None = None,
     ref_point: torch.Tensor | tuple[float, float, float] = (0.0, 0.0, 0.0),
     valid: torch.Tensor | None = None,
+    component_id: torch.Tensor | None = None,
     eps: float = 1e-12,
 ) -> SurfaceGeometry:
     """Compute smoothly differentiable batched triangle geometry from vertices ``xyz``.
@@ -194,6 +226,12 @@ def surface_geometry_from_xyz(
     nbr_valid = torch.gather(valid_b, 1, neighbors_b.reshape(batch, -1)).reshape(batch, n_faces, 3)
     mask_b = mask_b & valid_b.unsqueeze(-1) & nbr_valid
 
+    comp_b: torch.Tensor | None = None
+    if component_id is not None:
+        comp_b = component_id.to(dtype=torch.long, device=device)
+        if comp_b.ndim == 1:
+            comp_b = comp_b.unsqueeze(0).expand(batch, -1).contiguous()
+
     return SurfaceGeometry(
         centers=centers,
         normals=normals,
@@ -205,6 +243,7 @@ def surface_geometry_from_xyz(
         ref_chord=ref_chord_b,
         ref_length=ref_len_b,
         ref_point=ref_pt_b,
+        component_id=comp_b,
     )
 
 
@@ -255,11 +294,13 @@ def surface_gradient_k3(
     ref_length: torch.Tensor,
     *,
     reg: float = 1e-4,
+    crease_decouple: bool = True,
 ) -> torch.Tensor:
     """Dimensionless surface tangential gradient ``L_ref * grad_s(field)`` on K=3 adjacency.
 
     Strictly translation- and scale-invariant, analytically tangential
-    (``grad · n = 0``), and smoothly differentiable w.r.t. both ``field`` and ``centers``.
+    (``grad · n = 0``), C^1-smooth w.r.t. ``field`` and ``centers``, and crease-decoupled
+    across sharp trailing edges (``n_i · n_j ~ -1``) and 90° wingtip rims (``n_i · n_j ~ 0``).
     """
     nbr_centers = _gather_neighbors(centers, neighbors)  # [B, N, 3, 3]
     nbr_field = _gather_neighbors(field, neighbors)      # [B, N, 3]
@@ -271,6 +312,10 @@ def surface_gradient_k3(
     t_norm2 = (t_vec * t_vec).sum(dim=-1)                 # [B, N, 3]
 
     mask_f = neighbor_mask.to(dtype=centers.dtype)
+    if crease_decouple:
+        nbr_normals = _gather_neighbors(normals, neighbors)  # [B, N, 3, 3]
+        cos_n = (n_exp * nbr_normals).sum(dim=-1).clamp_min(0.0)
+        mask_f = mask_f * (cos_n * cos_n)
     weights = mask_f / (t_norm2 + 1e-6)                   # [B, N, 3]
     df = nbr_field - field.unsqueeze(2)                   # [B, N, 3]
 
@@ -316,6 +361,7 @@ def approximate_streamwise_reynolds(
     reynolds: torch.Tensor,
     ref_length: torch.Tensor,
     *,
+    component_id: torch.Tensor | None = None,
     span_bins: int = 32,
     bin_sigma: float = 0.06,
     softmin_temp: float = 0.02,
@@ -325,44 +371,59 @@ def approximate_streamwise_reynolds(
 
     Uses ``span_bins`` soft Gaussian spanwise stations to track the local leading edge
     on swept wings and BWB configurations while remaining C^inf differentiable w.r.t.
-    ``centers``.
+    ``centers``. When ``component_id`` identifies multiple disconnected bodies (e.g.
+    tandem wings or wing + tail), each component computes its own leading edge so rear
+    surfaces never inherit a front wing's running length.
     """
     dtype, device = centers.dtype, centers.device
     rad = torch.deg2rad(alpha_deg)
     u_inf = torch.stack((torch.cos(rad), torch.zeros_like(rad), torch.sin(rad)), dim=-1)  # [B, 3]
     inv_l = 1.0 / ref_length.clamp_min(1e-12)
+    xi = torch.einsum("bni,bi->bn", centers, u_inf) * inv_l[:, None]  # [B, N]
+    y = centers[..., 1]
+    bin_centers = torch.linspace(-0.5, 0.5, span_bins, dtype=dtype, device=device).view(1, 1, span_bins)
+
+    def _run_subset(sub_valid: torch.Tensor) -> torch.Tensor:
+        sv_f = sub_valid.to(dtype=dtype)
+        w_area = areas * sv_f
+        area_sum = w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)
+
+        y_mean = (w_area * y).sum(dim=1, keepdim=True) / area_sum
+        y_rel = (y - y_mean) * inv_l[:, None]
+        y_std = torch.sqrt(((w_area * (y_rel * y_rel)).sum(dim=1, keepdim=True) / area_sum) + 1e-6)
+        eta = torch.tanh(y_rel / (2.5 * y_std)) * 0.5
+
+        dist2 = (eta.unsqueeze(-1) - bin_centers).square()
+        bin_w = torch.softmax(-dist2 / (2.0 * bin_sigma * bin_sigma), dim=-1)  # [B, N, M]
+
+        xi_shift = (w_area * xi).sum(dim=1, keepdim=True) / area_sum
+        xi_centered = xi - xi_shift
+        scaled = -xi_centered / softmin_temp
+        scaled_max = scaled.masked_fill(~sub_valid, -1e9).max(dim=1, keepdim=True).values
+        # Guard empty component slice in mixed batches.
+        has_any = sub_valid.any(dim=1, keepdim=True)
+        scaled_max = torch.where(has_any, scaled_max, torch.zeros_like(scaled_max))
+        exp_term = torch.exp((scaled - scaled_max).clamp(min=-60.0, max=60.0)) * w_area
+
+        num = torch.einsum("bnm,bn->bm", bin_w, exp_term).clamp_min(1e-30)
+        den = torch.einsum("bnm,bn->bm", bin_w, w_area).clamp_min(1e-30)
+        xi_le_bins = xi_shift - softmin_temp * (torch.log(num / den) + scaled_max)
+        return torch.einsum("bnm,bm->bn", bin_w, xi_le_bins)
+
+    if component_id is None:
+        xi_le_face = _run_subset(valid)
+    else:
+        n_comp = int(component_id.masked_fill(~valid, 0).max().item()) + 1 if bool(valid.any()) else 1
+        if n_comp <= 1:
+            xi_le_face = _run_subset(valid)
+        else:
+            xi_le_face = torch.zeros_like(xi)
+            for cid in range(n_comp):
+                cmask = valid & (component_id == cid)
+                xi_le_c = _run_subset(cmask)
+                xi_le_face = torch.where(cmask, xi_le_c, xi_le_face)
 
     valid_f = valid.to(dtype=dtype)
-    w_area = areas * valid_f
-    area_sum = w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)
-
-    # Streamwise coordinate along freestream (dimensionless).
-    xi = torch.einsum("bni,bi->bn", centers, u_inf) * inv_l[:, None]  # [B, N]
-
-    # Normalized spanwise coordinate in [-0.5, 0.5] (invariant to translation & scale).
-    y = centers[..., 1]
-    y_mean = (w_area * y).sum(dim=1, keepdim=True) / area_sum
-    y_rel = (y - y_mean) * inv_l[:, None]
-    y_std = torch.sqrt(((w_area * (y_rel * y_rel)).sum(dim=1, keepdim=True) / area_sum) + 1e-6)
-    eta = torch.tanh(y_rel / (2.5 * y_std)) * 0.5  # smooth bounded span coordinate in (-0.5, 0.5)
-
-    bin_centers = torch.linspace(-0.5, 0.5, span_bins, dtype=dtype, device=device).view(1, 1, span_bins)
-    dist2 = (eta.unsqueeze(-1) - bin_centers).square()
-    # Soft assignment of each face to spanwise bins.
-    bin_w = torch.softmax(-dist2 / (2.0 * bin_sigma * bin_sigma), dim=-1)  # [B, N, M]
-
-    # Shift xi per batch before exp for overflow-free log-sum-exp softmin.
-    xi_shift = (w_area * xi).sum(dim=1, keepdim=True) / area_sum
-    xi_centered = xi - xi_shift  # [B, N]
-    scaled = -xi_centered / softmin_temp
-    scaled_max = scaled.masked_fill(~valid, -1e9).max(dim=1, keepdim=True).values
-    exp_term = torch.exp((scaled - scaled_max).clamp(min=-60.0, max=60.0)) * w_area  # [B, N]
-
-    num = torch.einsum("bnm,bn->bm", bin_w, exp_term).clamp_min(1e-30)
-    den = torch.einsum("bnm,bn->bm", bin_w, w_area).clamp_min(1e-30)
-    xi_le_bins = xi_shift - softmin_temp * (torch.log(num / den) + scaled_max)  # [B, M]
-    xi_le_face = torch.einsum("bnm,bm->bn", bin_w, xi_le_bins)
-
     tau_s = 0.01
     s_tilde = F.softplus((xi - xi_le_face) / tau_s) * tau_s + s_min
     s_tilde = s_tilde * valid_f + s_min * (1.0 - valid_f)
@@ -437,7 +498,8 @@ def build_geometry_features(
     n_dot_u = torch.einsum("bni,bi->bn", geom.normals, u_inf)
 
     s_tilde, re_x = approximate_streamwise_reynolds(
-        geom.centers, geom.areas, geom.valid, alpha_b, re_b, geom.ref_length
+        geom.centers, geom.areas, geom.valid, alpha_b, re_b, geom.ref_length,
+        component_id=geom.component_id,
     )
     geom_feat = torch.cat(
         (

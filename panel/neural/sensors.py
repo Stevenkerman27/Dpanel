@@ -13,6 +13,11 @@ from scipy.spatial import cKDTree
 from .features import SurfaceGeometry, _as_batch_1d
 
 
+def project_tangential(vec: torch.Tensor, normals: torch.Tensor) -> torch.Tensor:
+    """Project a 3D surface vector field onto the local tangent plane (``v · n == 0``)."""
+    return vec - (vec * normals).sum(dim=-1, keepdim=True) * normals
+
+
 def integrate_surface_loads(
     cp: torch.Tensor,
     cf: torch.Tensor,
@@ -37,7 +42,7 @@ def integrate_surface_loads(
     eff_area = geom.areas * valid_f * float(symmetry_factor)  # [B, N]
 
     # Enforce strict wall tangency of skin friction.
-    cf_tan = cf - (cf * geom.normals).sum(dim=-1, keepdim=True) * geom.normals
+    cf_tan = project_tangential(cf, geom.normals)
     f_press = -(cp * eff_area).unsqueeze(-1) * geom.normals    # [B, N, 3]
     f_fric = eff_area.unsqueeze(-1) * cf_tan                   # [B, N, 3]
     f_total = f_press + f_fric
@@ -141,12 +146,14 @@ class VirtualSensorSuite:
                 losses["surface_cp"] = cp_hat.new_zeros(())
                 active["surface_cp"] = False
 
-        # 1b. Dense surface Cf sensor.
+        # 1b. Dense surface Cf sensor (tangential projection removes unreachable normal component).
         if "surface_cf" in targets and "has_surface_cf" in targets:
             has_cf = targets["has_surface_cf"].to(dtype=torch.bool, device=device)
             if bool(has_cf.any()):
-                tgt = targets["surface_cf"].to(dtype=dtype, device=device)
-                err = ((cf_hat - tgt) / self.cf_scale).square().mean(dim=-1)
+                tgt_raw = targets["surface_cf"].to(dtype=dtype, device=device)
+                tgt = project_tangential(tgt_raw, geom.normals)
+                cf_pred_tan = project_tangential(cf_hat, geom.normals)
+                err = ((cf_pred_tan - tgt) / self.cf_scale).square().mean(dim=-1)
                 per_case = (err * area_norm).sum(dim=1)
                 losses["surface_cf"] = per_case[has_cf].mean()
                 active["surface_cf"] = True
@@ -207,8 +214,9 @@ def project_surface_field_conservative(
     normal_weight: float = 0.25,
     k_nearest: int = 1,
     power: float = 2.0,
-) -> np.ndarray:
-    """Area-conservatively project a dense RANS surface field onto a DPanel mesh.
+    return_diagnostics: bool = False,
+) -> np.ndarray | tuple[np.ndarray, dict[str, float]]:
+    """Area-weighted 6D normal-aware projection of a dense RANS surface field onto a DPanel mesh.
 
     When ``src_normals`` and ``dst_normals`` are provided, matching runs in 6D
     ``[x, y, z, normal_weight * L_ref * n]`` space so thin-wing upper and lower
@@ -266,12 +274,12 @@ def project_surface_field_conservative(
         np.add.at(flux_accum, idx[:, j], wj_a[:, None] * sv)
 
     hit = area_accum > 1e-15
+    area_rel_diff = abs(float(sa.sum()) - float(da.sum())) / max(float(sa.sum()), 1e-30)
     # Prefer local area-weighted mean to avoid spikes when fine/coarse panel area ratios differ,
-    # while conserving total flux when meshes share the same surface area.
+    # while conserving total scalar flux when meshes share the same surface area.
     out = np.zeros((n_dst, channels), dtype=np.float64)
     if np.all(hit):
         out = flux_accum / area_accum[:, None]
-        area_rel_diff = abs(float(sa.sum()) - float(da.sum())) / max(float(sa.sum()), 1e-30)
         if area_rel_diff < 1e-6:
             residual_flux = (sa[:, None] * sv).sum(axis=0) - (da[:, None] * out).sum(axis=0)
             out = out + residual_flux[None, :] / max(float(da.sum()), 1e-30)
@@ -281,4 +289,107 @@ def project_surface_field_conservative(
         _, nn = src_tree.query(dc_query[~hit], k=1)
         out[~hit] = sv[nn]
 
-    return out[:, 0] if squeeze else out
+    result = out[:, 0] if squeeze else out
+    if return_diagnostics:
+        unhit_mask = ~hit
+        diag = {
+            "n_src": int(len(sc)),
+            "n_dst": int(n_dst),
+            "unhit_faces": int(unhit_mask.sum()),
+            "unhit_area_frac": float(da[unhit_mask].sum() / max(float(da.sum()), 1e-30)),
+            "area_rel_diff": float(area_rel_diff),
+        }
+        return result, diag
+    return result
+
+
+def enforce_load_conservative_projection(
+    cp: np.ndarray,
+    cf: np.ndarray,
+    dst_centers: np.ndarray,
+    dst_normals: np.ndarray,
+    dst_areas: np.ndarray,
+    target_pressure_fx_fz_my: tuple[float, float, float],
+    target_friction_fx_fz_my: tuple[float, float, float] | None = None,
+    *,
+    ref_point: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    reg: float = 1e-12,
+) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
+    """Minimum area-weighted L^2 adjustment to match exact integrated (Fx, Fz, My).
+
+    Because panel area cancels from the KKT optimality condition, the pressure
+    adjustment ``dCp`` is a smooth, area-independent combination of
+    ``(-n_x, -n_z, -(r_z n_x - r_x n_z))`` and the skin-friction adjustment ``dCf``
+    remains strictly tangential to every destination face (``dCf · n == 0``).
+    """
+    cp0 = np.asarray(cp, dtype=np.float64)
+    cf0 = np.asarray(cf, dtype=np.float64)
+    c = np.asarray(dst_centers, dtype=np.float64)
+    n = np.asarray(dst_normals, dtype=np.float64)
+    a = np.asarray(dst_areas, dtype=np.float64)
+    r = c - np.asarray(ref_point, dtype=np.float64)[None, :]
+    a_sum = max(float(a.sum()), 1e-30)
+
+    # 1. Pressure basis b_p [3, N]: F_x, F_z, M_y per unit (A_i * Cp_i).
+    bp = np.stack(
+        (
+            -n[:, 0],
+            -n[:, 2],
+            -(r[:, 2] * n[:, 0] - r[:, 0] * n[:, 2]),
+        ),
+        axis=0,
+    )  # [3, N]
+    cur_p = (bp * (a * cp0)[None, :]).sum(axis=1)
+    gap_p = np.asarray(target_pressure_fx_fz_my, dtype=np.float64) - cur_p
+    gram_p = (bp * a[None, :]) @ bp.T
+    gram_p = gram_p + float(reg) * max(float(np.trace(gram_p)) / 3.0, 1.0) * np.eye(3)
+    lam_p = np.linalg.solve(gram_p, gap_p)
+    dcp = lam_p @ bp
+    cp_out = cp0 + dcp
+
+    # 2. Tangential skin-friction projection + optional (Fx, Fz, My) closure.
+    cf0_tan = cf0 - (cf0 * n).sum(axis=1, keepdims=True) * n
+    if target_friction_fx_fz_my is not None:
+        ex = np.zeros_like(n)
+        ex[:, 0] = 1.0
+        ez = np.zeros_like(n)
+        ez[:, 2] = 1.0
+        em = np.zeros_like(n)
+        em[:, 0] = r[:, 2]
+        em[:, 2] = -r[:, 0]
+        # Tangent projections of the 3 force/moment direction vectors: [3, N, 3].
+        bf = np.stack(
+            (
+                ex - (ex * n).sum(axis=1, keepdims=True) * n,
+                ez - (ez * n).sum(axis=1, keepdims=True) * n,
+                em - (em * n).sum(axis=1, keepdims=True) * n,
+            ),
+            axis=0,
+        )
+        cur_f = np.einsum("kni,ni,n->k", bf, cf0_tan, a)
+        gap_f = np.asarray(target_friction_fx_fz_my, dtype=np.float64) - cur_f
+        gram_f = np.einsum("kni,lni,n->kl", bf, bf, a)
+        gram_f = gram_f + float(reg) * max(float(np.trace(gram_f)) / 3.0, 1.0) * np.eye(3)
+        lam_f = np.linalg.solve(gram_f, gap_f)
+        dcf = np.einsum("k,kni->ni", lam_f, bf)
+        # Re-project numerically to ensure machine-precision tangency.
+        cf_out = cf0_tan + dcf
+        cf_out = cf_out - (cf_out * n).sum(axis=1, keepdims=True) * n
+    else:
+        dcf = np.zeros_like(cf0_tan)
+        cf_out = cf0_tan
+
+    dcp_rms = float(np.sqrt(np.sum(a * dcp * dcp) / a_sum))
+    dcp_max = float(np.max(np.abs(dcp))) if len(dcp) else 0.0
+    dcf_rms = float(np.sqrt(np.sum(a[:, None] * dcf * dcf) / (3.0 * a_sum)))
+    dcf_max = float(np.max(np.linalg.norm(dcf, axis=1))) if len(dcf) else 0.0
+    cf_norm_rms = float(np.sqrt(np.sum(a * ((cf0 * n).sum(axis=1) ** 2)) / (3.0 * a_sum)))
+    diag = {
+        "dcp_rms": dcp_rms,
+        "dcp_max": dcp_max,
+        "dcf_rms": dcf_rms,
+        "dcf_max": dcf_max,
+        "cf_dropped_normal_rms": cf_norm_rms,
+        "pressure_gap_fx_fz_my": [float(v) for v in gap_p],
+    }
+    return cp_out, cf_out, diag

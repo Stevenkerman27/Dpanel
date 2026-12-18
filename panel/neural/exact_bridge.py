@@ -72,10 +72,10 @@ def extract_panel_outlet_from_state(
     a_deg = float(state["alpha_deg"] if alpha_deg is None else alpha_deg)
     m_val, beta = validate_mach(float(state.get("mach", 0.0) if mach is None else mach))
 
-    xyz = torch.as_tensor(model.xyz, dtype=dtype, device=device)
+    xyz_64 = torch.as_tensor(model.xyz, dtype=torch.float64, device=device)
     faces = torch.as_tensor(model.faces, dtype=torch.long, device=device)
-    geom = surface_geometry_from_xyz(
-        xyz,
+    geom_64 = surface_geometry_from_xyz(
+        xyz_64,
         faces,
         ref_area=float(model.reference_area),
         ref_chord=float(model.reference_chord),
@@ -83,16 +83,38 @@ def extract_panel_outlet_from_state(
         ref_point=tuple(float(v) for v in model.reference_point),
     )
 
-    scale = torch.tensor([1.0, beta, beta], dtype=dtype, device=device)
-    xyz_g = xyz * scale
-    mk_g = mesh_kernel(xyz_g, faces)
+    # Always reconstruct metric gradients and Gothert velocities in FP64 (matching mesh_kernel),
+    # then cast outputs to the requested dtype so FP32 callers never hit mixed-dtype einsum errors.
+    scale = torch.tensor([1.0, beta, beta], dtype=torch.float64, device=device)
+    xyz_g = xyz_64 * scale
+    mk_g = mesh_kernel(xyz_g, faces, device=device, dtype=torch.float64)
     dofs = torch.as_tensor(model.dof_face, dtype=torch.long, device=device)
-    mu = torch.as_tensor(state["mu"], dtype=dtype, device=device)
+    mu = torch.as_tensor(state["mu"], dtype=torch.float64, device=device)
     u_g = torch.einsum("fki,fk->fi", mk_g["basis_gradients"], mu[dofs])
-    u_e_phys = _gothert_velocity_to_physical(u_g, geom.normals[0], a_deg, m_val)
+    u_e_phys = _gothert_velocity_to_physical(u_g, geom_64.normals[0], a_deg, m_val)
 
-    cp_phys = torch.as_tensor(state["cp"], dtype=dtype, device=device)
-    outlet = PanelOutlet(cp=cp_phys.unsqueeze(0), u_e=u_e_phys.unsqueeze(0))
+    cp_phys = torch.as_tensor(state["cp"], dtype=torch.float64, device=device)
+    if dtype == torch.float64:
+        geom = geom_64
+        outlet = PanelOutlet(cp=cp_phys.unsqueeze(0), u_e=u_e_phys.unsqueeze(0))
+    else:
+        geom = SurfaceGeometry(
+            centers=geom_64.centers.to(dtype=dtype),
+            normals=geom_64.normals.to(dtype=dtype),
+            areas=geom_64.areas.to(dtype=dtype),
+            neighbors=geom_64.neighbors,
+            neighbor_mask=geom_64.neighbor_mask,
+            valid=geom_64.valid,
+            ref_area=geom_64.ref_area.to(dtype=dtype),
+            ref_chord=geom_64.ref_chord.to(dtype=dtype),
+            ref_length=geom_64.ref_length.to(dtype=dtype),
+            ref_point=geom_64.ref_point.to(dtype=dtype),
+            component_id=geom_64.component_id,
+        )
+        outlet = PanelOutlet(
+            cp=cp_phys.to(dtype=dtype).unsqueeze(0),
+            u_e=u_e_phys.to(dtype=dtype).unsqueeze(0),
+        )
     return geom, outlet
 
 

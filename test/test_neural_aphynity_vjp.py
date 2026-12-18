@@ -52,14 +52,22 @@ def test_zero_init_reduces_to_pure_physics_and_backbones_run(backbone):
 
 
 @pytest.mark.parametrize("backbone", ["no_token", "hybrid_k3"])
-def test_fast_mode_geometry_vjp_matches_central_finite_difference(backbone):
+@pytest.mark.parametrize("include_normal_dot", [False, True])
+def test_fast_mode_geometry_vjp_matches_central_finite_difference(backbone, include_normal_dot):
     torch.manual_seed(7)
     wing = _small_wing()
     xyz0 = torch.tensor(wing.xyz, dtype=torch.float64)
     faces = torch.tensor(wing.faces, dtype=torch.long)
 
-    surrogate = PanelSurrogateNet(width=24, heads=4, layers=2, slices=(6, 4)).double().eval()
-    corr = AphynityCorrectionNet(backbone=backbone, width=24, heads=4, layers=2, slices=(6, 4)).double().eval()
+    surrogate = PanelSurrogateNet(
+        width=24, heads=4, layers=2, slices=(6, 4),
+        use_local_k3=(backbone == "hybrid_k3"),
+        include_normal_dot=include_normal_dot,
+    ).double().eval()
+    corr = AphynityCorrectionNet(
+        backbone=backbone, width=24, heads=4, layers=2, slices=(6, 4),
+        include_normal_dot=include_normal_dot,
+    ).double().eval()
     # Non-zero output head weights so both F_hat_p and F_a actively contribute to gradients.
     with torch.no_grad():
         corr.out_head.weight.normal_(0.0, 0.05)
