@@ -9,7 +9,7 @@ set -euo pipefail
 REPO="/mnt/sda/zyx/Dpanel"
 DATA="${REPO}/data/blendednet"
 EXT="${DATA}/extracted"
-PRE="${DATA}/precomputed"
+PRE="${DATA}/precomputed_v2"
 OUT_RANS="${REPO}/models/rans_head/blendednet_full"
 OUT_SURR="${REPO}/models/panel_surrogate/blendednet_full"
 PY="/home/ps/miniconda3/bin/python"

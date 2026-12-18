@@ -16,12 +16,41 @@ import math
 import numpy as np
 import torch
 
+from ..automatic_wake import candidate_mesh
 from ..compressibility import gothert_alpha_deg, gothert_transform_mesh, validate_mach
 from ..face_sensitivity import _prepare_operator_mesh, wall_coordinates
 from ..p1_assembly_torch import mesh_kernel
 from ..p1_cst_gradient import fixed_wake_geometry
 from ..p1_lifting_g2 import MultiLiftingMesh, combine_wings
 from .features import PanelOutlet, SurfaceGeometry, surface_geometry_from_xyz
+
+
+def build_panel_mesh(
+    xyz: np.ndarray,
+    faces: np.ndarray,
+    *,
+    ref_area: float = 1.0,
+    ref_chord: float = 1.0,
+    ref_point: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    symmetry: bool = True,
+    wake_panels: int = 4,
+    wake_chords: float = 4.0,
+    max_wedge_deg: float = 75.0,
+    min_downstream: float = 0.02,
+):
+    """Build a dataset-agnostic DPanel MultiLiftingMesh from any watertight closed surface."""
+    return candidate_mesh(
+        np.asarray(xyz, dtype=np.float64),
+        np.asarray(faces, dtype=np.int64),
+        reference_area=float(ref_area),
+        reference_chord=float(ref_chord),
+        reference_point=tuple(float(v) for v in ref_point),
+        max_wedge_deg=float(max_wedge_deg),
+        wake_chords=float(wake_chords),
+        wake_panels=int(wake_panels),
+        symmetry=bool(symmetry),
+        min_downstream=float(min_downstream),
+    )
 
 
 def _coerce_multi_mesh(mesh) -> MultiLiftingMesh:

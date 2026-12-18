@@ -19,10 +19,10 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from panel.automatic_wake import candidate_mesh
-from panel.neural.sensors import (
-    enforce_load_conservative_projection,
-    project_surface_field_conservative,
+from panel.neural import (
+    build_panel_mesh,
+    compute_surface_loads_np,
+    project_surface_rans_to_panel,
 )
 
 MESH_EXPORT_VERSION = "blendednet_vsp_sharp_te_v2"
@@ -481,75 +481,23 @@ def build_blendednet_panel_mesh(
     max_wedge_deg: float = 75.0,
     min_downstream: float = 0.02,
 ):
-    """Build a symmetric sharp-TE DPanel MultiLiftingMesh using BlendedNet's exact reference frame.
+    """Thin alias delegating to dataset-agnostic ``panel.neural.build_panel_mesh``.
 
-    Per BlendedNet README, all integrated ``(CL, CD, CMy)`` use ``S_ref = 1.0 m^2``,
+    Per BlendedNet README, integrated ``(CL, CD, CMy)`` use ``S_ref = 1.0 m^2``,
     ``c_ref = 1.0 m``, and moment reference at nose ``(0, 0, 0)``.
     """
-    return candidate_mesh(
+    return build_panel_mesh(
         xyz,
         faces,
-        reference_area=1.0,
-        reference_chord=1.0,
-        reference_point=(0.0, 0.0, 0.0),
-        max_wedge_deg=max_wedge_deg,
-        wake_chords=wake_chords,
-        wake_panels=wake_panels,
+        ref_area=1.0,
+        ref_chord=1.0,
+        ref_point=(0.0, 0.0, 0.0),
         symmetry=True,
+        wake_panels=wake_panels,
+        wake_chords=wake_chords,
+        max_wedge_deg=max_wedge_deg,
         min_downstream=min_downstream,
     )
-
-
-def compute_surface_loads_np(
-    centers: np.ndarray,
-    normals: np.ndarray,
-    areas: np.ndarray,
-    cp: np.ndarray,
-    cf: np.ndarray,
-    alpha_deg: float,
-    *,
-    ref_point: tuple[float, float, float] = (0.0, 0.0, 0.0),
-) -> dict[str, float]:
-    """Integrate 3D surface (cp, cf) into decomposed pressure/friction loads and body forces."""
-    c = np.asarray(centers, dtype=np.float64)
-    n = np.asarray(normals, dtype=np.float64)
-    a = np.asarray(areas, dtype=np.float64)
-    cp_arr = np.asarray(cp, dtype=np.float64)
-    cf_arr = np.asarray(cf, dtype=np.float64)
-    r = c - np.asarray(ref_point, dtype=np.float64)[None, :]
-
-    cf_tan = cf_arr - (cf_arr * n).sum(axis=1, keepdims=True) * n
-    fp = -(cp_arr[:, None] * n) * a[:, None]
-    ff = cf_tan * a[:, None]
-    ft = fp + ff
-
-    net_p = fp.sum(axis=0)
-    net_f = ff.sum(axis=0)
-    net_t = ft.sum(axis=0)
-    mom_p = np.cross(r, fp).sum(axis=0)
-    mom_f = np.cross(r, ff).sum(axis=0)
-    mom_t = mom_p + mom_f
-
-    rad = np.deg2rad(float(alpha_deg))
-    drag_axis = np.array([np.cos(rad), 0.0, np.sin(rad)], dtype=np.float64)
-    lift_axis = np.array([-np.sin(rad), 0.0, np.cos(rad)], dtype=np.float64)
-    return {
-        "CL": float(net_t @ lift_axis),
-        "CD": float(net_t @ drag_axis),
-        "CMy": float(mom_t[1]),
-        "CL_pressure": float(net_p @ lift_axis),
-        "CL_friction": float(net_f @ lift_axis),
-        "CD_pressure": float(net_p @ drag_axis),
-        "CD_friction": float(net_f @ drag_axis),
-        "CMy_pressure": float(mom_p[1]),
-        "CMy_friction": float(mom_f[1]),
-        "Fx_p": float(net_p[0]),
-        "Fz_p": float(net_p[2]),
-        "My_p": float(mom_p[1]),
-        "Fx_f": float(net_f[0]),
-        "Fz_f": float(net_f[2]),
-        "My_f": float(mom_f[1]),
-    }
 
 
 def project_blendednet_rans_to_panel(
@@ -562,63 +510,18 @@ def project_blendednet_rans_to_panel(
     preserve_loads: bool = False,
     return_diagnostics: bool = False,
 ) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, dict[str, object]]:
-    """Project FUN3D surface ``(cp, cf)`` onto a DPanel mesh with 6D normal awareness.
-
-    When ``preserve_loads=True``, applies area-weighted minimum-L2 constrained
-    adjustment so the destination mesh exactly reproduces the source VTK's integrated
-    pressure and tangential-friction ``(Fx, Fz, My)`` (and hence ``CL, CD_p, CD_f, CMy``),
-    reporting the surface perturbation amplitude in diagnostics.
-    """
-    src_vals = np.concatenate((vtk_data["face_cp"][:, None], vtk_data["face_cf"]), axis=1)
-    tris = panel_xyz[panel_faces]
-    dst_centers = tris.mean(axis=1)
-    cross = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-    norm = np.linalg.norm(cross, axis=1)
-    dst_areas = 0.5 * norm
-    dst_normals = cross / np.maximum(norm[:, None], 1e-30)
-
-    proj, proj_diag = project_surface_field_conservative(
+    """Thin alias delegating to dataset-agnostic ``panel.neural.project_surface_rans_to_panel``."""
+    return project_surface_rans_to_panel(
         vtk_data["face_centers"],
+        vtk_data["face_normals"],
         vtk_data["face_areas"],
-        src_vals,
-        dst_centers,
-        dst_areas,
-        src_normals=vtk_data["face_normals"],
-        dst_normals=dst_normals,
+        vtk_data["face_cp"],
+        vtk_data["face_cf"],
+        panel_xyz,
+        panel_faces,
+        ref_point=(0.0, 0.0, 0.0),
         normal_weight=normal_weight,
         k_nearest=k_nearest,
-        return_diagnostics=True,
+        preserve_loads=preserve_loads,
+        return_diagnostics=return_diagnostics,
     )
-    cp_out = proj[:, 0].astype(np.float64)
-    cf_out = proj[:, 1:4].astype(np.float64)
-    diag: dict[str, object] = dict(proj_diag)
-    diag["preserve_loads"] = bool(preserve_loads)
-
-    if preserve_loads:
-        src_l = compute_surface_loads_np(
-            vtk_data["face_centers"],
-            vtk_data["face_normals"],
-            vtk_data["face_areas"],
-            vtk_data["face_cp"],
-            vtk_data["face_cf"],
-            alpha_deg=0.0,
-        )
-        cp_out, cf_out, cons_diag = enforce_load_conservative_projection(
-            cp_out,
-            cf_out,
-            dst_centers,
-            dst_normals,
-            dst_areas,
-            target_pressure_fx_fz_my=(src_l["Fx_p"], src_l["Fz_p"], src_l["My_p"]),
-            target_friction_fx_fz_my=(src_l["Fx_f"], src_l["Fz_f"], src_l["My_f"]),
-            ref_point=(0.0, 0.0, 0.0),
-        )
-        diag.update(cons_diag)
-    else:
-        a_sum = max(float(dst_areas.sum()), 1e-30)
-        cf_n = (cf_out * dst_normals).sum(axis=1)
-        diag["cf_dropped_normal_rms"] = float(np.sqrt(np.sum(dst_areas * cf_n * cf_n) / (3.0 * a_sum)))
-
-    if return_diagnostics:
-        return cp_out, cf_out, diag
-    return cp_out, cf_out

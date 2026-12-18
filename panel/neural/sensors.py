@@ -393,3 +393,140 @@ def enforce_load_conservative_projection(
         "pressure_gap_fx_fz_my": [float(v) for v in gap_p],
     }
     return cp_out, cf_out, diag
+
+
+def compute_surface_loads_np(
+    centers: np.ndarray,
+    normals: np.ndarray,
+    areas: np.ndarray,
+    cp: np.ndarray,
+    cf: np.ndarray,
+    alpha_deg: float,
+    *,
+    ref_area: float = 1.0,
+    ref_chord: float = 1.0,
+    ref_point: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    symmetry_factor: float = 1.0,
+) -> dict[str, float]:
+    """Integrate 3D surface (cp, cf) into decomposed pressure/friction loads and body forces."""
+    c = np.asarray(centers, dtype=np.float64)
+    n = np.asarray(normals, dtype=np.float64)
+    a = np.asarray(areas, dtype=np.float64) * float(symmetry_factor)
+    cp_arr = np.asarray(cp, dtype=np.float64)
+    cf_arr = np.asarray(cf, dtype=np.float64)
+    r = c - np.asarray(ref_point, dtype=np.float64)[None, :]
+    s_ref = max(float(ref_area), 1e-12)
+    c_ref = max(float(ref_chord), 1e-12)
+
+    cf_tan = cf_arr - (cf_arr * n).sum(axis=1, keepdims=True) * n
+    fp = -(cp_arr[:, None] * n) * a[:, None]
+    ff = cf_tan * a[:, None]
+    ft = fp + ff
+
+    net_p = fp.sum(axis=0)
+    net_f = ff.sum(axis=0)
+    net_t = ft.sum(axis=0)
+    mom_p = np.cross(r, fp).sum(axis=0)
+    mom_f = np.cross(r, ff).sum(axis=0)
+    mom_t = mom_p + mom_f
+
+    rad = np.deg2rad(float(alpha_deg))
+    drag_axis = np.array([np.cos(rad), 0.0, np.sin(rad)], dtype=np.float64)
+    lift_axis = np.array([-np.sin(rad), 0.0, np.cos(rad)], dtype=np.float64)
+    return {
+        "CL": float((net_t @ lift_axis) / s_ref),
+        "CD": float((net_t @ drag_axis) / s_ref),
+        "CMy": float(mom_t[1] / (s_ref * c_ref)),
+        "CL_pressure": float((net_p @ lift_axis) / s_ref),
+        "CL_friction": float((net_f @ lift_axis) / s_ref),
+        "CD_pressure": float((net_p @ drag_axis) / s_ref),
+        "CD_friction": float((net_f @ drag_axis) / s_ref),
+        "CMy_pressure": float(mom_p[1] / (s_ref * c_ref)),
+        "CMy_friction": float(mom_f[1] / (s_ref * c_ref)),
+        "Fx_p": float(net_p[0]),
+        "Fz_p": float(net_p[2]),
+        "My_p": float(mom_p[1]),
+        "Fx_f": float(net_f[0]),
+        "Fz_f": float(net_f[2]),
+        "My_f": float(mom_f[1]),
+    }
+
+
+def project_surface_rans_to_panel(
+    src_centers: np.ndarray,
+    src_normals: np.ndarray,
+    src_areas: np.ndarray,
+    src_cp: np.ndarray,
+    src_cf: np.ndarray,
+    panel_xyz: np.ndarray,
+    panel_faces: np.ndarray,
+    *,
+    ref_point: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    normal_weight: float = 0.25,
+    k_nearest: int = 1,
+    preserve_loads: bool = True,
+    return_diagnostics: bool = False,
+) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, dict[str, object]]:
+    """Dataset-agnostic 6D normal-aware projection of RANS (cp, cf) onto any closed panel mesh.
+
+    When ``preserve_loads=True``, applies area-weighted minimum-L2 KKT adjustment so the
+    destination mesh exactly reproduces the source mesh's integrated pressure and tangential
+    skin-friction ``(Fx, Fz, My)`` (and hence ``CL, CD_p, CD_f, CMy`` at every angle of attack).
+    """
+    src_vals = np.concatenate(
+        (np.asarray(src_cp, dtype=np.float64)[:, None], np.asarray(src_cf, dtype=np.float64)),
+        axis=1,
+    )
+    tris = np.asarray(panel_xyz, dtype=np.float64)[np.asarray(panel_faces, dtype=np.int64)]
+    dst_centers = tris.mean(axis=1)
+    cross = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    norm = np.linalg.norm(cross, axis=1)
+    dst_areas = 0.5 * norm
+    dst_normals = cross / np.maximum(norm[:, None], 1e-30)
+
+    proj, proj_diag = project_surface_field_conservative(
+        src_centers,
+        src_areas,
+        src_vals,
+        dst_centers,
+        dst_areas,
+        src_normals=src_normals,
+        dst_normals=dst_normals,
+        normal_weight=normal_weight,
+        k_nearest=k_nearest,
+        return_diagnostics=True,
+    )
+    cp_out = proj[:, 0].astype(np.float64)
+    cf_out = proj[:, 1:4].astype(np.float64)
+    diag: dict[str, object] = dict(proj_diag)
+    diag["preserve_loads"] = bool(preserve_loads)
+
+    if preserve_loads:
+        src_l = compute_surface_loads_np(
+            src_centers,
+            src_normals,
+            src_areas,
+            src_cp,
+            src_cf,
+            alpha_deg=0.0,
+            ref_point=ref_point,
+        )
+        cp_out, cf_out, cons_diag = enforce_load_conservative_projection(
+            cp_out,
+            cf_out,
+            dst_centers,
+            dst_normals,
+            dst_areas,
+            target_pressure_fx_fz_my=(src_l["Fx_p"], src_l["Fz_p"], src_l["My_p"]),
+            target_friction_fx_fz_my=(src_l["Fx_f"], src_l["Fz_f"], src_l["My_f"]),
+            ref_point=ref_point,
+        )
+        diag.update(cons_diag)
+    else:
+        a_sum = max(float(dst_areas.sum()), 1e-30)
+        cf_n = (cf_out * dst_normals).sum(axis=1)
+        diag["cf_dropped_normal_rms"] = float(np.sqrt(np.sum(dst_areas * cf_n * cf_n) / (3.0 * a_sum)))
+
+    if return_diagnostics:
+        return cp_out, cf_out, diag
+    return cp_out, cf_out

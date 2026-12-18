@@ -21,50 +21,16 @@ import time
 
 import numpy as np
 import torch
-from torch import nn
 
 from panel.neural import (
     AphynityCorrectionNet,
+    DirectAeroNet,
     HybridAeroModel,
     PanelSurrogateNet,
-    count_parameters,
     face_neighbors_k3,
-    integrate_surface_loads,
     surface_geometry_from_xyz,
 )
 from panel.p1_lifting_g1 import make_wing
-
-
-class _DirectRansRefNet(nn.Module):
-    """Parameter-matched direct-RANS reference predicting (Cp, tangential Cf) -> loads."""
-
-    def __init__(
-        self,
-        *,
-        width: int = 128,
-        heads: int = 4,
-        layers: int = 2,
-        slices: tuple[int, ...] = (16, 8),
-        use_local_k3: bool = False,
-        edge_width: int = 24,
-        include_normal_dot: bool = False,
-    ) -> None:
-        super().__init__()
-        self.backbone = PanelSurrogateNet(
-            width=width,
-            heads=heads,
-            layers=layers,
-            slices=slices,
-            use_local_k3=use_local_k3,
-            edge_width=edge_width if use_local_k3 else None,
-            include_normal_dot=include_normal_dot,
-        )
-
-    def forward(self, geom, alpha_deg: torch.Tensor, mach: torch.Tensor, reynolds: torch.Tensor) -> dict[str, torch.Tensor]:
-        # Reuses identical geometry feature extraction + tangential 3ch Cf projection + load integral.
-        out = self.backbone(geom, alpha_deg, mach, return_balance=False)
-        loads = integrate_surface_loads(out.cp, out.u_e * 0.01, geom, alpha_deg)
-        return loads
 
 
 def _load_benchmark_mesh(mesh_npz: str, target_faces: int) -> tuple[np.ndarray, np.ndarray]:
@@ -146,8 +112,10 @@ def run_speed_benchmark(
     nbr_t, mask_t = face_neighbors_k3(faces_np)
     n_verts, n_faces = int(len(xyz_np)), int(len(faces_np))
 
-    grass_ref = _DirectRansRefNet(width=grass_ref_width, heads=4, layers=2, slices=(16, 8)).to(dev).eval()
-    single_k3 = _DirectRansRefNet(
+    grass_ref = DirectAeroNet(
+        width=grass_ref_width, heads=4, layers=2, slices=(16, 8), use_local_k3=False,
+    ).to(dev).eval()
+    single_k3 = DirectAeroNet(
         width=surrogate_width, heads=4, layers=2, slices=(16, 8),
         use_local_k3=True, edge_width=edge_width, include_normal_dot=True,
     ).to(dev).eval()

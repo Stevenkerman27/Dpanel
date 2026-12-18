@@ -332,3 +332,119 @@ def test_surrogate_sobolev_vjp_double_backward_and_exact_load_gradients(use_k3):
     metrics = evaluate_surrogate(model, loader, torch.device("cpu"))
     assert "vjp_cos_CL" in metrics and "vjp_rel_l2" in metrics and "cp_main_rmse" in metrics
     assert -1.0 <= metrics["vjp_cos_CL"] <= 1.0
+
+
+def test_direct_net_vjp_and_head_ablation_and_swap_loss(tmp_path):
+    from panel.neural import (
+        AphynityCorrectionNet,
+        DirectAeroNet,
+        HybridAeroModel,
+        PanelSurrogateNet,
+        VirtualSensorSuite,
+        build_derived_features,
+        face_neighbors_k3,
+    )
+    from tools.neural.precompute_engine import AeroCaseSpec, precompute_cases
+    from tools.neural.train_direct import _teacher_approx_vertex_gradient
+    from tools.neural.train_surrogate import _surrogate_loss
+    from tools.neural.training_common import PrecomputedAeroDataset, _collate_cases, evaluate_model
+    from torch.utils.data import DataLoader
+
+    wing = _small_wing()
+    # 1. Verify dataset-agnostic precompute_engine runs on a generic non-BlendedNet wing mesh.
+    spec = AeroCaseSpec(
+        dataset="synthetic_test",
+        split="train",
+        case_name="syn_0",
+        geom_name="wing_0",
+        alpha_deg=4.0,
+        mach=0.25,
+        reynolds=2e6,
+        ref_area=float(wing.reference_area),
+        ref_chord=float(wing.chord),
+        ref_point=(0.0, 0.0, 0.0),
+        symmetry=True,
+        loads_rans=(0.35, 0.02, -0.05),
+        mesh_loader=lambda: (wing.xyz, wing.faces),
+        surface_loader=None,
+    )
+    summary = precompute_cases(
+        [spec],
+        tmp_path / "pre",
+        "train",
+        dataset_config={"kind": "unit_test"},
+        device="cpu",
+        wake_mode="fixed",
+        compute_vjp=True,
+    )
+    assert summary["solved_this_run"] == 1 and summary["valid_vjp_this_run"] == 1
+
+    # 2. Verify AphynityCorrectionNet head_mode & correct_mode ablations.
+    _, _, geom_d, outlet_d = solve_exact_panel_outlet(wing, alpha_deg=4.0, mach=0.25, wake_mode="fixed")
+    derived = build_derived_features(geom_d, outlet_d, 4.0, 0.25, 2e6)
+    for hm, cm in (("additive", "both"), ("kirchhoff", "cf_only"), ("kirchhoff", "cp_only")):
+        net = AphynityCorrectionNet(
+            backbone="hybrid_k3", width=16, heads=2, layers=1, slices=(4,),
+            include_normal_dot=True, head_mode=hm, correct_mode=cm,
+        ).double()
+        with torch.no_grad():
+            net.out_head.weight.fill_(0.05)
+            net.out_head.bias.fill_(0.05)
+        with torch.no_grad():
+            dcp, dcf = net(geom_d, derived)
+        if cm == "cf_only":
+            assert float(dcp.abs().max()) == 0.0 and float(dcf.abs().max()) > 0.0
+        elif cm == "cp_only":
+            assert float(dcf.abs().max()) == 0.0 and float(dcp.abs().max()) > 0.0
+        else:
+            assert float(dcp.abs().max()) > 0.0 and float(dcf.abs().max()) > 0.0
+
+    # 3. Verify DirectAeroNet exact AD vs FD vertex VJP and strict tangential Cf.
+    dnet = DirectAeroNet(width=20, heads=4, layers=2, slices=(6, 4), use_local_k3=True, edge_width=10).double().eval()
+    xyz0 = torch.tensor(wing.xyz, dtype=torch.float64)
+    faces_t = torch.tensor(wing.faces, dtype=torch.long)
+    nbr, nmask = face_neighbors_k3(wing.faces)
+    dx = torch.zeros_like(xyz0)
+    dx[:, 2] = 0.02 * torch.sin(3.0 * xyz0[:, 0])
+    xyz_req = xyz0.clone().requires_grad_(True)
+    g_req = surface_geometry_from_xyz(
+        xyz_req, faces_t, neighbors=nbr, neighbor_mask=nmask,
+        ref_area=float(wing.reference_area), ref_chord=float(wing.chord),
+    )
+    out = dnet(g_req, 4.0, 0.25, 2e6)
+    # Strict wall tangency cf · n == 0.
+    assert float((out["cf"] * g_req.normals).sum(dim=-1).abs().max().detach()) < 1e-12
+    (g_cl,) = torch.autograd.grad(out["CL"][0], xyz_req)
+    ad_dir = float((g_cl * dx).sum())
+    eps = 1e-6
+    with torch.no_grad():
+        gp = surface_geometry_from_xyz(xyz0 + eps * dx, faces_t, neighbors=nbr, neighbor_mask=nmask, ref_area=float(wing.reference_area), ref_chord=float(wing.chord))
+        gm = surface_geometry_from_xyz(xyz0 - eps * dx, faces_t, neighbors=nbr, neighbor_mask=nmask, ref_area=float(wing.reference_area), ref_chord=float(wing.chord))
+        fd_dir = float((dnet(gp, 4.0, 0.25, 2e6)["CL"][0] - dnet(gm, 4.0, 0.25, 2e6)["CL"][0]) / (2.0 * eps))
+    assert abs(ad_dir - fd_dir) / max(abs(fd_dir), 1e-6) < 1e-4
+
+    # 4. Verify frozen-F_a swap loss & teacher approx vertex gradient flow cleanly on sharded records.
+    rec = torch.load(tmp_path / "pre" / "shards" / "train" / "shard_0000.pt", weights_only=False)[0]
+    loader = DataLoader(PrecomputedAeroDataset([rec]), batch_size=1, collate_fn=_collate_cases)
+    batch = next(iter(loader))
+
+    corr_f = AphynityCorrectionNet(backbone="hybrid_k3", width=16, heads=2, layers=1, slices=(4,), include_normal_dot=True)
+    with torch.no_grad():
+        corr_f.out_head.weight.fill_(0.02)
+    for p in corr_f.parameters():
+        p.requires_grad_(False)
+    frozen_h = HybridAeroModel(corr_f).eval()
+
+    surr = PanelSurrogateNet(width=16, heads=2, layers=1, slices=(4,), use_local_k3=True, edge_width=8, include_normal_dot=True)
+    ld = _surrogate_loss(surr, batch, vjp_weight=0.1, swap_weight=1.0, frozen_hybrid=frozen_h)
+    assert torch.isfinite(ld["swap"]) and float(ld["swap"].detach()) > 0.0
+    ld["total"].backward()
+    assert all(p.grad is None for p in corr_f.parameters())
+    assert sum(float(p.grad.abs().sum()) for p in surr.parameters() if p.grad is not None) > 0.0
+
+    g_teacher = _teacher_approx_vertex_gradient(frozen_h, batch)
+    assert g_teacher.shape == batch["load_grad_xyz"].shape and torch.isfinite(g_teacher).all()
+
+    # 5. Verify unified evaluate_model supports DirectAeroNet seamlessly.
+    em = evaluate_model(dnet.float(), loader, VirtualSensorSuite(), torch.device("cpu"), return_per_case=True)
+    assert em["count"] == 1 and "CD_pressure_counts_mae" in em and len(em["per_case"]) == 1

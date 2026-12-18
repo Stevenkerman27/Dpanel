@@ -7,13 +7,16 @@ from .aphynity import (
 )
 from .backbones import (
     AphynityCorrectionNet,
+    DirectAeroNet,
     LocalK3EdgeResidual,
     NoTokenPhysicsSlice,
     PanelSurrogateNet,
     SurfaceOperatorBlock,
     count_parameters,
+    pool_direct_trust_summary,
 )
 from .exact_bridge import (
+    build_panel_mesh,
     compute_exact_panel_load_gradients,
     differentiable_exact_panel_outlet,
     extract_panel_outlet_from_state,
@@ -36,9 +39,11 @@ from .features import (
 from .guards import MahalanobisTrustMonitor, pool_trust_summary, shock_onset_guard
 from .sensors import (
     VirtualSensorSuite,
+    compute_surface_loads_np,
     enforce_load_conservative_projection,
     integrate_surface_loads,
     project_surface_field_conservative,
+    project_surface_rans_to_panel,
     project_tangential,
 )
 
@@ -46,6 +51,7 @@ __all__ = [
     "AphynityAugmentedLagrangian",
     "AphynityCorrectionNet",
     "DerivedPanelFeatures",
+    "DirectAeroNet",
     "HybridAeroModel",
     "LocalK3EdgeResidual",
     "MahalanobisTrustMonitor",
@@ -58,7 +64,9 @@ __all__ = [
     "approximate_streamwise_reynolds",
     "build_derived_features",
     "build_geometry_features",
+    "build_panel_mesh",
     "compute_exact_panel_load_gradients",
+    "compute_surface_loads_np",
     "count_parameters",
     "differentiable_exact_panel_outlet",
     "enforce_load_conservative_projection",
@@ -68,8 +76,10 @@ __all__ = [
     "flat_plate_cf_base",
     "integrate_surface_loads",
     "local_isentropic_mach",
+    "pool_direct_trust_summary",
     "pool_trust_summary",
     "project_surface_field_conservative",
+    "project_surface_rans_to_panel",
     "project_tangential",
     "shock_onset_guard",
     "solve_exact_panel_outlet",

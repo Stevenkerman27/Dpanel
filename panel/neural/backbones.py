@@ -22,7 +22,10 @@ from .features import (
     SurfaceGeometry,
     _gather_neighbors,
     build_geometry_features,
+    local_isentropic_mach,
 )
+from .guards import MahalanobisTrustMonitor, shock_onset_guard
+from .sensors import integrate_surface_loads, project_tangential
 
 
 class NoTokenPhysicsSlice(nn.Module):
@@ -408,21 +411,30 @@ class AphynityCorrectionNet(nn.Module):
         include_normal_dot: bool = False,
         dropout: float = 0.0,
         cf_output_scale: float = 0.01,
+        head_mode: str = "kirchhoff",
+        correct_mode: str = "both",
     ) -> None:
         super().__init__()
         if backbone not in ("no_token", "hybrid_k3"):
             raise ValueError(f"Unsupported backbone {backbone!r}; expected 'no_token' or 'hybrid_k3'")
+        if head_mode not in ("kirchhoff", "additive"):
+            raise ValueError(f"Unsupported head_mode {head_mode!r}; expected 'kirchhoff' or 'additive'")
+        if correct_mode not in ("both", "cf_only", "cp_only"):
+            raise ValueError(f"Unsupported correct_mode {correct_mode!r}; expected 'both', 'cf_only', or 'cp_only'")
         slice_list = [slices] * layers if isinstance(slices, int) else list(slices)
         if len(slice_list) != layers:
             raise ValueError("slices length must match layers")
         self.backbone = backbone
         self.include_normal_dot = bool(include_normal_dot)
         self.cf_output_scale = float(cf_output_scale)
+        self.head_mode = str(head_mode)
+        self.correct_mode = str(correct_mode)
         self.config = dict(
             backbone=backbone, width=int(width), heads=int(heads), layers=int(layers),
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), edge_width=edge_width,
             include_normal_dot=self.include_normal_dot,
             dropout=float(dropout), cf_output_scale=self.cf_output_scale,
+            head_mode=self.head_mode, correct_mode=self.correct_mode,
         )
 
         in_dim = GEOM_FEATURE_DIM + PHYS_FEATURE_DIM + GLOBAL_COND_DIM
@@ -506,15 +518,179 @@ class AphynityCorrectionNet(nn.Module):
                 )
 
         raw = self.out_head(self.out_norm(hidden))
-        alpha_cp = torch.tanh(raw[..., 0])
-        beta_cp = raw[..., 1]
-        delta_cp = (alpha_cp * derived.cp_panel + beta_cp) * geom.valid.to(dtype=hidden.dtype)
-        dcf_raw = raw[..., 2:5] * self.cf_output_scale
-        # Enforce strict wall tangency on skin-friction correction.
-        delta_cf = (dcf_raw - (dcf_raw * geom.normals).sum(dim=-1, keepdim=True) * geom.normals) * valid_f
+        valid_2d = geom.valid.to(dtype=hidden.dtype)
+        if self.correct_mode == "cf_only":
+            delta_cp = torch.zeros_like(derived.cp_panel)
+        elif self.head_mode == "additive":
+            delta_cp = raw[..., 1] * valid_2d
+        else:
+            alpha_cp = torch.tanh(raw[..., 0])
+            beta_cp = raw[..., 1]
+            delta_cp = (alpha_cp * derived.cp_panel + beta_cp) * valid_2d
+
+        if self.correct_mode == "cp_only":
+            delta_cf = torch.zeros_like(derived.cf_base)
+        else:
+            dcf_raw = raw[..., 2:5] * self.cf_output_scale
+            # Enforce strict wall tangency on skin-friction correction.
+            delta_cf = project_tangential(dcf_raw, geom.normals) * valid_f
         if return_balance:
             return delta_cp, delta_cf, sum(balances) / len(balances)
         return delta_cp, delta_cf
+
+
+def pool_direct_trust_summary(
+    geom_features: torch.Tensor,
+    global_cond: torch.Tensor,
+    areas: torch.Tensor,
+    valid: torch.Tensor,
+) -> torch.Tensor:
+    """Area-weighted mean + std geometry summary concatenated with flow conditions for DirectAeroNet OOD."""
+    dtype = geom_features.dtype
+    w = areas * valid.to(dtype=dtype)
+    wn = (w / w.sum(dim=1, keepdim=True).clamp_min(1e-12)).unsqueeze(-1)
+    mean = (geom_features * wn).sum(dim=1)
+    var = ((geom_features - mean.unsqueeze(1)).square() * wn).sum(dim=1)
+    std = torch.sqrt(var.clamp_min(1e-8))
+    return torch.cat((mean, std, global_cond), dim=-1)
+
+
+class DirectAeroNet(nn.Module):
+    """Single-network direct aerodynamic predictor (shared by Route A baseline & Route D2 student).
+
+    Reuses the exact same ``SurfaceOperatorBlock`` (No-Token Physics-Slice + optional K=3
+    crease-aware edge residual) as ``PanelSurrogateNet`` and ``AphynityCorrectionNet``,
+    predicting surface ``(cp, tangential cf)`` directly from geometry + ``(alpha, M, Re)``
+    and outputting the same dictionary contract as ``HybridAeroModel``.
+    """
+
+    def __init__(
+        self,
+        *,
+        width: int = 92,
+        heads: int = 4,
+        layers: int = 2,
+        slices: tuple[int, ...] | int = (16, 8),
+        ffn_ratio: int = 2,
+        dropout: float = 0.0,
+        use_local_k3: bool = True,
+        edge_width: int | None = 24,
+        include_normal_dot: bool = True,
+        shock_threshold: float = 0.95,
+    ) -> None:
+        super().__init__()
+        slice_list = [slices] * layers if isinstance(slices, int) else list(slices)
+        if len(slice_list) != layers:
+            raise ValueError("slices length must match layers")
+        self.use_local_k3 = bool(use_local_k3)
+        self.include_normal_dot = bool(include_normal_dot)
+        self.shock_threshold = float(shock_threshold)
+        self.config = dict(
+            width=int(width),
+            heads=int(heads),
+            layers=int(layers),
+            slices=list(slice_list),
+            ffn_ratio=int(ffn_ratio),
+            dropout=float(dropout),
+            use_local_k3=self.use_local_k3,
+            edge_width=edge_width,
+            include_normal_dot=self.include_normal_dot,
+            shock_threshold=self.shock_threshold,
+        )
+        in_dim = GEOM_FEATURE_DIM + GLOBAL_COND_DIM
+        self.preprocess = nn.Sequential(
+            nn.Linear(in_dim, 2 * width),
+            nn.SiLU(),
+            nn.Linear(2 * width, width),
+        )
+        self.placeholder = nn.Parameter(torch.zeros(width))
+        self.blocks = nn.ModuleList(
+            [
+                SurfaceOperatorBlock(
+                    width,
+                    heads,
+                    s,
+                    width * ffn_ratio,
+                    dropout=dropout,
+                    use_local_k3=self.use_local_k3,
+                    edge_width=edge_width,
+                    include_normal_dot=self.include_normal_dot,
+                    phys_skip_dim=0,
+                )
+                for s in slice_list
+            ]
+        )
+        self.head = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 4))
+        self.register_buffer("in_mean", torch.zeros(in_dim))
+        self.register_buffer("in_std", torch.ones(in_dim))
+        self.register_buffer("out_mean", torch.zeros(4))
+        self.register_buffer("out_std", torch.ones(4))
+        self.trust_monitor = MahalanobisTrustMonitor(2 * GEOM_FEATURE_DIM + GLOBAL_COND_DIM)
+        _init_linear_weights(self)
+
+    def forward(
+        self,
+        geom: SurfaceGeometry,
+        alpha_deg: float | torch.Tensor,
+        mach: float | torch.Tensor,
+        reynolds: float | torch.Tensor,
+        *,
+        symmetry_factor: float = 1.0,
+        return_balance: bool = False,
+    ) -> dict[str, object]:
+        geom_feat, global_cond, _, _ = build_geometry_features(geom, alpha_deg, mach, reynolds)
+        cond_exp = global_cond[:, None, :].expand(-1, geom_feat.shape[1], -1)
+        x_raw = torch.cat((geom_feat, cond_exp), dim=-1)
+        x = (x_raw - self.in_mean.to(x_raw)) / self.in_std.to(x_raw).clamp_min(1e-6)
+
+        valid_2d = geom.valid.to(dtype=x.dtype)
+        valid_f = valid_2d.unsqueeze(-1)
+        hidden = (self.preprocess(x) + self.placeholder.to(x)) * valid_f
+        edge_geom = (
+            precompute_k3_edge_geom(geom, None, include_normal_dot=self.include_normal_dot)
+            if self.use_local_k3
+            else None
+        )
+        balances = []
+        for block in self.blocks:
+            if return_balance:
+                hidden, bal = block(hidden, geom, edge_geom=edge_geom, return_balance=True)
+                balances.append(bal)
+            else:
+                hidden = block(hidden, geom, edge_geom=edge_geom, return_balance=False)
+
+        raw_out = self.head(hidden) * self.out_std.to(hidden) + self.out_mean.to(hidden)
+        cp_hat = raw_out[..., 0] * valid_2d
+        cf_hat = project_tangential(raw_out[..., 1:4], geom.normals) * valid_f
+        loads_dict = integrate_surface_loads(
+            cp_hat, cf_hat, geom, alpha_deg, symmetry_factor=symmetry_factor
+        )
+
+        m_loc_hat = local_isentropic_mach(cp_hat, global_cond[:, 2])
+        guards = shock_onset_guard(
+            m_loc_hat, geom.valid, areas=geom.areas, threshold=self.shock_threshold
+        )
+        if bool(self.trust_monitor.fitted):
+            summary = pool_direct_trust_summary(geom_feat, global_cond, geom.areas, geom.valid)
+            guards.update(self.trust_monitor(summary))
+
+        out: dict[str, object] = {
+            "mode": "direct",
+            "cp": cp_hat,
+            "cf": cf_hat,
+            "delta_cp": torch.zeros_like(cp_hat),
+            "delta_cf": torch.zeros_like(cf_hat),
+            "loads": loads_dict["loads"],
+            "CL": loads_dict["CL"],
+            "CD": loads_dict["CD"],
+            "CM_y": loads_dict["CM_y"],
+            "CD_pressure": loads_dict["CD_pressure"],
+            "CD_friction": loads_dict["CD_friction"],
+            "guards": guards,
+        }
+        if return_balance:
+            out["slice_balance"] = sum(balances) / len(balances)
+        return out
 
 
 def count_parameters(module: nn.Module) -> int:
