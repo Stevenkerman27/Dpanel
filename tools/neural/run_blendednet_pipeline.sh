@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Unattended .58 GPU 0 pipeline:
+#   1. Waits for BlendedNet full ZIP download + extraction (and 1,100-mesh export);
+#   2. Precomputes all 9,700 DPanel compressible filament free-wake baselines on GPU 0;
+#   3. Runs Phase 2 controlled Arm A (no_token) vs Arm B (hybrid_k3) + Virtual Sensor ablation;
+#   4. Runs Phase 3 fast No-Token Transolver panel surrogate F_hat_p + Dual-Mode swap verification.
+set -euo pipefail
+
+REPO="/mnt/sda/zyx/Dpanel"
+DATA="${REPO}/data/blendednet"
+EXT="${DATA}/extracted"
+PRE="${DATA}/precomputed"
+OUT="${REPO}/runs/p3_blendednet"
+PY="/home/ps/miniconda3/bin/python"
+export PYTHONPATH="${REPO}"
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+export OMP_NUM_THREADS=2
+export MKL_NUM_THREADS=2
+
+mkdir -p "${OUT}"
+
+echo "[pipeline] Waiting for BlendedNet download & extraction to complete..."
+while pgrep -f "tools.neural.fetch_blendednet" > /dev/null 2>&1; do
+    sleep 60
+done
+
+if [ ! -f "${EXT}/train/case_data.dat" ] || [ ! -f "${EXT}/test/case_data.dat" ]; then
+    echo "[pipeline] ERROR: ${EXT} missing after fetch_blendednet exited!"
+    exit 1
+fi
+
+echo "[pipeline] Waiting for 1,100-mesh OpenVSP export if still running..."
+while pgrep -f "export-meshes-only" > /dev/null 2>&1; do
+    sleep 15
+done
+
+echo "[pipeline] Step 1: Precomputing DPanel free-wake baselines on GPU ${CUDA_VISIBLE_DEVICES}..."
+${PY} -u -m tools.neural.precompute_blendednet \
+    --data-root "${EXT}" \
+    --out "${PRE}" \
+    --splits train test \
+    --device cuda \
+    --wake-mode free_filament \
+    --iterations 12 \
+    --max-nfev 160 \
+    --core-radius 0.05 \
+    --vsp-workers 16
+
+echo "[pipeline] Step 2a: Phase 2 Arm A (pure No-Token Transolver)..."
+${PY} -u -m tools.neural.train_correction \
+    --precomputed "${PRE}" \
+    --out "${OUT}/arm_a_no_token" \
+    --backbone no_token \
+    --width 64 --heads 4 --layers 2 \
+    --epochs 80 --batch 32 --lr 1.5e-3 --device cuda
+
+echo "[pipeline] Step 2b: Phase 2 Arm B (Hybrid No-Token Transolver + K=3 edge)..."
+${PY} -u -m tools.neural.train_correction \
+    --precomputed "${PRE}" \
+    --out "${OUT}/arm_b_hybrid_k3" \
+    --backbone hybrid_k3 \
+    --width 64 --edge-width 24 --heads 4 --layers 2 \
+    --epochs 80 --batch 32 --lr 1.5e-3 --device cuda
+
+echo "[pipeline] Step 2c: Phase 2 Virtual Sensor heterogeneous ablation (30% integral-only + 20% taps-only)..."
+${PY} -u -m tools.neural.train_correction \
+    --precomputed "${PRE}" \
+    --out "${OUT}/arm_b_hetero_sensors" \
+    --backbone hybrid_k3 \
+    --width 64 --edge-width 24 --heads 4 --layers 2 \
+    --integral-only-frac 0.30 --taps-only-frac 0.20 \
+    --epochs 80 --batch 32 --lr 1.5e-3 --device cuda
+
+echo "[pipeline] Step 3: Phase 3 Panel Surrogate F_hat_p + Dual-Mode Swap Verification..."
+${PY} -u -m tools.neural.train_surrogate \
+    --precomputed "${PRE}" \
+    --out "${OUT}/panel_surrogate" \
+    --width 92 --heads 4 --layers 2 \
+    --epochs 100 --batch 32 --lr 2e-3 --device cuda \
+    --correction-ckpt "${OUT}/arm_b_hybrid_k3/best.pt"
+
+echo "[pipeline] ALL PHASES COMPLETE!"

@@ -219,12 +219,83 @@ def _read_and_weld_ascii_stl(stl_path: Path, *, scale: float = 1e-3, weld_tol: f
 
 
 def _write_sharp_te_vsp3(src_vsp3: Path, dst_vsp3: Path) -> None:
-    """Create a sharp-TE copy of BlendedNet ``model.vsp3`` (collapses the 1 mm TE strip cleanly)."""
+    """Create a clean sharp-TE, uncapped copy of BlendedNet ``model.vsp3``.
+
+    Collapses the 1 mm blunt trailing-edge strip, removes OpenVSP's polar wingtip
+    cap (which produces 792 needle triangles at the sharp TE pole), and disables
+    extreme ``TECluster`` pinching so the wingtips can be closed cleanly by
+    ``cap_open_wingtips_symmetric``.
+    """
     tree = ET.parse(src_vsp3)
     for el in tree.getroot().iter():
-        if el.tag in ("TE_Close_Thick", "TE_Close_Thick_Chord", "TE_Cap_Type") and "Value" in el.attrib:
+        if (
+            el.tag in ("TE_Close_Thick", "TE_Close_Thick_Chord", "TE_Cap_Type", "CapUMaxOption", "CapUMinOption")
+            and "Value" in el.attrib
+        ):
             el.attrib["Value"] = "0.000000000000000000e+00"
+        elif el.tag == "TECluster" and "Value" in el.attrib:
+            el.attrib["Value"] = "1.000000000000000000e+00"
     tree.write(dst_vsp3)
+
+
+def cap_open_wingtips_symmetric(xyz: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Close open wingtip airfoil boundary loops with mirror-symmetric camber-strip triangles."""
+    edge_count: dict[tuple[int, int], int] = {}
+    dir_edges: list[tuple[int, int, tuple[int, int]]] = []
+    for a, b, c in faces:
+        a_i, b_i, c_i = int(a), int(b), int(c)
+        for u, v in ((a_i, b_i), (b_i, c_i), (c_i, a_i)):
+            key = (u, v) if u < v else (v, u)
+            edge_count[key] = edge_count.get(key, 0) + 1
+            dir_edges.append((u, v, key))
+    nxt = {v: u for u, v, key in dir_edges if edge_count[key] == 1}
+    if not nxt:
+        return xyz, faces
+
+    visited: set[int] = set()
+    new_faces: list[list[int]] = []
+    extra_pts: list[np.ndarray] = []
+    n_base = len(xyz)
+
+    for start in list(nxt.keys()):
+        if start in visited:
+            continue
+        loop: list[int] = []
+        cur = start
+        while cur not in visited:
+            visited.add(cur)
+            loop.append(cur)
+            cur = nxt[cur]
+        pts = xyz[loop]
+        le_i = int(np.argmin(pts[:, 0]))
+        loop = loop[le_i:] + loop[:le_i]
+        te_i = int(np.argmax(xyz[loop, 0]))
+        side_a = loop[: te_i + 1]
+        side_b = [loop[0]] + loop[te_i:][::-1]
+        if len(side_a) == len(side_b) and len(side_a) >= 3:
+            n = len(side_a)
+            a_is_upper = float(xyz[side_a[1:-1], 2].mean()) >= float(xyz[side_b[1:-1], 2].mean())
+            new_faces.append([side_a[0], side_a[1], side_b[1]])
+            for k in range(1, n - 2):
+                a0, a1, b0, b1 = side_a[k], side_a[k + 1], side_b[k], side_b[k + 1]
+                # Draw diagonals consistently from upper[k] -> lower[k+1] for exact mirror symmetry.
+                if a_is_upper:
+                    new_faces.append([a0, a1, b1])
+                    new_faces.append([a0, b1, b0])
+                else:
+                    new_faces.append([a0, a1, b0])
+                    new_faces.append([a1, b1, b0])
+            new_faces.append([side_a[n - 2], side_a[n - 1], side_b[n - 2]])
+        else:
+            c_idx = n_base + len(extra_pts)
+            extra_pts.append(pts.mean(axis=0))
+            m = len(loop)
+            for k in range(m):
+                new_faces.append([loop[k], loop[(k + 1) % m], c_idx])
+
+    out_xyz = np.vstack([xyz, np.asarray(extra_pts, dtype=np.float64)]) if extra_pts else xyz
+    out_faces = np.vstack([faces, np.asarray(new_faces, dtype=np.int64)])
+    return out_xyz, out_faces
 
 
 def export_blendednet_vsp_meshes(
@@ -235,7 +306,7 @@ def export_blendednet_vsp_meshes(
     vsp_root: str = DEFAULT_VSP_ROOT_REMOTE,
     vsp_lib_dir: str = DEFAULT_VSP_LIB_REMOTE,
     tess_w: int = 25,
-    sect_tess_u: tuple[int, int, int, int] = (2, 5, 2, 8),
+    sect_tess_u: tuple[int, int, int, int] = (1, 6, 2, 10),
     batch_size: int = 16,
     workers: int = 8,
 ) -> dict[str, Path]:
@@ -315,6 +386,7 @@ def export_blendednet_vsp_meshes(
 
             for gname, stl_path in stl_targets:
                 xyz, faces = _read_and_weld_ascii_stl(stl_path, scale=1e-3)
+                xyz, faces = cap_open_wingtips_symmetric(xyz, faces)
                 npz_path = out_paths[gname]
                 tmp = npz_path.with_suffix(".tmp.npz")
                 np.savez(tmp, xyz=xyz, faces=faces)

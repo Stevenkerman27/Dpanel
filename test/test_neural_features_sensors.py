@@ -272,3 +272,57 @@ def test_virtual_sensor_suite_heterogeneous_batch_and_guards():
     ood = monitor(torch.full((2, 12), 10.0))
     assert float(in_dist["confidence"].mean()) > 0.95
     assert bool(ood["ood_warning"].all()) and float(ood["confidence"].mean()) < 0.05
+
+
+def test_cap_open_wingtips_symmetric_watertight_and_mirror_symmetric():
+    from tools.neural.blendednet_io import cap_open_wingtips_symmetric
+
+    # Build a mirror-symmetric uncapped thick wing tube spanning y in [-1, 1] with 6-vertex airfoil loops.
+    profile_xz = np.array(
+        [
+            [0.0, 0.0],    # LE
+            [0.3, 0.08],   # upper 1
+            [0.7, 0.05],   # upper 2
+            [1.0, 0.0],    # TE
+            [0.7, -0.05],  # lower 2
+            [0.3, -0.08],  # lower 1
+        ],
+        dtype=np.float64,
+    )
+    n_p = len(profile_xz)
+    ys = np.array([-1.0, 0.0, 1.0])
+    xyz = np.vstack([np.column_stack((profile_xz[:, 0], np.full(n_p, y), profile_xz[:, 1])) for y in ys])
+    faces = []
+    for s in range(len(ys) - 1):
+        b0, b1 = s * n_p, (s + 1) * n_p
+        for i in range(n_p):
+            j = (i + 1) % n_p
+            # Outward normals for y0 -> y1 strip when profile runs LE->upper->TE->lower.
+            faces.append([b0 + i, b1 + j, b1 + i])
+            faces.append([b0 + i, b0 + j, b1 + j])
+    faces_np = np.asarray(faces, dtype=np.int64)
+
+    out_xyz, out_faces = cap_open_wingtips_symmetric(xyz, faces_np)
+    # Every directed edge (u, v) must have its opposite (v, u) exactly once (closed oriented manifold).
+    dir_edges = []
+    for a, b, c in out_faces:
+        dir_edges.extend([(int(a), int(b)), (int(b), int(c)), (int(c), int(a))])
+    edge_set = set(dir_edges)
+    assert len(edge_set) == len(dir_edges)
+    assert all((v, u) in edge_set for (u, v) in edge_set)
+
+    # Check exact y -> -y mirror symmetry of cap triangle centers & outward normals.
+    cap_faces = out_faces[len(faces_np) :]
+    tris = out_xyz[cap_faces]
+    centers = tris.mean(axis=1)
+    cross = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    normals = cross / np.linalg.norm(cross, axis=1, keepdims=True)
+    # Port tip (y < 0) normals point -y, starboard tip (y > 0) normals point +y.
+    assert np.all(normals[centers[:, 1] < 0, 1] < -0.99)
+    assert np.all(normals[centers[:, 1] > 0, 1] > +0.99)
+    # Mirrored port centers match starboard centers exactly.
+    port_mirrored = centers[centers[:, 1] < 0].copy()
+    port_mirrored[:, 1] *= -1.0
+    stbd = centers[centers[:, 1] > 0]
+    for p in port_mirrored:
+        assert np.min(np.linalg.norm(stbd - p, axis=1)) < 1e-12

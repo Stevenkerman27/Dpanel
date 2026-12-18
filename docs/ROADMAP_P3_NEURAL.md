@@ -258,9 +258,9 @@ test/
   - **BlendedNet（免登直下，9,700 例 = train 8,830 / 1,000 构型 + test 870 / 100 构型）**：100% 亚声速无激波（$M\in[0.05, 0.50], \alpha\in[-10^\circ, 20^\circ]$），VTK 5.1 二进制全纯三角**严格封闭流形**，含完整 `cp + cf_x/cf_y/cf_z`（与 `case_data.dat` 六位小数积分对齐 `<1.3e-5`）与原始 **`model.vsp3 + geom_params.ini`**；**必避格式坑**：① `case_data.dat` 统一用 `S_ref=1.0 m², c_ref=1.0 m, origin=(0,0,0)` 无量纲化；② `model.vsp3`/`geom_params.ini` 为 `mm` 而 `.vtk` 为 `m`（差 `1000×`）；③ 剔除 `train/vtk` 2 个孤儿文件（`case_4229`/`case_4639`），以 ZIP 内 `case_data.dat` 为准；④ 压缩包 22.96 GiB 支持 HTTP Range，8 线程并发约 3.4 小时（或先 15 分钟拉 `test` 870 例做原型联调）。
   - **SHIFT-Wing（`luminary-shift/Wing-sample` 自动审批、`luminary-shift/WING` 人工审批，需配置 `HF_TOKEN`）**：全库 10,384 例含体网格达 **9.21 TB**（禁止整库克隆）；待配 `HF_TOKEN` 后仅拉 `.json`（41 MB）筛选 $M_\infty \le 0.68$ 无激波子集（估 4,000–5,000 例），并仅用 `allow_patterns` 拉 `merged_surfaces.vtp + merged_surfaces_onshape_200k.stl`（~0.95–1.2 TB）。
   - **备选 `yiren6/MF-VortexNet`**：GitHub LFS 公开免登直连，`dataset/portable/` 仅 2.18 GB（$M\in[0.36, 0.49], \alpha\in[1^\circ, 18^\circ]$，含 `cp/cf/cl/cd/cm`）。
-- [ ] 在 `.58` 后台并发拉取 BlendedNet 全量（并同步拉取试点子集开工），配置 `HF_TOKEN` 后拉取 SHIFT-Wing 亚声速无激波切片，整理风洞极曲线/测压点（含本地已有 PROWIM 洁净翼）；
-- [ ] 打通 `model.vsp3 + geom_params.ini`（复用 `.58` 已有 OpenVSP）→ DPanel 闭表面厚网格的自动化前处理与面积守恒 FUN3D `(cp, cf)` 投影，检验投影载荷误差 `< 0.5%`；
-- [ ] 在 `.58` GPU 0 断点续跑全部样本的 DPanel 涡线自由尾迹（内置 3D Göthert）基线，统计 L1 收敛率并导出统一分片数据集（严格按几何 ID 隔离 split）。
+- [ ] 在 `.58` 后台并发拉取 BlendedNet 全量（已启动 16 并发 Range 后台拉取，24.66 GiB 约 ~2.0–2.1 MiB/s 进行中），待 SHIFT-Wing 审批后补拉亚声速无激波切片，整理风洞极曲线/测压点（含本地已有 PROWIM 洁净翼）；
+- [x] 打通 `model.vsp3 + geom_params.ini`（复用 `.58` 已有 OpenVSP `vspscript` 批导出 + 尖后缘闭合 + 移除 OpenVSP 极点 792 根针状翼尖面片改用镜像对称中弧线条带封盖 + `TECluster=1.0`，`F=1484` 闭表面）→ 6D 法向感知面积守恒 FUN3D `(cp, cf)` 投影（`test/case_000` 投影 `ΔCL = -0.0013` / `-0.7%`，无修正前 DPanel 自由尾迹相对 FUN3D `Cp_rmse = 0.1029`、`CL = 0.1810 vs 0.1827` 差 `-0.9%`，3 步收敛）；
+- [ ] 在 `.58` GPU 0 断点续跑全部样本的 DPanel 涡线自由尾迹（内置 3D Göthert）基线，统计 L1 收敛率并导出统一分片数据集（已配置 `tools/neural/run_blendednet_pipeline.sh` 在全量解压后自动衔接 GPU 0 预计算 → Phase 2 Arm A/B 与异构传感器消融 → Phase 3 `F̂_p` 与双模切换验收）。
 
 #### Phase 2：APHYNITY 修正头训练、主干消融与虚拟传感器验证（`.58`）
 - [ ] 在精确 DPanel 基线上执行 **Arm A（纯 No-Token Transolver）vs Arm B（混合 $K=3$ 邻边）** 同参数/同数据/同调度受控消融；

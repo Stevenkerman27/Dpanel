@@ -79,10 +79,23 @@ class PrecomputedAeroDataset(Dataset):
         self.n_taps = int(n_taps)
         rng = np.random.default_rng(seed)
         self.tap_indices: list[np.ndarray] = []
+        self._geom_cache: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
         for rec in records:
             n_f = int(rec["faces"].shape[0])
             k = min(self.n_taps, n_f)
             self.tap_indices.append(rng.choice(n_f, size=k, replace=False).astype(np.int64))
+            gname = rec["geom_name"]
+            if gname not in self._geom_cache:
+                g1 = surface_geometry_from_xyz(
+                    rec["xyz"].to(torch.float32),
+                    rec["faces"].to(torch.long),
+                    neighbors=rec["neighbors"].to(torch.long),
+                    neighbor_mask=rec["neighbor_mask"].to(torch.bool),
+                    ref_area=1.0,
+                    ref_chord=1.0,
+                    ref_point=(0.0, 0.0, 0.0),
+                )
+                self._geom_cache[gname] = (g1.centers[0], g1.normals[0], g1.areas[0])
 
     def __len__(self) -> int:
         return len(self.records)
@@ -95,7 +108,15 @@ class PrecomputedAeroDataset(Dataset):
             mode = "integral_only"
         elif gname in self.taps_only:
             mode = "taps_only"
-        return {**rec, "sensor_mode": mode, "tap_idx": self.tap_indices[idx]}
+        centers, normals, areas = self._geom_cache[gname]
+        return {
+            **rec,
+            "sensor_mode": mode,
+            "tap_idx": self.tap_indices[idx],
+            "_centers": centers,
+            "_normals": normals,
+            "_areas": areas,
+        }
 
 
 def _collate_cases(batch: list[dict]) -> dict[str, object]:
@@ -131,23 +152,26 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
     reynolds = torch.zeros((bsz,), dtype=torch.float32)
 
     for b, item in enumerate(batch):
-        xyz = item["xyz"].to(torch.float32)
-        faces = item["faces"].to(torch.long)
-        n_f = int(faces.shape[0])
-        g1 = surface_geometry_from_xyz(
-            xyz,
-            faces,
-            neighbors=item["neighbors"].to(torch.long),
-            neighbor_mask=item["neighbor_mask"].to(torch.bool),
-            ref_area=1.0,
-            ref_chord=1.0,
-            ref_point=(0.0, 0.0, 0.0),
-        )
-        centers[b, :n_f] = g1.centers[0]
-        normals[b, :n_f] = g1.normals[0]
-        areas[b, :n_f] = g1.areas[0]
-        neighbors[b, :n_f] = g1.neighbors[0]
-        neighbor_mask[b, :n_f] = g1.neighbor_mask[0]
+        n_f = int(item["faces"].shape[0])
+        if "_centers" in item:
+            centers[b, :n_f] = item["_centers"]
+            normals[b, :n_f] = item["_normals"]
+            areas[b, :n_f] = item["_areas"]
+        else:
+            g1 = surface_geometry_from_xyz(
+                item["xyz"].to(torch.float32),
+                item["faces"].to(torch.long),
+                neighbors=item["neighbors"].to(torch.long),
+                neighbor_mask=item["neighbor_mask"].to(torch.bool),
+                ref_area=1.0,
+                ref_chord=1.0,
+                ref_point=(0.0, 0.0, 0.0),
+            )
+            centers[b, :n_f] = g1.centers[0]
+            normals[b, :n_f] = g1.normals[0]
+            areas[b, :n_f] = g1.areas[0]
+        neighbors[b, :n_f] = item["neighbors"].to(torch.long)
+        neighbor_mask[b, :n_f] = item["neighbor_mask"].to(torch.bool)
         valid[b, :n_f] = True
 
         cp_panel[b, :n_f] = item["cp_panel"]

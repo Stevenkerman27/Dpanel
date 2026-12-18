@@ -75,7 +75,7 @@ def precompute_split(
     vsp_root: str = DEFAULT_VSP_ROOT_REMOTE,
     vsp_lib_dir: str = DEFAULT_VSP_LIB_REMOTE,
     tess_w: int = 25,
-    sect_tess_u: tuple[int, int, int, int] = (2, 5, 2, 8),
+    sect_tess_u: tuple[int, int, int, int] = (1, 6, 2, 10),
     vsp_workers: int = 12,
     mesh_cache_root: Path | None = None,
 ) -> dict:
