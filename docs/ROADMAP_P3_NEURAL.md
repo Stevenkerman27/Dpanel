@@ -125,9 +125,9 @@ $$
 ### 4.1 面板基线代理 $\hat{F}_p$：`PanelSurrogateNet`（No-Token Transolver + Sobolev VJP）
 
 - **定位**：拟合精确 DPanel 涡线自由尾迹的 4 通道物理空间出口 $(C_p^{\text{panel}}, \mathbf{u}_e)$，主导物理为全局椭圆型势流与尾迹耦合。
-- **结构**：纯 **No-Token Transolver**（`panel/neural/backbones.py::PanelSurrogateNet`，14 维纯几何/工况输入 → 2 层 `W=92, 4 heads, slices=[16, 8]` → 4 通道标准反归一化出口，`~142k` 参数）；面积加权 `NoTokenPhysicsSlice` 聚合（`bmm` 融合）+ 线性 `token_map` + deslice + SiLU FFN，严格保持 $C^\infty$ 顶点可微性。
+- **结构**：**No-Token Transolver + 可选 $K=3$ 局部几何边残差**（`panel/neural/backbones.py::PanelSurrogateNet`，14 维纯几何/工况输入 → 2 层 `W=92, 4 heads, slices=[16, 8]` + `use_local_k3=True, edge_width=24` → 4 通道标准反归一化出口，`~152k` 参数，仅增 `6.8%`）；面积加权 `NoTokenPhysicsSlice` 全局椭圆耦合与 1 跳局部几何边差分并行，严格保持 $C^\infty$ 顶点可微性。
 - **物理硬约束**：输入严格雷诺数无关（仅 `geom[10]` + $(\sin\alpha, \cos\alpha, M_\infty, \beta)$）；输出经 $\mathbf{u}_e^{\parallel} = \mathbf{u}_e - (\mathbf{u}_e\cdot\mathbf{n})\mathbf{n}$ 硬投影强制壁面切向无穿透。
-- **梯度监督路线**：除表面 `asinh(Cp)`、`u_e`、$K=3$ 表面梯度 $\nabla_s C_p$ 与无黏载荷一致性外，支持利用 DPanel 冻结尾迹隐式伴随（`compute_exact_panel_load_gradients`，`.58` 约 `0.48 s/例`）离线生成精确 $\partial(C_L, C_{D,p}, C_{M,y})/\partial\mathbf{X}$，在训练期以二阶 `autograd` Sobolev VJP 损失（`--vjp-weight`）约束几何灵敏度方向余弦与幅值。
+- **梯度监督路线**：除表面 `asinh(Cp)`、`u_e`、$K=3$ 表面梯度 $\nabla_s C_p$ 与无黏载荷一致性外，利用 DPanel 冻结尾迹隐式伴随（`compute_exact_panel_load_gradients`，`_FixedWakeImplicit` 已内置精确全牛顿抛光，BlendedNet 覆盖率达 `100%`）离线生成精确 $\partial(C_L, C_{D,p}, C_{M,y})/\partial\mathbf{X}$，在训练期以二阶 `autograd` Sobolev VJP 损失（`--vjp-weight`）约束几何灵敏度方向余弦与幅值（16 例过拟合 `vjp_cos = 0.925 / 0.922 / 0.931`）。
 
 ### 4.2 APHYNITY 修正头 $F_a$：`AphynityCorrectionNet`（双主干 + Kirchhoff 输出头）
 
@@ -172,10 +172,11 @@ $$
 \min_{\theta_a} \; \mathcal{R}_{H^1}(\Delta_\theta) \qquad \text{s.t.} \qquad \mathcal{L}_k\!\left(\mathcal{H}_k(F_p + \Delta_\theta),\, \mathbf{z}_k^{\text{RANS}}\right) \le \varepsilon_k,\quad \forall k \in \{\text{surf}, \text{tap}, \text{int}\}
 $$
 
-1. **表面面积加权 $H^1$ 范数**（解决仅积分观测欠定性与棋盘格震荡）：
+1. **分片光滑表面面积加权 `asinh`-$H^1$ 范数**（解决仅积分观测欠定性、高迎角尖峰锁死与跨锐边伪光滑）：
    $$
-   \mathcal{R}_{H^1}(\Delta) = \frac{1}{S_{\text{wet}}} \sum_{i=1}^{N} A_i \left( w_p \Delta C_{p,i}^2 + w_f \|\Delta \mathbf{C}_{f,i}\|^2 + \gamma_s \sum_{j \in \mathcal{N}_3(i)} \frac{w_p (\Delta C_{p,i} - \Delta C_{p,j})^2 + w_f \|\Delta \mathbf{C}_{f,i} - \Delta \mathbf{C}_{f,j}\|^2}{\|\mathbf{x}_i - \mathbf{x}_j\|^2 / L_{\text{ref}}^2 + \epsilon_h} \right)
+   \mathcal{R}_{H^1}(\Delta) = \frac{1}{S_{\text{wet}}} \sum_{i=1}^{N} A_i \left( \tilde{p}_i^2 + \|\tilde{\mathbf{f}}_i\|^2 + \gamma_s \frac{\sum_{j \in \mathcal{N}_3(i)} w_{ij}^{\text{crease}}\,\frac{(\tilde{p}_i - \tilde{p}_j)^2 + \|\tilde{\mathbf{f}}_i - \tilde{\mathbf{f}}_j\|^2}{\|\mathbf{x}_i - \mathbf{x}_j\|^2 / L_{\text{ref}}^2 + \epsilon_h}}{\max\!\bigl(1,\sum_{j} w_{ij}^{\text{crease}}\bigr)} \right)
    $$
+   其中 $\tilde{p}_i = \operatorname{asinh}(\Delta C_{p,i}/s_p)$、$\tilde{\mathbf{f}}_i = \Delta\mathbf{C}_{f,i}/s_f$，折痕解耦权重 $w_{ij}^{\text{crease}} = \max(0, \mathbf{n}_i \cdot \mathbf{n}_j)^2$ 在光滑翼面保持完整 Dirichlet 光滑，在尖后缘（$\mathbf{n}_i\cdot\mathbf{n}_j \approx -1$）与翼尖端盖棱边（$\mathbf{n}_i\cdot\mathbf{n}_j \approx 0$）自动解耦，避免端盖无黏尖峰锁死主翼修正；
    - 在仅有全局 $(C_L, C_D)$ 的样本上，最小 $H^1$ 范数自然选出**能量最小且空间光滑的唯一表面残差投影**；
    - 在低马赫附着流样本上，将 $(\Delta C_p, \Delta \mathbf{C}_f)$ 压至接近 0；在失速区则由数据约束放行必要的分离残差。
 
