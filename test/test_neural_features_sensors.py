@@ -199,6 +199,34 @@ def test_conservative_surface_projection_preserves_integral():
     assert np.allclose(src_int, dst_int, atol=1e-12, rtol=1e-12)
 
 
+def test_conservative_projection_6d_normal_aware_prevents_upper_lower_mixing():
+    # Two thin parallel plates separated by only 1 mm in z (far closer than 100 mm panel spacing).
+    xs = np.linspace(0.05, 0.95, 10)
+    sc_up = np.stack((xs, np.zeros_like(xs), np.full_like(xs, +0.0005)), axis=1)
+    sc_lo = np.stack((xs, np.zeros_like(xs), np.full_like(xs, -0.0005)), axis=1)
+    sc = np.concatenate((sc_up, sc_lo), axis=0)
+    sn = np.concatenate((np.tile([0.0, 0.0, 1.0], (10, 1)), np.tile([0.0, 0.0, -1.0], (10, 1))), axis=0)
+    sa = np.full(20, 0.1, dtype=np.float64)
+    sv = np.concatenate((np.full(10, -1.0), np.full(10, +0.5)), axis=0)
+
+    xd = np.array([0.25, 0.75])
+    dc = np.concatenate(
+        (
+            np.stack((xd, [0.0, 0.0], [+0.0005, +0.0005]), axis=1),
+            np.stack((xd, [0.0, 0.0], [-0.0005, -0.0005]), axis=1),
+        ),
+        axis=0,
+    )
+    dn = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.0, 0.0, -1.0]])
+    da = np.full(4, 0.5, dtype=np.float64)
+
+    proj = project_surface_field_conservative(
+        sc, sa, sv, dc, da, src_normals=sn, dst_normals=dn, normal_weight=0.25, k_nearest=1
+    )
+    assert np.allclose(proj[:2], -1.0, atol=1e-12)
+    assert np.allclose(proj[2:], +0.5, atol=1e-12)
+
+
 def test_virtual_sensor_suite_heterogeneous_batch_and_guards():
     wing = _small_wing()
     xyz = torch.tensor(wing.xyz, dtype=torch.float64).unsqueeze(0).expand(3, -1, -1).contiguous()

@@ -48,7 +48,8 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=()):
 
 def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                    reference_point=(0., 0., 0.), max_wedge_deg=55., wake_chords=12.,
-                   wake_panels=1, continuous_root=None, symmetry=True, frozen_groups=None):
+                   wake_panels=1, continuous_root=None, symmetry=True, frozen_groups=None,
+                   min_downstream=0.1):
     if not isinstance(wake_panels, (int, np.integer)) or wake_panels < 1:
         raise ValueError("wake_panels must be a positive integer")
     x = np.asarray(vertices, dtype=float)
@@ -94,7 +95,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
         tangent = x[b] - x[a]
         downstream = np.array([1., 0., 0.]) - tangent * tangent[0] / (tangent @ tangent)
         upstream = (centers[[i, j]] - x[a]) @ downstream
-        if np.linalg.norm(downstream) < .1 or np.any(upstream >= -tol):
+        if np.linalg.norm(downstream) < min_downstream or np.any(upstream >= -tol):
             continue
         adjacent[a].add(b)
         adjacent[b].add(a)

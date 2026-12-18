@@ -202,17 +202,17 @@ def project_surface_field_conservative(
     dst_centers: np.ndarray,
     dst_areas: np.ndarray,
     *,
+    src_normals: np.ndarray | None = None,
+    dst_normals: np.ndarray | None = None,
+    normal_weight: float = 0.25,
     k_nearest: int = 1,
     power: float = 2.0,
 ) -> np.ndarray:
     """Area-conservatively project a dense RANS surface field onto a DPanel mesh.
 
-    Every source triangle ``s`` distributes its area-integrated flux ``A_s * v_s``
-    to its ``k_nearest`` closest destination panel centers with normalized weights
-    ``sum_d w_{sd} = 1``. Dividing by the destination panel's accumulated area
-    preserves local values on matched surfaces, and when ``src_areas.sum()`` equals
-    ``dst_areas.sum()`` the surface integral ``sum_d A_d * v_d`` is conserved.
-    Any unhit destination panel receives its nearest-source value directly.
+    When ``src_normals`` and ``dst_normals`` are provided, matching runs in 6D
+    ``[x, y, z, normal_weight * L_ref * n]`` space so thin-wing upper and lower
+    surfaces never mix across the trailing edge or wingtip.
     """
     sc = np.asarray(src_centers, dtype=np.float64)
     sa = np.asarray(src_areas, dtype=np.float64)
@@ -229,8 +229,19 @@ def project_surface_field_conservative(
         raise ValueError("Destination centers and areas must share length")
     k = max(1, min(int(k_nearest), len(dc)))
 
-    dst_tree = cKDTree(dc)
-    dists, idx = dst_tree.query(sc, k=k)
+    if src_normals is not None and dst_normals is not None and normal_weight > 0.0:
+        sn = np.asarray(src_normals, dtype=np.float64)
+        dn = np.asarray(dst_normals, dtype=np.float64)
+        span_scale = float(np.linalg.norm(dc.max(axis=0) - dc.min(axis=0)))
+        nw = float(normal_weight) * max(span_scale, 1e-6)
+        sc_query = np.concatenate((sc, nw * sn), axis=1)
+        dc_query = np.concatenate((dc, nw * dn), axis=1)
+    else:
+        sc_query = sc
+        dc_query = dc
+
+    dst_tree = cKDTree(dc_query)
+    dists, idx = dst_tree.query(sc_query, k=k)
     if k == 1:
         dists = dists[:, None]
         idx = idx[:, None]
@@ -255,25 +266,19 @@ def project_surface_field_conservative(
         np.add.at(flux_accum, idx[:, j], wj_a[:, None] * sv)
 
     hit = area_accum > 1e-15
-    # Exact conservative flux density: integral_dst = sum_d (da_d * v_dst_d) == sum_s (sa_s * sv_s)
-    # whenever all destination panels are hit and sum(da) == sum(sa).
+    # Prefer local area-weighted mean to avoid spikes when fine/coarse panel area ratios differ,
+    # while conserving total flux when meshes share the same surface area.
     out = np.zeros((n_dst, channels), dtype=np.float64)
     if np.all(hit):
-        # Preserve exact area integral directly against dst_areas while checking density consistency.
-        out = flux_accum / np.maximum(da[:, None], 1e-30)
-        # If local area ratio deviates strongly (coarse/fine geometric mismatch), use local
-        # accumulated area mean + global additive flux correction to avoid spikes.
-        ratio = area_accum / np.maximum(da, 1e-30)
-        if np.any((ratio < 0.5) | (ratio > 2.0)):
-            mean_v = flux_accum / area_accum[:, None]
-            residual_flux = (sa[:, None] * sv).sum(axis=0) - (da[:, None] * mean_v).sum(axis=0)
-            out = mean_v + residual_flux[None, :] / max(float(da.sum()), 1e-30)
+        out = flux_accum / area_accum[:, None]
+        area_rel_diff = abs(float(sa.sum()) - float(da.sum())) / max(float(sa.sum()), 1e-30)
+        if area_rel_diff < 1e-6:
+            residual_flux = (sa[:, None] * sv).sum(axis=0) - (da[:, None] * out).sum(axis=0)
+            out = out + residual_flux[None, :] / max(float(da.sum()), 1e-30)
     else:
         out[hit] = flux_accum[hit] / area_accum[hit, None]
-        src_tree = cKDTree(sc)
-        _, nn = src_tree.query(dc[~hit], k=1)
+        src_tree = cKDTree(sc_query)
+        _, nn = src_tree.query(dc_query[~hit], k=1)
         out[~hit] = sv[nn]
-        residual_flux = (sa[:, None] * sv).sum(axis=0) - (da[:, None] * out).sum(axis=0)
-        out = out + residual_flux[None, :] / max(float(da.sum()), 1e-30)
 
     return out[:, 0] if squeeze else out
