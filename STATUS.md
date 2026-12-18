@@ -85,7 +85,7 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
     - 修复 [benchmarks.py](tools/web/benchmarks.py) 中 PROWIM（弦长 `0.24 m`、展长 `~1.50 m`）、`prop_vspaero_tractor` 与 `vspaero_{rect,swept30}` 的数值网格尺寸换算，统一按真实物理尺度映射到偶展向网格（PROWIM `size=0.1` 从 `30×100` / `12,232` 面修正为 `4×14` / `248` 面，本机自由尾迹 10 轮 `2.76 s` 收敛）；
     - 本机混合 CUDA 模式下（`assembly_device="cuda"` / `solve_device="cpu"`），[p1_solve_torch.py](panel/p1_solve_torch.py) 自动将作动盘单层源势弱右端项 `weak_source_rhs` 下放至 CUDA GPU 执行（FP64 精度一致至 `1e-10`），`12,232` 面 PROWIM 单步内层求解由 **`94.05 s → 7.8 s`（12.1×）**；
     - 支持 Web 取消求解后直接查看已完成结果：自由尾迹逐轮与扫角逐角原子写出 `partial_result.json`，多密度批算保留已完成档位，取消时自动落盘 `summary.json` 并在前端切换至结果视图（若尚未完成首步则自动保留同任务上一次已完成结果）。
-- 后续遗留：P2-2 规模扩展（10k+ 面级，暂缓）；P2-3 可微设计优化闭环（基于固定/冻结自由尾迹伴随 + 作动盘梯度）；`CD_pressure` AMR 指示量跨密度一致性；本地代理恢复后推送至 GitHub。
+- 后续遗留：P2-2 规模扩展（10k+ 面级，暂缓）；P2-3 可微设计优化闭环（基于固定/冻结自由尾迹伴随 + 作动盘梯度）；**P3 智能增广气动求解器**（已完成架构与实施计划定稿待审阅，见 [docs/ROADMAP_P3_NEURAL.md](docs/ROADMAP_P3_NEURAL.md)）；`CD_pressure` AMR 指示量跨密度一致性；本地代理恢复后推送至 GitHub。
 
 ## 文档入口
 
@@ -93,6 +93,7 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
 |---|---|
 | [AGENTS.md](AGENTS.md) | 协作规范、单一环境与工程优先准则 |
 | [docs/ROADMAP_P1.md](docs/ROADMAP_P1.md) | **P1 大迎角自由尾迹任务清单与 Astra 交接协议** |
+| [docs/ROADMAP_P3_NEURAL.md](docs/ROADMAP_P3_NEURAL.md) | **P3 智能增广气动求解器架构与分阶段实施计划（待审阅）** |
 | [docs/MODEL.md](docs/MODEL.md) | 数学模型、P1 离散、Kutta 闭合、力与 Trefftz、尾迹三轴架构、可微链 |
 | [docs/NUMERICS.md](docs/NUMERICS.md) | 算子装配、非线性求解器、灾变门、反传内存、L1/L2 双层收敛判据 |
 | [docs/INTERFACE.md](docs/INTERFACE.md) | 目录职责、生产调用链、自动外壁/放样/VJP 接口、字段与异常契约 |
