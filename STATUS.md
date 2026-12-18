@@ -85,7 +85,7 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
     - 修复 [benchmarks.py](tools/web/benchmarks.py) 中 PROWIM（弦长 `0.24 m`、展长 `~1.50 m`）、`prop_vspaero_tractor` 与 `vspaero_{rect,swept30}` 的数值网格尺寸换算，统一按真实物理尺度映射到偶展向网格（PROWIM `size=0.1` 从 `30×100` / `12,232` 面修正为 `4×14` / `248` 面，本机自由尾迹 10 轮 `2.76 s` 收敛）；
     - 本机混合 CUDA 模式下（`assembly_device="cuda"` / `solve_device="cpu"`），[p1_solve_torch.py](panel/p1_solve_torch.py) 自动将作动盘单层源势弱右端项 `weak_source_rhs` 下放至 CUDA GPU 执行（FP64 精度一致至 `1e-10`），`12,232` 面 PROWIM 单步内层求解由 **`94.05 s → 7.8 s`（12.1×）**；
     - 支持 Web 取消求解后直接查看已完成结果：自由尾迹逐轮与扫角逐角原子写出 `partial_result.json`，多密度批算保留已完成档位，取消时自动落盘 `summary.json` 并在前端切换至结果视图（若尚未完成首步则自动保留同任务上一次已完成结果）。
-- 后续遗留：P2-2 规模扩展（10k+ 面级，暂缓）；P2-3 可微设计优化闭环（基于固定/冻结自由尾迹伴随 + 作动盘梯度）；**P3 智能增广气动求解器**（[docs/ROADMAP_P3_NEURAL.md](docs/ROADMAP_P3_NEURAL.md)：**Phase 0 已完成验收**，`panel/neural/` 6 模块 + 24 项单测与 Route B 全绿，RTX 5060 `B=64×2000` 前向+全几何 VJP 耗时 Arm A `1.58×` / Arm B `1.82×` 达标 `≤2.0×`；Phase 1 `.58` 建仓与 BlendedNet/SHIFT-Wing 数据摸底推进中）；`CD_pressure` AMR 指示量跨密度一致性；本地代理恢复后推送至 GitHub。
+- 后续遗留：P2-2 规模扩展（10k+ 面级，暂缓）；P2-3 可微设计优化闭环（基于固定/冻结自由尾迹伴随 + 作动盘梯度）；**P3 智能增广气动求解器**（[docs/ROADMAP_P3_NEURAL.md](docs/ROADMAP_P3_NEURAL.md)：**Phase 0 验收并同步至 `.58:/mnt/sda/zyx/Dpanel`**，`panel/neural/` 6 模块 + 24 项单测与 Route B 全绿，实测 `B=64×2000` 前向+全几何 VJP 耗时本机 RTX 5060 Arm A `1.58×` / Arm B `1.82×`、**`.58` RTX PRO 6000 Arm A `0.415 ms/架 (1.50×)` / Arm B `0.413 ms/架 (1.49×)`** 全面优于 `≤2.0×` 门禁；**Phase 1 摸底完成**：BlendedNet 9,700 例免登 100% 亚声速且 6 位小数积分对齐，SHIFT-Wing 需 HF 授权与 `HF_TOKEN`）；`CD_pressure` AMR 指示量跨密度一致性；本地代理恢复后推送至 GitHub。
 
 ## 文档入口
 

@@ -1,0 +1,33 @@
+{
+  "device": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+  "host": "ps@192.168.3.58 (GPU 0)",
+  "batch": 64,
+  "faces": 2000,
+  "widths": {
+    "grass_a_ref": 128,
+    "panel_surrogate": 92,
+    "correction_head": 64,
+    "edge_width": 24
+  },
+  "params": {
+    "grass_a_ref": 272484,
+    "panel_surrogate": 142452,
+    "correction_arm_a": 74308,
+    "correction_arm_b": 81236
+  },
+  "ms_per_batch": {
+    "grass_a_no_token_ref": 17.701,
+    "single_panel_surrogate": 10.75,
+    "fast_mode_arm_a": 26.588,
+    "fast_mode_arm_b": 26.409
+  },
+  "ms_per_aircraft": {
+    "grass_a_no_token_ref": 0.2766,
+    "fast_mode_arm_a": 0.4154,
+    "fast_mode_arm_b": 0.4126
+  },
+  "ratio_vs_grass_ref": {
+    "fast_mode_arm_a": 1.502,
+    "fast_mode_arm_b": 1.492
+  }
+}
