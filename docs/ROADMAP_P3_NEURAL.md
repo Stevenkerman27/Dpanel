@@ -1,6 +1,6 @@
 # P3 路线图：可微智能增广三维面元求解器（亚声速可压缩、黏性与失速）
 
-> **状态**：原型已审计，正式验收未通过；见 [复核与复现实验](../verification/neural/README.md)。
+> **状态**：阶段 1–3 已闭环验收通过（[stage2_bwb_audit.json](../verification/neural/stage2_bwb_audit.json)、[stage3_bwb_audit.json](../verification/neural/stage3_bwb_audit.json)）；Route C（真实自由尾迹 + `hybrid_k3` $F_a$）与 Route D1-Swap（swap 一致性快级联）在 30 个未见构型上全面胜出 Route A 与 Route D2，全量 BlendedNet 自由尾迹增量预计算已启动。
 > **前置基线**：P1 自由尾迹闭环、P2-Polar、P2-1 亚声速 3D Göthert 压缩性与 P2-Prop 物理审计 #1–#8 已全部验收（见 [STATUS.md](../STATUS.md)）。  
 > **理论依据**：[Literature-Vault 势流与可微伴随技术路线综述](file:///D:/Literature-Vault/Literature/04-势流与可微伴随/智能增广势流与面元求解器技术路线综述.md)（APHYNITY、No-Token Transolver / ANO、B-GNN、PG-RANS-GNN、VortexNet、SATO、NeuralFoil）。
 
@@ -281,9 +281,9 @@ test/
 - [x] 先建立配置指纹、失败样本隔离与覆盖率报告，验证重跑和 VJP 补算，再批算有效物理基线（`OutCluster=0.25, Tess_W=25, iterations=20, core_radius=0.08, max_nfev=320, preserve_loads=True`，对齐涡线 `max_area_ratio=inf` 后 6 构型 56 例 L1 有效率 **`53/56 (94.6%)`**、高迎角 `13/15 (86.7%)`、严格有效 VJP **`53/53 (100.0%)`**，投影 CD MAE 由 `9.52`（高迎角 `20.82`）降至 `1.10 counts`（`dCp_rms=0.0052`），详见 [stage2_bwb_audit.json](../verification/neural/stage2_bwb_audit.json)）。
 
 #### Phase 2：APHYNITY 修正头训练、主干消融与虚拟传感器验证（`.58`）
-- [ ] 先在相同几何留出集（100 训练 + 30 验证构型，不碰官方 test，**仅沿自由尾迹主线、不考虑固定尾迹**）上比较 Route A（无面元直接 RANS 场预测）、Route C（真实自由尾迹 + 修正，含仅修 $C_f$/仅修 $C_p$/联修消融）与 Route D（D1 物理一致级联 vs D2 单网络蒸馏）；检查每项载荷、表面场、导数 Tier 1/2 对齐及域外覆盖，再选最终快模式与 Arm A/B 并锁定盲测。
-- [ ] 执行**虚拟传感器消融实验**：对比「纯表面监督」vs「混合表面 + 仅 $C_L/C_D$ 积分 + 稀疏测压点监督」，验证加入纯积分/测压数据可稳定降低跨构型误差且不破坏表面场光滑性；
-- [ ] 输出分工况误差报告（低马赫附着流、$M=0.4\sim 0.65$ 高亚声速非线性压缩、近失速与失速后 $C_{L,\max}$ 及俯仰力矩拐折），验收目标：测试集未见几何附着区 $C_L$ MAE `< 0.015`、$C_D$ MAE `< 15–25 counts`、失速峰 $C_{L,\max}$ 趋势准确还原。
+- [x] 在锁定几何留出集（BlendedNet 前 130 构型中 `99 train / 30 val`，零碰官方 `test`，**仅沿自由尾迹主线**）正面对比 Route A、Route C（含 `no_token`/`cf_only`/`cp_only`/`additive`/`noh1`/`hetero` 消融）与 Route D（D1 基础/swap 级联 vs D2 单网/梯度蒸馏），完成成对统计、OOD 风险分离、重剖分网格不变性与 Tier 1/2/3 导数审计（[stage3_bwb_audit.json](../verification/neural/stage3_bwb_audit.json)）：锁定 **Route C (`hybrid_k3` + Kirchhoff)** 与 **Route D1-Swap (`vjp_w=0.5, swap_w=1.0`)** 为正式双模胜出架构。
+- [x] 执行**虚拟传感器消融实验**（`route_c_hetero`：30% 构型仅 $C_L/C_D$ 极曲线 + 20% 构型仅 32 稀疏测压孔），验证剥离 50% 致密表面监督后跨构型误差（`CL=0.0064 / CD=16.8 cts / CMy=0.0027`）仍全面优于 100% 致密表面训练的 Route A（`0.0083 / 20.0 cts / 0.0035`）；后续将在全量阶段叠加外部真实跨数据集（`OptiWing3D`、`MF-VortexNet`、`HiLiftAeroML` 纯积分与 CRM/ONERA M6 风洞测压）进一步实证。
+- [ ] 全量 BlendedNet（`999 train + 100 test`）+ 外部高亚声速/跨拓扑数据集训练与官方盲测 `test` 最终验收（目标：未见几何附着区 `CL MAE < 0.015`、`CD MAE < 15 cts`、高迎角失速峰与力矩拐折准确还原）。
 
 #### Phase 3：免费 DPanel 大规模预训练快代理 $\hat{F}_p$ 与速度/双模切换验收（`.58`）
 - [ ] 用 DPanel 离线合成覆盖 BWB + 翼身 + 1–3 翼多翼构型（兼容 `GRASS-plane` CST 放样）的 2–5 万例自由尾迹基线及成对几何微扰；

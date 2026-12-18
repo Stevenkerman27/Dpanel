@@ -1,11 +1,15 @@
 # DPanel 面板代理（$\hat{F}_p$）实验记录
 
-更新：2026-12-18。本目录存放 `PanelSurrogateNet`（纯 No-Token Transolver 及其梯度增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表（`training_curves.png`）。
+更新：2026-12-19。本目录存放 `PanelSurrogateNet`（纯 No-Token Transolver 及其梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
 
-## 当前状态与选型
+## 当前状态与选型（阶段 3 已锁定 **Route D1-Swap**）
 
-- **推荐主干**：**No-Token Transolver + $K=3$ 折痕感知局部边残差**（`use_local_k3=True, include_normal_dot=True, width=92, edge_width=24, heads=4, layers=2, slices=[16, 8], ffn_ratio=2`，`152,180` 参数，硬壁面切向投影 $\mathbf{u}_e \cdot \mathbf{n} = 0$）。
-- **阶段结论**：已完成阶段 1 真实顶点 VJP 同口径基准（PRO 6000 `B=64` 真实 BWB `1,484` 面：`single_net_k3_distill` **`0.277 ms/架` / `1.15×`**, 级联 `fast_mode_arm_a/b` `0.505/0.562 ms/架` / `2.10×/2.34×`，见 [vertex_vjp_pro6000.json](../../verification/neural/vertex_vjp_pro6000.json)）及阶段 2 严格有效解 VJP 覆核（`53/53 = 100%` of valid L1，占总 56 例 `94.6%`）；下一步在阶段 3 100+30 构型留出集上正面对比 D1（物理一致级联）与 D2（单网蒸馏）。
+- **正式选型**：**`PanelSurrogateNet`（No-Token Transolver + $K=3$ 折痕感知局部边残差 + Sobolev VJP `--vjp-weight 0.5` + 冻结 $F_a$ 切换一致性 `--swap-weight 1.0`）**（`width=92, edge_width=24, heads=4, layers=2, slices=[16, 8]`，`152,180` 参数，硬壁面切向投影 $\mathbf{u}_e \cdot \mathbf{n} = 0$）。
+- **阶段 3 跨构型决策结论（30 个未见 BWB 构型，252 例）**：
+  - 冻结 $F_a$ 切换一致性约束将 Exact→Fast 切换阻力偏差从 `10.68 cts (P95 51.78)` 腰斩至 **`4.97–5.06 cts (P95 18.87–21.89)`**（双种子一致）；
+  - 端到端高速精度达 **`CL=0.0074 / CD=15.3 cts (P95 57.3) / CMy=0.0030`**（阻力追平真实自由尾迹 Route C `15.3 cts`，显著优于单网蒸馏 D2 `18.3–19.1 cts` 与直预测 Route A `20.0 cts`）；
+  - 未见构型精确面板 VJP 余弦达 **`0.964 / 0.950 / 0.967`**，且 18 组真实 OpenVSP 设计模式耦合导数对齐 **`dCL/dCD/dCMy cos = 0.854 / 0.903 / 0.997`**、重剖分网格不变性 `1.75 cts`（优 Route A/D2 `12×–14×`）。
+- **下一步**：待 `.58` 全量 BlendedNet 增量预计算完成后，测试轻量化宽度（如 `width=80` + $F_a$ `width=56`）将级联真实顶点 VJP 速度从 `2.34×` 压入 `≤ 2.0×` GRASS 门禁并执行全量训练。
 
 ---
 
@@ -13,8 +17,9 @@
 
 [20261218_pilot_audit](../../verification/neural/README.md)：K=3 + VJP 第 498 轮与修正头串联，双方见过的 16 例切换 CD MAE 18.96 counts；16/16 为梯度可得，7/16 通过自由尾迹 L1。跨模式指标统一存于修正头实验目录。
 
-| 实验目录 | 数据与标签 | 对比变体（`best.pt`） | 关键指标（16 例同集过拟合） | 结论与下一步行动 |
+| 实验目录 | 数据与标签 | 对比变体（`best.pt`） | 关键指标 | 结论与下一步行动 |
 |---|---|---|---|---|
+| [`20261219_stage3_130g`](20261219_stage3_130g/) | BlendedNet 锁定 `99 train (813, vjp=810) / 30 val (252)` 跨构型留出集（严格 L1 自由尾迹，`100 ep, batch=32, lr=2e-3`） | `route_d1_base_s42`（`vjp=0.5, swap=0`）<br>**`route_d1_swap_s42/s43`（`vjp=0.5, swap=1.0`，冻结 Route C `hybrid_k3`）** | `d1_base`：`cp_main=0.0871, CL=0.0099, CDp=7.2 cts`，`vjp_cos=0.969/0.959/0.970 (relL2=0.245)`；切换偏差 `CL=0.0063 / CD=10.68 cts (P95 51.8)`，端到端 `CD=19.4 cts (P95 74.1)`<br>**`d1_swap_s42`**：切换偏差 **`CL=0.0045 / CD=5.06 cts (P95 21.9) / CMy=0.0017`**，端到端 **`CL=0.0074 / CD=15.3 cts (P95 57.3) / CMy=0.0030`**；<br>**`d1_swap_s43`**：切换偏差 **`CL=0.0049 / CD=4.97 cts (P95 18.9) / CMy=0.0017`**，端到端 **`CD=16.1 cts (P95 58.6)`** | ① 冻结 $F_a$ 切换一致性损失根治了级联误差放大（切换 CD 降 53%、端到端追平 Exact Mode `15.3 cts`）；<br>② Tier 2 真实 OpenVSP 设计模式耦合导数 `dCD/dp cos` 从 `0.569 → 0.903`（`relL2 1.03 → 0.43`）；<br>③ 锁定为快模式正式方案，全量阶段微调宽度压入 `≤2.0×` 速度门禁。 |
 | [`20261218_blendednet_vjp_overfit_16`](20261218_blendednet_vjp_overfit_16/) | BlendedNet `train` 前 16 例，7/16 例附带精确 DPanel 伴随 VJP（`0.48 s/例`）；250 步（`batch=16`） | `no_vjp`（`vjp=0.0`）<br>`with_vjp_0p5`（`vjp=0.5`） | `no_vjp`：`Cp=0.3553, CL=0.0193`，**梯度余弦 `-0.073 / -0.143 / -0.110` (`relL2=2.406`)**<br>`with_vjp_0p5`：`Cp=0.3986, CL=0.0448`，**梯度余弦 `+0.713 / +0.446 / +0.724` (`relL2=0.753`)** | 证伪无 VJP 场拟合路线（梯度反向）；暴露 250 步未收透、缺局部边算子与冷启动 VJP 跳过率高三大瓶颈。 |
 | [`20261218_blendednet_vjp_overfit_16_k3`](20261218_blendednet_vjp_overfit_16_k3/) | 同 16 例，接入 `_FixedWakeImplicit` 精确全牛顿抛光后 **16/16（100%）** 均通过 `relative_step <= 1e-8` 门限；1,000 步（`500 ep, batch=8, lr=3e-3`） | `no_k3_no_vjp`（142k）<br>`no_k3_vjp0p5`（142k）<br>**`k3_vjp0p5`（152k, `+K=3`）** | `no_k3_no_vjp`：`Cp=0.2170 (main 0.1460), CL=0.0103, CDp=6.7 cts`，梯度余弦 `+0.096/+0.068/+0.090` (`relL2=1.752`)<br>`no_k3_vjp0p5`：`Cp=0.2796 (main 0.2146), CL=0.0242, CDp=12.1 cts`，梯度余弦 `+0.768/+0.765/+0.778` (`relL2=0.607`)<br>**`k3_vjp0p5`：`Cp=0.2274 (main 0.1564), u_e=0.0727, CL=0.0180, CDp=5.5 cts`，梯度余弦 `+0.925 / +0.922 / +0.931` (`relL2=0.369`)** | ① **仅增 `6.8%` 参数的 $K=3$ 局部边残差将 VJP 梯度余弦从 `0.77 → 0.925–0.931`、`relL2` 降 `40%`、`CDp` 误差减半至 `5.5 cts`**；<br>② 即使 1,000 步，`no_vjp` 梯度仍近正交（`0.07–0.10`）；<br>③ 附着工况 `Cp_rmse = 0.065–0.096`，残余误差集中于高迎角 `-50..-74` 翼尖吸力尖峰。 |
 

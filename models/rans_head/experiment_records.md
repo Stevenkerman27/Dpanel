@@ -1,11 +1,11 @@
 # Panel → RANS 修正头（$F_a$）实验记录
 
-更新：2026-12-18。本目录存放 `AphynityCorrectionNet` 的所有训练实验权重（`best.pt`）、指标（`metrics.json`）、日志（`train.log`）与可视化图表（`training_curves.png` / `figures/`）。
+更新：2026-12-19。本目录存放 `AphynityCorrectionNet` 与对照基线 `DirectAeroNet` 的所有训练实验权重（`best.pt`）、指标（`metrics.json`）、日志（`train.log`）与可视化图表（`*.png`）。
 
-## 当前正式选型候选
+## 当前正式选型（阶段 3 跨构型决策已锁定）
 
-- **暂定主干**：`Arm B (hybrid_k3)` + **v2 零初始化乘加输出头**（`width=64, edge_width=24, heads=4, layers=2, slices=[16, 8], include_normal_dot=True`，`81,397` 参数，FP32）
-- **状态**：已完成阶段 1 全部 P0-A/B/C 修复（目标 $C_f$ 切向化、约束最小二乘保载荷投影、严格 L1 有效解过滤、折痕去耦 `grad_cp` 与多指标复合选模）及阶段 2 BWB 自由尾迹/投影闭合攻关（`53/56 = 94.6%` L1 有效率，投影 CD MAE `1.10 counts`）；待启动阶段 3（100+30 构型留出集 Route A/C/D 对照与仅修 $C_f$/$C_p$/联修消融）。
+- **正式修正头主干（Route C）**：`Arm B (hybrid_k3)` + **v2 零初始化 Kirchhoff 乘加头** + 折痕感知 `include_normal_dot=True`（`width=64, edge_width=24, heads=4, layers=2, slices=[16, 8]`，`81,397` 参数，FP32）。
+- **阶段 3 结论（[stage3_bwb_audit.json](../../verification/neural/stage3_bwb_audit.json)，锁定 99 train / 30 val 跨构型盲测，252 例）**：Route C 双种子验证 `CL=0.0057–0.0060 / CD=15.2–15.7 cts (P95 57.1–59.7) / CMy=0.0023–0.0025`，全面击败 2× 参数量的无 Panel 基线 Route A（`0.0083–0.0084 / 19.3–20.1 cts / 0.0035–0.0036`）及单网蒸馏 Route D2（`0.0082 / 18.3–19.1 cts`）；快模式 **Route D1-Swap** 阻力追平 Route C（`15.3 cts / P95 57.3`）并在网格不变性（`1.75 vs 20.8–24.2 cts`）、OOD 风险分离（`2.8×`）与真实 OpenVSP 设计模式梯度（`dCD/dp cos=0.903`）上全面胜出。全量 BlendedNet 自由尾迹增量预计算已于 `.58` GPU 0 启动；全量训练调优建议将 `h1_weight` 由 `1.0` 调轻至 `0.15–0.25` 以兼顾表面场精度（`noh1` 实测 `Cp=0.0688, Cf=0.00066`）与阻力泛化。
 
 ---
 
@@ -13,8 +13,9 @@
 
 [20261218_pilot_audit](../../verification/neural/README.md)：复核第 197 轮修正头与第 498 轮代理。真实出口修正改善未见构型阻力但升力、力矩退化；原 Phase 0 计时只测随机面心。下表均为历史同集拟合。
 
-| 实验目录 | 数据与划分 | 对比变体（`best.pt`） | 关键指标（28 例同集过拟合） | 结论与主要发现 |
+| 实验目录 | 数据与划分 | 对比变体（`best.pt`） | 关键指标 | 结论与主要发现 |
 |---|---|---|---|---|
+| [`20261219_stage3_130g`](20261219_stage3_130g/) | BlendedNet `train` 前 130 构型（129 有效 / `1,065` 严格 L1 自由尾迹算例，**锁定 `99 train (813) / 30 val (252)` 跨构型盲测**，hash `f4a7e4b7d6c1b2c1`，零碰 `test`） | `physics`（纯自由尾迹+平板 $C_f$）<br>`route_a`（直出 RANS, 152k, 双种子）<br>**`route_c`（自由尾迹+`hybrid_k3` $F_a$, 82k, 双种子）**<br>`route_c_{no_token,cf_only,cp_only,additive,noh1,hetero}`<br>**`route_d1_{base,swap}`**（快级联）<br>`route_d2_{distill,grad}`（单网蒸馏） | **Val 30 构型总误差（CL / CD / P95 / CMy）**：<br>`physics`：`0.0312 / 149.9 / 494.1 / 0.0124`<br>`route_a`：`0.0083 / 20.0 / 70.7 / 0.0035`<br>**`route_c`：`0.0060 (s43:0.0057) / 15.3 (15.2) / 59.7 (57.1) / 0.0025 (0.0023)`**<br>`route_c_no_token`：`0.0073 / 16.5 / 61.2 / 0.0030`<br>`route_c_additive`：`0.0062 / 16.8 / 66.3 / 0.0025`<br>`route_c_noh1`：`0.0055 / 16.2 / 58.9 / 0.0022`（`Cp=0.0688, Cf=0.00066`）<br>`route_c_hetero`：`0.0064 / 16.8 / 69.6 / 0.0027`（50% 缺表面）<br>**`route_d1_swap`：`0.0074 / 15.3 / 57.3 / 0.0030`**<br>`route_d2_distill/grad`：`0.0082–0.0083 / 19.1–18.3 / 72.5–78.4 / 0.0034` | ① **物理先验决定性胜出**：Route C 成对胜 Route A `77%/77%/80%`，附着区 `CL=0.0019` 优于纯物理 `0.0028` 与 Route A `0.0040`；<br>② **异构虚拟传感器成立**：剥离 50% 构型表面场仍全面击败 100% 致密 Route A；<br>③ **网格不变性差距 12×–14×**（`Tess_W=25→33`：`Route C 0.55 / D1-Swap 1.75` vs `Route A 20.77 / D2 24.22 cts`）；<br>④ **OOD 风险分离**：物理 OOD 识别 `2.8×–3.5×` 高误差样本，几何直出 OOD 反向失效；<br>⑤ **Tier 2 真实 OpenVSP 设计模式导数**：`D1-Swap` `dCL/dCD/dCMy cos = 0.854 / 0.903 / 0.997` 远胜 `Route A (0.640 / 0.775)` 与 `D2 (0.744–0.756 / 0.465–0.682)`。图表：[route_comparison](20261219_stage3_130g/stage3_route_comparison.png)、[regime](20261219_stage3_130g/stage3_regime_breakdown.png)、[tier2_grad](20261219_stage3_130g/stage3_tier2_gradients.png)。 |
 | [`20261218_blendednet_overfit_28`](20261218_blendednet_overfit_28/) | BlendedNet `train` 前 3 构型 `28` 例（$\alpha \in [-9.91^\circ, +19.92^\circ]$, $M \in [0.09, 0.48]$），DPanel `free_filament` 精确基线（`1484` 面干净尖后缘 + 对称端盖） | `v1_additive_{armA,armB,pure}`（4ch 线性加性）<br>`v2_kirchhoff_{armA_aphynity,armB_aphynity,armB_pure,armB_hetero}`（5ch 乘加 + `asinh`）<br>**`v2_kirchhoff_armB_crease_h1`（折痕解耦 $H^1$）** | 基线：`CL=0.0413, CD=144.6 cts, Cp=0.3604`<br>v1 APHYNITY Arm B：`0.0103 / 20.1 cts / 0.2870`<br>v2 APHYNITY Arm B：`0.00487 / 4.35 cts / 0.2394`<br>**v2 Crease-$H^1$ Arm B：`0.00439 (best 0.00289) / 7.42 cts / 0.1523 (best 0.1481)`**<br>**v2 Pure Arm B：`0.00235 / 2.90 cts / 0.0689`**<br>v2 Hetero Arm B：`0.00449 / 6.70 cts / 0.2324` | ① v2 Kirchhoff 乘加头全指标较 v1 提升 **~2.5×**；<br>② 实测证实翼尖高吸力非 `90°` 平切角伪影，而是尖后缘翼尖涡跨越 `2.1 mm` 极薄端面的无黏物理奇点（圆头端盖反恶化至 `-111..-755`）；<br>③ **`surface_h1_norm` 接入几何折痕法向权重 $(\mathbf{n}_i\cdot\mathbf{n}_j)_+^2$ 后，全集 `Cp_RMSE` 骤降 `36%`（`0.2394 → 0.1523`），`case_0007` 端盖误差占比由 `76.4% → 7.5%`，附着/失速残差比升至 `1:47.6`**。 |
 
 ---

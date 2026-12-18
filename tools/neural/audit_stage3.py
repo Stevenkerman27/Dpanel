@@ -270,7 +270,7 @@ def _tier2_design_mode_gradients(
             deltas: dict[str, float] = {}
             for pname in candidate_params:
                 val0 = float(base_p[pname])
-                dp = max(abs(val0) * 0.01, 0.5)
+                dp = max(abs(val0) * 0.002, 0.05)
                 deltas[pname] = dp
                 p_plus = dict(base_p)
                 p_plus[pname] = val0 + dp
@@ -295,16 +295,34 @@ def _tier2_design_mode_gradients(
             faces_b = np.asarray(base_npz["faces"], dtype=np.int64)
             nbr_b, nmask_b = face_neighbors_k3(faces_b)
             comp_b = face_connected_components(nbr_b, nmask_b)
+            faces_b_set = {tuple(sorted(int(v) for v in row)) for row in faces_b}
 
-            # Build real physical mesh tangent vectors dX/dp.
+            # Build real physical mesh tangent vectors dX/dp, aligning welded vertex permutations.
+            from scipy.spatial import cKDTree
+
             modes_dx: list[tuple[str, np.ndarray]] = []
             for pname in candidate_params:
-                xp = np.asarray(np.load(mpaths[f"{pname}__p"])["xyz"], dtype=np.float64)
-                xm = np.asarray(np.load(mpaths[f"{pname}__m"])["xyz"], dtype=np.float64)
-                fp = np.asarray(np.load(mpaths[f"{pname}__p"])["faces"], dtype=np.int64)
-                if xp.shape != xyz_b.shape or xm.shape != xyz_b.shape or not np.array_equal(fp, faces_b):
+                npz_p = np.load(mpaths[f"{pname}__p"])
+                npz_m = np.load(mpaths[f"{pname}__m"])
+                xp = np.asarray(npz_p["xyz"], dtype=np.float64)
+                xm = np.asarray(npz_m["xyz"], dtype=np.float64)
+                fp = np.asarray(npz_p["faces"], dtype=np.int64)
+                fm = np.asarray(npz_m["faces"], dtype=np.int64)
+                if xp.shape != xyz_b.shape or xm.shape != xyz_b.shape:
                     continue
-                dxdp = (xp - xm) / (2.0 * deltas[pname])
+                _, idx_p = cKDTree(xp).query(xyz_b, k=1)
+                _, idx_m = cKDTree(xm).query(xyz_b, k=1)
+                if len(np.unique(idx_p)) != len(xyz_b) or len(np.unique(idx_m)) != len(xyz_b):
+                    continue
+                inv_p = np.empty_like(idx_p)
+                inv_p[idx_p] = np.arange(len(idx_p))
+                inv_m = np.empty_like(idx_m)
+                inv_m[idx_m] = np.arange(len(idx_m))
+                fp_set = {tuple(sorted(int(v) for v in row)) for row in inv_p[fp]}
+                fm_set = {tuple(sorted(int(v) for v in row)) for row in inv_m[fm]}
+                if fp_set != faces_b_set or fm_set != faces_b_set:
+                    continue
+                dxdp = (xp[idx_p] - xm[idx_m]) / (2.0 * deltas[pname])
                 if float(np.linalg.norm(dxdp)) > 1e-10:
                     modes_dx.append((pname, dxdp))
             if not modes_dx:
