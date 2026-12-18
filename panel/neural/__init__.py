@@ -14,6 +14,7 @@ from .backbones import (
     count_parameters,
 )
 from .exact_bridge import (
+    compute_exact_panel_load_gradients,
     differentiable_exact_panel_outlet,
     extract_panel_outlet_from_state,
     solve_exact_panel_outlet,
@@ -54,6 +55,7 @@ __all__ = [
     "approximate_streamwise_reynolds",
     "build_derived_features",
     "build_geometry_features",
+    "compute_exact_panel_load_gradients",
     "count_parameters",
     "differentiable_exact_panel_outlet",
     "extract_panel_outlet_from_state",

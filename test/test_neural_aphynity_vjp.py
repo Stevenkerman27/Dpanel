@@ -275,3 +275,51 @@ def test_synthetic_aphynity_virtual_sensor_mixed_supervision_loop():
     assert al.lambdas["integral"] > lam_before
     al.dual_step({"integral": 0.0})
     assert al.lambdas["integral"] < 1e4
+
+
+def test_surrogate_sobolev_vjp_double_backward_and_exact_load_gradients():
+    from panel.neural import compute_exact_panel_load_gradients, face_neighbors_k3
+    from tools.neural.train_correction import PrecomputedAeroDataset, _collate_cases
+    from tools.neural.train_surrogate import _surrogate_loss, evaluate_surrogate
+    from torch.utils.data import DataLoader
+
+    wing = _small_wing()
+    final_mesh, st, _, outlet = solve_exact_panel_outlet(wing, alpha_deg=5.0, mach=0.3, wake_mode="fixed")
+    loads, g_xyz, _ = compute_exact_panel_load_gradients(final_mesh, alpha_deg=5.0, mach=0.3, wake_mode="fixed")
+    assert loads.shape == (3,) and g_xyz.shape == (3, len(wing.xyz), 3)
+    assert torch.isfinite(g_xyz).all() and float(g_xyz[0].abs().sum()) > 0.0
+
+    # Pack a 1-case synthetic shard record with exact VJP label and verify double-backward.
+    nbr, nmask = face_neighbors_k3(wing.faces)
+    n_f = len(wing.faces)
+    rec = {
+        "geom_name": "wing_0",
+        "case_name": "c0",
+        "alpha_deg": 5.0,
+        "mach": 0.3,
+        "reynolds": 2e6,
+        "xyz": torch.tensor(wing.xyz, dtype=torch.float32),
+        "faces": torch.tensor(wing.faces, dtype=torch.int32),
+        "neighbors": nbr.to(torch.int32),
+        "neighbor_mask": nmask.to(torch.bool),
+        "cp_panel": outlet.cp[0].to(torch.float32),
+        "u_e_panel": outlet.u_e[0].to(torch.float32),
+        "cp_rans": outlet.cp[0].to(torch.float32),
+        "cf_rans": torch.zeros((n_f, 3), dtype=torch.float32),
+        "loads_rans": loads.to(torch.float32),
+        "load_grad_xyz": g_xyz.to(torch.float32),
+    }
+    loader = DataLoader(PrecomputedAeroDataset([rec]), batch_size=1, collate_fn=_collate_cases)
+    batch = next(iter(loader))
+    assert bool(batch["has_vjp"].all())
+
+    model = PanelSurrogateNet(width=24, heads=4, layers=2, slices=(6, 4))
+    ld = _surrogate_loss(model, batch, vjp_weight=0.25)
+    assert torch.isfinite(ld["vjp"]) and float(ld["vjp"]) > 0.0
+    ld["total"].backward()
+    grad_norm = sum(float(p.grad.abs().sum()) for p in model.parameters() if p.grad is not None)
+    assert grad_norm > 0.0 and all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+
+    metrics = evaluate_surrogate(model, loader, torch.device("cpu"))
+    assert "vjp_cos_CL" in metrics and "vjp_rel_l2" in metrics
+    assert -1.0 <= metrics["vjp_cos_CL"] <= 1.0

@@ -132,7 +132,14 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
     """Collate variable-face-count closed meshes into padded ``[B, N_max, ...]`` tensors."""
     bsz = len(batch)
     n_max = max(int(item["faces"].shape[0]) for item in batch)
+    v_max = max(int(item["xyz"].shape[0]) for item in batch)
     m_taps = max(int(len(item["tap_idx"])) for item in batch)
+
+    xyz_pad = torch.zeros((bsz, v_max, 3), dtype=torch.float32)
+    faces_pad = torch.zeros((bsz, n_max, 3), dtype=torch.long)
+    vert_valid = torch.zeros((bsz, v_max), dtype=torch.bool)
+    load_grad_xyz = torch.zeros((bsz, 3, v_max, 3), dtype=torch.float32)
+    has_vjp = torch.zeros((bsz,), dtype=torch.bool)
 
     centers = torch.zeros((bsz, n_max, 3), dtype=torch.float32)
     normals = torch.zeros((bsz, n_max, 3), dtype=torch.float32)
@@ -162,6 +169,13 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
 
     for b, item in enumerate(batch):
         n_f = int(item["faces"].shape[0])
+        n_v = int(item["xyz"].shape[0])
+        xyz_pad[b, :n_v] = item["xyz"].to(torch.float32)
+        faces_pad[b, :n_f] = item["faces"].to(torch.long)
+        vert_valid[b, :n_v] = True
+        if "load_grad_xyz" in item and bool(torch.isfinite(item["load_grad_xyz"]).all()):
+            load_grad_xyz[b, :, :n_v] = item["load_grad_xyz"].to(torch.float32)
+            has_vjp[b] = True
         if "_centers" in item:
             centers[b, :n_f] = item["_centers"]
             normals[b, :n_f] = item["_normals"]
@@ -236,6 +250,11 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
     }
     return {
         "geom": geom,
+        "xyz": xyz_pad,
+        "faces": faces_pad,
+        "vert_valid": vert_valid,
+        "load_grad_xyz": load_grad_xyz,
+        "has_vjp": has_vjp,
         "outlet": outlet,
         "targets": targets,
         "alpha_deg": alphas,
@@ -265,6 +284,11 @@ def _to_device(batch: dict, device: torch.device) -> dict:
     targets_d = {k: v.to(device) for k, v in batch["targets"].items()}
     return {
         "geom": geom_d,
+        "xyz": batch["xyz"].to(device),
+        "faces": batch["faces"].to(device),
+        "vert_valid": batch["vert_valid"].to(device),
+        "load_grad_xyz": batch["load_grad_xyz"].to(device),
+        "has_vjp": batch["has_vjp"].to(device),
         "outlet": outlet_d,
         "targets": targets_d,
         "alpha_deg": batch["alpha_deg"].to(device),
@@ -407,9 +431,12 @@ def main() -> None:
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--lr", type=float, default=1.5e-3)
     parser.add_argument("--gamma-smooth", type=float, default=0.05)
+    parser.add_argument("--h1-weight", type=float, default=1.0, help="Scale on APHYNITY H^1 norm (0.0 for pure-data capacity check)")
     parser.add_argument("--dual-every", type=int, default=5)
     parser.add_argument("--integral-only-frac", type=float, default=0.0)
     parser.add_argument("--taps-only-frac", type=float, default=0.0)
+    parser.add_argument("--max-cases", type=int, default=0)
+    parser.add_argument("--overfit", action="store_true", help="Train and evaluate on the exact same subset to verify capacity")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, default="cuda")
     args = parser.parse_args()
@@ -421,13 +448,20 @@ def main() -> None:
     dev = torch.device(args.device if (args.device != "cuda" or torch.cuda.is_available()) else "cpu")
     pre_root = Path(args.precomputed) / "shards"
     train_all = _load_shards(pre_root / "train")
+    if args.max_cases > 0:
+        train_all = train_all[: args.max_cases]
     test_recs = _load_shards(pre_root / "test") if (pre_root / "test").exists() else []
     if not train_all:
         raise RuntimeError(f"No precomputed train shards found in {pre_root / 'train'}")
 
-    train_recs, val_recs = _split_by_geometry(train_all, val_fraction=0.12, seed=args.seed)
-    if not val_recs:
-        val_recs = test_recs if test_recs else train_recs
+    if args.overfit:
+        train_recs = train_all
+        val_recs = train_all
+        test_recs = []
+    else:
+        train_recs, val_recs = _split_by_geometry(train_all, val_fraction=0.12, seed=args.seed)
+        if not val_recs:
+            val_recs = test_recs if test_recs else train_recs
     train_geoms = sorted({r["geom_name"] for r in train_recs})
     rng = random.Random(args.seed + 1)
     rng.shuffle(train_geoms)
@@ -495,7 +529,10 @@ def main() -> None:
             sens = sensors.evaluate(out["cp"], out["cf"], b["geom"], b["alpha_deg"], b["targets"])
             h1 = surface_h1_norm(out["delta_cp"], out["delta_cf"], b["geom"], gamma_smooth=args.gamma_smooth)
             obj = al.compute_objective(
-                h1["h1"], sens["losses"], sens["active"], slice_balance=out["slice_balance"]
+                float(args.h1_weight) * h1["h1"],
+                sens["losses"],
+                sens["active"],
+                slice_balance=out["slice_balance"],
             )
             obj["total"].backward()
             torch.nn.utils.clip_grad_norm_(corr.parameters(), 2.0)

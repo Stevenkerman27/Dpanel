@@ -249,3 +249,44 @@ def differentiable_exact_panel_outlet(
         )
     info = dict(info, wake_mode=resolved_mode, mach=m_val, beta=beta)
     return geom, outlet, info
+
+
+def compute_exact_panel_load_gradients(
+    mesh,
+    alpha_deg: float,
+    *,
+    mach: float = 0.0,
+    wake_mode: str | None = None,
+    kutta: str = "pressure",
+    max_nfev: int = 160,
+    assembly_device: str | None = None,
+    solve_device: str | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, dict]:
+    """Compute exact frozen-wake DPanel geometry gradients ``d(CL, CDp, CMy)/dxyz``.
+
+    Shares one forward factorization across all three adjoint backpropagations
+    via ``retain_graph=True``. Returns ``(loads [3], load_grad_xyz [3, V, 3], info)``
+    on CPU float64.
+    """
+    from .sensors import integrate_surface_loads
+
+    model = _coerce_multi_mesh(mesh)
+    xyz = torch.tensor(model.xyz, dtype=torch.float64, requires_grad=True)
+    geom, outlet, info = differentiable_exact_panel_outlet(
+        model,
+        xyz,
+        alpha_deg,
+        mach=mach,
+        wake_mode=wake_mode,
+        kutta=kutta,
+        max_nfev=max_nfev,
+        assembly_device=assembly_device,
+        solve_device=solve_device,
+    )
+    zero_cf = torch.zeros_like(outlet.u_e)
+    loads = integrate_surface_loads(outlet.cp, zero_cf, geom, alpha_deg)["loads"][0]  # [3]
+    grads = []
+    for k in range(3):
+        (g_k,) = torch.autograd.grad(loads[k], xyz, retain_graph=(k < 2))
+        grads.append(g_k.detach().cpu())
+    return loads.detach().cpu(), torch.stack(grads, dim=0), info

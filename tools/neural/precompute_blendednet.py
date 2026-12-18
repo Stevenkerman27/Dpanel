@@ -24,7 +24,7 @@ import time
 import numpy as np
 import torch
 
-from panel.neural import face_neighbors_k3, solve_exact_panel_outlet
+from panel.neural import compute_exact_panel_load_gradients, face_neighbors_k3, solve_exact_panel_outlet
 from tools.neural.blendednet_io import (
     DEFAULT_VSP_LIB_REMOTE,
     DEFAULT_VSP_ROOT_REMOTE,
@@ -78,6 +78,7 @@ def precompute_split(
     sect_tess_u: tuple[int, int, int, int] = (1, 6, 2, 10),
     vsp_workers: int = 12,
     mesh_cache_root: Path | None = None,
+    compute_vjp: bool = False,
 ) -> dict:
     cases = load_blendednet_cases(data_root, split, only_existing_vtk=True)
     if max_cases > 0:
@@ -175,7 +176,7 @@ def precompute_split(
             proj_cl, proj_cd, proj_cmy = _compute_projected_loads(xyz, faces, cp_rans, cf_rans, c.alpha_deg)
 
             t0 = time.perf_counter()
-            _, st, _, outlet = solve_exact_panel_outlet(
+            final_mesh, st, _, outlet = solve_exact_panel_outlet(
                 pmesh,
                 c.alpha_deg,
                 mach=c.mach,
@@ -200,6 +201,24 @@ def precompute_split(
                 raise RuntimeError(
                     f"Non-finite or blown-up outlet (max|cp|={float(cp_p.abs().max()):.1f}, CL={st['CL']})"
                 )
+
+            load_grad_xyz = None
+            vjp_s = 0.0
+            if compute_vjp:
+                t_vjp = time.perf_counter()
+                _, g_xyz, _ = compute_exact_panel_load_gradients(
+                    final_mesh,
+                    c.alpha_deg,
+                    mach=c.mach,
+                    wake_mode=wake_mode,
+                    max_nfev=max_nfev,
+                    assembly_device=device,
+                    solve_device=device,
+                )
+                vjp_s = time.perf_counter() - t_vjp
+                if bool(torch.isfinite(g_xyz).all()):
+                    load_grad_xyz = g_xyz.to(torch.float32)
+
             conv = bool(st.get("converged", True))
             n_solved += 1
             if conv:
@@ -229,7 +248,10 @@ def precompute_split(
                 "free_wake_status": str(st.get("free_wake_status", "ok")),
                 "free_wake_iterations": int(st.get("free_wake_iterations", 0)),
                 "solve_seconds": float(solve_s),
+                "vjp_seconds": float(vjp_s),
             }
+            if load_grad_xyz is not None:
+                record["load_grad_xyz"] = load_grad_xyz
             buffer.append(record)
             if len(buffer) >= shard_size:
                 _flush_shard()
@@ -277,6 +299,7 @@ def main() -> None:
     parser.add_argument("--vsp-workers", type=int, default=12)
     parser.add_argument("--mesh-cache", type=str, default="")
     parser.add_argument("--export-meshes-only", action="store_true")
+    parser.add_argument("--compute-vjp", action="store_true", help="Also compute exact DPanel d(CL,CDp,CMy)/dxyz labels")
     parser.add_argument("--vsp-root", type=str, default=DEFAULT_VSP_ROOT_REMOTE)
     parser.add_argument("--vsp-lib-dir", type=str, default=DEFAULT_VSP_LIB_REMOTE)
     args = parser.parse_args()
@@ -316,6 +339,7 @@ def main() -> None:
             vsp_lib_dir=args.vsp_lib_dir,
             vsp_workers=args.vsp_workers,
             mesh_cache_root=mesh_cache_root,
+            compute_vjp=args.compute_vjp,
         )
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
