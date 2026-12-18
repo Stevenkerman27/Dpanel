@@ -40,7 +40,9 @@ def surface_h1_norm(
     w_area = geom.areas * valid_f
     area_norm = w_area / w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)  # [B, N]
 
-    p_norm = delta_cp / float(cp_scale)
+    # Use asinh on delta_cp so small attached-flow residuals stay strictly quadratic (asinh(x)~x)
+    # while 1% inviscid LE suction-singularity cancellations do not strangle H^1 smoothness.
+    p_norm = torch.asinh(delta_cp / float(cp_scale))
     f_norm = delta_cf / float(cf_scale)
     l2_face = p_norm.square() + f_norm.square().sum(dim=-1)
     l2_term = (l2_face * area_norm).sum(dim=1).mean()

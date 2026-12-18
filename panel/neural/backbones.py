@@ -122,7 +122,7 @@ def precompute_k3_edge_geom(
         dcp = dx.new_zeros(dx.shape[:-1] + (1,))
     else:
         cp_nbr = _gather_neighbors(cp_panel, geom.neighbors)
-        dcp = (cp_nbr - cp_panel.unsqueeze(2)).unsqueeze(-1)
+        dcp = torch.asinh(cp_nbr - cp_panel.unsqueeze(2)).unsqueeze(-1)
     return torch.cat((dx, dcp), dim=-1)
 
 
@@ -388,7 +388,11 @@ class AphynityCorrectionNet(nn.Module):
             ]
         )
         self.out_norm = nn.LayerNorm(width)
-        self.out_head = nn.Linear(width, 4)
+        # 5 channels: (alpha_cp, beta_cp, delta_cf_x, delta_cf_y, delta_cf_z)
+        # delta_cp = tanh(alpha_cp) * cp_panel + beta_cp:
+        #   - O(1) Kirchhoff suction-collapse damping (alpha_cp -> -1) & compressibility amplification;
+        #   - Hard zero initialization still yields exact delta_cp == 0, delta_cf == 0 at epoch 0.
+        self.out_head = nn.Linear(width, 5)
 
         self.register_buffer("in_mean", torch.zeros(in_dim))
         self.register_buffer("in_std", torch.ones(in_dim))
@@ -439,8 +443,10 @@ class AphynityCorrectionNet(nn.Module):
                 )
 
         raw = self.out_head(self.out_norm(hidden))
-        delta_cp = raw[..., 0] * geom.valid.to(dtype=hidden.dtype)
-        dcf_raw = raw[..., 1:4] * self.cf_output_scale
+        alpha_cp = torch.tanh(raw[..., 0])
+        beta_cp = raw[..., 1]
+        delta_cp = (alpha_cp * derived.cp_panel + beta_cp) * geom.valid.to(dtype=hidden.dtype)
+        dcf_raw = raw[..., 2:5] * self.cf_output_scale
         # Enforce strict wall tangency on skin-friction correction.
         delta_cf = (dcf_raw - (dcf_raw * geom.normals).sum(dim=-1, keepdim=True) * geom.normals) * valid_f
         if return_balance:

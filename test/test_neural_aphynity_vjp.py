@@ -315,7 +315,7 @@ def test_surrogate_sobolev_vjp_double_backward_and_exact_load_gradients():
 
     model = PanelSurrogateNet(width=24, heads=4, layers=2, slices=(6, 4))
     ld = _surrogate_loss(model, batch, vjp_weight=0.25)
-    assert torch.isfinite(ld["vjp"]) and float(ld["vjp"]) > 0.0
+    assert torch.isfinite(ld["vjp"]) and float(ld["vjp"].detach()) > 0.0
     ld["total"].backward()
     grad_norm = sum(float(p.grad.abs().sum()) for p in model.parameters() if p.grad is not None)
     assert grad_norm > 0.0 and all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)

@@ -494,7 +494,7 @@ def build_derived_features(
 
     phys_feat = torch.cat(
         (
-            outlet.cp.unsqueeze(-1),                  # 1
+            torch.asinh(outlet.cp).unsqueeze(-1),     # 1 (smoothly compresses LE suction spikes)
             u_e_tan,                                  # 3
             u_mag.unsqueeze(-1),                      # 1
             torch.asinh(grad_cp),                     # 3 (compressed extreme LE spikes)

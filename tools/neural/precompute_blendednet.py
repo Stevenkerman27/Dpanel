@@ -206,18 +206,25 @@ def precompute_split(
             vjp_s = 0.0
             if compute_vjp:
                 t_vjp = time.perf_counter()
-                _, g_xyz, _ = compute_exact_panel_load_gradients(
-                    final_mesh,
-                    c.alpha_deg,
-                    mach=c.mach,
-                    wake_mode=wake_mode,
-                    max_nfev=max_nfev,
-                    assembly_device=device,
-                    solve_device=device,
-                )
-                vjp_s = time.perf_counter() - t_vjp
-                if bool(torch.isfinite(g_xyz).all()):
-                    load_grad_xyz = g_xyz.to(torch.float32)
+                try:
+                    _, g_xyz, _ = compute_exact_panel_load_gradients(
+                        final_mesh,
+                        c.alpha_deg,
+                        mach=c.mach,
+                        wake_mode=wake_mode,
+                        max_nfev=max(max_nfev, 320),
+                        assembly_device=device,
+                        solve_device=device,
+                    )
+                    vjp_s = time.perf_counter() - t_vjp
+                    if bool(torch.isfinite(g_xyz).all()):
+                        load_grad_xyz = g_xyz.to(torch.float32)
+                except Exception as vjp_exc:
+                    vjp_s = time.perf_counter() - t_vjp
+                    print(
+                        f"[precompute:{split}] INFO VJP skipped {c.case_name} (forward kept): {vjp_exc}",
+                        flush=True,
+                    )
 
             conv = bool(st.get("converged", True))
             n_solved += 1
