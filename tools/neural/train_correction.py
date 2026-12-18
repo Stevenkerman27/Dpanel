@@ -11,6 +11,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 from pathlib import Path
 import random
@@ -421,7 +422,12 @@ def evaluate_model(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Phase 2 APHYNITY correction head F_a.")
     parser.add_argument("--precomputed", type=str, required=True, help="Directory with shards/train and shards/test")
-    parser.add_argument("--out", type=str, required=True)
+    parser.add_argument(
+        "--out",
+        type=str,
+        default="",
+        help="Experiment directory (default: models/rans_head/<timestamp>_<backbone>)",
+    )
     parser.add_argument("--backbone", choices=("no_token", "hybrid_k3"), default="hybrid_k3")
     parser.add_argument("--width", type=int, default=64)
     parser.add_argument("--edge-width", type=int, default=24)
@@ -503,7 +509,12 @@ def main() -> None:
     opt = torch.optim.AdamW(corr.parameters(), lr=args.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs, eta_min=args.lr * 0.03)
 
-    out_dir = Path(args.out)
+    repo_root = Path(__file__).resolve().parents[2]
+    if args.out.strip():
+        out_dir = Path(args.out)
+    else:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_dir = repo_root / "models" / "rans_head" / f"{stamp}_{args.backbone}"
     out_dir.mkdir(parents=True, exist_ok=True)
     print(
         f"[train_correction] backbone={args.backbone} params={count_parameters(corr):,} | "

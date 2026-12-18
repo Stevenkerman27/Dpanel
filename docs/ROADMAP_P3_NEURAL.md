@@ -120,24 +120,32 @@ $$
 
 ---
 
-## 四、神经网络主干与受控消融方案
+## 四、神经网络主干与结构演进规范
 
-### 4.1 面板基线代理 $\hat{F}_p$：纯 No-Token Transolver
+### 4.1 面板基线代理 $\hat{F}_p$：`PanelSurrogateNet`（No-Token Transolver + Sobolev VJP）
 
-- **定位**：拟合精确 DPanel 涡线自由尾迹的 4 通道输出 $(C_p^{\text{panel}}, \mathbf{u}_e)$，主导物理为全局椭圆型势流与尾迹耦合。
-- **结构**：面向任意闭合三维表面网格的平坦（A-style）**No-Token Transolver**（面积加权可学习 Physics-Slice 聚合 + 逐 token 共享线性映射 + deslice + 逐点 GELU/SiLU FFN；复用 `GRASS-plane` 验证有效的切片负载均衡正则 `L_bal` 与 `reuse_assignment`）。
-- **输入**：纯物理几何特征（规范化坐标、法向、局部曲率、前缘距离编码）+ 全局条件 $(\sin\alpha, \cos\alpha, M_\infty, \beta=\sqrt{1-M_\infty^2})$；输出严格满足 $\mathbf{u}_e \cdot \mathbf{n} = 0$（切向投影硬约束）。
+- **定位**：拟合精确 DPanel 涡线自由尾迹的 4 通道物理空间出口 $(C_p^{\text{panel}}, \mathbf{u}_e)$，主导物理为全局椭圆型势流与尾迹耦合。
+- **结构**：纯 **No-Token Transolver**（`panel/neural/backbones.py::PanelSurrogateNet`，14 维纯几何/工况输入 → 2 层 `W=92, 4 heads, slices=[16, 8]` → 4 通道标准反归一化出口，`~142k` 参数）；面积加权 `NoTokenPhysicsSlice` 聚合（`bmm` 融合）+ 线性 `token_map` + deslice + SiLU FFN，严格保持 $C^\infty$ 顶点可微性。
+- **物理硬约束**：输入严格雷诺数无关（仅 `geom[10]` + $(\sin\alpha, \cos\alpha, M_\infty, \beta)$）；输出经 $\mathbf{u}_e^{\parallel} = \mathbf{u}_e - (\mathbf{u}_e\cdot\mathbf{n})\mathbf{n}$ 硬投影强制壁面切向无穿透。
+- **梯度监督路线**：除表面 `asinh(Cp)`、`u_e`、$K=3$ 表面梯度 $\nabla_s C_p$ 与无黏载荷一致性外，支持利用 DPanel 冻结尾迹隐式伴随（`compute_exact_panel_load_gradients`，`.58` 约 `0.48 s/例`）离线生成精确 $\partial(C_L, C_{D,p}, C_{M,y})/\partial\mathbf{X}$，在训练期以二阶 `autograd` Sobolev VJP 损失（`--vjp-weight`）约束几何灵敏度方向余弦与幅值。
 
-### 4.2 APHYNITY 修正头 $F_a$：双主干同预算受控消融
+### 4.2 APHYNITY 修正头 $F_a$：`AphynityCorrectionNet`（双主干 + Kirchhoff 输出头）
 
-在**完全相同的数据划分、虚拟传感器损失、APHYNITY 增广拉格朗日调度、参数总量与训练步数**下，对比两组主干：
+在完全相同的数据划分、虚拟传感器损失、APHYNITY 增广拉格朗日调度与训练步数下，对比并维护以下架构组件：
 
-| 消融臂 | 核心算子 | 全局通信 | 局部逆压/分离感受野 | 预期特点 |
-|---|---|---|---|---|
-| **Arm A：纯 No-Token Transolver** | 面积加权 Physics-Slice（无 token 自注意力）+ PGML 中间层物理特征跳跃注入（FiLM / 拼接） | 每层全域 $O(N)$ | 依赖输入的 $\nabla_s C_p^{\text{panel}}$ 与 $H^1$ 光滑训练正则 | 最快、实现最简、完全拓扑无关 |
-| **Arm B：混合架构（No-Token Transolver + 固定 $K=3$ 表面邻边残差）** | 同上，并在每层并行一路固定宽度 `[B, N, 3]` 共边邻面残差卷积：$\mathbf{m}_i = \frac{1}{3}\sum_{k\in\mathcal{N}_3(i)} \phi_e(\mathbf{h}_i, \mathbf{h}_k - \mathbf{h}_i, \Delta \mathbf{x}_{ik}, \Delta C_{p,ik})$ | 每层全域 $O(N)$ | 显式 1 跳表面网格微分算子（每层叠加扩大局部边界层演化感受野） | 无 CSR 稀疏散射、无图聚类、无空间填充曲线排序不可微问题；额外开销 $\le 20\%$ |
+| 消融臂 / 变体 | 核心算子与参数量（`W=64`） | 全局通信 | 局部边界层与吸力峰处理机制 |
+|---|---|---|---|
+| **Arm A (`backbone="no_token"`)** | 纯 No-Token Transolver（`74,308` 参数）+ PGML 15 维派生物理特征每层跳跃注入（`phys_skip`） | 每层全域 $O(N)$ | 拓扑无关；依赖输入的 $\nabla_s C_p^{\text{panel}}$ 与表面 $H^1$ 光滑正则 |
+| **Arm B (`backbone="hybrid_k3"`)** | Arm A + 每层并行固定宽度 $K=3$ 共边 1 跳残差（`LocalK3EdgeResidual`，`E=24`，共 `81,236` 参数，仅增 `9.3%`） | 每层全域 $O(N)$ | 以因子化边条件 $[\Delta \tilde{\mathbf{x}}_{ik}, \operatorname{asinh}(C_{p,k}^{\text{panel}} - C_{p,i}^{\text{panel}})]$ 调制邻面特征差 $\mathbf{z}_k - \mathbf{z}_i$；2 层覆盖 2 跳边界层分离区，零 CSR 散射开销 |
 
-- **输出硬零初始化**：$F_a$ 末层线性投影权重与偏置均初始化为极小值/零，使训练第 0 步精确退化为纯物理基线 $(\Delta C_p, \Delta \mathbf{C}_f) \equiv 0$，加速 APHYNITY 收敛。
+- **输出头演进（`v1` 纯加性 → `v2` 零初始化 Kirchhoff 乘加头）**：
+  - `v1`（已淘汰）：4 通道直接预测 $(\Delta C_p, \Delta \mathbf{C}_f)$，在 $\alpha = 16^\circ\text{–}20^\circ$ 尖前缘无黏吸力峰（$C_p^{\text{panel}} \sim -18$ 至 $-74$）处易被线性能量与特征量级锁死；
+  - **`v2`（现行默认，5 通道 `out_head`）**：输出 $(\alpha_\theta, \beta_\theta, \Delta \mathbf{C}_{f,\theta})$，构造物理乘加残差：
+    $$
+    \Delta C_p = \tanh(\alpha_\theta)\, C_p^{\text{panel}} + \beta_\theta, \qquad \Delta \mathbf{C}_f^{\parallel} = \mathbf{P}_{\mathbf{n}^\perp}(\Delta \mathbf{C}_{f,\theta})
+    $$
+    其中 $\tanh(\alpha_\theta) \in (-1, 1)$ 赋予模型 $O(1)$ 的 **Kirchhoff 失速吸力衰减与压缩放大能力**，输入特征/邻边压差及 `surface_h1_norm` 同步采用 $\operatorname{asinh}$ 压缩（在附着区小残差近似二次，在失速截断区不锁死梯度）；`out_head` 仍严格零初始化，保证第 0 步精确退化为 $(\Delta C_p, \Delta \mathbf{C}_f) \equiv 0$。
+- **训练协议变体**：统一通过 `train_correction.py` 控制：`--h1-weight 1.0`（正统 APHYNITY 最小 $H^1$ + 自适应增广拉格朗日）、`--h1-weight 0.0`（纯容量对照上限）、`--integral-only-frac / --taps-only-frac`（异构虚拟传感器验证）。
 - **胜出判据**：Arm B 仅在**验证集失速区 $C_L/C_D$ 误差或表面 $C_p/C_f$ RMSE 显著优于 Arm A（如 $\ge 5\%$）且串联总延迟仍满足 $\le 2\times$ Transolver** 时晋级默认主干；否则默认采用更轻快的 Arm A。
 
 ---
@@ -231,15 +239,21 @@ panel/neural/
 └── exact_bridge.py      # 精确 DPanel 涡线自由尾迹前向 + 冻结尾迹隐式伴随 VJP 桥接
 
 tools/neural/
-├── fetch_datasets.py    # BlendedNet / SHIFT-Wing 亚声速切片 / 风洞基准拉取与校验（面向 .58）
-├── precompute_panel.py  # .58 多卡断点续跑 DPanel 自由尾迹基线 + 面积守恒 RANS 投影打包
-├── train_correction.py  # 精确模式训练 APHYNITY F_a（支持 Arm A / Arm B 受控消融与异构传感器混合）
-├── train_surrogate.py   # 海量免费 DPanel + 微扰/VJP 监督训练快代理 F̂_p
-└── benchmark_p3.py      # 精度、双模切换偏差、梯度有限差分、吞吐速度与多翼零样本验收
+├── fetch_blendednet.py     # BlendedNet 全量/Range 子集断点下载与校验（面向 .58）
+├── precompute_blendednet.py# .58 OpenVSP 尖后缘对称封盖批导出 + 自由尾迹基线 + VJP 伴随标签打包
+├── train_correction.py     # 精确模式训练 APHYNITY F_a（支持 Arm A/B、异构传感器与过拟合诊断）
+├── train_surrogate.py      # 免费 DPanel + Sobolev VJP 梯度监督训练快代理 F̂_p（含双模切换验证）
+├── plot_training.py        # 读取 models/ 内 metrics.json 绘制训练收敛与验证对比图（与训练解耦）
+└── benchmark_p3.py         # 吞吐速度与几何 VJP 微基准
+
+models/                     # 产物管理规范主目录（权重/图表/日志 gitignore，仅跟踪记录文档）
+├── README.md
+├── panel_surrogate/        # DPanel 面板代理 F̂_p 实验目录 + experiment_records.md
+└── rans_head/              # Panel → RANS 修正预测头 F_a 实验目录 + experiment_records.md
 
 test/
-├── test_neural_features_sensors.py   # 派生特征、平移/尺度不变性、传感器积分守恒、M_loc/Cf_base 单测
-├── test_neural_aphynity_vjp.py       # H¹ 范数、增广拉格朗日、双主干前向与端到端几何 VJP 中心差分校验
+├── test_neural_features_sensors.py   # 派生特征、平移/尺度不变性、传感器积分守恒、6D 投影与对称封盖单测
+├── test_neural_aphynity_vjp.py       # H¹ 范数、增广拉格朗日、Exact/Fast VJP 与二阶 Sobolev 梯度校验
 ```
 
 > **Route B 契约保护**：`panel/neural/` 为纯 PyTorch 模块，不修改现有 `panel/p1_*.py` 任何核心求解路径与 `test/test_torch_boundary_contract.py` 边界规则。

@@ -14,6 +14,7 @@ synthetic DPanel multi-wing / wing-body / BWB shards), combining:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 from pathlib import Path
 import random
@@ -306,7 +307,12 @@ def verify_dual_mode_swap(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Phase 3 No-Token Transolver panel surrogate F_hat_p.")
     parser.add_argument("--precomputed", type=str, required=True)
-    parser.add_argument("--out", type=str, required=True)
+    parser.add_argument(
+        "--out",
+        type=str,
+        default="",
+        help="Experiment directory (default: models/panel_surrogate/<timestamp>_w<width>)",
+    )
     parser.add_argument("--width", type=int, default=92)
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--layers", type=int, default=2)
@@ -354,7 +360,12 @@ def main() -> None:
 
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs, eta_min=args.lr * 0.02)
-    out_dir = Path(args.out)
+    repo_root = Path(__file__).resolve().parents[2]
+    if args.out.strip():
+        out_dir = Path(args.out)
+    else:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_dir = repo_root / "models" / "panel_surrogate" / f"{stamp}_w{args.width}"
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"[train_surrogate] params={count_parameters(model):,} train={len(train_recs)} val={len(val_recs)} dev={dev}", flush=True)
 

@@ -31,6 +31,14 @@ desktop.ini
 
 # Generated solver output and meshes
 runs/
+models/**/*.pt
+models/**/*.pth
+models/**/*.safetensors
+models/**/*.npz
+models/**/*.npy
+models/**/*.png
+models/**/*.json
+models/**/*.log
 **/results/**
 **/meshes/
 *.npz

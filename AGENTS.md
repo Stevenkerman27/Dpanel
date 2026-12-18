@@ -9,7 +9,7 @@ git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:78
 - **分支纪律。** `master` 保持可复现、可运行的基线；只有需要长期并行研究时才另开分支，并在 STATUS.md 记一行说明假设、下一步和退出条件。
 - **小步提交。** 每完成一个可验证闭环立即 commit 到本地 `master`，不得在工作区跨周累积大量未提交改动。
 - **主动维护状态。** 每轮工作结束时更新 `STATUS.md`（已完成、当前阻塞、下一步）与 `docs/ROADMAP_P1.md` 任务勾选状态，优先完成可验收闭环。
-- **单一环境。** 全项目只维护一个 Python 环境：`C:/Users/zyx20/anaconda3/envs/myml/python.exe`（Python 3.13 + torch 2.13 cu132 + numpy/scipy/meshio/pytest + Gmsh 4.15.2）。OpenVSP 不装包，用 `PYTHONPATH=D:/3D/Projects/OpenVSP-3.55.0-win64/python/openvsp` 指向安装目录。仓库内不再新建 `.conda_env` 之类的环境副本。
+- **单一环境。** 全项目只维护一个 Python 环境：`C:/Users/zyx20/anaconda3/envs/myml/python.exe`（Python 3.13 + torch 2.13 cu132 + numpy/scipy/meshio/pytest + Gmsh 4.15.2）。OpenVSP 不装包，用 `PYTHONPATH=D:/3D/Projects/OpenVSP-3.57.1-win64/python/openvsp` 指向安装目录（CLI 基准传 `--vsp-root D:/3D/Projects/OpenVSP-3.57.1-win64`）。仓库内不再新建 `.conda_env` 之类的环境副本。
 
 ## 工程优先与收敛分级准则（强制执行）
 
@@ -33,34 +33,41 @@ git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:78
 3. **复现链 = 脚本 + 一条命令 + 输入。** 可复用的进 `tools/`（带 `--case/--out` 参数，一条 `python -m` 命令可跑完）；一次性的进 `runs/scratch/`，可随时整目录删除；禁止硬编码 worktree 绝对路径（`runs/xxx_git`），用 `Path(__file__)` 定位仓库根。
 4. **文档一模块一入口，严禁历史流水账。** `docs/` 只保留面向未来发展的架构、数学定义、数值规范、接口契约、验证方法与当前路线图（`ROADMAP_P1.md`）；当前进展与阻塞只写 `STATUS.md`（精简现状快照，不堆叠跨月日志）。过时报告、门禁回执与过程日志直接删除，历史由 `git log` 保存，不再维护 `docs/archive/` 或 `RETIRED_RESEARCH.md`。
 5. **文档不承载测试数据。** 测试只读数据文件（`json`/`npz`），不从 Markdown 正文抓关键词当契约——否则一次翻译或改写就会弄坏测试。
+6. **神经网络模型与可视化产物管理规范（参照 `GRASS-plane`）。**
+   - **严禁将任何产物写到工作区之外**；
+   - 所有神经网络训练权重（`.pt`）、训练指标（`metrics.json`）、日志（`.log`）以及训练曲线和表面场/极曲线可视化图片（`.png`），必须按模型类别分别放入 **`models/panel_surrogate/`**（DPanel 面板代理 $\hat{F}_p$）与 **`models/rans_head/`**（Panel → RANS 修正预测头 $F_a$），每次实验独立建子目录，各自在根目录维护 `experiment_records.md` 记录调参、架构对比与测试过程（二进制权重、指标、日志与图片由 `.gitignore` 忽略，仅跟踪文档与记录）；
+   - 训练脚本只输出结构化指标文件，可视化图片由绘图脚本读取产物生成并落在对应 `models/` 实验目录内；`runs/` 仅用于白盒求解器复现、临时研究与 Web 运行。
 
 ## 工具使用约定（省 token、省时间）
 
-一个 run_code 里做完「量 → 做 → 验 → 只打印结论」四件事，不要拆成四次模型往返。
+在一个 `run_command` 里做完「量 → 做 → 验 → 只打印结论」四件事，不要拆成四次模型往返。
 
 **判据：这一步的结论会不会改变我下一步做什么？**
 - 不会 → 合并进上一步。
 - 会（要分支、要用户拍板、要换方案）→ 才拆成两步。
 
-1. 单步工具时间控制在 60–90 秒内，超了转后台作业（见下）。
-2. 每个 run_code 只打印下一步真正需要的（一行结论 + 必要 id/路径），不要整段回传清单——它会被下一轮重新重读。
-3. 写操作先用一条命令验证前置条件（存在性、大小、git 状态），验证与改动可放同一个 run_code，验证失败要提前退出。
+1. 单步同步命令时间控制在 60–90 秒内，超了转后台任务（见下）。
+2. 每个 `run_command` 只打印下一步真正需要的（一行结论 + 必要 id/路径），不要整段回传清单——它会被下一轮重新重读。
+3. 写操作先用一条命令验证前置条件（存在性、大小、git 状态），验证与改动可放同一个 `run_command`，验证失败要提前退出。
+4. 先以默认沙箱（`BypassSandbox: false`）执行；仅对确需访问沙箱外路径/网络或权限受限的外部程序（如 `myml` Python、`codegraph`、远程推送）切至 `BypassSandbox: true`。
 
-### 长任务：后台启动 + 事后收，禁止 job_output(wait) 死等
+### CodeGraph 索引与查询（沙箱外运行，`codegraph sync .` 维护）
 
-2. 必须后台的：`run_in_background: true` 起完立刻去做别的独立工作，最后统一收（`job_output` 不带 `wait`，或只给 5–15 秒探一次）。
-3. 要看进度的：让作业把日志写进文件，需要时读文件尾部，而不是反复 `job_output`。
+- **定位与探索优先用图**：陌生模块用 `codegraph explore "<关键词>"`、单符号源码与上下游用 `codegraph node <symbol>`、改前影响面用 `codegraph callers` / `codegraph impact <symbol>`。
+- **回归测试筛选**：使用 `codegraph affected -d 1 -f "test/test_*.py" <file>`（默认过滤会漏报）；修改公共底层模块时改用 `codegraph impact <具体符号>`，勿用默认 `-d 5`。
+- **已知解析盲区（必须补 `Select-String` 全文搜索）**：Triton `kernel[grid](...)` 启动、PyTorch `autograd.Function.apply(...)`、Web 前后端 `/api/...` 路由；`monitor/*.mjs` 等跨语言通用短名噪声边直接忽略。
 
-### 推送：提权 + 仓库内 token（沙箱内 TLS 后端不可用）
+### 长任务：后台运行与事件唤醒，禁止轮询死等
+
+1. 耗时较长的命令通过 `WaitMsBeforeAsync` 异步后台执行并设置 `NotificationTimeoutSeconds`，后台服务使用 `IsDaemon: true`；发起后可继续独立工作或结束当前轮次，等待系统自动唤醒通知。
+2. 禁止用 shell `sleep` 定时，也不要反复调用 `manage_task(status)` 轮询。
+3. 要看进度的：让作业把日志写进文件，需要时读取日志尾部。
+
+### 推送：沙箱外运行 + 仓库内 token（沙箱内 TLS 后端不可用）
 
 沙箱内 git 连匿名 `git ls-remote` 都失败：schannel 报 `SEC_E_NO_CREDENTIALS`，openssl 后端被报 unavailable；把 `.agents/github_token` 拼进 URL 也不管用（失败发生在 TLS 初始化，不是认证）。可用路径只有一条：
 
-    ops_bash(command="bash tools/push_github.sh", sandbox_permissions="danger-full-access", justification="...")
+    run_command(CommandLine="bash tools/push_github.sh", BypassSandbox=true, ...)
 
-`tools/push_github.sh` 从 `.agents/github_token`（93 字符 PAT）拼 `https://x-access-token:<tok>@github.com/Stevenkerman27/Dpanel.git` 后直接 `git push <url> HEAD:master`（可传分支名作参数），不写进 git config、不进 remote。token 不要打印、不要进 commit 或文档。`runs/` 被 gitignore，所以推送脚本放 `tools/` 而不是 `runs/scratch_opt/`。
+`tools/push_github.sh` 从 `.agents/github_token`（93 字符 PAT）拼 `https://x-access-token:<tok>@github.com/Stevenkerman27/Dpanel.git` 后直接 `git push <url> HEAD:master`（可传分支名作参数），不写进 git config、不进 remote。token 不要打印、不要进 commit 或文档。`runs/` 被 gitignore，所以推送脚本放 `tools/` 而不是 `runs/scratch/`。
 
-### 每步开工前的自检三问
-
-1. 这一步的结论会改变我下一步吗？不会 → 合并。
-2. 我是不是在等一个本来可以稍后再收的东西？是 → 别 wait。
-3. 我要打印的东西，下一步真的需要吗？不需要 → 只打印一行。

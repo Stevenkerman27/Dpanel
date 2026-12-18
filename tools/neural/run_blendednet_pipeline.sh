@@ -10,14 +10,15 @@ REPO="/mnt/sda/zyx/Dpanel"
 DATA="${REPO}/data/blendednet"
 EXT="${DATA}/extracted"
 PRE="${DATA}/precomputed"
-OUT="${REPO}/runs/p3_blendednet"
+OUT_RANS="${REPO}/models/rans_head/blendednet_full"
+OUT_SURR="${REPO}/models/panel_surrogate/blendednet_full"
 PY="/home/ps/miniconda3/bin/python"
 export PYTHONPATH="${REPO}"
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 export OMP_NUM_THREADS=2
 export MKL_NUM_THREADS=2
 
-mkdir -p "${OUT}"
+mkdir -p "${OUT_RANS}" "${OUT_SURR}"
 
 echo "[pipeline] Waiting for BlendedNet download & extraction to complete..."
 while pgrep -f "tools.neural.fetch_blendednet" > /dev/null 2>&1; do
@@ -49,7 +50,7 @@ ${PY} -u -m tools.neural.precompute_blendednet \
 echo "[pipeline] Step 2a: Phase 2 Arm A (pure No-Token Transolver)..."
 ${PY} -u -m tools.neural.train_correction \
     --precomputed "${PRE}" \
-    --out "${OUT}/arm_a_no_token" \
+    --out "${OUT_RANS}/arm_a_no_token" \
     --backbone no_token \
     --width 64 --heads 4 --layers 2 \
     --epochs 80 --batch 32 --lr 1.5e-3 --device cuda
@@ -57,7 +58,7 @@ ${PY} -u -m tools.neural.train_correction \
 echo "[pipeline] Step 2b: Phase 2 Arm B (Hybrid No-Token Transolver + K=3 edge)..."
 ${PY} -u -m tools.neural.train_correction \
     --precomputed "${PRE}" \
-    --out "${OUT}/arm_b_hybrid_k3" \
+    --out "${OUT_RANS}/arm_b_hybrid_k3" \
     --backbone hybrid_k3 \
     --width 64 --edge-width 24 --heads 4 --layers 2 \
     --epochs 80 --batch 32 --lr 1.5e-3 --device cuda
@@ -65,7 +66,7 @@ ${PY} -u -m tools.neural.train_correction \
 echo "[pipeline] Step 2c: Phase 2 Virtual Sensor heterogeneous ablation (30% integral-only + 20% taps-only)..."
 ${PY} -u -m tools.neural.train_correction \
     --precomputed "${PRE}" \
-    --out "${OUT}/arm_b_hetero_sensors" \
+    --out "${OUT_RANS}/arm_b_hetero_sensors" \
     --backbone hybrid_k3 \
     --width 64 --edge-width 24 --heads 4 --layers 2 \
     --integral-only-frac 0.30 --taps-only-frac 0.20 \
@@ -74,9 +75,12 @@ ${PY} -u -m tools.neural.train_correction \
 echo "[pipeline] Step 3: Phase 3 Panel Surrogate F_hat_p + Dual-Mode Swap Verification..."
 ${PY} -u -m tools.neural.train_surrogate \
     --precomputed "${PRE}" \
-    --out "${OUT}/panel_surrogate" \
+    --out "${OUT_SURR}" \
     --width 92 --heads 4 --layers 2 \
     --epochs 100 --batch 32 --lr 2e-3 --device cuda \
-    --correction-ckpt "${OUT}/arm_b_hybrid_k3/best.pt"
+    --correction-ckpt "${OUT_RANS}/arm_b_hybrid_k3/best.pt"
+
+${PY} -u -m tools.neural.plot_training --exp-dir "${OUT_RANS}" --kind rans_head
+${PY} -u -m tools.neural.plot_training --exp-dir "${OUT_SURR}" --kind panel_surrogate
 
 echo "[pipeline] ALL PHASES COMPLETE!"

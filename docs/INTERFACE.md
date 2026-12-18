@@ -14,8 +14,9 @@
 
 | 目录 | 职责 | 状态 |
 |---|---|---|
-| `panel/` | 核心 P1 Galerkin 求解器（固定/自由尾迹）、自动外壁、放样网格、隐式伴随 | **唯一生产主线** |
-| `tools/` | 工程 CLI、基准与验证脚本；`tools/web/` 本地浏览器工作台 | **活跃** |
+| `panel/` | 核心 P1 Galerkin 求解器（固定/自由尾迹）、自动外壁、放样网格、隐式伴随、`panel/neural/` 物理-AI 模块 | **唯一生产主线** |
+| `models/` | 神经网络训练实验目录：`panel_surrogate/`（DPanel 代理 $\hat{F}_p$）与 `rans_head/`（Panel→RANS 头 $F_a$），含各自 `experiment_records.md`；权重/图表/日志 gitignore | **模型产物仓库** |
+| `tools/` | 工程 CLI、基准与验证脚本；`tools/web/` 本地浏览器工作台；`tools/neural/` P3 训练与评估工具 | **活跃** |
 | `vspapi/` | 独立 OpenVSP / VSPAERO 客户端（纯层零依赖） | **外部对照** |
 | `test/` | pytest 分层测试套件（微观 + `macro` 宏观） | **活跃** |
 | `cases/` / `benchmarks/` | 几何算例输入与解析标模参照表（`benchmarks/calibration/reference.json`） | **输入与基准** |
