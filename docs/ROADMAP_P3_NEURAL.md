@@ -1,6 +1,6 @@
 # P3 路线图：可微智能增广三维面元求解器（亚声速可压缩、黏性与失速）
 
-> **状态**：BlendedNet 全量训练与[官方 test 条件评估](../verification/neural/full_blendednet_blind_test.json)已完成，部署验收待补。99 几何 / 806 个 L1 通过工况中 C 和 D1-Swap 的 CD MAE 为 10.38 和 10.70 counts，直接模型 A 的壁面场更准。按[复审](../verification/neural/README.md)先修准入、续跑、真实观测、跨入口一致性和独立评估，再扩展数据。
+> **状态**：BlendedNet 全量训练、[官方 test 条件评估](../verification/neural/full_blendednet_blind_test.json)及[复审](../verification/neural/README.md) P0-1~P0-5 工程加固均已闭环（[全量验证 v2](../verification/neural/full_blendednet_val_audit.json)、[涡线面积比对照](../verification/neural/filament_area_ratio_audit.json)、[BWB 面积比对照](../verification/neural/bwb_area_ratio_audit.json)）。99 几何 / 806 L1 交集上 C 和 D1-Swap 的 CD MAE 为 10.38 和 10.70 counts，直接模型 A 的壁面场及划分外极端几何更准；当前三路线定位为 BWB 载荷筛选候选，下一步接外部跨拓扑、高亚声速与真实稀疏数据集做虚拟传感器实证。
 > **前置基线**：P1 自由尾迹闭环、P2-Polar、P2-1 亚声速 3D Göthert 压缩性与 P2-Prop 物理审计 #1–#8 已全部验收（见 [STATUS.md](../STATUS.md)）。  
 > **理论依据**：[Literature-Vault 势流与可微伴随技术路线综述](file:///D:/Literature-Vault/Literature/04-势流与可微伴随/智能增广势流与面元求解器技术路线综述.md)（APHYNITY、No-Token Transolver / ANO、B-GNN、PG-RANS-GNN、VortexNet、SATO、NeuralFoil）。
 

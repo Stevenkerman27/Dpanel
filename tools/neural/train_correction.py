@@ -41,8 +41,13 @@ from tools.neural.training_common import (  # noqa: F401 - re-exported for backw
     _to_device,
     composite_aero_score,
     evaluate_model,
+    file_sha256,
     load_split_records,
 )
+
+
+def _fmt_opt(val: float | None, fmt: str = ".4f", scale: float = 1.0) -> str:
+    return "null" if val is None else format(float(val) * scale, fmt)
 
 
 @torch.no_grad()
@@ -129,7 +134,8 @@ def main() -> None:
     parser.add_argument("--taps-only-frac", type=float, default=0.0)
     parser.add_argument("--max-cases", type=int, default=0)
     parser.add_argument("--split-file", type=str, default="", help="Optional locked JSON with train_geoms/val_geoms")
-    parser.add_argument("--no-test", action="store_true", help="Do not load or evaluate test split (Stage 3 lock)")
+    parser.add_argument("--no-test", action="store_true", help="Do not load or evaluate test split (default behavior)")
+    parser.add_argument("--eval-test", action="store_true", help="Explicitly opt-in to load/evaluate test split")
     parser.add_argument("--allow-unconverged", action="store_true", help="Include unconverged free-wake cases (debug only)")
     parser.add_argument("--overfit", action="store_true", help="Train and evaluate on exact same subset to verify capacity")
     parser.add_argument("--seed", type=int, default=42)
@@ -153,7 +159,7 @@ def main() -> None:
         split_file=split_path,
         seed=args.seed,
         overfit=args.overfit,
-        load_test=(not args.no_test),
+        load_test=bool(args.eval_test and not args.no_test),
     )
     train_recs = loaded["train_recs"]
     val_recs = loaded["val_recs"]
@@ -162,6 +168,7 @@ def main() -> None:
     val_geoms = list(loaded["val_geoms"])
     test_geoms = list(loaded["test_geoms"])
     split_hash = str(loaded["split_hash"])
+    dataset_fp = loaded.get("dataset_fingerprint")
 
     rng = random.Random(args.seed + 1)
     rng.shuffle(train_geoms)
@@ -228,10 +235,13 @@ def main() -> None:
     for epoch in range(1, args.epochs + 1):
         t0 = time.perf_counter()
         model.train()
-        sensor_accum: dict[str, list[float]] = {}
-        h1_accum: list[float] = []
+        sensor_num: dict[str, float] = {}
+        sensor_den: dict[str, int] = {}
+        h1_num = 0.0
+        h1_den = 0
         for raw in train_loader:
             b = _to_device(raw, dev)
+            bsz = int(b["alpha_deg"].shape[0])
             opt.zero_grad()
             out = model(
                 b["geom"], b["alpha_deg"], b["mach"], b["reynolds"],
@@ -249,13 +259,20 @@ def main() -> None:
             torch.nn.utils.clip_grad_norm_(corr.parameters(), 2.0)
             opt.step()
 
-            h1_accum.append(float(h1["h1"].detach().cpu()))
+            h1_num += float(h1["h1"].detach().cpu()) * bsz
+            h1_den += bsz
+            sens_counts = sens.get("counts", {})
             for k, v in sens["losses"].items():
                 if sens["active"].get(k, False):
-                    sensor_accum.setdefault(k, []).append(float(v.detach().cpu()))
+                    cnt = int(sens_counts.get(k, bsz))
+                    if cnt > 0:
+                        sensor_num[k] = sensor_num.get(k, 0.0) + float(v.detach().cpu()) * cnt
+                        sensor_den[k] = sensor_den.get(k, 0) + cnt
         sched.step()
 
-        mean_sens = {k: float(np.mean(vs)) for k, vs in sensor_accum.items() if vs}
+        if not sensor_den:
+            raise ValueError("Training epoch had zero active virtual sensor supervision; aborting training.")
+        mean_sens = {k: float(sensor_num[k] / sensor_den[k]) for k in sensor_num if sensor_den.get(k, 0) > 0}
         if epoch % args.dual_every == 0:
             al.dual_step(mean_sens)
 
@@ -264,8 +281,9 @@ def main() -> None:
         row = {
             "epoch": epoch,
             "seconds": round(time.perf_counter() - t0, 2),
-            "train_h1": float(np.mean(h1_accum)),
+            "train_h1": float(h1_num / max(h1_den, 1)),
             "train_sensors": mean_sens,
+            "train_sensor_counts": dict(sensor_den),
             "train_violations": al.constraint_violations(mean_sens),
             "lambdas": dict(al.lambdas),
             "val": val_m,
@@ -282,7 +300,10 @@ def main() -> None:
                     "correction_head": corr.state_dict(),
                     "trust_monitor": model.trust_monitor.state_dict(),
                     "al_state": al.state_dict(),
+                    "dataset_fingerprint": dataset_fp,
                     "split_hash": split_hash,
+                    "train_geoms": sorted(set(train_geoms)),
+                    "val_geoms": val_geoms,
                     "best_epoch": epoch,
                     "val_metrics": val_m,
                 },
@@ -291,16 +312,19 @@ def main() -> None:
         if epoch == 1 or epoch % 10 == 0 or epoch == args.epochs:
             print(
                 f"ep {epoch:03d}/{args.epochs} ({row['seconds']:.1f}s) | "
-                f"val CL={val_m['CL_mae']:.4f} CD={val_m['CD_counts_mae']:.1f}cts "
-                f"(P95 {val_m['CD_counts_p95']:.1f}, p={val_m['CD_pressure_counts_mae']:.1f}/f={val_m['CD_friction_counts_mae']:.1f}) "
-                f"CMy={val_m['CMy_mae']:.4f} | Cp={val_m['Cp_rmse']:.4f} Cf={val_m['Cf_rmse']:.5f} "
-                f"| ood={100*val_m['ood_rate']:.1f}% h1={row['train_h1']:.3f}",
+                f"val CL={_fmt_opt(val_m['CL_mae'])} CD={_fmt_opt(val_m['CD_counts_mae'], '.1f')}cts "
+                f"(P95 {_fmt_opt(val_m['CD_counts_p95'], '.1f')}, "
+                f"p={_fmt_opt(val_m['CD_pressure_counts_mae'], '.1f')}/f={_fmt_opt(val_m['CD_friction_counts_mae'], '.1f')}) "
+                f"CMy={_fmt_opt(val_m['CMy_mae'])} | Cp={_fmt_opt(val_m['Cp_rmse'])} Cf={_fmt_opt(val_m['Cf_rmse'], '.5f')} "
+                f"| ood={_fmt_opt(val_m['ood_rate'], '.1f', 100.0)}% h1={row['train_h1']:.3f}",
                 flush=True,
             )
 
     summary = {
         "args": vars(args),
         "params": count_parameters(corr),
+        "dataset_fingerprint": dataset_fp,
+        "best_ckpt_sha256": file_sha256(out_dir / "best.pt"),
         "load_stats": loaded["load_stats"],
         "split": {
             "hash": split_hash,

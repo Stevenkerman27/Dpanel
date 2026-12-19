@@ -133,11 +133,14 @@ class VirtualSensorSuite:
 
         losses: dict[str, torch.Tensor] = {}
         active: dict[str, bool] = {}
+        counts: dict[str, int] = {}
 
         # 1a. Dense surface Cp sensor.
         if "surface_cp" in targets and "has_surface_cp" in targets:
             has_cp = targets["has_surface_cp"].to(dtype=torch.bool, device=device)
-            if bool(has_cp.any()):
+            n_cp = int(has_cp.sum().item())
+            counts["surface_cp"] = n_cp
+            if n_cp > 0:
                 tgt = targets["surface_cp"].to(dtype=dtype, device=device)
                 per_case = (_asinh_mse(cp_hat, tgt, self.cp_asinh_scale) * area_norm).sum(dim=1)
                 losses["surface_cp"] = per_case[has_cp].mean()
@@ -149,7 +152,9 @@ class VirtualSensorSuite:
         # 1b. Dense surface Cf sensor (tangential projection removes unreachable normal component).
         if "surface_cf" in targets and "has_surface_cf" in targets:
             has_cf = targets["has_surface_cf"].to(dtype=torch.bool, device=device)
-            if bool(has_cf.any()):
+            n_cf = int(has_cf.sum().item())
+            counts["surface_cf"] = n_cf
+            if n_cf > 0:
                 tgt_raw = targets["surface_cf"].to(dtype=dtype, device=device)
                 tgt = project_tangential(tgt_raw, geom.normals)
                 cf_pred_tan = project_tangential(cf_hat, geom.normals)
@@ -164,7 +169,9 @@ class VirtualSensorSuite:
         # 2. Sparse pressure-tap / section-strip sensor.
         if all(k in targets for k in ("tap_face_idx", "tap_weights", "tap_cp", "tap_mask")):
             tap_mask = targets["tap_mask"].to(dtype=torch.bool, device=device)
-            if bool(tap_mask.any()):
+            n_taps = int(tap_mask.sum().item())
+            counts["taps"] = n_taps
+            if n_taps > 0:
                 pred_taps = self.sample_taps(
                     cp_hat,
                     targets["tap_face_idx"].to(dtype=torch.long, device=device),
@@ -184,7 +191,9 @@ class VirtualSensorSuite:
         )
         if "integral_loads" in targets and "integral_mask" in targets:
             int_mask = targets["integral_mask"].to(dtype=torch.bool, device=device)
-            if bool(int_mask.any()):
+            n_int = int(int_mask.sum().item())
+            counts["integral"] = n_int
+            if n_int > 0:
                 tgt = targets["integral_loads"].to(dtype=dtype, device=device)
                 pred = loads_dict["loads"]
                 floors = torch.tensor(self.integral_floors, dtype=dtype, device=device).view(1, 3)
@@ -199,7 +208,7 @@ class VirtualSensorSuite:
                 losses["integral"] = cp_hat.new_zeros(())
                 active["integral"] = False
 
-        return {"losses": losses, "active": active, "loads": loads_dict}
+        return {"losses": losses, "active": active, "counts": counts, "loads": loads_dict}
 
 
 def project_surface_field_conservative(
@@ -341,14 +350,20 @@ def enforce_load_conservative_projection(
     )  # [3, N]
     cur_p = (bp * (a * cp0)[None, :]).sum(axis=1)
     gap_p = np.asarray(target_pressure_fx_fz_my, dtype=np.float64) - cur_p
-    gram_p = (bp * a[None, :]) @ bp.T
-    gram_p = gram_p + float(reg) * max(float(np.trace(gram_p)) / 3.0, 1.0) * np.eye(3)
+    gram_p_raw = (bp * a[None, :]) @ bp.T
+    sv_p = np.linalg.svd(gram_p_raw, compute_uv=False)
+    gram_p_cond = float(sv_p[0] / max(sv_p[-1], 1e-30)) if len(sv_p) else float("inf")
+    gram_p = gram_p_raw + float(reg) * max(float(np.trace(gram_p_raw)) / 3.0, 1.0) * np.eye(3)
     lam_p = np.linalg.solve(gram_p, gap_p)
     dcp = lam_p @ bp
     cp_out = cp0 + dcp
+    post_res_p = np.asarray(target_pressure_fx_fz_my, dtype=np.float64) - (bp * (a * cp_out)[None, :]).sum(axis=1)
 
     # 2. Tangential skin-friction projection + optional (Fx, Fz, My) closure.
     cf0_tan = cf0 - (cf0 * n).sum(axis=1, keepdims=True) * n
+    gram_f_cond = 1.0
+    post_res_f = np.zeros(3, dtype=np.float64)
+    gap_f = np.zeros(3, dtype=np.float64)
     if target_friction_fx_fz_my is not None:
         ex = np.zeros_like(n)
         ex[:, 0] = 1.0
@@ -368,13 +383,16 @@ def enforce_load_conservative_projection(
         )
         cur_f = np.einsum("kni,ni,n->k", bf, cf0_tan, a)
         gap_f = np.asarray(target_friction_fx_fz_my, dtype=np.float64) - cur_f
-        gram_f = np.einsum("kni,lni,n->kl", bf, bf, a)
-        gram_f = gram_f + float(reg) * max(float(np.trace(gram_f)) / 3.0, 1.0) * np.eye(3)
+        gram_f_raw = np.einsum("kni,lni,n->kl", bf, bf, a)
+        sv_f = np.linalg.svd(gram_f_raw, compute_uv=False)
+        gram_f_cond = float(sv_f[0] / max(sv_f[-1], 1e-30)) if len(sv_f) else float("inf")
+        gram_f = gram_f_raw + float(reg) * max(float(np.trace(gram_f_raw)) / 3.0, 1.0) * np.eye(3)
         lam_f = np.linalg.solve(gram_f, gap_f)
         dcf = np.einsum("k,kni->ni", lam_f, bf)
         # Re-project numerically to ensure machine-precision tangency.
         cf_out = cf0_tan + dcf
         cf_out = cf_out - (cf_out * n).sum(axis=1, keepdims=True) * n
+        post_res_f = np.asarray(target_friction_fx_fz_my, dtype=np.float64) - np.einsum("kni,ni,n->k", bf, cf_out, a)
     else:
         dcf = np.zeros_like(cf0_tan)
         cf_out = cf0_tan
@@ -384,6 +402,8 @@ def enforce_load_conservative_projection(
     dcf_rms = float(np.sqrt(np.sum(a[:, None] * dcf * dcf) / (3.0 * a_sum)))
     dcf_max = float(np.max(np.linalg.norm(dcf, axis=1))) if len(dcf) else 0.0
     cf_norm_rms = float(np.sqrt(np.sum(a * ((cf0 * n).sum(axis=1) ** 2)) / (3.0 * a_sum)))
+    rank_deficient = bool((gram_p_cond > 1e10) or (gram_f_cond > 1e10))
+    post_max_res = float(max(np.max(np.abs(post_res_p)), np.max(np.abs(post_res_f))))
     diag = {
         "dcp_rms": dcp_rms,
         "dcp_max": dcp_max,
@@ -391,6 +411,14 @@ def enforce_load_conservative_projection(
         "dcf_max": dcf_max,
         "cf_dropped_normal_rms": cf_norm_rms,
         "pressure_gap_fx_fz_my": [float(v) for v in gap_p],
+        "friction_gap_fx_fz_my": [float(v) for v in gap_f],
+        "post_pressure_res_fx_fz_my": [float(v) for v in post_res_p],
+        "post_friction_res_fx_fz_my": [float(v) for v in post_res_f],
+        "post_max_load_residual": post_max_res,
+        "gram_p_cond": gram_p_cond,
+        "gram_f_cond": gram_f_cond,
+        "rank_deficient": rank_deficient,
+        "loads_conserved": bool((not rank_deficient) and post_max_res < 1e-6),
     }
     return cp_out, cf_out, diag
 

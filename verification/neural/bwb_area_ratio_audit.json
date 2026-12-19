@@ -1,0 +1,2434 @@
+{
+  "schema": "dpanel_bwb_area_ratio_audit_v1",
+  "geoms": [
+    "geom_000",
+    "geom_001",
+    "geom_002",
+    "geom_003",
+    "geom_004",
+    "geom_005"
+  ],
+  "n_cases": 56,
+  "old_max_area_ratio_4": {
+    "converged": 44,
+    "total": 56,
+    "rate": 0.7857142857142857,
+    "total_seconds": 165.08
+  },
+  "new_max_area_ratio_inf": {
+    "converged": 53,
+    "total": 56,
+    "rate": 0.9464285714285714,
+    "total_seconds": 184.47
+  },
+  "n_newly_admitted": 9,
+  "newly_admitted_cases": [
+    {
+      "case_name": "case_0006",
+      "geom_name": "geom_000",
+      "alpha_deg": -3.184,
+      "mach": 0.4592,
+      "rans_CL": -0.065171,
+      "rans_CD": 0.00489126,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": -0.07233898418477296,
+        "CD_pressure": 0.0014751552254814316,
+        "seconds": 4.067
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.07929572132488057,
+        "CD_pressure": 0.0017004647416315397,
+        "seconds": 6.975,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 16.912244815391432,
+          "min_area_ratio_vs_material": 0.44260717863624677,
+          "min_wake_area": 0.00927554928896772,
+          "min_wake_angle_deg": 1.0554912362700366
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0010",
+      "geom_name": "geom_001",
+      "alpha_deg": -9.764,
+      "mach": 0.1222,
+      "rans_CL": -0.244817,
+      "rans_CD": 0.0279011,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": -0.249910356993971,
+        "CD_pressure": 0.008490755187439062,
+        "seconds": 4.858
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.24987919507502118,
+        "CD_pressure": 0.008468300099010543,
+        "seconds": 3.132,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 8.4393291464352,
+          "min_area_ratio_vs_material": 0.07780028414518546,
+          "min_wake_area": 0.005268127326247188,
+          "min_wake_angle_deg": 0.6035832272123353
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0011",
+      "geom_name": "geom_001",
+      "alpha_deg": 3.826,
+      "mach": 0.3878,
+      "rans_CL": 0.118313,
+      "rans_CD": 0.00948392,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": 0.11630713957085308,
+        "CD_pressure": 0.0017075827564968164,
+        "seconds": 3.489
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.11628924161776341,
+        "CD_pressure": 0.0017019954192889059,
+        "seconds": 3.821,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 9.355421405502543,
+          "min_area_ratio_vs_material": 0.11589202547837177,
+          "min_wake_area": 0.007838004423986364,
+          "min_wake_angle_deg": 0.8960796533240609
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0013",
+      "geom_name": "geom_001",
+      "alpha_deg": -5.451,
+      "mach": 0.4444,
+      "rans_CL": -0.155495,
+      "rans_CD": 0.00829665,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": -0.14487394384055874,
+        "CD_pressure": 0.002849772655875192,
+        "seconds": 4.427
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.1448422261761773,
+        "CD_pressure": 0.0028333672031094154,
+        "seconds": 5.23,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 10.166878128928518,
+          "min_area_ratio_vs_material": 0.13067076134949357,
+          "min_wake_area": 0.008790018581071379,
+          "min_wake_angle_deg": 1.0042956695186889
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0014",
+      "geom_name": "geom_001",
+      "alpha_deg": 15.55,
+      "mach": 0.2818,
+      "rans_CL": 0.302393,
+      "rans_CD": 0.0612222,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": 0.4308193976665566,
+        "CD_pressure": 0.02486800216999763,
+        "seconds": 7.454
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.43066669563217813,
+        "CD_pressure": 0.024754190261431067,
+        "seconds": 4.959,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 9.475591410734546,
+          "min_area_ratio_vs_material": 0.055678345813758016,
+          "min_wake_area": 0.0037701740846386228,
+          "min_wake_angle_deg": 0.4299390793209287
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0015",
+      "geom_name": "geom_001",
+      "alpha_deg": 7.233,
+      "mach": 0.4836,
+      "rans_CL": 0.222224,
+      "rans_CD": 0.0147495,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": 0.21812786570617224,
+        "CD_pressure": 0.006260294585489545,
+        "seconds": 1.825
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.21807879695675134,
+        "CD_pressure": 0.006226654662256204,
+        "seconds": 2.126,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 10.804385413757643,
+          "min_area_ratio_vs_material": 0.19480120550123428,
+          "min_wake_area": 0.01070520462773724,
+          "min_wake_angle_deg": 1.2130539092285233
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0016",
+      "geom_name": "geom_001",
+      "alpha_deg": -3.94,
+      "mach": 0.3547,
+      "rans_CL": -0.103721,
+      "rans_CD": 0.0072335,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": -0.099753309182189,
+        "CD_pressure": 0.0013372298679186945,
+        "seconds": 2.813
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.09973506112640666,
+        "CD_pressure": 0.001331208363546775,
+        "seconds": 3.108,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 9.08687774384032,
+          "min_area_ratio_vs_material": 0.04548819675557762,
+          "min_wake_area": 0.003065356081400383,
+          "min_wake_angle_deg": 0.3507155992000843
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0017",
+      "geom_name": "geom_001",
+      "alpha_deg": 13.46,
+      "mach": 0.08578,
+      "rans_CL": 0.325761,
+      "rans_CD": 0.0495396,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": 0.36589564376554856,
+        "CD_pressure": 0.017873955644333854,
+        "seconds": 6.805
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.3658458186069278,
+        "CD_pressure": 0.017836536758069378,
+        "seconds": 7.486,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 8.593761624831723,
+          "min_area_ratio_vs_material": 0.1003882999320053,
+          "min_wake_area": 0.006536961416493461,
+          "min_wake_angle_deg": 0.7477013883392092
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0018",
+      "geom_name": "geom_001",
+      "alpha_deg": 8.996,
+      "mach": 0.2403,
+      "rans_CL": 0.245051,
+      "rans_CD": 0.0213132,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": 0.2528396668228929,
+        "CD_pressure": 0.00841450450118609,
+        "seconds": 4.012
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.25279694548924053,
+        "CD_pressure": 0.008388531972249536,
+        "seconds": 2.726,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 8.757050646848574,
+          "min_area_ratio_vs_material": 0.04261976609551413,
+          "min_wake_area": 0.0028859323185381437,
+          "min_wake_angle_deg": 0.32991601589598185
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    }
+  ],
+  "rows": [
+    {
+      "case_name": "case_0000",
+      "geom_name": "geom_000",
+      "alpha_deg": 0.7674,
+      "mach": 0.138,
+      "rans_CL": 0.0207915,
+      "rans_CD": 0.00972309,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.024623671355424682,
+        "CD_pressure": 0.00038219997900101606,
+        "seconds": 7.203
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.024623671355454887,
+        "CD_pressure": 0.0003821999790015752,
+        "seconds": 3.177,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 14.239329541900178,
+          "min_area_ratio_vs_material": 0.5668204856349569,
+          "min_wake_area": 0.00925889210156576,
+          "min_wake_angle_deg": 1.054319404284917
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0002",
+      "geom_name": "geom_000",
+      "alpha_deg": 10.01,
+      "mach": 0.4318,
+      "rans_CL": 0.18817,
+      "rans_CD": 0.0184713,
+      "old_4": {
+        "converged": false,
+        "status": "completed",
+        "CL": 0.2498495962393838,
+        "CD_pressure": 0.01198703360226934,
+        "seconds": 18.45
+      },
+      "new_inf": {
+        "converged": false,
+        "status": "completed",
+        "CL": 0.24984959623926303,
+        "CD_pressure": 0.011987033602269397,
+        "seconds": 18.33,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 17.946570703991718,
+          "min_area_ratio_vs_material": 0.3705383154167082,
+          "min_wake_area": 0.009287748851459748,
+          "min_wake_angle_deg": 1.0509171246591933
+        },
+        "geometry_checks": {
+          "inner": false,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0003",
+      "geom_name": "geom_000",
+      "alpha_deg": 11.76,
+      "mach": 0.2187,
+      "rans_CL": 0.203843,
+      "rans_CD": 0.0238407,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.26383679635824575,
+        "CD_pressure": 0.013161167708408045,
+        "seconds": 6.884
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.26383679635776675,
+        "CD_pressure": 0.013161167708363656,
+        "seconds": 7.204,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 16.61045398912567,
+          "min_area_ratio_vs_material": 0.5818143842076585,
+          "min_wake_area": 0.009271509555066724,
+          "min_wake_angle_deg": 1.0534409473202122
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0004",
+      "geom_name": "geom_000",
+      "alpha_deg": -9.075,
+      "mach": 0.1428,
+      "rans_CL": -0.161686,
+      "rans_CD": 0.0195548,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.19831458853799186,
+        "CD_pressure": 0.008158147804900592,
+        "seconds": 9.25
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.19831458853817124,
+        "CD_pressure": 0.008158147804925195,
+        "seconds": 7.927,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 15.431811879309599,
+          "min_area_ratio_vs_material": 0.5800504076305432,
+          "min_wake_area": 0.009303928614721377,
+          "min_wake_angle_deg": 1.059120992820278
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0006",
+      "geom_name": "geom_000",
+      "alpha_deg": -3.184,
+      "mach": 0.4592,
+      "rans_CL": -0.065171,
+      "rans_CD": 0.00489126,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": -0.07233898418477296,
+        "CD_pressure": 0.0014751552254814316,
+        "seconds": 4.067
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.07929572132488057,
+        "CD_pressure": 0.0017004647416315397,
+        "seconds": 6.975,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 16.912244815391432,
+          "min_area_ratio_vs_material": 0.44260717863624677,
+          "min_wake_area": 0.00927554928896772,
+          "min_wake_angle_deg": 1.0554912362700366
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0007",
+      "geom_name": "geom_000",
+      "alpha_deg": 19.92,
+      "mach": 0.3201,
+      "rans_CL": 0.221494,
+      "rans_CD": 0.0762782,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": 0.40468311434563486,
+        "CD_pressure": 0.03055605139228443,
+        "seconds": 10.666
+      },
+      "new_inf": {
+        "converged": false,
+        "status": "blocked_intersection",
+        "CL": 0.4056384672089248,
+        "CD_pressure": 0.03058290683627999,
+        "seconds": 20.168,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 13.539279489498918,
+          "min_area_ratio_vs_material": 0.1251780901629758,
+          "min_wake_area": 0.007339485624289749,
+          "min_wake_angle_deg": 0.8248366278772803
+        },
+        "geometry_checks": {
+          "inner": false,
+          "map": false,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": false,
+          "geometry": false
+        }
+      }
+    },
+    {
+      "case_name": "case_0008",
+      "geom_name": "geom_000",
+      "alpha_deg": 16.17,
+      "mach": 0.2943,
+      "rans_CL": 0.192662,
+      "rans_CD": 0.0521323,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": 0.33570129857040104,
+        "CD_pressure": 0.020932489398097488,
+        "seconds": 13.311
+      },
+      "new_inf": {
+        "converged": false,
+        "status": "blocked_intersection",
+        "CL": 0.3368733002972599,
+        "CD_pressure": 0.02102692015810439,
+        "seconds": 27.451,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 11.245414968833648,
+          "min_area_ratio_vs_material": 0.042952504377307556,
+          "min_wake_area": 0.001466975680133068,
+          "min_wake_angle_deg": 0.16545760530615003
+        },
+        "geometry_checks": {
+          "inner": false,
+          "map": false,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": false,
+          "geometry": false
+        }
+      }
+    },
+    {
+      "case_name": "case_0009",
+      "geom_name": "geom_000",
+      "alpha_deg": 2.749,
+      "mach": 0.2724,
+      "rans_CL": 0.0615288,
+      "rans_CD": 0.00626119,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.07605730737851922,
+        "CD_pressure": 0.0013525257202167947,
+        "seconds": 5.481
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.07605730737849134,
+        "CD_pressure": 0.0013525257202153724,
+        "seconds": 5.684,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 14.746800840423578,
+          "min_area_ratio_vs_material": 0.5799878125774015,
+          "min_wake_area": 0.0092566133299302,
+          "min_wake_angle_deg": 1.053829386021836
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0010",
+      "geom_name": "geom_001",
+      "alpha_deg": -9.764,
+      "mach": 0.1222,
+      "rans_CL": -0.244817,
+      "rans_CD": 0.0279011,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": -0.249910356993971,
+        "CD_pressure": 0.008490755187439062,
+        "seconds": 4.858
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.24987919507502118,
+        "CD_pressure": 0.008468300099010543,
+        "seconds": 3.132,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 8.4393291464352,
+          "min_area_ratio_vs_material": 0.07780028414518546,
+          "min_wake_area": 0.005268127326247188,
+          "min_wake_angle_deg": 0.6035832272123353
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0011",
+      "geom_name": "geom_001",
+      "alpha_deg": 3.826,
+      "mach": 0.3878,
+      "rans_CL": 0.118313,
+      "rans_CD": 0.00948392,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": 0.11630713957085308,
+        "CD_pressure": 0.0017075827564968164,
+        "seconds": 3.489
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.11628924161776341,
+        "CD_pressure": 0.0017019954192889059,
+        "seconds": 3.821,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 9.355421405502543,
+          "min_area_ratio_vs_material": 0.11589202547837177,
+          "min_wake_area": 0.007838004423986364,
+          "min_wake_angle_deg": 0.8960796533240609
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0012",
+      "geom_name": "geom_001",
+      "alpha_deg": 1.683,
+      "mach": 0.1867,
+      "rans_CL": 0.0558192,
+      "rans_CD": 0.00901149,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.05426292360966211,
+        "CD_pressure": 0.0003158299413584983,
+        "seconds": 1.969
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.05426292360966152,
+        "CD_pressure": 0.0003158299413582056,
+        "seconds": 1.529,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 7.737902676914747,
+          "min_area_ratio_vs_material": 0.1597041886733207,
+          "min_wake_area": 0.010686296090774906,
+          "min_wake_angle_deg": 1.2159568505026068
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0013",
+      "geom_name": "geom_001",
+      "alpha_deg": -5.451,
+      "mach": 0.4444,
+      "rans_CL": -0.155495,
+      "rans_CD": 0.00829665,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": -0.14487394384055874,
+        "CD_pressure": 0.002849772655875192,
+        "seconds": 4.427
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.1448422261761773,
+        "CD_pressure": 0.0028333672031094154,
+        "seconds": 5.23,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 10.166878128928518,
+          "min_area_ratio_vs_material": 0.13067076134949357,
+          "min_wake_area": 0.008790018581071379,
+          "min_wake_angle_deg": 1.0042956695186889
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0014",
+      "geom_name": "geom_001",
+      "alpha_deg": 15.55,
+      "mach": 0.2818,
+      "rans_CL": 0.302393,
+      "rans_CD": 0.0612222,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": 0.4308193976665566,
+        "CD_pressure": 0.02486800216999763,
+        "seconds": 7.454
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.43066669563217813,
+        "CD_pressure": 0.024754190261431067,
+        "seconds": 4.959,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 9.475591410734546,
+          "min_area_ratio_vs_material": 0.055678345813758016,
+          "min_wake_area": 0.0037701740846386228,
+          "min_wake_angle_deg": 0.4299390793209287
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0015",
+      "geom_name": "geom_001",
+      "alpha_deg": 7.233,
+      "mach": 0.4836,
+      "rans_CL": 0.222224,
+      "rans_CD": 0.0147495,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": 0.21812786570617224,
+        "CD_pressure": 0.006260294585489545,
+        "seconds": 1.825
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.21807879695675134,
+        "CD_pressure": 0.006226654662256204,
+        "seconds": 2.126,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 10.804385413757643,
+          "min_area_ratio_vs_material": 0.19480120550123428,
+          "min_wake_area": 0.01070520462773724,
+          "min_wake_angle_deg": 1.2130539092285233
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0016",
+      "geom_name": "geom_001",
+      "alpha_deg": -3.94,
+      "mach": 0.3547,
+      "rans_CL": -0.103721,
+      "rans_CD": 0.0072335,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": -0.099753309182189,
+        "CD_pressure": 0.0013372298679186945,
+        "seconds": 2.813
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.09973506112640666,
+        "CD_pressure": 0.001331208363546775,
+        "seconds": 3.108,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 9.08687774384032,
+          "min_area_ratio_vs_material": 0.04548819675557762,
+          "min_wake_area": 0.003065356081400383,
+          "min_wake_angle_deg": 0.3507155992000843
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0017",
+      "geom_name": "geom_001",
+      "alpha_deg": 13.46,
+      "mach": 0.08578,
+      "rans_CL": 0.325761,
+      "rans_CD": 0.0495396,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": 0.36589564376554856,
+        "CD_pressure": 0.017873955644333854,
+        "seconds": 6.805
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.3658458186069278,
+        "CD_pressure": 0.017836536758069378,
+        "seconds": 7.486,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 8.593761624831723,
+          "min_area_ratio_vs_material": 0.1003882999320053,
+          "min_wake_area": 0.006536961416493461,
+          "min_wake_angle_deg": 0.7477013883392092
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0018",
+      "geom_name": "geom_001",
+      "alpha_deg": 8.996,
+      "mach": 0.2403,
+      "rans_CL": 0.245051,
+      "rans_CD": 0.0213132,
+      "old_4": {
+        "converged": false,
+        "status": "blocked_area",
+        "CL": 0.2528396668228929,
+        "CD_pressure": 0.00841450450118609,
+        "seconds": 4.012
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.25279694548924053,
+        "CD_pressure": 0.008388531972249536,
+        "seconds": 2.726,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 8.757050646848574,
+          "min_area_ratio_vs_material": 0.04261976609551413,
+          "min_wake_area": 0.0028859323185381437,
+          "min_wake_angle_deg": 0.32991601589598185
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0019",
+      "geom_name": "geom_001",
+      "alpha_deg": 19.89,
+      "mach": 0.1443,
+      "rans_CL": 0.361094,
+      "rans_CD": 0.0967643,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.5325591476836155,
+        "CD_pressure": 0.038510324718375344,
+        "seconds": 7.751
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.5325591476836374,
+        "CD_pressure": 0.03851032471840433,
+        "seconds": 6.675,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 9.038755909116437,
+          "min_area_ratio_vs_material": 0.16700678091904678,
+          "min_wake_area": 0.010406143039410995,
+          "min_wake_angle_deg": 1.1893776026816552
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0020",
+      "geom_name": "geom_002",
+      "alpha_deg": -2.055,
+      "mach": 0.3475,
+      "rans_CL": -0.0446316,
+      "rans_CD": 0.00510758,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.043360735281046475,
+        "CD_pressure": 0.00022765422489673542,
+        "seconds": 0.744
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.04336073528103737,
+        "CD_pressure": 0.00022765422489687414,
+        "seconds": 0.724,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.136945612904295,
+          "min_area_ratio_vs_material": 0.5192400217144908,
+          "min_wake_area": 0.006381341886900946,
+          "min_wake_angle_deg": 0.7274411049693374
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0021",
+      "geom_name": "geom_002",
+      "alpha_deg": 14.09,
+      "mach": 0.1314,
+      "rans_CL": 0.291479,
+      "rans_CD": 0.0451351,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.31725874145585153,
+        "CD_pressure": 0.020228209805805687,
+        "seconds": 1.255
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.31725874145582267,
+        "CD_pressure": 0.020228209805793457,
+        "seconds": 1.286,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.50304858182716,
+          "min_area_ratio_vs_material": 0.6003617338362142,
+          "min_wake_area": 0.006403622416155274,
+          "min_wake_angle_deg": 0.7293243902652765
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0022",
+      "geom_name": "geom_002",
+      "alpha_deg": 13.87,
+      "mach": 0.2149,
+      "rans_CL": 0.263336,
+      "rans_CD": 0.0436148,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.3149019017441652,
+        "CD_pressure": 0.01988649460557672,
+        "seconds": 0.977
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.31490190174421356,
+        "CD_pressure": 0.01988649460562433,
+        "seconds": 1.347,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.480325801521637,
+          "min_area_ratio_vs_material": 0.6010901584164777,
+          "min_wake_area": 0.006408086758152516,
+          "min_wake_angle_deg": 0.7284598881262033
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0023",
+      "geom_name": "geom_002",
+      "alpha_deg": 3.477,
+      "mach": 0.4568,
+      "rans_CL": 0.0830844,
+      "rans_CD": 0.00996992,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.08536808751553009,
+        "CD_pressure": 0.001273180059103218,
+        "seconds": 1.277
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.08536808751551482,
+        "CD_pressure": 0.0012731800590996016,
+        "seconds": 1.281,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.1365764193021635,
+          "min_area_ratio_vs_material": 0.5308439838116581,
+          "min_wake_area": 0.006374167214490805,
+          "min_wake_angle_deg": 0.7260863361086193
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0024",
+      "geom_name": "geom_002",
+      "alpha_deg": 7.197,
+      "mach": 0.4102,
+      "rans_CL": 0.171581,
+      "rans_CD": 0.0132531,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.17092847299091551,
+        "CD_pressure": 0.005662603030172567,
+        "seconds": 1.215
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.17092847299092548,
+        "CD_pressure": 0.005662603030178548,
+        "seconds": 2.7,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.1883871751700115,
+          "min_area_ratio_vs_material": 0.5568580374236711,
+          "min_wake_area": 0.006383794703551831,
+          "min_wake_angle_deg": 0.7256406792570058
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0025",
+      "geom_name": "geom_002",
+      "alpha_deg": 1.969,
+      "mach": 0.3867,
+      "rans_CL": 0.0508152,
+      "rans_CD": 0.00478583,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.049138165005201406,
+        "CD_pressure": 0.0003034422035256903,
+        "seconds": 1.218
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.049138165005245975,
+        "CD_pressure": 0.00030344220352946147,
+        "seconds": 1.012,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.13362281183998,
+          "min_area_ratio_vs_material": 0.5229963898612501,
+          "min_wake_area": 0.006373092413613872,
+          "min_wake_angle_deg": 0.7264530965753798
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0026",
+      "geom_name": "geom_002",
+      "alpha_deg": -4.175,
+      "mach": 0.2849,
+      "rans_CL": -0.0898126,
+      "rans_CD": 0.0103037,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.09083901339150208,
+        "CD_pressure": 0.0015252786554704248,
+        "seconds": 0.958
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.0908390133915173,
+        "CD_pressure": 0.0015252786554720717,
+        "seconds": 0.87,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.156157429017347,
+          "min_area_ratio_vs_material": 0.5257031533454924,
+          "min_wake_area": 0.006389889049822713,
+          "min_wake_angle_deg": 0.7282130000728916
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0027",
+      "geom_name": "geom_002",
+      "alpha_deg": 9.636,
+      "mach": 0.1805,
+      "rans_CL": 0.215115,
+      "rans_CD": 0.0216413,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.21955100411788875,
+        "CD_pressure": 0.009491512657898571,
+        "seconds": 1.624
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.21955100411789372,
+        "CD_pressure": 0.009491512657899668,
+        "seconds": 1.924,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.251404777624671,
+          "min_area_ratio_vs_material": 0.5757838729892722,
+          "min_wake_area": 0.006383997097355477,
+          "min_wake_angle_deg": 0.7271079387461747
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0028",
+      "geom_name": "geom_002",
+      "alpha_deg": -9.906,
+      "mach": 0.09314,
+      "rans_CL": -0.211676,
+      "rans_CD": 0.0291607,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.21525497299292098,
+        "CD_pressure": 0.009283351190300698,
+        "seconds": 1.603
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.2152549729929065,
+        "CD_pressure": 0.009283351190300031,
+        "seconds": 1.759,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.2583986443163475,
+          "min_area_ratio_vs_material": 0.561302252988647,
+          "min_wake_area": 0.006421854069212349,
+          "min_wake_angle_deg": 0.7321269303134329
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0029",
+      "geom_name": "geom_002",
+      "alpha_deg": 19.57,
+      "mach": 0.2734,
+      "rans_CL": 0.300033,
+      "rans_CD": 0.0979448,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.44458417781183307,
+        "CD_pressure": 0.04029504813007591,
+        "seconds": 1.81
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.4445841778118381,
+        "CD_pressure": 0.04029504813008079,
+        "seconds": 1.758,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.9430561959987225,
+          "min_area_ratio_vs_material": 0.6130251079040097,
+          "min_wake_area": 0.006465840408557346,
+          "min_wake_angle_deg": 0.730379743627819
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0030",
+      "geom_name": "geom_003",
+      "alpha_deg": 17.04,
+      "mach": 0.1922,
+      "rans_CL": 0.285778,
+      "rans_CD": 0.0589912,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.3085664233446452,
+        "CD_pressure": 0.033515573702167935,
+        "seconds": 1.839
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.3085664233447495,
+        "CD_pressure": 0.03351557370220245,
+        "seconds": 1.624,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.783687765043095,
+          "min_area_ratio_vs_material": 0.6364809541969424,
+          "min_wake_area": 0.003678295818500588,
+          "min_wake_angle_deg": 0.41873716718198184
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0031",
+      "geom_name": "geom_003",
+      "alpha_deg": 4.272,
+      "mach": 0.3376,
+      "rans_CL": 0.0822539,
+      "rans_CD": 0.00846705,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.07990063498672069,
+        "CD_pressure": 0.0021647284870999427,
+        "seconds": 0.802
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.07990063498668357,
+        "CD_pressure": 0.0021647284870938612,
+        "seconds": 0.978,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.169388039611686,
+          "min_area_ratio_vs_material": 0.5434262359847138,
+          "min_wake_area": 0.003625509221498093,
+          "min_wake_angle_deg": 0.41379289111185974
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0032",
+      "geom_name": "geom_003",
+      "alpha_deg": 16.48,
+      "mach": 0.25,
+      "rans_CL": 0.267681,
+      "rans_CD": 0.0574009,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.3002687165413216,
+        "CD_pressure": 0.03160652425883649,
+        "seconds": 1.326
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.30026871654131204,
+        "CD_pressure": 0.031606524258836866,
+        "seconds": 1.629,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.727395516544694,
+          "min_area_ratio_vs_material": 0.6362995295547966,
+          "min_wake_area": 0.00367775709423357,
+          "min_wake_angle_deg": 0.4178153797479127
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0033",
+      "geom_name": "geom_003",
+      "alpha_deg": 0.9686,
+      "mach": 0.3873,
+      "rans_CL": 0.0200852,
+      "rans_CD": 0.00406896,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.019525325465099375,
+        "CD_pressure": 0.0001079821604518654,
+        "seconds": 0.716
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.019525325465092353,
+        "CD_pressure": 0.00010798216045283172,
+        "seconds": 0.527,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.150512361286629,
+          "min_area_ratio_vs_material": 0.5253987931629323,
+          "min_wake_area": 0.003624867664655432,
+          "min_wake_angle_deg": 0.4139880619756917
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0034",
+      "geom_name": "geom_003",
+      "alpha_deg": 5.984,
+      "mach": 0.1726,
+      "rans_CL": 0.112594,
+      "rans_CD": 0.0140244,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.10964094990517982,
+        "CD_pressure": 0.004111513274216745,
+        "seconds": 1.062
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.10964094990517155,
+        "CD_pressure": 0.004111513274217382,
+        "seconds": 1.025,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.192975988104639,
+          "min_area_ratio_vs_material": 0.5570140862657993,
+          "min_wake_area": 0.0036273999198102877,
+          "min_wake_angle_deg": 0.41415396536563676
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0035",
+      "geom_name": "geom_003",
+      "alpha_deg": -6.657,
+      "mach": 0.06672,
+      "rans_CL": -0.123912,
+      "rans_CD": 0.0259909,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.11733283943492756,
+        "CD_pressure": 0.004774360621502277,
+        "seconds": 1.145
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.1173328394348983,
+        "CD_pressure": 0.004774360621499031,
+        "seconds": 1.241,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.216697517090258,
+          "min_area_ratio_vs_material": 0.5521487359763257,
+          "min_wake_area": 0.0036456527625611927,
+          "min_wake_angle_deg": 0.41639642483855843
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0036",
+      "geom_name": "geom_003",
+      "alpha_deg": -9.666,
+      "mach": 0.4559,
+      "rans_CL": -0.169709,
+      "rans_CD": 0.0191062,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.1774298322533086,
+        "CD_pressure": 0.010884899726043243,
+        "seconds": 1.053
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.17742983225337397,
+        "CD_pressure": 0.010884899726054897,
+        "seconds": 1.038,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.265151571951667,
+          "min_area_ratio_vs_material": 0.587896990473243,
+          "min_wake_area": 0.0036703071475310267,
+          "min_wake_angle_deg": 0.41657377050441236
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0037",
+      "geom_name": "geom_003",
+      "alpha_deg": 9.611,
+      "mach": 0.2879,
+      "rans_CL": 0.179223,
+      "rans_CD": 0.0198903,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.17681132272459543,
+        "CD_pressure": 0.010769159519495256,
+        "seconds": 1.108
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.17681132272467961,
+        "CD_pressure": 0.010769159519520947,
+        "seconds": 0.959,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.249361132261354,
+          "min_area_ratio_vs_material": 0.5993424522996262,
+          "min_wake_area": 0.0036396793836698687,
+          "min_wake_angle_deg": 0.4146585566802219
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0038",
+      "geom_name": "geom_003",
+      "alpha_deg": -2.679,
+      "mach": 0.1035,
+      "rans_CL": -0.0485878,
+      "rans_CD": 0.0137999,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.04644452462318306,
+        "CD_pressure": 0.0007371276343852978,
+        "seconds": 0.838
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.046444524623171696,
+        "CD_pressure": 0.0007371276343838049,
+        "seconds": 0.688,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.167890142455162,
+          "min_area_ratio_vs_material": 0.5255413345749212,
+          "min_wake_area": 0.0036313040455300117,
+          "min_wake_angle_deg": 0.414748048407508
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0039",
+      "geom_name": "geom_003",
+      "alpha_deg": 13.43,
+      "mach": 0.4408,
+      "rans_CL": 0.207355,
+      "rans_CD": 0.038343,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.2522424610119077,
+        "CD_pressure": 0.021943905028483514,
+        "seconds": 0.991
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.2522424610120096,
+        "CD_pressure": 0.021943905028528832,
+        "seconds": 1.224,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.455600278954724,
+          "min_area_ratio_vs_material": 0.6251231511939472,
+          "min_wake_area": 0.0036686338686207245,
+          "min_wake_angle_deg": 0.41431795198666127
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0041",
+      "geom_name": "geom_004",
+      "alpha_deg": -8.873,
+      "mach": 0.3646,
+      "rans_CL": -0.230503,
+      "rans_CD": 0.0192854,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.22895165061916073,
+        "CD_pressure": 0.010453537910887973,
+        "seconds": 2.012
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.2289516506191174,
+        "CD_pressure": 0.010453537910876652,
+        "seconds": 1.852,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.251572901020057,
+          "min_area_ratio_vs_material": 0.5546879778027232,
+          "min_wake_area": 0.00536332203657775,
+          "min_wake_angle_deg": 0.6095183959521583
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0042",
+      "geom_name": "geom_004",
+      "alpha_deg": 6.72,
+      "mach": 0.113,
+      "rans_CL": 0.176082,
+      "rans_CD": 0.0223952,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.17508843456925274,
+        "CD_pressure": 0.0059589380157493025,
+        "seconds": 1.321
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.1750884345693856,
+        "CD_pressure": 0.00595893801577308,
+        "seconds": 1.554,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.209650561432575,
+          "min_area_ratio_vs_material": 0.5517174238634288,
+          "min_wake_area": 0.005315412044631446,
+          "min_wake_angle_deg": 0.6060864592545122
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0043",
+      "geom_name": "geom_004",
+      "alpha_deg": 17.96,
+      "mach": 0.1401,
+      "rans_CL": 0.386619,
+      "rans_CD": 0.0869511,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.4596705582317823,
+        "CD_pressure": 0.04279508425380266,
+        "seconds": 1.771
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.4596705582317099,
+        "CD_pressure": 0.04279508425379051,
+        "seconds": 1.819,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.709266551472234,
+          "min_area_ratio_vs_material": 0.6083417680196347,
+          "min_wake_area": 0.005382728442317923,
+          "min_wake_angle_deg": 0.6127275350453752
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0044",
+      "geom_name": "geom_004",
+      "alpha_deg": -5.199,
+      "mach": 0.4206,
+      "rans_CL": -0.140598,
+      "rans_CD": 0.00887881,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.13465424550101224,
+        "CD_pressure": 0.0035771641546817902,
+        "seconds": 1.06
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.13465424550103117,
+        "CD_pressure": 0.0035771641546840467,
+        "seconds": 1.341,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.170688092709153,
+          "min_area_ratio_vs_material": 0.5348658374923778,
+          "min_wake_area": 0.005336018780367397,
+          "min_wake_angle_deg": 0.6075741304867398
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0045",
+      "geom_name": "geom_004",
+      "alpha_deg": 15.88,
+      "mach": 0.4075,
+      "rans_CL": 0.311253,
+      "rans_CD": 0.0707471,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.4239357124740719,
+        "CD_pressure": 0.03580239732955572,
+        "seconds": 1.299
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.42393571247403733,
+        "CD_pressure": 0.03580239732957045,
+        "seconds": 1.55,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.524724703465769,
+          "min_area_ratio_vs_material": 0.6159451099428968,
+          "min_wake_area": 0.005394826489585415,
+          "min_wake_angle_deg": 0.6066202665229007
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0046",
+      "geom_name": "geom_004",
+      "alpha_deg": -0.6172,
+      "mach": 0.2683,
+      "rans_CL": -0.0132944,
+      "rans_CD": 0.00987332,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.013148228941922174,
+        "CD_pressure": -4.472709307815669e-05,
+        "seconds": 0.779
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.013148228941924332,
+        "CD_pressure": -4.472709307762994e-05,
+        "seconds": 0.698,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.141670009187399,
+          "min_area_ratio_vs_material": 0.5219541900466642,
+          "min_wake_area": 0.005315045144436508,
+          "min_wake_angle_deg": 0.6061624030296849
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0048",
+      "geom_name": "geom_004",
+      "alpha_deg": -1.875,
+      "mach": 0.06838,
+      "rans_CL": -0.0463248,
+      "rans_CD": 0.0225228,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.04513930430951467,
+        "CD_pressure": 0.00033178246794248535,
+        "seconds": 0.789
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.04513930430952997,
+        "CD_pressure": 0.00033178246794269564,
+        "seconds": 0.76,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.15396668966858,
+          "min_area_ratio_vs_material": 0.5219493863129906,
+          "min_wake_area": 0.005318344867631643,
+          "min_wake_angle_deg": 0.6065523327627579
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0049",
+      "geom_name": "geom_004",
+      "alpha_deg": 3.428,
+      "mach": 0.1946,
+      "rans_CL": 0.0926381,
+      "rans_CD": 0.0104455,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.09118821846623656,
+        "CD_pressure": 0.0015360312365644523,
+        "seconds": 0.936
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.09118821846624497,
+        "CD_pressure": 0.0015360312365653775,
+        "seconds": 0.824,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.157690308964386,
+          "min_area_ratio_vs_material": 0.5322026930548412,
+          "min_wake_area": 0.005310905064182204,
+          "min_wake_angle_deg": 0.605588946051104
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0050",
+      "geom_name": "geom_005",
+      "alpha_deg": -2.505,
+      "mach": 0.09455,
+      "rans_CL": -0.0580989,
+      "rans_CD": 0.0172758,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.05698493315714237,
+        "CD_pressure": 0.0006228553900654952,
+        "seconds": 0.744
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.05698493315714618,
+        "CD_pressure": 0.0006228553900646136,
+        "seconds": 0.822,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.077548753615407,
+          "min_area_ratio_vs_material": 0.5400049900601879,
+          "min_wake_area": 0.005804287075388471,
+          "min_wake_angle_deg": 0.6620589954205852
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0051",
+      "geom_name": "geom_005",
+      "alpha_deg": 0.127,
+      "mach": 0.4455,
+      "rans_CL": 0.00651233,
+      "rans_CD": 0.00567225,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.006374337596670906,
+        "CD_pressure": -7.551671483098482e-05,
+        "seconds": 0.74
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.006374337596658998,
+        "CD_pressure": -7.551671483080275e-05,
+        "seconds": 0.642,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.06748799428206,
+          "min_area_ratio_vs_material": 0.5416719832406324,
+          "min_wake_area": 0.005797554351202138,
+          "min_wake_angle_deg": 0.661277512492747
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0052",
+      "geom_name": "geom_005",
+      "alpha_deg": 11.43,
+      "mach": 0.3674,
+      "rans_CL": 0.275824,
+      "rans_CD": 0.028858,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.28488239847644137,
+        "CD_pressure": 0.01706307178544015,
+        "seconds": 1.215
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.2848823984764824,
+        "CD_pressure": 0.0170630717854535,
+        "seconds": 1.016,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.237262431419028,
+          "min_area_ratio_vs_material": 0.5969066004674303,
+          "min_wake_area": 0.005828448923168988,
+          "min_wake_angle_deg": 0.6608304697132227
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0053",
+      "geom_name": "geom_005",
+      "alpha_deg": 17.12,
+      "mach": 0.1151,
+      "rans_CL": 0.374139,
+      "rans_CD": 0.0682958,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.40941749431591157,
+        "CD_pressure": 0.03590885507269649,
+        "seconds": 1.189
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.4094174943159062,
+        "CD_pressure": 0.03590885507269385,
+        "seconds": 1.296,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.5704465608451885,
+          "min_area_ratio_vs_material": 0.6000965015082481,
+          "min_wake_area": 0.005848798757066983,
+          "min_wake_angle_deg": 0.6664078004199689
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0054",
+      "geom_name": "geom_005",
+      "alpha_deg": -6.228,
+      "mach": 0.4592,
+      "rans_CL": -0.161472,
+      "rans_CD": 0.0102174,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.15266353207777064,
+        "CD_pressure": 0.004901521744061864,
+        "seconds": 0.836
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.15266353207777833,
+        "CD_pressure": 0.0049015217440644115,
+        "seconds": 1.834,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.095408872121298,
+          "min_area_ratio_vs_material": 0.5571125290560853,
+          "min_wake_area": 0.005827173593680086,
+          "min_wake_angle_deg": 0.6628514066085456
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0055",
+      "geom_name": "geom_005",
+      "alpha_deg": 3.484,
+      "mach": 0.3251,
+      "rans_CL": 0.0914467,
+      "rans_CD": 0.00691325,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.088453272739049,
+        "CD_pressure": 0.001548694258586354,
+        "seconds": 1.314
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.08845327273901896,
+        "CD_pressure": 0.0015486942585810786,
+        "seconds": 0.783,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.075092093282011,
+          "min_area_ratio_vs_material": 0.5506651989015657,
+          "min_wake_area": 0.005795745874303603,
+          "min_wake_angle_deg": 0.6607669350949205
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0056",
+      "geom_name": "geom_005",
+      "alpha_deg": 10.49,
+      "mach": 0.19,
+      "rans_CL": 0.251016,
+      "rans_CD": 0.028537,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.25547747017842076,
+        "CD_pressure": 0.013715623649774342,
+        "seconds": 1.335
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.2554774701784512,
+        "CD_pressure": 0.013715623649772973,
+        "seconds": 1.142,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.202598221659072,
+          "min_area_ratio_vs_material": 0.5934458489150275,
+          "min_wake_area": 0.005812426225588015,
+          "min_wake_angle_deg": 0.6620955213408647
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0057",
+      "geom_name": "geom_005",
+      "alpha_deg": 7.001,
+      "mach": 0.1538,
+      "rans_CL": 0.172641,
+      "rans_CD": 0.0195474,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.17134267985243498,
+        "CD_pressure": 0.006086137996661906,
+        "seconds": 1.146
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.17134267985241433,
+        "CD_pressure": 0.006086137996660908,
+        "seconds": 1.127,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.090433338104532,
+          "min_area_ratio_vs_material": 0.5727305839207671,
+          "min_wake_area": 0.005799552653099488,
+          "min_wake_angle_deg": 0.6612418767648246
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0058",
+      "geom_name": "geom_005",
+      "alpha_deg": 16.99,
+      "mach": 0.3136,
+      "rans_CL": 0.312943,
+      "rans_CD": 0.0722077,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.41613856034946906,
+        "CD_pressure": 0.03684118445198326,
+        "seconds": 1.262
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": 0.41613856034945795,
+        "CD_pressure": 0.036841184451978426,
+        "seconds": 1.208,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.5456284085035925,
+          "min_area_ratio_vs_material": 0.6046282183010766,
+          "min_wake_area": 0.0058698136813075535,
+          "min_wake_angle_deg": 0.6632735333700683
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    },
+    {
+      "case_name": "case_0059",
+      "geom_name": "geom_005",
+      "alpha_deg": -8.32,
+      "mach": 0.2632,
+      "rans_CL": -0.201891,
+      "rans_CD": 0.0169349,
+      "old_4": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.19764108896937127,
+        "CD_pressure": 0.008264285877208672,
+        "seconds": 1.056
+      },
+      "new_inf": {
+        "converged": true,
+        "status": "completed",
+        "CL": -0.19764108896932955,
+        "CD_pressure": 0.008264285877197412,
+        "seconds": 0.906,
+        "wake_shape": {
+          "max_area_ratio_vs_material": 4.1125466631998995,
+          "min_area_ratio_vs_material": 0.5673878667772754,
+          "min_wake_area": 0.005836234825537905,
+          "min_wake_angle_deg": 0.664685725679868
+        },
+        "geometry_checks": {
+          "inner": true,
+          "map": true,
+          "step": true,
+          "loads": true,
+          "contacts": true,
+          "not_collapsed": true,
+          "geometry": true
+        }
+      }
+    }
+  ]
+}

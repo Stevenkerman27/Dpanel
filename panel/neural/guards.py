@@ -147,7 +147,11 @@ class MahalanobisTrustMonitor(nn.Module):
         return float(thresh)
 
     def forward(self, summaries: torch.Tensor) -> dict[str, torch.Tensor]:
-        """Return differentiable Mahalanobis distance, OOD flag, and smooth confidence in (0, 1]."""
+        """Return differentiable Mahalanobis distance, OOD flag, and distance-decay score in (0, 1].
+
+        Note: ``confidence`` is a smooth distance decay (1.0 inside the calibration quantile
+        threshold, decaying outside), NOT a calibrated probability of error bound.
+        """
         mu = self.mean.to(dtype=summaries.dtype, device=summaries.device)
         prec = self.precision.to(dtype=summaries.dtype, device=summaries.device)
         thresh = self.threshold.to(dtype=summaries.dtype, device=summaries.device)
@@ -156,6 +160,8 @@ class MahalanobisTrustMonitor(nn.Module):
         confidence = torch.exp(-0.5 * excess * excess)
         return {
             "mahalanobis_distance": dist,
+            "mahalanobis_threshold": thresh,
+            "mahalanobis_excess": excess,
             "ood_warning": dist > thresh,
             "confidence": confidence,
         }

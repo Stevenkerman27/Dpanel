@@ -22,7 +22,100 @@ from ..face_sensitivity import _prepare_operator_mesh, wall_coordinates
 from ..p1_assembly_torch import mesh_kernel
 from ..p1_cst_gradient import fixed_wake_geometry
 from ..p1_lifting_g2 import MultiLiftingMesh, combine_wings
-from .features import PanelOutlet, SurfaceGeometry, surface_geometry_from_xyz
+from .features import (
+    PanelOutlet,
+    SurfaceGeometry,
+    face_connected_components,
+    face_neighbors_k3,
+    surface_geometry_from_xyz,
+)
+
+
+def compact_surface_mesh(xyz: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compact unreferenced vertices so vertex indices match ``automatic_wake.candidate_mesh``.
+
+    Returns ``(xyz_compact, faces_compact, used_vertex_indices)``.
+    """
+    x_arr = np.asarray(xyz, dtype=np.float64)
+    f_arr = np.asarray(faces, dtype=np.int64)
+    if f_arr.ndim != 2 or f_arr.shape[1] != 3 or len(f_arr) == 0:
+        raise ValueError(f"Expected non-empty triangular faces [N, 3], got {tuple(f_arr.shape)}")
+    used, inv = np.unique(f_arr, return_inverse=True)
+    if len(used) == len(x_arr) and np.array_equal(used, np.arange(len(x_arr))):
+        return x_arr, f_arr, used
+    return x_arr[used], inv.reshape(f_arr.shape).astype(np.int64), used
+
+
+def panel_state_acceptance(state: dict, wake_mode: str) -> tuple[bool, str, dict[str, object]]:
+    """Authoritative shared acceptance predicate for both fixed-wake and free-wake DPanel solves.
+
+    - Fixed wake: checks inner nonlinear solver acceptance, applicable Kutta criteria,
+      resolved wake activity across all lifting groups, and finite loads/fields.
+    - Free wake: follows project L1 engineering convergence (``converged=True`` and
+      ``free_wake_status == "completed"``) plus finite loads/fields; does NOT add L2 thresholds.
+    """
+    loads = [state.get("CL"), state.get("CD_pressure"), state.get("CM_y")]
+    loads_finite = all(v is not None and bool(np.isfinite(float(v))) for v in loads)
+    cp = state.get("cp")
+    cp_finite = cp is None or bool(torch.isfinite(torch.as_tensor(cp)).all())
+    mu = state.get("mu")
+    mu_finite = mu is None or bool(torch.isfinite(torch.as_tensor(mu)).all())
+    finite_ok = bool(loads_finite and cp_finite and mu_finite)
+
+    mode = str(wake_mode)
+    if mode == "fixed":
+        if not finite_ok:
+            return False, "fixed_nonfinite", {"finite": False}
+        nonlinear = state.get("nonlinear")
+        group_results = state.get("group_results") or []
+        unresolved_groups = [
+            str(g.get("name", "?"))
+            for g in group_results
+            if str(g.get("wake_activity", "")) == "unresolved"
+        ]
+        details: dict[str, object] = {
+            "finite": True,
+            "kutta": state.get("kutta"),
+            "unresolved_groups": unresolved_groups,
+        }
+        if nonlinear is not None:
+            nl_success = bool(nonlinear.get("success", False))
+            criteria = nonlinear.get("criteria") or {}
+            kutta_ok = bool(criteria.get("kutta", True))
+            opt_ok = bool(criteria.get("stationary", True) or criteria.get("wall_at_floor", False))
+            details.update(
+                {
+                    "nonlinear_success": nl_success,
+                    "kutta_ok": kutta_ok,
+                    "opt_ok": opt_ok,
+                    "pressure_kutta_rms": state.get("pressure_kutta_rms"),
+                }
+            )
+            if not nl_success:
+                return False, "fixed_nonlinear_failed", details
+            if not kutta_ok or not opt_ok:
+                return False, "fixed_kutta_failed", details
+        elif state.get("pressure_success") is False:
+            details["pressure_success"] = False
+            return False, "fixed_pressure_failed", details
+
+        if unresolved_groups:
+            return False, "fixed_unresolved_wake", details
+        if "converged" in state and not bool(state["converged"]):
+            details["converged"] = False
+            return False, "fixed_unconverged", details
+        return True, "fixed_completed", details
+
+    if mode in ("free_filament", "free_sheet"):
+        fw_status = str(state.get("free_wake_status", "missing"))
+        conv = bool(state.get("converged", False))
+        details = {"finite": finite_ok, "converged": conv, "free_wake_status": fw_status}
+        if not finite_ok:
+            return False, "free_nonfinite", details
+        valid = bool(conv and fw_status == "completed")
+        return valid, fw_status, details
+
+    raise ValueError(f"Unsupported wake_mode {wake_mode!r}; expected 'fixed', 'free_filament', or 'free_sheet'")
 
 
 def build_panel_mesh(
@@ -37,11 +130,23 @@ def build_panel_mesh(
     wake_chords: float = 4.0,
     max_wedge_deg: float = 75.0,
     min_downstream: float = 0.02,
+    allow_unreferenced_vertices: bool = False,
 ):
     """Build a dataset-agnostic DPanel MultiLiftingMesh from any watertight closed surface."""
-    return candidate_mesh(
-        np.asarray(xyz, dtype=np.float64),
-        np.asarray(faces, dtype=np.int64),
+    x_arr = np.asarray(xyz, dtype=np.float64)
+    f_arr = np.asarray(faces, dtype=np.int64)
+    used = np.unique(f_arr)
+    if not allow_unreferenced_vertices and (
+        len(used) != len(x_arr) or not np.array_equal(used, np.arange(len(x_arr)))
+    ):
+        raise ValueError(
+            f"Input surface mesh has {len(x_arr) - len(used)} unreferenced vertices "
+            f"(V={len(x_arr)}, referenced={len(used)}). Call compact_surface_mesh(xyz, faces) "
+            "first so vertex indices and VJP shapes stay aligned with candidate_mesh."
+        )
+    mesh = candidate_mesh(
+        x_arr,
+        f_arr,
         reference_area=float(ref_area),
         reference_chord=float(ref_chord),
         reference_point=tuple(float(v) for v in ref_point),
@@ -51,6 +156,12 @@ def build_panel_mesh(
         symmetry=bool(symmetry),
         min_downstream=float(min_downstream),
     )
+    if not allow_unreferenced_vertices and len(mesh.xyz) != len(x_arr):
+        raise ValueError(
+            f"candidate_mesh changed vertex count ({len(x_arr)} -> {len(mesh.xyz)}); "
+            "compact and weld vertices before building panel mesh."
+        )
+    return mesh
 
 
 def _coerce_multi_mesh(mesh) -> MultiLiftingMesh:
@@ -103,13 +214,18 @@ def extract_panel_outlet_from_state(
 
     xyz_64 = torch.as_tensor(model.xyz, dtype=torch.float64, device=device)
     faces = torch.as_tensor(model.faces, dtype=torch.long, device=device)
+    nbr, nmask = face_neighbors_k3(model.faces)
+    comp_id = face_connected_components(nbr, nmask)
     geom_64 = surface_geometry_from_xyz(
         xyz_64,
         faces,
+        neighbors=nbr.to(device=device, dtype=torch.long),
+        neighbor_mask=nmask.to(device=device, dtype=torch.bool),
         ref_area=float(model.reference_area),
         ref_chord=float(model.reference_chord),
         ref_length=float(model.reference_chord),
         ref_point=tuple(float(v) for v in model.reference_point),
+        component_id=comp_id.to(device=device, dtype=torch.long),
     )
 
     # Always reconstruct metric gradients and Gothert velocities in FP64 (matching mesh_kernel),
@@ -245,14 +361,19 @@ def differentiable_exact_panel_outlet(
 
     faces = torch.as_tensor(op_mesh_g.faces, dtype=torch.long, device=device)
     dofs = torch.as_tensor(op_mesh_g.dof_face, dtype=torch.long, device=device)
+    nbr, nmask = face_neighbors_k3(op_mesh_g.faces)
+    comp_id = face_connected_components(nbr, nmask)
 
     geom = surface_geometry_from_xyz(
         xyz_64,
         faces,
+        neighbors=nbr.to(device=device, dtype=torch.long),
+        neighbor_mask=nmask.to(device=device, dtype=torch.bool),
         ref_area=float(model.reference_area),
         ref_chord=float(model.reference_chord),
         ref_length=float(model.reference_chord),
         ref_point=tuple(float(v) for v in model.reference_point),
+        component_id=comp_id.to(device=device, dtype=torch.long),
     )
 
     wake_g = (

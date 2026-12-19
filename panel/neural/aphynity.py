@@ -274,16 +274,18 @@ class HybridAeroModel(nn.Module):
             m_loc_hat, geom.valid, areas=geom.areas, threshold=self.shock_threshold
         )
         guards["panel_max_local_mach"] = derived.max_local_mach
-        active_monitor = (
-            self.fast_trust_monitor
-            if (mode == "fast" and bool(self.fast_trust_monitor.fitted))
-            else self.trust_monitor
-        )
+        # Strict mode isolation: Fast mode must NEVER silently borrow the Exact trust monitor.
+        active_monitor = self.fast_trust_monitor if mode == "fast" else self.trust_monitor
         if bool(active_monitor.fitted):
             summary = pool_trust_summary(
                 derived.phys_features, derived.global_cond, geom.areas, geom.valid
             )
             guards.update(active_monitor(summary))
+            guards["trust_monitor_calibrated"] = True
+            guards["trust_monitor_source"] = mode
+        else:
+            guards["trust_monitor_calibrated"] = False
+            guards["trust_monitor_source"] = f"uncalibrated_{mode}"
 
         out: dict[str, object] = {
             "mode": mode,

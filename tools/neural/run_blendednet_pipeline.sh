@@ -49,18 +49,20 @@ ${PY} -u -m tools.neural.precompute_blendednet \
     --compute-vjp \
     --vsp-workers 16
 
-echo "[pipeline] Step 2a: Phase 2 Arm A (pure No-Token Transolver, strict L1 converged only)..."
+echo "[pipeline] Step 2a: Phase 2 Arm A (pure No-Token Transolver, strict L1 converged only, no test access)..."
 ${PY} -u -m tools.neural.train_correction \
     --precomputed "${PRE}" \
     --out "${OUT_RANS}/arm_a_no_token" \
+    --no-test \
     --backbone no_token \
     --width 64 --heads 4 --layers 2 \
     --epochs 80 --batch 32 --lr 1.5e-3 --device cuda
 
-echo "[pipeline] Step 2b: Phase 2 Arm B (Hybrid No-Token Transolver + K=3 crease-aware edge)..."
+echo "[pipeline] Step 2b: Phase 2 Arm B (Hybrid No-Token Transolver + K=3 crease-aware edge, no test access)..."
 ${PY} -u -m tools.neural.train_correction \
     --precomputed "${PRE}" \
     --out "${OUT_RANS}/arm_b_hybrid_k3" \
+    --no-test \
     --backbone hybrid_k3 \
     --width 64 --edge-width 24 --heads 4 --layers 2 \
     --epochs 80 --batch 32 --lr 1.5e-3 --device cuda
@@ -69,22 +71,24 @@ echo "[pipeline] Step 2c: Selecting best Phase 2 head on validation score..."
 BEST_HEAD=$(${PY} -c "import json; a=json.load(open('${OUT_RANS}/arm_a_no_token/metrics.json'))['best_score']; b=json.load(open('${OUT_RANS}/arm_b_hybrid_k3/metrics.json'))['best_score']; print('arm_a_no_token' if a < b else 'arm_b_hybrid_k3')")
 echo "[pipeline] Selected validation winner: ${BEST_HEAD}"
 
-echo "[pipeline] Step 2d: Phase 2 Virtual Sensor heterogeneous ablation (30% integral-only + 20% taps-only)..."
+echo "[pipeline] Step 2d: Phase 2 Virtual Sensor heterogeneous ablation (30% integral-only + 20% taps-only, no test access)..."
 ${PY} -u -m tools.neural.train_correction \
     --precomputed "${PRE}" \
     --out "${OUT_RANS}/hetero_sensors" \
+    --no-test \
     --backbone hybrid_k3 \
     --width 64 --edge-width 24 --heads 4 --layers 2 \
     --integral-only-frac 0.30 --taps-only-frac 0.20 \
     --epochs 80 --batch 32 --lr 1.5e-3 --device cuda
 
-echo "[pipeline] Step 3: Phase 3 Panel Surrogate F_hat_p (K=3 + Sobolev VJP) + Dual-Mode Swap Verification..."
+echo "[pipeline] Step 3: Phase 3 Panel Surrogate F_hat_p (K=3 + Sobolev VJP + Swap Consistency, no test access)..."
 ${PY} -u -m tools.neural.train_surrogate \
     --precomputed "${PRE}" \
     --out "${OUT_SURR}" \
+    --no-test \
     --width 92 --heads 4 --layers 2 \
-    --use-k3 --edge-width 24 --vjp-weight 0.5 \
-    --epochs 100 --batch 32 --lr 2e-3 --device cuda \
+    --use-k3 --edge-width 24 --vjp-weight 0.5 --swap-weight 1.0 \
+    --epochs 100 --batch 32 --lr 1.5e-3 --device cuda \
     --correction-ckpt "${OUT_RANS}/${BEST_HEAD}/best.pt"
 
 ${PY} -u -m tools.neural.plot_training --exp-dir "${OUT_RANS}" --kind rans_head

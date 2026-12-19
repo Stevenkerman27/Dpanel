@@ -686,7 +686,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                              assembly_device="cpu", solve_device="cpu", kutta="pressure", anderson_m=4,
                              static_operators=None,
                              allow_inter_wake_crossing=True, inter_group_core_scale=1.5,
-                             wall_clearance=0.04, disks=(), mach=0.0):
+                             wall_clearance=0.04, disks=(), mach=0.0,
+                             max_area_ratio=float("inf")):
     """Run steady filament free-wake iterations with separated engineering/balance checks."""
     if (iterations<0 or not 0<relaxation<=1 or geometry_tol<=0 or direction_tol<=0
             or slip_tol<=0 or cp_jump_tol<=0 or load_cl_tol<=0 or load_cd_tol<=0
@@ -762,7 +763,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             # without violating tangency or contact; degenerate/zero-area triangles are still
             # rejected by triangle_data(), while wall contacts, folding, and self-intersections
             # remain strictly enforced.
-            gates_local = GeometryGates(max_step_fraction=float('inf'), max_area_ratio=float('inf'))
+            gates_local = GeometryGates(max_step_fraction=float('inf'), max_area_ratio=float(max_area_ratio))
             audit_ctx["geometry_audit"] = _geom_audit
             audit_ctx["materials"] = {g.name: prepare_wake_material(g) for g in mesh.groups}
             audit_ctx["gates"] = gates_local

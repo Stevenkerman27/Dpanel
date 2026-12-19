@@ -44,7 +44,9 @@ from tools.neural.training_common import (
     _to_device,
     _vjp_gradient_metrics,
     evaluate_model,
+    file_sha256,
     load_split_records,
+    restore_al_from_ckpt,
 )
 
 
@@ -81,7 +83,7 @@ def _fit_surrogate_normalizers(model: PanelSurrogateNet, loader: DataLoader, dev
     model.out_std.copy_(out_std.to(model.out_std))
 
 
-def _load_frozen_hybrid(correction_ckpt_path: Path, device: torch.device) -> HybridAeroModel:
+def _load_frozen_hybrid(correction_ckpt_path: Path, device: torch.device) -> tuple[HybridAeroModel, dict]:
     ckpt = torch.load(correction_ckpt_path, map_location=device, weights_only=False)
     corr = AphynityCorrectionNet(**ckpt["model_config"]).to(device)
     corr.load_state_dict(ckpt["correction_head"])
@@ -91,7 +93,7 @@ def _load_frozen_hybrid(correction_ckpt_path: Path, device: torch.device) -> Hyb
     hybrid = HybridAeroModel(corr).to(device).eval()
     if "trust_monitor" in ckpt:
         hybrid.trust_monitor.load_state_dict(ckpt["trust_monitor"])
-    return hybrid
+    return hybrid, ckpt
 
 
 def _surrogate_loss(
@@ -246,14 +248,26 @@ def evaluate_surrogate(model: PanelSurrogateNet, loader: DataLoader, device: tor
     if vjp_cos_all:
         vc = torch.cat(vjp_cos_all, dim=0)
         vr = torch.cat(vjp_rel_all, dim=0)
+        out["vjp_count"] = int(len(vr))
         out["vjp_cos_CL"] = float(vc[:, 0].mean())
         out["vjp_cos_CDp"] = float(vc[:, 1].mean())
         out["vjp_cos_CMy"] = float(vc[:, 2].mean())
         out["vjp_rel_l2"] = float(vr.mean())
+    else:
+        out["vjp_count"] = 0
     return out
 
 
-def _surrogate_selection_score(vm: dict[str, float], swap_delta: dict[str, float] | None = None) -> float:
+def _surrogate_selection_score(
+    vm: dict[str, float],
+    swap_delta: dict[str, float] | None = None,
+    *,
+    require_vjp: bool = False,
+) -> float:
+    if require_vjp and ("vjp_rel_l2" not in vm or int(vm.get("vjp_count", 0)) == 0):
+        raise ValueError(
+            "Cannot score VJP-trained surrogate: validation split has zero valid VJP samples."
+        )
     score = (
         vm["cp_main_rmse"]
         + 0.25 * vm["cp_rmse"]
@@ -313,14 +327,15 @@ def verify_dual_mode_swap(
     return_hybrid: bool = False,
 ) -> dict | tuple[dict, HybridAeroModel]:
     """Measure Exact Mode (F_p^exact + F_a) vs Fast Mode (F_hat_p + F_a) swap delta on eval set."""
-    hybrid = _load_frozen_hybrid(correction_ckpt_path, device)
+    hybrid, c_ckpt = _load_frozen_hybrid(correction_ckpt_path, device)
     hybrid.panel_surrogate = surrogate.eval()
     if train_loader is not None:
         fit_fast_trust_monitor(hybrid, train_loader, device, val_loader=val_loader)
 
     sensors = VirtualSensorSuite()
-    exact_m = evaluate_model(hybrid, loader, sensors, device, use_fast_mode=False)
-    fast_m = evaluate_model(hybrid, loader, sensors, device, use_fast_mode=True)
+    al_restored = restore_al_from_ckpt(c_ckpt)
+    exact_m = evaluate_model(hybrid, loader, sensors, device, al=al_restored, use_fast_mode=False)
+    fast_m = evaluate_model(hybrid, loader, sensors, device, al=al_restored, use_fast_mode=True)
 
     swap_cl, swap_cd, swap_cm, swap_cp, swap_cf = [], [], [], [], []
     with torch.no_grad():
@@ -374,7 +389,8 @@ def main() -> None:
     parser.add_argument("--swap-weight", type=float, default=0.0, help="Frozen-F_a swap-consistency weight (requires --correction-ckpt)")
     parser.add_argument("--max-cases", type=int, default=0)
     parser.add_argument("--split-file", type=str, default="", help="Optional locked JSON with train_geoms/val_geoms")
-    parser.add_argument("--no-test", action="store_true", help="Do not load or evaluate test split (Stage 3 lock)")
+    parser.add_argument("--no-test", action="store_true", help="Do not load or evaluate test split (default behavior)")
+    parser.add_argument("--eval-test", action="store_true", help="Explicitly opt-in to load/evaluate test split")
     parser.add_argument("--allow-unconverged", action="store_true", help="Include unconverged free-wake cases (debug only)")
     parser.add_argument("--overfit", action="store_true", help="Train and evaluate on exact same subset for capacity check")
     parser.add_argument("--seed", type=int, default=42)
@@ -402,7 +418,7 @@ def main() -> None:
         split_file=split_path,
         seed=args.seed,
         overfit=args.overfit,
-        load_test=(not args.no_test),
+        load_test=bool(args.eval_test and not args.no_test),
     )
     train_recs = loaded["train_recs"]
     val_recs = loaded["val_recs"]
@@ -411,6 +427,7 @@ def main() -> None:
     val_geoms = list(loaded["val_geoms"])
     test_geoms = list(loaded["test_geoms"])
     split_hash = str(loaded["split_hash"])
+    dataset_fp = loaded.get("dataset_fingerprint")
 
     train_loader = DataLoader(PrecomputedAeroDataset(train_recs), batch_size=args.batch, shuffle=True, collate_fn=_collate_cases)
     val_loader = DataLoader(PrecomputedAeroDataset(val_recs), batch_size=args.batch, shuffle=False, collate_fn=_collate_cases)
@@ -432,11 +449,13 @@ def main() -> None:
     ).to(dev)
     _fit_surrogate_normalizers(model, train_loader, dev)
 
-    frozen_hybrid = (
-        _load_frozen_hybrid(Path(args.correction_ckpt), dev)
-        if (args.correction_ckpt.strip() and args.swap_weight > 0.0)
-        else None
-    )
+    parent_ckpt_sha256: str | None = None
+    frozen_hybrid = None
+    if args.correction_ckpt.strip():
+        c_path = Path(args.correction_ckpt)
+        parent_ckpt_sha256 = file_sha256(c_path)
+        if args.swap_weight > 0.0:
+            frozen_hybrid, _ = _load_frozen_hybrid(c_path, dev)
 
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs, eta_min=args.lr * 0.02)
@@ -447,7 +466,14 @@ def main() -> None:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         out_dir = repo_root / "models" / "panel_surrogate" / f"{stamp}_w{args.width}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    n_vjp_train = sum(1 for r in train_recs if "load_grad_xyz" in r)
+    n_vjp_train = sum(
+        1 for r in train_recs
+        if r.get("has_valid_vjp", r.get("has_panel_valid", r.get("converged", False))) and "load_grad_xyz" in r
+    )
+    if args.vjp_weight > 0.0 and n_vjp_train == 0:
+        raise ValueError(
+            f"--vjp-weight={args.vjp_weight} requires valid VJP targets, but train split has 0 valid VJP records."
+        )
     print(
         f"[train_surrogate] params={count_parameters(model):,} k3={args.use_k3} "
         f"vjp_w={args.vjp_weight} swap_w={args.swap_weight} | "
@@ -501,7 +527,7 @@ def main() -> None:
             vm["swap_CD_counts_mae"] = swap_val_delta["CD_counts_mae"]
             vm["swap_CMy_mae"] = swap_val_delta["CMy_mae"]
 
-        score = _surrogate_selection_score(vm, swap_delta=swap_val_delta)
+        score = _surrogate_selection_score(vm, swap_delta=swap_val_delta, require_vjp=(args.vjp_weight > 0.0))
         row = {
             "epoch": epoch,
             "seconds": round(time.perf_counter() - t0, 2),
@@ -518,7 +544,12 @@ def main() -> None:
                     "schema": "dpanel_p3_surrogate_v2",
                     "model_config": model.config,
                     "panel_surrogate": model.state_dict(),
+                    "dataset_fingerprint": dataset_fp,
                     "split_hash": split_hash,
+                    "train_geoms": train_geoms,
+                    "val_geoms": val_geoms,
+                    "parent_ckpt_sha256": parent_ckpt_sha256,
+                    "correction_ckpt": str(args.correction_ckpt) if args.correction_ckpt.strip() else "",
                     "best_epoch": epoch,
                     "val_metrics": vm,
                 },
@@ -543,6 +574,8 @@ def main() -> None:
     summary: dict[str, object] = {
         "args": vars(args),
         "params": count_parameters(model),
+        "dataset_fingerprint": dataset_fp,
+        "parent_ckpt_sha256": parent_ckpt_sha256,
         "load_stats": loaded["load_stats"],
         "split": {
             "hash": split_hash,
@@ -568,12 +601,14 @@ def main() -> None:
         summary["val_dual_mode_swap"] = val_swap
         ckpt["fast_trust_monitor"] = hybrid_cal.fast_trust_monitor.state_dict()
         ckpt["correction_ckpt"] = str(args.correction_ckpt)
+        ckpt["parent_ckpt_sha256"] = parent_ckpt_sha256
         torch.save(ckpt, out_dir / "best.pt")
         print(
             "[train_surrogate] VAL SWAP:",
             json.dumps(val_swap["swap_delta_fast_vs_exact"], indent=2),
             flush=True,
         )
+    summary["best_ckpt_sha256"] = file_sha256(out_dir / "best.pt")
     if test_loader is not None:
         summary["test_surrogate"] = evaluate_surrogate(model, test_loader, dev)
         if args.correction_ckpt.strip():

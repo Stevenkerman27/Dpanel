@@ -2,8 +2,9 @@
 
 Centralizes all data pipeline and metric logic so Route A (direct RANS), Route C
 (exact free-wake + APHYNITY F_a), Route D1 (fast cascade F_hat_p + F_a), and
-Route D2 (single-network distilled student) share identical splits, sensor masks,
-load decomposition (pressure vs friction drag), and evaluation definitions.
+Route D2 (single-network distilled student) share identical manifest verification,
+splits, real & simulated sparse-tap masks, load decomposition (pressure vs friction),
+sample-weighted sensor losses, and null-safe evaluation definitions.
 """
 from __future__ import annotations
 
@@ -29,8 +30,9 @@ from panel.neural import (
     surface_geometry_from_xyz,
     surface_h1_norm,
 )
+from tools.neural.precompute_engine import file_sha256, mesh_content_sha16
 
-VALID_PANEL_STATUSES = {"completed", "fixed", "ok"}
+VALID_PANEL_STATUSES = {"completed", "fixed", "fixed_completed"}
 
 
 def _asinh_mse(pred: torch.Tensor, target: torch.Tensor, scale: float = 1.0) -> torch.Tensor:
@@ -39,15 +41,93 @@ def _asinh_mse(pred: torch.Tensor, target: torch.Tensor, scale: float = 1.0) -> 
     return diff * diff
 
 
+def restore_al_from_ckpt(ckpt: dict) -> AphynityAugmentedLagrangian | None:
+    """Reconstruct ``AphynityAugmentedLagrangian`` tolerances/state from a saved checkpoint."""
+    al_state = ckpt.get("al_state")
+    if not isinstance(al_state, dict) or not al_state.get("tolerances"):
+        return None
+    al = AphynityAugmentedLagrangian()
+    al.load_state_dict(al_state)
+    return al
+
+
+def _record_panel_valid(rec: dict) -> tuple[bool, bool]:
+    """Return ``(converged_flag, status_and_panel_valid)`` with strict no-default checks."""
+    if "free_wake_status" not in rec or rec["free_wake_status"] is None:
+        return bool(rec.get("converged", False)), False
+    status = str(rec["free_wake_status"])
+    conv = bool(rec.get("converged", False))
+    status_ok = status in VALID_PANEL_STATUSES
+    explicit_valid = bool(rec.get("has_panel_valid", True))
+    return conv, bool(conv and status_ok and explicit_valid)
+
+
+def _record_has_real_taps(rec: dict) -> bool:
+    return ("tap_cp" in rec) and ("tap_face_idx" in rec)
+
+
+def _record_mesh_hash(rec: dict) -> str:
+    if rec.get("mesh_sha16"):
+        return str(rec["mesh_sha16"])
+    return mesh_content_sha16(
+        rec["xyz"].detach().cpu().numpy() if torch.is_tensor(rec["xyz"]) else np.asarray(rec["xyz"]),
+        rec["faces"].detach().cpu().numpy() if torch.is_tensor(rec["faces"]) else np.asarray(rec["faces"]),
+    )
+
+
 def _load_shards(
     shard_dir: Path,
     *,
     only_converged: bool = True,
     require_rans: bool = True,
     return_stats: bool = False,
-) -> list[dict] | tuple[list[dict], dict[str, int]]:
+    require_manifest: bool = True,
+) -> list[dict] | tuple[list[dict], dict[str, object]]:
+    """Load precomputed shards with strict manifest, checksum, orphan, uniqueness & status checks."""
+    shard_dir = Path(shard_dir)
+    index_path = shard_dir / "completed_cases.json"
+    manifest_fp: str | None = None
+    manifest_schema: str | None = None
+
+    if index_path.exists():
+        saved = json.loads(index_path.read_text(encoding="utf-8"))
+        manifest_fp = saved.get("fingerprint")
+        manifest_schema = saved.get("schema")
+        indexed_entries = list(saved.get("shards", []))
+        indexed_names = [str(sh["file"]) for sh in indexed_entries]
+        if len(set(indexed_names)) != len(indexed_names):
+            raise RuntimeError(f"Duplicate shard entries in manifest {index_path}")
+        on_disk = sorted(p.name for p in shard_dir.glob("shard_*.pt"))
+        orphans = [name for name in on_disk if name not in set(indexed_names)]
+        if orphans:
+            raise RuntimeError(
+                f"Unregistered orphan shard files found in {shard_dir}: {orphans[:5]}. "
+                "Refusing to load unindexed shards."
+            )
+        shard_paths: list[Path] = []
+        for sh in indexed_entries:
+            sp = shard_dir / str(sh["file"])
+            if not sp.exists():
+                raise RuntimeError(f"Manifest-listed shard is missing: {sp}")
+            if sh.get("sha256"):
+                actual_sha = file_sha256(sp)
+                if actual_sha != str(sh["sha256"]):
+                    raise RuntimeError(
+                        f"Shard SHA-256 mismatch for {sp}: manifest={sh['sha256']} vs disk={actual_sha}"
+                    )
+            shard_paths.append(sp)
+    else:
+        if require_manifest:
+            raise RuntimeError(
+                f"Missing completed_cases.json manifest in {shard_dir}; refusing unverified shard glob."
+            )
+        shard_paths = sorted(shard_dir.glob("shard_*.pt"))
+
     records: list[dict] = []
-    stats = {
+    seen_case_ids: set[tuple[str, str, str]] = set()
+    seen_fp: str | None = manifest_fp
+    seen_schema: str | None = manifest_schema
+    stats: dict[str, object] = {
         "total": 0,
         "kept": 0,
         "rejected_unconverged": 0,
@@ -55,20 +135,49 @@ def _load_shards(
         "rejected_nonfinite": 0,
         "rejected_missing_rans": 0,
         "valid_vjp": 0,
+        "dataset_fingerprint": manifest_fp,
+        "n_shards": len(shard_paths),
     }
-    for p in sorted(shard_dir.glob("shard_*.pt")):
+
+    for p in shard_paths:
         items = torch.load(p, map_location="cpu", weights_only=False)
         for rec in items:
-            stats["total"] += 1
+            stats["total"] = int(stats["total"]) + 1
+            cid = (
+                str(rec.get("dataset", "")),
+                str(rec.get("split", "")),
+                str(rec.get("case_name", "")),
+            )
+            if cid in seen_case_ids:
+                raise RuntimeError(
+                    f"Duplicate case identity {cid!r} detected while loading shards from {shard_dir} ({p.name})"
+                )
+            seen_case_ids.add(cid)
+
+            rec_fp = rec.get("fingerprint")
+            if rec_fp is not None:
+                if seen_fp is None:
+                    seen_fp = str(rec_fp)
+                elif str(rec_fp) != seen_fp:
+                    raise RuntimeError(
+                        f"Mixed precompute fingerprints in {shard_dir}: {seen_fp!r} vs {rec_fp!r} ({p.name})"
+                    )
+            rec_schema = rec.get("schema")
+            if rec_schema is not None:
+                if seen_schema is None:
+                    seen_schema = str(rec_schema)
+                elif str(rec_schema) != seen_schema:
+                    raise RuntimeError(
+                        f"Mixed precompute schemas in {shard_dir}: {seen_schema!r} vs {rec_schema!r} ({p.name})"
+                    )
+
+            conv, panel_valid = _record_panel_valid(rec)
             if only_converged:
-                status = str(rec.get("free_wake_status", "completed"))
-                conv = bool(rec.get("converged", False))
-                panel_valid = bool(rec.get("has_panel_valid", conv and (status in VALID_PANEL_STATUSES)))
                 if not conv:
-                    stats["rejected_unconverged"] += 1
+                    stats["rejected_unconverged"] = int(stats["rejected_unconverged"]) + 1
                     continue
-                if status not in VALID_PANEL_STATUSES or not panel_valid:
-                    stats["rejected_status"] += 1
+                if not panel_valid:
+                    stats["rejected_status"] = int(stats["rejected_status"]) + 1
                     continue
 
             req_keys = ["cp_panel", "u_e_panel"]
@@ -77,19 +186,32 @@ def _load_shards(
                     ("cp_rans" in rec)
                     or ("cf_rans" in rec)
                     or ("loads_rans" in rec)
-                    or ("tap_cp" in rec)
+                    or _record_has_real_taps(rec)
                 )
                 if not has_any_rans:
-                    stats["rejected_missing_rans"] += 1
+                    stats["rejected_missing_rans"] = int(stats["rejected_missing_rans"]) + 1
                     continue
+
             present_check = req_keys + [k for k in ("cp_rans", "cf_rans", "loads_rans") if k in rec]
-            if not all(k in rec and bool(torch.isfinite(rec[k]).all()) for k in present_check):
-                stats["rejected_nonfinite"] += 1
+            finite_ok = all(k in rec and bool(torch.isfinite(torch.as_tensor(rec[k])).all()) for k in present_check)
+            if finite_ok and _record_has_real_taps(rec):
+                t_cp = torch.as_tensor(rec["tap_cp"])
+                t_m = torch.as_tensor(rec["tap_mask"], dtype=torch.bool) if "tap_mask" in rec else torch.ones_like(t_cp, dtype=torch.bool)
+                if bool(t_m.any()) and not bool(torch.isfinite(t_cp[t_m]).all()):
+                    finite_ok = False
+                if "tap_weights" in rec and not bool(torch.isfinite(torch.as_tensor(rec["tap_weights"])).all()):
+                    finite_ok = False
+            if not finite_ok:
+                stats["rejected_nonfinite"] = int(stats["rejected_nonfinite"]) + 1
                 continue
-            stats["kept"] += 1
-            if "load_grad_xyz" in rec and bool(torch.isfinite(rec["load_grad_xyz"]).all()):
-                stats["valid_vjp"] += 1
+
+            stats["kept"] = int(stats["kept"]) + 1
+            vjp_flag = bool(rec.get("has_valid_vjp", True))
+            if panel_valid and vjp_flag and ("load_grad_xyz" in rec) and bool(torch.isfinite(rec["load_grad_xyz"]).all()):
+                stats["valid_vjp"] = int(stats["valid_vjp"]) + 1
             records.append(rec)
+
+    stats["dataset_fingerprint"] = seen_fp
     if stats["rejected_nonfinite"] or stats["rejected_unconverged"] or stats["rejected_status"]:
         print(
             f"[_load_shards] {shard_dir}: kept={stats['kept']}/{stats['total']} "
@@ -102,7 +224,12 @@ def _load_shards(
     return records
 
 
-def _geometry_split_hash(train_geoms: list[str], val_geoms: list[str], test_geoms: list[str]) -> str:
+def _geometry_split_hash(
+    train_geoms: list[str],
+    val_geoms: list[str],
+    test_geoms: list[str] | tuple[str, ...] = (),
+) -> str:
+    """Single canonical geometry-split hash shared by split builders, trainers, and auditors."""
     payload = {
         "train": sorted(set(train_geoms)),
         "val": sorted(set(val_geoms)),
@@ -139,6 +266,46 @@ def _split_by_geometry(
     return train_recs, val_recs
 
 
+def _check_geometry_entity_isolation(
+    train_recs: list[dict],
+    val_recs: list[dict],
+    test_recs: list[dict],
+) -> None:
+    """Verify neither geometry names nor actual surface mesh hashes leak across splits."""
+    def _collect(recs: list[dict]) -> tuple[set[str], dict[str, set[str]]]:
+        names: set[str] = set()
+        hashes: dict[str, set[str]] = {}
+        seen_geom: set[str] = set()
+        for r in recs:
+            g = str(r["geom_name"])
+            names.add(g)
+            if g not in seen_geom:
+                seen_geom.add(g)
+                mh = _record_mesh_hash(r)
+                hashes.setdefault(mh, set()).add(g)
+        return names, hashes
+
+    tr_n, tr_h = _collect(train_recs)
+    va_n, va_h = _collect(val_recs)
+    te_n, te_h = _collect(test_recs)
+
+    for a_lbl, b_lbl, an, bn, ah, bh in (
+        ("train", "val", tr_n, va_n, tr_h, va_h),
+        ("train", "test", tr_n, te_n, tr_h, te_h),
+        ("val", "test", va_n, te_n, va_h, te_h),
+    ):
+        name_ov = an & bn
+        if name_ov:
+            raise ValueError(f"Geometry name leakage between {a_lbl} and {b_lbl}: {sorted(name_ov)[:5]}")
+        hash_ov = set(ah) & set(bh)
+        if hash_ov:
+            sample_h = sorted(hash_ov)[0]
+            raise ValueError(
+                f"Identical geometry mesh content leaked between {a_lbl} ({sorted(ah[sample_h])[:3]}) "
+                f"and {b_lbl} ({sorted(bh[sample_h])[:3]}), mesh_sha16={sample_h}"
+            )
+
+
 def load_split_records(
     precomputed_dir: Path,
     *,
@@ -150,17 +317,26 @@ def load_split_records(
     seed: int = 42,
     overfit: bool = False,
     load_test: bool = True,
+    require_manifest: bool = True,
 ) -> dict[str, object]:
-    """Load precomputed shards and enforce strict geometry-disjoint train/val/test isolation."""
+    """Load precomputed shards and enforce strict geometry-entity train/val/test isolation."""
     pre_root = Path(precomputed_dir) / "shards"
     train_all, train_load_stats = _load_shards(
-        pre_root / "train", only_converged=only_converged, require_rans=require_rans, return_stats=True
+        pre_root / "train",
+        only_converged=only_converged,
+        require_rans=require_rans,
+        return_stats=True,
+        require_manifest=require_manifest,
     )
     if max_cases > 0:
         train_all = train_all[:max_cases]
     if load_test and (pre_root / "test").exists():
         test_recs, test_load_stats = _load_shards(
-            pre_root / "test", only_converged=only_converged, require_rans=require_rans, return_stats=True
+            pre_root / "test",
+            only_converged=only_converged,
+            require_rans=require_rans,
+            return_stats=True,
+            require_manifest=require_manifest,
         )
     else:
         test_recs, test_load_stats = [], {}
@@ -182,6 +358,7 @@ def load_split_records(
                 "Formal training requires at least 2 distinct geometries for strict geometry-disjoint "
                 "validation (refusing to fall back to test or train). Pass --overfit only for capacity checks."
             )
+        _check_geometry_entity_isolation(train_recs, val_recs, test_recs)
 
     train_geoms = sorted({r["geom_name"] for r in train_recs})
     val_geoms = sorted({r["geom_name"] for r in val_recs})
@@ -195,12 +372,13 @@ def load_split_records(
         "val_geoms": val_geoms,
         "test_geoms": test_geoms,
         "split_hash": split_hash,
+        "dataset_fingerprint": train_load_stats.get("dataset_fingerprint"),
         "load_stats": {"train": train_load_stats, "test": test_load_stats},
     }
 
 
 class PrecomputedAeroDataset(Dataset):
-    """In-memory dataset of precomputed DPanel + optional projected RANS cases."""
+    """In-memory dataset of precomputed DPanel + optional projected RANS / sparse tap / load cases."""
 
     def __init__(
         self,
@@ -216,13 +394,17 @@ class PrecomputedAeroDataset(Dataset):
         self.taps_only = taps_only_geoms or set()
         self.n_taps = int(n_taps)
         rng = np.random.default_rng(seed)
-        self.tap_indices: list[np.ndarray] = []
         self._geom_cache: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+        self.geom_tap_indices: dict[str, np.ndarray] = {}
+
+        # Precompute geometry metadata and FIXED per-geometry simulated pressure-tap ports
+        # (deterministic by sorted geom_name so all flight conditions on one aircraft share ports).
+        geom_face_count: dict[str, int] = {}
         for rec in records:
+            gname = str(rec["geom_name"])
             n_f = int(rec["faces"].shape[0])
-            k = min(self.n_taps, n_f)
-            self.tap_indices.append(rng.choice(n_f, size=k, replace=False).astype(np.int64))
-            gname = rec["geom_name"]
+            if gname not in geom_face_count:
+                geom_face_count[gname] = n_f
             if gname not in self._geom_cache:
                 nbr_t = rec["neighbors"].to(torch.long)
                 nmask_t = rec["neighbor_mask"].to(torch.bool)
@@ -243,12 +425,17 @@ class PrecomputedAeroDataset(Dataset):
                 )
                 self._geom_cache[gname] = (g1.centers[0], g1.normals[0], g1.areas[0], comp_t)
 
+        for gname in sorted(geom_face_count):
+            n_f = geom_face_count[gname]
+            k = min(self.n_taps, n_f)
+            self.geom_tap_indices[gname] = np.sort(rng.choice(n_f, size=k, replace=False).astype(np.int64))
+
     def __len__(self) -> int:
         return len(self.records)
 
     def __getitem__(self, idx: int) -> dict:
         rec = self.records[idx]
-        gname = rec["geom_name"]
+        gname = str(rec["geom_name"])
         mode = "full"
         if gname in self.integral_only:
             mode = "integral_only"
@@ -258,7 +445,7 @@ class PrecomputedAeroDataset(Dataset):
         return {
             **rec,
             "sensor_mode": mode,
-            "tap_idx": self.tap_indices[idx],
+            "tap_idx": self.geom_tap_indices[gname],
             "_centers": centers,
             "_normals": normals,
             "_areas": areas,
@@ -266,12 +453,46 @@ class PrecomputedAeroDataset(Dataset):
         }
 
 
+def _extract_real_taps(item: dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None:
+    """Normalize optional real tap observations on a record to ``([M, K], [M, K], [M], [M])``."""
+    if not _record_has_real_taps(item):
+        return None
+    t_idx = torch.as_tensor(item["tap_face_idx"], dtype=torch.long)
+    if t_idx.ndim == 1:
+        t_idx = t_idx.unsqueeze(-1)
+    m, k = int(t_idx.shape[0]), int(t_idx.shape[1])
+    if "tap_weights" in item:
+        t_w = torch.as_tensor(item["tap_weights"], dtype=torch.float32)
+        if t_w.ndim == 1:
+            t_w = t_w.unsqueeze(-1)
+    else:
+        t_w = torch.full((m, k), 1.0 / max(k, 1), dtype=torch.float32)
+    t_cp = torch.as_tensor(item["tap_cp"], dtype=torch.float32).reshape(m)
+    if "tap_mask" in item:
+        t_m = torch.as_tensor(item["tap_mask"], dtype=torch.bool).reshape(m)
+    else:
+        t_m = torch.ones((m,), dtype=torch.bool)
+    t_m = t_m & torch.isfinite(t_cp) & torch.isfinite(t_w).all(dim=-1)
+    t_cp_clean = torch.where(t_m, t_cp, torch.zeros_like(t_cp))
+    t_w_clean = torch.where(t_m.unsqueeze(-1), t_w, torch.zeros_like(t_w))
+    return t_idx, t_w_clean, t_cp_clean, t_m
+
+
 def _collate_cases(batch: list[dict]) -> dict[str, object]:
-    """Collate variable-face-count closed meshes into padded ``[B, N_max, ...]`` tensors."""
+    """Collate variable-face-count closed meshes and heterogeneous real/simulated sensors."""
     bsz = len(batch)
     n_max = max(int(item["faces"].shape[0]) for item in batch)
     v_max = max(int(item["xyz"].shape[0]) for item in batch)
-    m_taps = max(1, max(int(len(item["tap_idx"])) for item in batch))
+
+    real_taps_list = [_extract_real_taps(item) for item in batch]
+    m_taps = 1
+    k_taps = 1
+    for item, rt in zip(batch, real_taps_list):
+        if rt is not None:
+            m_taps = max(m_taps, int(rt[0].shape[0]))
+            k_taps = max(k_taps, int(rt[0].shape[1]))
+        elif "tap_idx" in item:
+            m_taps = max(m_taps, int(len(item["tap_idx"])))
 
     xyz_pad = torch.zeros((bsz, v_max, 3), dtype=torch.float32)
     faces_pad = torch.zeros((bsz, n_max, 3), dtype=torch.long)
@@ -298,8 +519,8 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
 
     has_surface_cp = torch.zeros((bsz,), dtype=torch.bool)
     has_surface_cf = torch.zeros((bsz,), dtype=torch.bool)
-    tap_face_idx = torch.zeros((bsz, m_taps, 1), dtype=torch.long)
-    tap_weights = torch.ones((bsz, m_taps, 1), dtype=torch.float32)
+    tap_face_idx = torch.zeros((bsz, m_taps, k_taps), dtype=torch.long)
+    tap_weights = torch.zeros((bsz, m_taps, k_taps), dtype=torch.float32)
     tap_cp = torch.zeros((bsz, m_taps), dtype=torch.float32)
     tap_mask = torch.zeros((bsz, m_taps), dtype=torch.bool)
     integral_loads = torch.zeros((bsz, 3), dtype=torch.float32)
@@ -311,7 +532,7 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
     case_names: list[str] = []
     geom_names: list[str] = []
 
-    for b, item in enumerate(batch):
+    for b, (item, rt) in enumerate(zip(batch, real_taps_list)):
         case_names.append(str(item.get("case_name", f"case_{b}")))
         geom_names.append(str(item.get("geom_name", f"geom_{b}")))
         n_f = int(item["faces"].shape[0])
@@ -319,7 +540,8 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         xyz_pad[b, :n_v] = item["xyz"].to(torch.float32)
         faces_pad[b, :n_f] = item["faces"].to(torch.long)
         vert_valid[b, :n_v] = True
-        if "load_grad_xyz" in item and bool(torch.isfinite(item["load_grad_xyz"]).all()):
+        vjp_allowed = bool(item.get("has_valid_vjp", item.get("has_panel_valid", item.get("converged", True))))
+        if vjp_allowed and "load_grad_xyz" in item and bool(torch.isfinite(item["load_grad_xyz"]).all()):
             load_grad_xyz[b, :, :n_v] = item["load_grad_xyz"].to(torch.float32)
             has_vjp[b] = True
         ref_area[b] = float(item.get("ref_area", 1.0))
@@ -335,6 +557,11 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         else:
             nbr_t = item["neighbors"].to(torch.long)
             nmask_t = item["neighbor_mask"].to(torch.bool)
+            comp_t = (
+                item["component_id"].to(torch.long)
+                if "component_id" in item
+                else face_connected_components(nbr_t, nmask_t)
+            )
             g1 = surface_geometry_from_xyz(
                 item["xyz"].to(torch.float32),
                 item["faces"].to(torch.long),
@@ -343,15 +570,12 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
                 ref_area=float(ref_area[b]),
                 ref_chord=float(ref_chord[b]),
                 ref_point=tuple(float(v) for v in ref_point[b].tolist()),
+                component_id=comp_t,
             )
             centers[b, :n_f] = g1.centers[0]
             normals[b, :n_f] = g1.normals[0]
             areas[b, :n_f] = g1.areas[0]
-            component_id[b, :n_f] = (
-                item["component_id"].to(torch.long)
-                if "component_id" in item
-                else face_connected_components(nbr_t, nmask_t)
-            )
+            component_id[b, :n_f] = comp_t
         neighbors[b, :n_f] = item["neighbors"].to(torch.long)
         neighbor_mask[b, :n_f] = item["neighbor_mask"].to(torch.bool)
         valid[b, :n_f] = True
@@ -376,16 +600,30 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         else:
             rec_int_mask = torch.zeros((3,), dtype=torch.bool)
 
-        smode = item["sensor_mode"]
+        def _assign_real_taps() -> None:
+            if rt is None:
+                return
+            t_idx, t_w, t_cp_v, t_m = rt
+            m_cur, k_cur = int(t_idx.shape[0]), int(t_idx.shape[1])
+            tap_face_idx[b, :m_cur, :k_cur] = t_idx
+            tap_weights[b, :m_cur, :k_cur] = t_w
+            tap_cp[b, :m_cur] = t_cp_v
+            tap_mask[b, :m_cur] = t_m
+
+        smode = item.get("sensor_mode", "full")
         if smode == "full":
             has_surface_cp[b] = rec_has_cp
             has_surface_cf[b] = rec_has_cf
             integral_mask[b] = rec_int_mask
+            _assign_real_taps()
         elif smode == "taps_only":
-            if rec_has_cp:
+            if rt is not None:
+                _assign_real_taps()
+            elif rec_has_cp and "tap_idx" in item:
                 t_idx = torch.as_tensor(item["tap_idx"], dtype=torch.long)
                 k = len(t_idx)
                 tap_face_idx[b, :k, 0] = t_idx
+                tap_weights[b, :k, 0] = 1.0
                 tap_cp[b, :k] = item["cp_rans"][t_idx]
                 tap_mask[b, :k] = True
         elif smode == "integral_only":
@@ -515,17 +753,49 @@ def _vjp_gradient_metrics(
     return {"loss": loss, "rel_l2": rel_l2, "cos": cos}
 
 
-def composite_aero_score(val_m: dict) -> float:
-    """Unified multi-metric validation selection score across all P3 aerodynamic routes."""
-    return float(
-        val_m["CL_mae"]
-        + 0.002 * val_m["CD_counts_mae"]
-        + 0.0005 * val_m["CD_counts_p95"]
-        + 2.0 * val_m["CMy_mae"]
-        + 0.35 * val_m["Cp_rmse"]
-        + 25.0 * val_m["Cf_rmse"]
-        + 5.0 * max(0.0, float(val_m.get("max_constraint_violation", 0.0)))
+def composite_aero_score(
+    val_m: dict,
+    *,
+    required_metrics: tuple[str, ...] = ("CL_mae", "CD_counts_mae"),
+) -> float:
+    """Unified multi-metric validation selection score that fails closed on missing required labels."""
+    missing_req = [m for m in required_metrics if val_m.get(m) is None]
+    if missing_req:
+        raise ValueError(
+            f"Cannot compute selection score: required validation metrics are missing (None): "
+            f"{missing_req} (valid_counts={val_m.get('valid_counts')}, "
+            f"missing_reasons={val_m.get('missing_reasons')})"
+        )
+
+    terms: list[float] = []
+    weights = (
+        ("CL_mae", 1.0),
+        ("CD_counts_mae", 0.002),
+        ("CD_counts_p95", 0.0005),
+        ("CMy_mae", 2.0),
+        ("Cp_rmse", 0.35),
+        ("Cf_rmse", 25.0),
     )
+    for key, w in weights:
+        val = val_m.get(key)
+        if val is not None:
+            terms.append(w * float(val))
+    if val_m.get("Cp_rmse") is None and val_m.get("taps_rmse") is not None:
+        terms.append(0.35 * float(val_m["taps_rmse"]))
+    if not terms:
+        raise ValueError("Cannot compute selection score: zero valid metrics available")
+    max_viol = val_m.get("max_constraint_violation")
+    if max_viol is not None:
+        terms.append(5.0 * max(0.0, float(max_viol)))
+    return float(sum(terms))
+
+
+def _masked_mean(vals: torch.Tensor, m: torch.Tensor, scale: float = 1.0) -> float | None:
+    return float(vals[m].mean() * scale) if bool(m.any()) else None
+
+
+def _masked_q95(vals: torch.Tensor, m: torch.Tensor, scale: float = 1.0) -> float | None:
+    return float(torch.quantile(vals[m].double(), 0.95) * scale) if bool(m.any()) else None
 
 
 @torch.no_grad()
@@ -539,22 +809,27 @@ def evaluate_model(
     use_fast_mode: bool = False,
     return_per_case: bool = False,
 ) -> dict:
-    """Evaluate any P3 aero model (HybridAeroModel or DirectAeroNet) on the exact same metrics."""
+    """Evaluate any P3 aero model with sample-weighted aggregation and null-safe missing metrics."""
     model.eval()
     is_hybrid = isinstance(model, HybridAeroModel)
 
     cl_errs, cd_errs, cm_errs = [], [], []
     cdp_errs, cdf_errs = [], []
     base_cl_errs, base_cd_errs, base_cm_errs = [], [], []
-    cp_rmses, cf_rmses, cf_raw_rmses, h1_vals = [], [], [], []
+    cp_rmses, cf_rmses, cf_raw_rmses = [], [], []
+    tap_sq_errs_all, tap_abs_errs_all = [], []
     has_cp_all, has_cf_all, int_mask_all = [], [], []
     alphas_all, machs_all = [], []
-    ood_flags, shock_flags = [], []
-    sensor_accum: dict[str, list[float]] = {}
+    ood_flags, ood_valid_flags, shock_flags = [], [], []
+    sensor_num: dict[str, float] = {}
+    sensor_den: dict[str, int] = {}
+    h1_num = 0.0
+    h1_den = 0
     per_case_rows: list[dict] = []
 
     for raw in loader:
         b = _to_device(raw, device)
+        bsz = int(b["alpha_deg"].shape[0])
         if is_hybrid:
             out = model(
                 b["geom"],
@@ -572,20 +847,24 @@ def evaluate_model(
             cf_base = d_base.cf_base
 
         sens = sensors.evaluate(out["cp"], out["cf"], b["geom"], b["alpha_deg"], b["targets"])
+        sens_counts = sens.get("counts", {})
         for k, v in sens["losses"].items():
             if sens["active"].get(k, False):
-                sensor_accum.setdefault(k, []).append(float(v.detach().cpu()))
+                cnt = int(sens_counts.get(k, bsz))
+                if cnt > 0:
+                    sensor_num[k] = sensor_num.get(k, 0.0) + float(v.detach().cpu()) * cnt
+                    sensor_den[k] = sensor_den.get(k, 0) + cnt
 
         tgt = b["targets"]["integral_loads"]
+        int_m_b = b["targets"]["integral_mask"].to(torch.bool).cpu()
         cl_e_b = (out["CL"] - tgt[:, 0]).abs().cpu()
         cd_e_b = (out["CD"] - tgt[:, 1]).abs().cpu()
         cm_e_b = (out["CM_y"] - tgt[:, 2]).abs().cpu()
         cl_errs.append(cl_e_b)
         cd_errs.append(cd_e_b)
         cm_errs.append(cm_e_b)
-        int_mask_all.append(b["targets"]["integral_mask"].to(torch.bool).cpu())
+        int_mask_all.append(int_m_b)
 
-        # Decomposed pressure / friction drag errors against projected RANS surface fields.
         tgt_surf_loads = integrate_surface_loads(
             b["targets"]["surface_cp"], b["targets"]["surface_cf"], b["geom"], b["alpha_deg"]
         )
@@ -594,7 +873,6 @@ def evaluate_model(
         cdp_errs.append(cdp_e_b)
         cdf_errs.append(cdf_e_b)
 
-        # Pure physics baseline (exact panel Cp + flat-plate Cf).
         base_loads = integrate_surface_loads(cp_base, cf_base, b["geom"], b["alpha_deg"])
         bcl_e_b = (base_loads["CL"] - tgt[:, 0]).abs().cpu()
         bcd_e_b = (base_loads["CD"] - tgt[:, 1]).abs().cpu()
@@ -612,23 +890,53 @@ def evaluate_model(
         cp_rmses.append(cp_r_b)
         cf_rmses.append(cf_r_b)
         cf_raw_rmses.append(cf_raw_b)
-        has_cp_all.append(b["targets"]["has_surface_cp"].to(torch.bool).cpu())
-        has_cf_all.append(b["targets"]["has_surface_cf"].to(torch.bool).cpu())
-        h1_vals.append(float(surface_h1_norm(out["delta_cp"], out["delta_cf"], b["geom"])["h1"].cpu()))
+        has_cp_b = b["targets"]["has_surface_cp"].to(torch.bool).cpu()
+        has_cf_b = b["targets"]["has_surface_cf"].to(torch.bool).cpu()
+        has_cp_all.append(has_cp_b)
+        has_cf_all.append(has_cf_b)
+
+        # Sparse pressure-tap evaluation (strictly masked).
+        t_mask_b = b["targets"]["tap_mask"].to(torch.bool)
+        per_case_tap_rmse: list[float | None] = [None] * bsz
+        per_case_n_taps: list[int] = [int(t_mask_b[i].sum().item()) for i in range(bsz)]
+        if bool(t_mask_b.any()):
+            pred_taps = sensors.sample_taps(out["cp"], b["targets"]["tap_face_idx"], b["targets"]["tap_weights"])
+            tap_diff = (pred_taps - b["targets"]["tap_cp"]).detach().cpu()
+            t_mask_cpu = t_mask_b.cpu()
+            tap_sq_errs_all.append(tap_diff[t_mask_cpu].square())
+            tap_abs_errs_all.append(tap_diff[t_mask_cpu].abs())
+            for i in range(bsz):
+                if per_case_n_taps[i] > 0:
+                    per_case_tap_rmse[i] = float(torch.sqrt(tap_diff[i][t_mask_cpu[i]].square().mean()))
+
+        h1_batch = float(surface_h1_norm(out["delta_cp"], out["delta_cf"], b["geom"])["h1"].cpu())
+        h1_num += h1_batch * bsz
+        h1_den += bsz
         alphas_all.append(b["alpha_deg"].cpu())
         machs_all.append(b["mach"].cpu())
+
         guards = out["guards"]
         shock_b = guards["shock_onset_warning"].to(torch.float32).cpu()
         shock_flags.append(shock_b)
-        ood_b = guards["ood_warning"].to(torch.float32).cpu() if "ood_warning" in guards else None
+        tm_cal = bool(guards.get("trust_monitor_calibrated", "ood_warning" in guards))
+        ood_b = guards["ood_warning"].to(torch.float32).cpu() if (tm_cal and "ood_warning" in guards) else None
         if ood_b is not None:
             ood_flags.append(ood_b)
+            ood_valid_flags.append(torch.ones((bsz,), dtype=torch.bool))
+        else:
+            ood_flags.append(torch.zeros((bsz,), dtype=torch.float32))
+            ood_valid_flags.append(torch.zeros((bsz,), dtype=torch.bool))
 
         if return_per_case:
-            bsz = len(cl_e_b)
             cnames = b.get("case_names") or [f"case_{i}" for i in range(bsz)]
             gnames = b.get("geom_names") or [f"geom_{i}" for i in range(bsz)]
             for i in range(bsz):
+                has_cl_i = bool(int_m_b[i, 0])
+                has_cd_i = bool(int_m_b[i, 1])
+                has_cm_i = bool(int_m_b[i, 2])
+                has_cp_i = bool(has_cp_b[i])
+                has_cf_i = bool(has_cf_b[i])
+                has_both_i = has_cp_i and has_cf_i
                 per_case_rows.append(
                     {
                         "case_name": cnames[i],
@@ -637,18 +945,28 @@ def evaluate_model(
                         "mach": float(b["mach"][i].cpu()),
                         "reynolds": float(b["reynolds"][i].cpu()),
                         "pred_loads": [float(v) for v in out["loads"][i].detach().cpu().tolist()],
-                        "tgt_loads": [float(v) for v in tgt[i].detach().cpu().tolist()],
-                        "CL_err": float(cl_e_b[i]),
-                        "CD_counts_err": float(cd_e_b[i] * 1e4),
-                        "CD_pressure_counts_err": float(cdp_e_b[i] * 1e4),
-                        "CD_friction_counts_err": float(cdf_e_b[i] * 1e4),
-                        "CMy_err": float(cm_e_b[i]),
-                        "base_CL_err": float(bcl_e_b[i]),
-                        "base_CD_counts_err": float(bcd_e_b[i] * 1e4),
-                        "base_CMy_err": float(bcm_e_b[i]),
-                        "Cp_rmse": float(cp_r_b[i]),
-                        "Cf_rmse": float(cf_r_b[i]),
-                        "ood": bool(ood_b[i] > 0.5) if ood_b is not None else False,
+                        "tgt_loads": [
+                            float(tgt[i, k].detach().cpu()) if bool(int_m_b[i, k]) else None for k in range(3)
+                        ],
+                        "has_CL": has_cl_i,
+                        "has_CD": has_cd_i,
+                        "has_CMy": has_cm_i,
+                        "has_surface_cp": has_cp_i,
+                        "has_surface_cf": has_cf_i,
+                        "n_taps": per_case_n_taps[i],
+                        "CL_err": float(cl_e_b[i]) if has_cl_i else None,
+                        "CD_counts_err": float(cd_e_b[i] * 1e4) if has_cd_i else None,
+                        "CD_pressure_counts_err": float(cdp_e_b[i] * 1e4) if has_both_i else None,
+                        "CD_friction_counts_err": float(cdf_e_b[i] * 1e4) if has_both_i else None,
+                        "CMy_err": float(cm_e_b[i]) if has_cm_i else None,
+                        "base_CL_err": float(bcl_e_b[i]) if has_cl_i else None,
+                        "base_CD_counts_err": float(bcd_e_b[i] * 1e4) if has_cd_i else None,
+                        "base_CMy_err": float(bcm_e_b[i]) if has_cm_i else None,
+                        "Cp_rmse": float(cp_r_b[i]) if has_cp_i else None,
+                        "Cf_rmse": float(cf_r_b[i]) if has_cf_i else None,
+                        "tap_cp_rmse": per_case_tap_rmse[i],
+                        "trust_monitor_calibrated": tm_cal,
+                        "ood": (bool(ood_b[i] > 0.5) if ood_b is not None else None),
                         "shock": bool(shock_b[i] > 0.5),
                     }
                 )
@@ -670,21 +988,68 @@ def evaluate_model(
     surf_both = cp_m & cf_m
     aa = torch.cat(alphas_all)
     mm = torch.cat(machs_all)
-    mean_sens = {k: float(np.mean(vs)) for k, vs in sensor_accum.items() if vs}
-    violations = al.constraint_violations(mean_sens) if al is not None else {}
-    max_viol = max([0.0] + [float(v) for v in violations.values()])
+    ood_cat = torch.cat(ood_flags)
+    ood_v = torch.cat(ood_valid_flags)
+    shock_cat = torch.cat(shock_flags)
 
-    def _masked_mean(vals: torch.Tensor, m: torch.Tensor, scale: float = 1.0) -> float:
-        return float(vals[m].mean() * scale) if bool(m.any()) else 0.0
+    mean_sens = {k: float(sensor_num[k] / sensor_den[k]) for k in sensor_num if sensor_den.get(k, 0) > 0}
+    if al is not None:
+        violations = al.constraint_violations(mean_sens)
+        if violations:
+            max_viol: float | None = max(0.0, max(float(v) for v in violations.values()))
+            constraint_status = "evaluated"
+        else:
+            max_viol = None
+            constraint_status = "no_active_constrained_sensors"
+    else:
+        violations = None
+        max_viol = None
+        constraint_status = "not_evaluated_no_tolerances"
 
-    def _masked_q95(vals: torch.Tensor, m: torch.Tensor, scale: float = 1.0) -> float:
-        return float(torch.quantile(vals[m].double(), 0.95) * scale) if bool(m.any()) else 0.0
+    n_taps_total = int(sum(len(t) for t in tap_sq_errs_all))
+    taps_rmse = float(torch.sqrt(torch.cat(tap_sq_errs_all).mean())) if n_taps_total > 0 else None
+    taps_mae = float(torch.cat(tap_abs_errs_all).mean()) if n_taps_total > 0 else None
+
+    valid_counts = {
+        "total_cases": int(len(cl_e)),
+        "CL": int(int_m[:, 0].sum()),
+        "CD": int(int_m[:, 1].sum()),
+        "CMy": int(int_m[:, 2].sum()),
+        "surface_cp": int(cp_m.sum()),
+        "surface_cf": int(cf_m.sum()),
+        "surface_both": int(surf_both.sum()),
+        "taps": n_taps_total,
+        "ood_calibrated": int(ood_v.sum()),
+        "sensor_counts": dict(sensor_den),
+    }
+    missing_reasons: dict[str, str] = {}
+    if valid_counts["CL"] == 0:
+        missing_reasons["CL_mae"] = "no_integral_CL_labels"
+    if valid_counts["CD"] == 0:
+        missing_reasons["CD_counts_mae"] = "no_integral_CD_labels"
+    if valid_counts["CMy"] == 0:
+        missing_reasons["CMy_mae"] = "no_integral_CMy_labels"
+    if valid_counts["surface_cp"] == 0:
+        missing_reasons["Cp_rmse"] = "no_surface_cp_labels"
+    if valid_counts["surface_cf"] == 0:
+        missing_reasons["Cf_rmse"] = "no_surface_cf_labels"
+    if valid_counts["surface_both"] == 0:
+        missing_reasons["CD_pressure_counts_mae"] = "no_paired_surface_cp_cf_labels"
+    if valid_counts["taps"] == 0:
+        missing_reasons["taps_rmse"] = "no_active_pressure_taps"
+    if valid_counts["ood_calibrated"] == 0:
+        missing_reasons["ood_rate"] = "trust_monitor_uncalibrated"
+    if max_viol is None:
+        missing_reasons["max_constraint_violation"] = constraint_status
 
     def _subset_metrics(mask: torch.Tensor) -> dict | None:
         if not bool(mask.any()):
             return None
         return {
             "count": int(mask.sum()),
+            "valid_CL": int((mask & int_m[:, 0]).sum()),
+            "valid_CD": int((mask & int_m[:, 1]).sum()),
+            "valid_CMy": int((mask & int_m[:, 2]).sum()),
             "CL_mae": _masked_mean(cl_e, mask & int_m[:, 0]),
             "CD_counts_mae": _masked_mean(cd_e, mask & int_m[:, 1], 1e4),
             "CD_counts_p95": _masked_q95(cd_e, mask & int_m[:, 1], 1e4),
@@ -700,6 +1065,8 @@ def evaluate_model(
 
     result: dict[str, object] = {
         "count": int(len(cl_e)),
+        "valid_counts": valid_counts,
+        "missing_reasons": missing_reasons,
         "CL_mae": _masked_mean(cl_e, int_m[:, 0]),
         "CD_counts_mae": _masked_mean(cd_e, int_m[:, 1], 1e4),
         "CD_counts_p95": _masked_q95(cd_e, int_m[:, 1], 1e4),
@@ -712,12 +1079,15 @@ def evaluate_model(
         "Cp_rmse": _masked_mean(cp_r, cp_m),
         "Cf_rmse": _masked_mean(cf_r, cf_m),
         "Cf_raw_rmse": _masked_mean(cf_raw_r, cf_m),
-        "mean_h1": float(np.mean(h1_vals)),
-        "ood_rate": float(torch.cat(ood_flags).mean()) if ood_flags else 0.0,
-        "shock_rate": float(torch.cat(shock_flags).mean()) if shock_flags else 0.0,
+        "taps_rmse": taps_rmse,
+        "taps_mae": taps_mae,
+        "mean_h1": float(h1_num / max(h1_den, 1)),
+        "ood_rate": _masked_mean(ood_cat, ood_v),
+        "shock_rate": float(shock_cat.mean()),
         "sensor_losses": mean_sens,
+        "constraint_status": constraint_status,
         "constraint_violations": violations,
-        "max_constraint_violation": float(max_viol),
+        "max_constraint_violation": max_viol,
         "regimes": {
             "attached_low_M": _subset_metrics((aa.abs() < 8.0) & (mm < 0.35)),
             "high_subsonic_M35": _subset_metrics(mm >= 0.35),

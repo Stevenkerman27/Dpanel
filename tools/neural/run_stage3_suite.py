@@ -19,7 +19,7 @@ import random
 import subprocess
 import sys
 
-from tools.neural.training_common import _load_shards
+from tools.neural.training_common import _geometry_split_hash, _load_shards
 
 
 def _build_locked_split(precomputed: Path, split_path: Path, *, n_val: int = 30, seed: int = 42) -> dict:
@@ -35,15 +35,14 @@ def _build_locked_split(precomputed: Path, split_path: Path, *, n_val: int = 30,
     val_geoms = sorted(shuffled[:n_val])
     train_geoms = sorted(shuffled[n_val:])
     payload = {
-        "schema": "dpanel_p3_locked_split_v1",
+        "schema": "dpanel_p3_locked_split_v2",
         "seed": seed,
+        "dataset_fingerprint": stats.get("dataset_fingerprint"),
         "train_geoms": train_geoms,
         "val_geoms": val_geoms,
         "load_stats": stats,
+        "hash": _geometry_split_hash(train_geoms, val_geoms, []),
     }
-    payload["hash"] = hashlib.sha256(
-        json.dumps({"train": train_geoms, "val": val_geoms}, sort_keys=True).encode("utf-8")
-    ).hexdigest()[:16]
     split_path.parent.mkdir(parents=True, exist_ok=True)
     split_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return payload
@@ -206,6 +205,7 @@ def main() -> None:
         "--precomputed", str(pre),
         "--split-file", str(split_path),
         "--models", *model_specs,
+        "--exact-ref", "route_c",
         "--out-json", str(rans_root / "stage3_audit_report.json"),
         "--plot-dir", str(rans_root),
         "--batch", str(args.batch),

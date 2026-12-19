@@ -33,6 +33,7 @@ from tools.neural.blendednet_io import (
 from tools.neural.precompute_engine import (
     PRECOMPUTE_SCHEMA,
     AeroCaseSpec,
+    file_sha256,
     precompute_cases,
     precompute_config_fingerprint as _generic_fingerprint,
 )
@@ -154,6 +155,7 @@ def precompute_split(
             integral_mask=(True, True, True),
             mesh_loader=lambda p=mesh_paths[c.geom_name]: _load_npz_mesh(p),
             surface_loader=lambda p=c.vtk_path: read_blendednet_vtk(p),
+            surface_content_hash=file_sha256(c.vtk_path)[:16] if c.vtk_path.exists() else None,
         )
         for c in cases
     ]

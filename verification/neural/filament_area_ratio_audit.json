@@ -1,0 +1,3280 @@
+{
+  "schema": "dpanel_filament_area_ratio_audit_v1",
+  "device": "cuda",
+  "summary": {
+    "old_max_area_ratio_4": {
+      "converged": 48,
+      "total": 48,
+      "rate": 1.0,
+      "total_seconds": 76.51
+    },
+    "new_max_area_ratio_inf": {
+      "converged": 48,
+      "total": 48,
+      "rate": 1.0,
+      "total_seconds": 75.97
+    },
+    "n_newly_admitted": 0
+  },
+  "newly_admitted_cases": [],
+  "core_radius_robustness_20deg": {
+    "taper10": {
+      "core_0.06": {
+        "old_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 8,
+          "seconds": 1.479,
+          "CL": 1.259794866863621,
+          "CD_pressure": 0.22904914253790454,
+          "CM_y": -0.8761209368205437,
+          "aft_CL": 1.259794866863621,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.600453670632014,
+            "min_area_ratio_vs_material": 0.35837804710607024,
+            "min_wake_area": 0.010772208400260814,
+            "min_wake_angle_deg": 5.276223313712646
+          }
+        },
+        "new_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 8,
+          "seconds": 1.461,
+          "CL": 1.259794866863578,
+          "CD_pressure": 0.2290491425378932,
+          "CM_y": -0.8761209368205016,
+          "aft_CL": 1.259794866863578,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.600453670616398,
+            "min_area_ratio_vs_material": 0.3583780471479467,
+            "min_wake_area": 0.010772208401519547,
+            "min_wake_angle_deg": 5.27622331432657
+          }
+        }
+      },
+      "core_0.08": {
+        "old_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 8,
+          "seconds": 1.499,
+          "CL": 1.2599086344876465,
+          "CD_pressure": 0.22925286964205135,
+          "CM_y": -0.876268765986219,
+          "aft_CL": 1.2599086344876465,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.407364258676076,
+            "min_area_ratio_vs_material": 0.3516120555361444,
+            "min_wake_area": 0.010568834695274702,
+            "min_wake_angle_deg": 5.168380433111365
+          }
+        },
+        "new_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 8,
+          "seconds": 1.463,
+          "CL": 1.2599086344876604,
+          "CD_pressure": 0.22925286964202302,
+          "CM_y": -0.8762687659862101,
+          "aft_CL": 1.2599086344876604,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.407364258668231,
+            "min_area_ratio_vs_material": 0.3516120556762467,
+            "min_wake_area": 0.010568834699485928,
+            "min_wake_angle_deg": 5.168380435167571
+          }
+        }
+      },
+      "core_0.10": {
+        "old_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 8,
+          "seconds": 1.463,
+          "CL": 1.2600589740137187,
+          "CD_pressure": 0.22950043980035748,
+          "CM_y": -0.8764637213263893,
+          "aft_CL": 1.2600589740137187,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.291720099373482,
+            "min_area_ratio_vs_material": 0.3519582544836796,
+            "min_wake_area": 0.010653561415565381,
+            "min_wake_angle_deg": 5.200025833578568
+          }
+        },
+        "new_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 8,
+          "seconds": 1.466,
+          "CL": 1.2600589740136634,
+          "CD_pressure": 0.2295004398003423,
+          "CM_y": -0.876463721326326,
+          "aft_CL": 1.2600589740136634,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.29172009938161,
+            "min_area_ratio_vs_material": 0.35195825446715284,
+            "min_wake_area": 0.010653561414188764,
+            "min_wake_angle_deg": 5.200025832906964
+          }
+        }
+      }
+    },
+    "tandem": {
+      "core_0.06": {
+        "old_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 16,
+          "seconds": 1.4,
+          "CL": 1.8430251484184799,
+          "CD_pressure": 0.39767820719823616,
+          "CM_y": -1.4048115001591592,
+          "aft_CL": 0.6007083047010743,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.437509907165069,
+            "min_area_ratio_vs_material": 0.2868571945826334,
+            "min_wake_area": 0.06531891850991924,
+            "min_wake_angle_deg": 27.8808024033753
+          }
+        },
+        "new_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 19,
+          "seconds": 1.562,
+          "CL": 1.844274097596984,
+          "CD_pressure": 0.39793421220954783,
+          "CM_y": -1.4074117059680786,
+          "aft_CL": 0.6019154955456244,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.437984961808393,
+            "min_area_ratio_vs_material": 0.2817418281775411,
+            "min_wake_area": 0.06398187467906612,
+            "min_wake_angle_deg": 27.479762716596838
+          }
+        }
+      },
+      "core_0.08": {
+        "old_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 15,
+          "seconds": 1.273,
+          "CL": 1.844536981201185,
+          "CD_pressure": 0.39809933553999227,
+          "CM_y": -1.4082335293800032,
+          "aft_CL": 0.601970156883712,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.368516416873007,
+            "min_area_ratio_vs_material": 0.31710019911170967,
+            "min_wake_area": 0.07401359042669786,
+            "min_wake_angle_deg": 29.75040934143032
+          }
+        },
+        "new_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 19,
+          "seconds": 1.547,
+          "CL": 1.8442727127358522,
+          "CD_pressure": 0.3980380537642346,
+          "CM_y": -1.4076941124189348,
+          "aft_CL": 0.6017172339918468,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.368427131945543,
+            "min_area_ratio_vs_material": 0.31918014062531497,
+            "min_wake_area": 0.07416259557425729,
+            "min_wake_angle_deg": 29.769641002899107
+          }
+        }
+      },
+      "core_0.10": {
+        "old_4": {
+          "converged": false,
+          "status": "completed",
+          "iterations": 20,
+          "seconds": 1.663,
+          "CL": 1.844665830310879,
+          "CD_pressure": 0.39814680818311776,
+          "CM_y": -1.4089166602820025,
+          "aft_CL": 0.6019074822048742,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": false,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.300319008235752,
+            "min_area_ratio_vs_material": 0.34594144413727934,
+            "min_wake_area": 0.08108002596967484,
+            "min_wake_angle_deg": 30.45016920961478
+          }
+        },
+        "new_inf": {
+          "converged": false,
+          "status": "completed",
+          "iterations": 20,
+          "seconds": 1.715,
+          "CL": 1.8447516080188777,
+          "CD_pressure": 0.3981727538056522,
+          "CM_y": -1.4090797039771312,
+          "aft_CL": 0.6019937767821402,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": false,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.300834055160518,
+            "min_area_ratio_vs_material": 0.34540273685826633,
+            "min_wake_area": 0.08095376645115618,
+            "min_wake_angle_deg": 30.424949691374906
+          }
+        }
+      }
+    }
+  },
+  "per_model": {
+    "crm_screen": [
+      {
+        "alpha_deg": -5.0,
+        "fixed": {
+          "CL": -0.5851788453972184,
+          "CD_pressure": 0.041317610491782966,
+          "CM_y": 1.9200660457711072,
+          "aft_CL": -0.0431244119402114
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 1.905,
+          "CL": -0.6030236196860741,
+          "CD_pressure": 0.04231835509943443,
+          "CM_y": 1.9945085307990396,
+          "aft_CL": -0.04941150181606208,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.19784205914434,
+            "min_area_ratio_vs_material": 0.5308543246738336,
+            "min_wake_area": 0.001772844402588027,
+            "min_wake_angle_deg": 0.25715402347694943
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 1.587,
+          "CL": -0.6030236196860995,
+          "CD_pressure": 0.04231835509943911,
+          "CM_y": 1.9945085307991004,
+          "aft_CL": -0.049411501816056504,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.197842059266616,
+            "min_area_ratio_vs_material": 0.530854324698405,
+            "min_wake_area": 0.0017728444025894552,
+            "min_wake_angle_deg": 0.25715402347694943
+          }
+        },
+        "dCL_new_vs_old": -2.5424107263916085e-14,
+        "dCDp_counts_new_vs_old": 4.683753385137379e-11
+      },
+      {
+        "alpha_deg": 0.0,
+        "fixed": {
+          "CL": -0.1322346054489105,
+          "CD_pressure": -0.00036942288488996545,
+          "CM_y": 0.47553313810712433,
+          "aft_CL": -0.009436883184174464
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 1.074,
+          "CL": -0.13556092177813475,
+          "CD_pressure": -0.00036332411016924693,
+          "CM_y": 0.4890557296728033,
+          "aft_CL": -0.010531738356541375,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.03751053999455,
+            "min_area_ratio_vs_material": 0.5592909745875024,
+            "min_wake_area": 0.001766287538262834,
+            "min_wake_angle_deg": 0.2562030238050105
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 1.077,
+          "CL": -0.1355609217781717,
+          "CD_pressure": -0.00036332411017189845,
+          "CM_y": 0.489055729672999,
+          "aft_CL": -0.010531738356569554,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.037510539896768,
+            "min_area_ratio_vs_material": 0.5592909745875326,
+            "min_wake_area": 0.0017662875382639385,
+            "min_wake_angle_deg": 0.2562030238078556
+          }
+        },
+        "dCL_new_vs_old": -3.6942671144402084e-14,
+        "dCDp_counts_new_vs_old": -2.6515248330305496e-11
+      },
+      {
+        "alpha_deg": 2.0,
+        "fixed": {
+          "CL": 0.05191868682947501,
+          "CD_pressure": -0.003575751366151645,
+          "CM_y": -0.10951203011740773,
+          "aft_CL": 0.004256175686689394
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 1.328,
+          "CL": 0.0542774849685131,
+          "CD_pressure": -0.003489116448105629,
+          "CM_y": -0.11968200840888346,
+          "aft_CL": 0.00516995145429867,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.016806766935739,
+            "min_area_ratio_vs_material": 0.5456596014510219,
+            "min_wake_area": 0.0017637369486922631,
+            "min_wake_angle_deg": 0.25583308910745955
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 1.344,
+          "CL": 0.054277484968558824,
+          "CD_pressure": -0.0034891164481037863,
+          "CM_y": -0.11968200840905507,
+          "aft_CL": 0.005169951454310639,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.016806766945348,
+            "min_area_ratio_vs_material": 0.5456596014508657,
+            "min_wake_area": 0.0017637369486921569,
+            "min_wake_angle_deg": 0.25583308910745955
+          }
+        },
+        "dCL_new_vs_old": 4.5727310826748635e-14,
+        "dCDp_counts_new_vs_old": 1.8427100123563633e-11
+      },
+      {
+        "alpha_deg": 4.0,
+        "fixed": {
+          "CL": 0.23621464362978026,
+          "CD_pressure": 0.001066896825202182,
+          "CM_y": -0.6944204472697052,
+          "aft_CL": 0.017922300771452654
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 1.607,
+          "CL": 0.24437765337487333,
+          "CD_pressure": 0.0014998745620449696,
+          "CM_y": -0.7286847990957442,
+          "aft_CL": 0.02085080700726556,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.017613201484698,
+            "min_area_ratio_vs_material": 0.5350257598775714,
+            "min_wake_area": 0.0017612864698826843,
+            "min_wake_angle_deg": 0.25547767424691054
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 1.591,
+          "CL": 0.2443776533747856,
+          "CD_pressure": 0.00149987456204205,
+          "CM_y": -0.7286847990954861,
+          "aft_CL": 0.020850807007258363,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.017613201476469,
+            "min_area_ratio_vs_material": 0.5350257598770178,
+            "min_wake_area": 0.0017612864698825193,
+            "min_wake_angle_deg": 0.25547767424691054
+          }
+        },
+        "dCL_new_vs_old": -8.7735374521003e-14,
+        "dCDp_counts_new_vs_old": -2.9195396100689663e-11
+      },
+      {
+        "alpha_deg": 8.0,
+        "fixed": {
+          "CL": 0.6010602414112575,
+          "CD_pressure": 0.0336870788031656,
+          "CM_y": -1.8524374795388856,
+          "aft_CL": 0.044770559466809065
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 1.718,
+          "CL": 0.6216883750282749,
+          "CD_pressure": 0.03569654051232353,
+          "CM_y": -1.9381890963359356,
+          "aft_CL": 0.05186404179955018,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.043778983908314,
+            "min_area_ratio_vs_material": 0.5277338885686098,
+            "min_wake_area": 0.0017565342269042215,
+            "min_wake_angle_deg": 0.25478841356477294
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 1.7,
+          "CL": 0.621688375028156,
+          "CD_pressure": 0.035696540512328206,
+          "CM_y": -1.9381890963354196,
+          "aft_CL": 0.05186404179950639,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.0437789840357246,
+            "min_area_ratio_vs_material": 0.5277338885695728,
+            "min_wake_area": 0.0017565342269039647,
+            "min_wake_angle_deg": 0.25478841356620335
+          }
+        },
+        "dCL_new_vs_old": -1.1890488593735427e-13,
+        "dCDp_counts_new_vs_old": 4.676814491233472e-11
+      },
+      {
+        "alpha_deg": 12.0,
+        "fixed": {
+          "CL": 0.9540958378133493,
+          "CD_pressure": 0.09612380478327535,
+          "CM_y": -2.975967102750774,
+          "aft_CL": 0.07032060406206017
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 6,
+          "seconds": 2.087,
+          "CL": 0.9890968264385229,
+          "CD_pressure": 0.10118850484387844,
+          "CM_y": -3.1209106321779045,
+          "aft_CL": 0.08193292084136561,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.169917049129743,
+            "min_area_ratio_vs_material": 0.5232918659645359,
+            "min_wake_area": 0.0017519376226794057,
+            "min_wake_angle_deg": 0.2541217261068291
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 6,
+          "seconds": 2.109,
+          "CL": 0.9890968264385736,
+          "CD_pressure": 0.10118850484389452,
+          "CM_y": -3.120910632178094,
+          "aft_CL": 0.08193292084138394,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.169917049122269,
+            "min_area_ratio_vs_material": 0.5232918659229787,
+            "min_wake_area": 0.0017519376226801837,
+            "min_wake_angle_deg": 0.2541217261068291
+          }
+        },
+        "dCL_new_vs_old": 5.062616992290714e-14,
+        "dCDp_counts_new_vs_old": 1.6084356069256955e-10
+      },
+      {
+        "alpha_deg": 16.0,
+        "fixed": {
+          "CL": 1.2875656545872123,
+          "CD_pressure": 0.18555387692447167,
+          "CM_y": -4.043129405193287,
+          "aft_CL": 0.0938381940044408
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 6,
+          "seconds": 2.227,
+          "CL": 1.3396031293930653,
+          "CD_pressure": 0.19570406814792232,
+          "CM_y": -4.258484794990427,
+          "aft_CL": 0.11047885658108736,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.360559647950189,
+            "min_area_ratio_vs_material": 0.5027965537882445,
+            "min_wake_area": 0.0017474577006496338,
+            "min_wake_angle_deg": 0.25347196169291203
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 6,
+          "seconds": 2.25,
+          "CL": 1.3396031293929331,
+          "CD_pressure": 0.19570406814791175,
+          "CM_y": -4.258484794989866,
+          "aft_CL": 0.11047885658103837,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.360559647982174,
+            "min_area_ratio_vs_material": 0.5027965537698041,
+            "min_wake_area": 0.0017474577006506072,
+            "min_wake_angle_deg": 0.25347196169291203
+          }
+        },
+        "dCL_new_vs_old": -1.3211653993039363e-13,
+        "dCDp_counts_new_vs_old": -1.0574874309554616e-10
+      },
+      {
+        "alpha_deg": 20.0,
+        "fixed": {
+          "CL": 1.594466344421703,
+          "CD_pressure": 0.2978220527428586,
+          "CM_y": -5.0331410378841905,
+          "aft_CL": 0.11467232264073075
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 2.736,
+          "CL": 1.6667012847490004,
+          "CD_pressure": 0.3158043915452701,
+          "CM_y": -5.332916951792992,
+          "aft_CL": 0.13692794834030317,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.588795110849906,
+            "min_area_ratio_vs_material": 0.48954164713510345,
+            "min_wake_area": 0.0017430781005714283,
+            "min_wake_angle_deg": 0.25283674747954565
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 2.67,
+          "CL": 1.6667012847490112,
+          "CD_pressure": 0.3158043915452754,
+          "CM_y": -5.332916951793032,
+          "aft_CL": 0.13692794834030156,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.588795110895613,
+            "min_area_ratio_vs_material": 0.4895416471101566,
+            "min_wake_area": 0.001743078100571999,
+            "min_wake_angle_deg": 0.25283674747954565
+          }
+        },
+        "dCL_new_vs_old": 1.0880185641326534e-14,
+        "dCDp_counts_new_vs_old": 5.2735593669694936e-11
+      }
+    ],
+    "crm_design": [
+      {
+        "alpha_deg": -5.0,
+        "fixed": {
+          "CL": -0.5992932081743017,
+          "CD_pressure": 0.034922053694643254,
+          "CM_y": 1.9660723233873445,
+          "aft_CL": -0.04373716294928577
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 4.961,
+          "CL": -0.6187310399295559,
+          "CD_pressure": 0.03566015105184486,
+          "CM_y": 2.0472061808571707,
+          "aft_CL": -0.05058755923944104,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.14451933952822,
+            "min_area_ratio_vs_material": 0.5310489947888233,
+            "min_wake_area": 0.0010859074484057475,
+            "min_wake_angle_deg": 0.14469253396550874
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 5.017,
+          "CL": -0.6187310399295539,
+          "CD_pressure": 0.03566015105184668,
+          "CM_y": 2.047206180857043,
+          "aft_CL": -0.05058755923939741,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.144519339431293,
+            "min_area_ratio_vs_material": 0.5310489947574443,
+            "min_wake_area": 0.001085907448407845,
+            "min_wake_angle_deg": 0.14469253396550874
+          }
+        },
+        "dCL_new_vs_old": 1.9984014443252818e-15,
+        "dCDp_counts_new_vs_old": 1.8179902028236938e-11
+      },
+      {
+        "alpha_deg": 0.0,
+        "fixed": {
+          "CL": -0.13656298576439077,
+          "CD_pressure": 0.0009263838937939522,
+          "CM_y": 0.4919624169751067,
+          "aft_CL": -0.01004679457803147
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 3.399,
+          "CL": -0.14025349100373036,
+          "CD_pressure": 0.000913108833719406,
+          "CM_y": 0.5069979809382458,
+          "aft_CL": -0.011259997076365528,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.035132019640256,
+            "min_area_ratio_vs_material": 0.5586062565828027,
+            "min_wake_area": 0.001081739622536786,
+            "min_wake_angle_deg": 0.14413721293699774
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 3.378,
+          "CL": -0.14025349100365744,
+          "CD_pressure": 0.0009131088337189121,
+          "CM_y": 0.5069979809377991,
+          "aft_CL": -0.011259997076302295,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.035132019368395,
+            "min_area_ratio_vs_material": 0.5586062565828132,
+            "min_wake_area": 0.0010817396225362372,
+            "min_wake_angle_deg": 0.14413721293699774
+          }
+        },
+        "dCL_new_vs_old": 7.291389714225716e-14,
+        "dCDp_counts_new_vs_old": -4.939625097843958e-12
+      },
+      {
+        "alpha_deg": 2.0,
+        "fixed": {
+          "CL": 0.05099254918752852,
+          "CD_pressure": -0.001603491475019328,
+          "CM_y": -0.10442073367028981,
+          "aft_CL": 0.003663505370382725
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 4.17,
+          "CL": 0.0534814100802979,
+          "CD_pressure": -0.001513711098002431,
+          "CM_y": -0.11523619796820578,
+          "aft_CL": 0.004650037364649567,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.031822404385737,
+            "min_area_ratio_vs_material": 0.5429790865995557,
+            "min_wake_area": 0.0010801286125434674,
+            "min_wake_angle_deg": 0.14392256191834968
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 4.205,
+          "CL": 0.05348141006184488,
+          "CD_pressure": -0.001513711097552549,
+          "CM_y": -0.115236197901324,
+          "aft_CL": 0.00465003736518821,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.0318224043831865,
+            "min_area_ratio_vs_material": 0.5429790866018168,
+            "min_wake_area": 0.0010801286125435518,
+            "min_wake_angle_deg": 0.14392256191834968
+          }
+        },
+        "dCL_new_vs_old": -1.8453016892294727e-11,
+        "dCDp_counts_new_vs_old": 4.498821020576527e-09
+      },
+      {
+        "alpha_deg": 4.0,
+        "fixed": {
+          "CL": 0.23860952988067788,
+          "CD_pressure": 0.0023089944307638135,
+          "CM_y": -0.7003012751282774,
+          "aft_CL": 0.017364625380977924
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 4.976,
+          "CL": 0.2474180258351312,
+          "CD_pressure": 0.002724713296736757,
+          "CM_y": -0.7374582958011338,
+          "aft_CL": 0.020567949870785994,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.036728497698055,
+            "min_area_ratio_vs_material": 0.5322295103134006,
+            "min_wake_area": 0.0010785807926314505,
+            "min_wake_angle_deg": 0.14371633030977995
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 4.978,
+          "CL": 0.24741802583558895,
+          "CD_pressure": 0.0027247132967763796,
+          "CM_y": -0.737458295804618,
+          "aft_CL": 0.02056794987150715,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.036728497700722,
+            "min_area_ratio_vs_material": 0.5322295103087108,
+            "min_wake_area": 0.0010785807926313189,
+            "min_wake_angle_deg": 0.14371633030977995
+          }
+        },
+        "dCL_new_vs_old": 4.57744953052952e-13,
+        "dCDp_counts_new_vs_old": 3.962281891478625e-10
+      },
+      {
+        "alpha_deg": 8.0,
+        "fixed": {
+          "CL": 0.6104249828235633,
+          "CD_pressure": 0.029266016893914087,
+          "CM_y": -1.8789516807220212,
+          "aft_CL": 0.044357649790770545
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 5.133,
+          "CL": 0.6328448921594628,
+          "CD_pressure": 0.031092452661632984,
+          "CM_y": -1.972456392388593,
+          "aft_CL": 0.05217170196319113,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.062085841863667,
+            "min_area_ratio_vs_material": 0.5278279651015296,
+            "min_wake_area": 0.0010755881818803731,
+            "min_wake_angle_deg": 0.14331759459491486
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 5.135,
+          "CL": 0.6328448921593822,
+          "CD_pressure": 0.031092452661631825,
+          "CM_y": -1.9724563923880951,
+          "aft_CL": 0.05217170196312189,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.062085841891424,
+            "min_area_ratio_vs_material": 0.5278279650903559,
+            "min_wake_area": 0.0010755881818788802,
+            "min_wake_angle_deg": 0.14331759459491486
+          }
+        },
+        "dCL_new_vs_old": -8.060219158778636e-14,
+        "dCDp_counts_new_vs_old": -1.1587952819525071e-11
+      },
+      {
+        "alpha_deg": 12.0,
+        "fixed": {
+          "CL": 0.9718014209300886,
+          "CD_pressure": 0.0806338259805959,
+          "CM_y": -3.021033182022218,
+          "aft_CL": 0.07018492284644649
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 6,
+          "seconds": 6.041,
+          "CL": 1.0099798175364472,
+          "CD_pressure": 0.08519615904903576,
+          "CM_y": -3.1792337937159774,
+          "aft_CL": 0.08303328945493432,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.109960065379622,
+            "min_area_ratio_vs_material": 0.5113412604238178,
+            "min_wake_area": 0.0010727045131064263,
+            "min_wake_angle_deg": 0.14293337418840477
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 6,
+          "seconds": 6.033,
+          "CL": 1.0099798175363908,
+          "CD_pressure": 0.08519615904901755,
+          "CM_y": -3.179233793715726,
+          "aft_CL": 0.08303328945491445,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.109960065363271,
+            "min_area_ratio_vs_material": 0.5113412606277472,
+            "min_wake_area": 0.0010727045131059937,
+            "min_wake_angle_deg": 0.14293337418840477
+          }
+        },
+        "dCL_new_vs_old": -5.639932965095795e-14,
+        "dCDp_counts_new_vs_old": -1.8207657603852567e-10
+      },
+      {
+        "alpha_deg": 16.0,
+        "fixed": {
+          "CL": 1.3160387952501194,
+          "CD_pressure": 0.15405619654469688,
+          "CM_y": -4.104301407250965,
+          "aft_CL": 0.09414584377463153
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 7.079,
+          "CL": 1.3729770829160814,
+          "CD_pressure": 0.16325683123874538,
+          "CM_y": -4.339221494807985,
+          "aft_CL": 0.11262490309486403,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.19089828805899,
+            "min_area_ratio_vs_material": 0.4825121271703352,
+            "min_wake_area": 0.0010699052446986421,
+            "min_wake_angle_deg": 0.1425603991598714
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 7.078,
+          "CL": 1.3729770829159471,
+          "CD_pressure": 0.16325683123872456,
+          "CM_y": -4.339221494807448,
+          "aft_CL": 0.11262490309482971,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.190898288224919,
+            "min_area_ratio_vs_material": 0.48251212715157693,
+            "min_wake_area": 0.0010699052446979755,
+            "min_wake_angle_deg": 0.14256039915475827
+          }
+        },
+        "dCL_new_vs_old": -1.3433698597964394e-13,
+        "dCDp_counts_new_vs_old": -2.0816681711721685e-10
+      },
+      {
+        "alpha_deg": 20.0,
+        "fixed": {
+          "CL": 1.6370677461132848,
+          "CD_pressure": 0.2460877874569053,
+          "CM_y": -5.1076558711529065,
+          "aft_CL": 0.115615063178727
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 7.447,
+          "CL": 1.716356082263528,
+          "CD_pressure": 0.2625836230535362,
+          "CM_y": -5.434226804747495,
+          "aft_CL": 0.14041539282295967,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.346987690314343,
+            "min_area_ratio_vs_material": 0.4792400974504788,
+            "min_wake_area": 0.0010671770902240358,
+            "min_wake_angle_deg": 0.14219689925212706
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 7.277,
+          "CL": 1.7163560822633595,
+          "CD_pressure": 0.2625836230535137,
+          "CM_y": -5.434226804746793,
+          "aft_CL": 0.14041539282290416,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 4.346987690337282,
+            "min_area_ratio_vs_material": 0.4792400974499456,
+            "min_wake_area": 0.0010671770902227898,
+            "min_wake_angle_deg": 0.14219689924443774
+          }
+        },
+        "dCL_new_vs_old": -1.6853185513809876e-13,
+        "dCDp_counts_new_vs_old": -2.2537527399890678e-10
+      }
+    ],
+    "canard": [
+      {
+        "alpha_deg": -5.0,
+        "fixed": {
+          "CL": -0.354629962647309,
+          "CD_pressure": 0.0038185911442865685,
+          "CM_y": -0.01976895602657376,
+          "aft_CL": -0.27447648169228805
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 0.373,
+          "CL": -0.3601002882748194,
+          "CD_pressure": 0.00418192462091509,
+          "CM_y": -0.01977907375096266,
+          "aft_CL": -0.2788514147993512,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.051279859402472,
+            "min_area_ratio_vs_material": 0.5014240791607887,
+            "min_wake_area": 0.06240930244155133,
+            "min_wake_angle_deg": 26.532715654482164
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 0.358,
+          "CL": -0.3601002882747857,
+          "CD_pressure": 0.004181924620912599,
+          "CM_y": -0.019779073750930368,
+          "aft_CL": -0.2788514147993634,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.051279859403126,
+            "min_area_ratio_vs_material": 0.5014240791581923,
+            "min_wake_area": 0.06240930244152919,
+            "min_wake_angle_deg": 26.532715654485184
+          }
+        },
+        "dCL_new_vs_old": 3.36952687973735e-14,
+        "dCDp_counts_new_vs_old": -2.491062911502695e-11
+      },
+      {
+        "alpha_deg": 0.0,
+        "fixed": {
+          "CL": 0.005551652973364669,
+          "CD_pressure": -0.015093766435495145,
+          "CM_y": 0.006442015622904792,
+          "aft_CL": -0.002620920306032254
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 0.304,
+          "CL": 0.005805878735356836,
+          "CD_pressure": -0.015095856776496271,
+          "CM_y": 0.00640908251482869,
+          "aft_CL": -0.0023966002367180085,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.001540485259678,
+            "min_area_ratio_vs_material": 0.5273551426878005,
+            "min_wake_area": 0.062015165493195676,
+            "min_wake_angle_deg": 26.387972058470943
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 0.289,
+          "CL": 0.005805878735346801,
+          "CD_pressure": -0.015095856776496431,
+          "CM_y": 0.006409082514829663,
+          "aft_CL": -0.002396600236724958,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.00154048525969,
+            "min_area_ratio_vs_material": 0.5273551426866271,
+            "min_wake_area": 0.062015165493081344,
+            "min_wake_angle_deg": 26.38797205842832
+          }
+        },
+        "dCL_new_vs_old": -1.003450794678784e-14,
+        "dCDp_counts_new_vs_old": -1.5959455978986625e-12
+      },
+      {
+        "alpha_deg": 2.0,
+        "fixed": {
+          "CL": 0.15041231630004243,
+          "CD_pressure": -0.011488728885736176,
+          "CM_y": 0.016279555385908077,
+          "aft_CL": 0.1064614229778178
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 0.335,
+          "CL": 0.15395634116980492,
+          "CD_pressure": -0.011418068135417325,
+          "CM_y": 0.015894761513109007,
+          "aft_CL": 0.10952489220321054,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.042063687924408,
+            "min_area_ratio_vs_material": 0.5151285590114314,
+            "min_wake_area": 0.06036662800915212,
+            "min_wake_angle_deg": 25.828780672118977
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 0.342,
+          "CL": 0.15395634116982096,
+          "CD_pressure": -0.011418068135416855,
+          "CM_y": 0.015894761513107796,
+          "aft_CL": 0.10952489220322147,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.042063687923914,
+            "min_area_ratio_vs_material": 0.5151285590072787,
+            "min_wake_area": 0.06036662800866548,
+            "min_wake_angle_deg": 25.828780671939498
+          }
+        },
+        "dCL_new_vs_old": 1.6042722705833512e-14,
+        "dCDp_counts_new_vs_old": 4.701100619897147e-12
+      },
+      {
+        "alpha_deg": 4.0,
+        "fixed": {
+          "CL": 0.2944570708394027,
+          "CD_pressure": -0.0015127094170627811,
+          "CM_y": 0.025674392406584947,
+          "aft_CL": 0.2147561284197038
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 0.389,
+          "CL": 0.30221116677326737,
+          "CD_pressure": -0.0011829364702113133,
+          "CM_y": 0.024731861462960428,
+          "aft_CL": 0.2214799738434612,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.081823779481399,
+            "min_area_ratio_vs_material": 0.509064185875959,
+            "min_wake_area": 0.059655959282338945,
+            "min_wake_angle_deg": 25.643354476507962
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 0.403,
+          "CL": 0.30221116677325294,
+          "CD_pressure": -0.0011829364702122223,
+          "CM_y": 0.024731861462964355,
+          "aft_CL": 0.22147997384344772,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.081823779477682,
+            "min_area_ratio_vs_material": 0.5090641858723665,
+            "min_wake_area": 0.05965595928191794,
+            "min_wake_angle_deg": 25.643354476341
+          }
+        },
+        "dCL_new_vs_old": -1.4432899320127035e-14,
+        "dCDp_counts_new_vs_old": -9.089951014118469e-12
+      },
+      {
+        "alpha_deg": 8.0,
+        "fixed": {
+          "CL": 0.576769514259931,
+          "CD_pressure": 0.0370183284567602,
+          "CM_y": 0.04295493050900122,
+          "aft_CL": 0.42641388476026504
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.443,
+          "CL": 0.5965972157162357,
+          "CD_pressure": 0.03876105309172059,
+          "CM_y": 0.04022765405286339,
+          "aft_CL": 0.44356766298354616,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.156325011944418,
+            "min_area_ratio_vs_material": 0.5108777571647342,
+            "min_wake_area": 0.06109747928239173,
+            "min_wake_angle_deg": 26.340999042746933
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.446,
+          "CL": 0.596597215716292,
+          "CD_pressure": 0.03876105309172522,
+          "CM_y": 0.040227654052851974,
+          "aft_CL": 0.4435676629835955,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.156325011945796,
+            "min_area_ratio_vs_material": 0.5108777571666656,
+            "min_wake_area": 0.06109747928263822,
+            "min_wake_angle_deg": 26.340999042766157
+          }
+        },
+        "dCL_new_vs_old": 5.6288307348495437e-14,
+        "dCDp_counts_new_vs_old": 4.6282422339061213e-11
+      },
+      {
+        "alpha_deg": 12.0,
+        "fixed": {
+          "CL": 0.846042193247912,
+          "CD_pressure": 0.09868361083957379,
+          "CM_y": 0.057946601945787594,
+          "aft_CL": 0.6273997369383445
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 6,
+          "seconds": 0.484,
+          "CL": 0.8841019613299403,
+          "CD_pressure": 0.10384757438479678,
+          "CM_y": 0.05244947048210813,
+          "aft_CL": 0.6600518060406545,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.222203282644152,
+            "min_area_ratio_vs_material": 0.5104901260205026,
+            "min_wake_area": 0.06075272034626574,
+            "min_wake_angle_deg": 26.467810518408527
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 6,
+          "seconds": 0.492,
+          "CL": 0.8841019613299522,
+          "CD_pressure": 0.1038475743847969,
+          "CM_y": 0.05244947048210917,
+          "aft_CL": 0.6600518060406604,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.222203282638741,
+            "min_area_ratio_vs_material": 0.5104901260194677,
+            "min_wake_area": 0.060752720346222415,
+            "min_wake_angle_deg": 26.46781051838863
+          }
+        },
+        "dCL_new_vs_old": 1.1879386363489175e-14,
+        "dCDp_counts_new_vs_old": 1.2490009027033011e-12
+      },
+      {
+        "alpha_deg": 16.0,
+        "fixed": {
+          "CL": 1.0963417624261718,
+          "CD_pressure": 0.18053607775963965,
+          "CM_y": 0.07035686613859811,
+          "aft_CL": 0.8131913655776412
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 0.604,
+          "CL": 1.1599882819069693,
+          "CD_pressure": 0.19242454407569806,
+          "CM_y": 0.060992720541995726,
+          "aft_CL": 0.8672532416867843,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.278120119463814,
+            "min_area_ratio_vs_material": 0.5089467216961001,
+            "min_wake_area": 0.06059622537597071,
+            "min_wake_angle_deg": 26.46254421991265
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 0.571,
+          "CL": 1.1599882819070664,
+          "CD_pressure": 0.1924245440757193,
+          "CM_y": 0.06099272054195857,
+          "aft_CL": 0.8672532416868834,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.27812011946259,
+            "min_area_ratio_vs_material": 0.5089467217017039,
+            "min_wake_area": 0.06059622537611676,
+            "min_wake_angle_deg": 26.462544219914378
+          }
+        },
+        "dCL_new_vs_old": 9.703349235223868e-14,
+        "dCDp_counts_new_vs_old": 2.123301534595612e-10
+      },
+      {
+        "alpha_deg": 20.0,
+        "fixed": {
+          "CL": 1.3224791921301169,
+          "CD_pressure": 0.27862737245701474,
+          "CM_y": 0.0799433452944801,
+          "aft_CL": 0.9798736278026712
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 0.549,
+          "CL": 1.4198140121026799,
+          "CD_pressure": 0.30212597802885977,
+          "CM_y": 0.06550996172429974,
+          "aft_CL": 1.0617626213274083,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.32433597636013,
+            "min_area_ratio_vs_material": 0.5079539621521756,
+            "min_wake_area": 0.060396342992139494,
+            "min_wake_angle_deg": 26.391319653717492
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 0.551,
+          "CL": 1.4198140121026162,
+          "CD_pressure": 0.3021259780288372,
+          "CM_y": 0.06550996172432738,
+          "aft_CL": 1.0617626213273401,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.324335976360613,
+            "min_area_ratio_vs_material": 0.507953962175074,
+            "min_wake_area": 0.060396342992122314,
+            "min_wake_angle_deg": 26.3913196537142
+          }
+        },
+        "dCL_new_vs_old": -6.372680161348399e-14,
+        "dCDp_counts_new_vs_old": -2.2537527399890678e-10
+      }
+    ],
+    "tandem": [
+      {
+        "alpha_deg": -5.0,
+        "fixed": {
+          "CL": -0.5310036852887141,
+          "CD_pressure": 0.00754648432567423,
+          "CM_y": 0.38375034086535753,
+          "aft_CL": -0.17804022234739272
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.397,
+          "CL": -0.5601254154903937,
+          "CD_pressure": 0.009131514403511336,
+          "CM_y": 0.42473710400898557,
+          "aft_CL": -0.19887609765978603,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.07559476506148,
+            "min_area_ratio_vs_material": 0.5247299385881764,
+            "min_wake_area": 0.12298357935660384,
+            "min_wake_angle_deg": 42.312405178132
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.42,
+          "CL": -0.5601254154905695,
+          "CD_pressure": 0.00913151440352291,
+          "CM_y": 0.42473710400932757,
+          "aft_CL": -0.1988760976599719,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.075594765094706,
+            "min_area_ratio_vs_material": 0.5247299385876673,
+            "min_wake_area": 0.12298357935648452,
+            "min_wake_angle_deg": 42.312405178021905
+          }
+        },
+        "dCL_new_vs_old": -1.7574830479816228e-13,
+        "dCDp_counts_new_vs_old": 1.1574075031717257e-10
+      },
+      {
+        "alpha_deg": 0.0,
+        "fixed": {
+          "CL": -0.017958176550433424,
+          "CD_pressure": -0.02405239582162958,
+          "CM_y": -0.005153632125915832,
+          "aft_CL": 0.0021249425274819066
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 0.288,
+          "CL": -0.01875865369964852,
+          "CD_pressure": -0.024057780107361135,
+          "CM_y": -0.004150281845471296,
+          "aft_CL": 0.0016251208759257285,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 7.999999921757945,
+            "min_area_ratio_vs_material": 0.5278198832824721,
+            "min_wake_area": 0.1237077851443294,
+            "min_wake_angle_deg": 44.67516543125623
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 0.305,
+          "CL": -0.018758653699671703,
+          "CD_pressure": -0.024057780107359678,
+          "CM_y": -0.004150281845429288,
+          "aft_CL": 0.0016251208759082737,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 7.999999921757902,
+            "min_area_ratio_vs_material": 0.5278198832868826,
+            "min_wake_area": 0.12370778514536311,
+            "min_wake_angle_deg": 44.67516543149877
+          }
+        },
+        "dCL_new_vs_old": -2.318284453295405e-14,
+        "dCDp_counts_new_vs_old": 1.457167719820518e-11
+      },
+      {
+        "alpha_deg": 2.0,
+        "fixed": {
+          "CL": 0.18918475266636892,
+          "CD_pressure": -0.020336545795864733,
+          "CM_y": -0.16482536044773763,
+          "aft_CL": 0.07579381514078372
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.412,
+          "CL": 0.1939470362435544,
+          "CD_pressure": -0.020195647679801268,
+          "CM_y": -0.16981191721687855,
+          "aft_CL": 0.07819057480897143,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.001369641453884,
+            "min_area_ratio_vs_material": 0.5197870289496992,
+            "min_wake_area": 0.12182508491008576,
+            "min_wake_angle_deg": 44.32346746528609
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.441,
+          "CL": 0.19394703624351395,
+          "CD_pressure": -0.02019564767979922,
+          "CM_y": -0.16981191721678335,
+          "aft_CL": 0.0781905748089206,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.001369641453927,
+            "min_area_ratio_vs_material": 0.5197870289543187,
+            "min_wake_area": 0.12182508491116845,
+            "min_wake_angle_deg": 44.32346746565166
+          }
+        },
+        "dCL_new_vs_old": -4.043987367197133e-14,
+        "dCDp_counts_new_vs_old": 2.0469737016526324e-11
+      },
+      {
+        "alpha_deg": 4.0,
+        "fixed": {
+          "CL": 0.39557580542692283,
+          "CD_pressure": -0.007218069819074326,
+          "CM_y": -0.3256749484271944,
+          "aft_CL": 0.14962564040127674
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.39,
+          "CL": 0.40286835711372565,
+          "CD_pressure": -0.006785076296132508,
+          "CM_y": -0.3308596945461924,
+          "aft_CL": 0.1518521102056392,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.00628480720967,
+            "min_area_ratio_vs_material": 0.5107508699948725,
+            "min_wake_area": 0.11970723515504825,
+            "min_wake_angle_deg": 42.861216764433735
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.377,
+          "CL": 0.4028683571135742,
+          "CD_pressure": -0.006785076296139513,
+          "CM_y": -0.3308596945459384,
+          "aft_CL": 0.1518521102055068,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.006284807209536,
+            "min_area_ratio_vs_material": 0.5107508699942105,
+            "min_wake_area": 0.1197072351548931,
+            "min_wake_angle_deg": 42.86121676426832
+          }
+        },
+        "dCL_new_vs_old": -1.5143442055887135e-13,
+        "dCDp_counts_new_vs_old": -7.004813395994347e-11
+      },
+      {
+        "alpha_deg": 8.0,
+        "fixed": {
+          "CL": 0.8011971271037686,
+          "CD_pressure": 0.04663565705866471,
+          "CM_y": -0.6477455389912767,
+          "aft_CL": 0.29574560155440155
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 0.525,
+          "CL": 0.8049900209553357,
+          "CD_pressure": 0.047476218241495755,
+          "CM_y": -0.6353386420155231,
+          "aft_CL": 0.2880878007615593,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.056035615145595,
+            "min_area_ratio_vs_material": 0.5059932411198024,
+            "min_wake_area": 0.1185921658874537,
+            "min_wake_angle_deg": 38.90240466527883
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 0.527,
+          "CL": 0.8049900209554504,
+          "CD_pressure": 0.04747621824149942,
+          "CM_y": -0.6353386420158309,
+          "aft_CL": 0.28808780076173385,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.05603561514287,
+            "min_area_ratio_vs_material": 0.5059932411208067,
+            "min_wake_area": 0.11859216588768906,
+            "min_wake_angle_deg": 38.90240466519184
+          }
+        },
+        "dCL_new_vs_old": 1.1468603844377867e-13,
+        "dCDp_counts_new_vs_old": 3.6637359812630166e-11
+      },
+      {
+        "alpha_deg": 12.0,
+        "fixed": {
+          "CL": 1.1893522688303213,
+          "CD_pressure": 0.13521163524488333,
+          "CM_y": -0.9650443191974204,
+          "aft_CL": 0.4364697566629363
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 9,
+          "seconds": 0.747,
+          "CL": 1.1794411439409953,
+          "CD_pressure": 0.13549411037481499,
+          "CM_y": -0.9108243842977748,
+          "aft_CL": 0.40612422692925154,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.131489746642346,
+            "min_area_ratio_vs_material": 0.5124891978763348,
+            "min_wake_area": 0.11975338083439854,
+            "min_wake_angle_deg": 34.76842133573409
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 9,
+          "seconds": 0.703,
+          "CL": 1.1794411439408343,
+          "CD_pressure": 0.1354941103747932,
+          "CM_y": -0.9108243842975621,
+          "aft_CL": 0.40612422692913713,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.13148974664738,
+            "min_area_ratio_vs_material": 0.5124891978767178,
+            "min_wake_area": 0.1197533808343549,
+            "min_wake_angle_deg": 34.768421335749885
+          }
+        },
+        "dCL_new_vs_old": -1.609823385706477e-13,
+        "dCDp_counts_new_vs_old": -2.1788126858268697e-10
+      },
+      {
+        "alpha_deg": 16.0,
+        "fixed": {
+          "CL": 1.5511593857196715,
+          "CD_pressure": 0.2545125727490577,
+          "CM_y": -1.2713407049498857,
+          "aft_CL": 0.5679768729042781
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 12,
+          "seconds": 1.004,
+          "CL": 1.5304661229293313,
+          "CD_pressure": 0.2543833773885349,
+          "CM_y": -1.1746990961083124,
+          "aft_CL": 0.5136841766357724,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.235910321872375,
+            "min_area_ratio_vs_material": 0.4735111096131931,
+            "min_wake_area": 0.11097916631559213,
+            "min_wake_angle_deg": 31.62149438393355
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 12,
+          "seconds": 0.95,
+          "CL": 1.5304661229297152,
+          "CD_pressure": 0.2543833773886092,
+          "CM_y": -1.1746990961091046,
+          "aft_CL": 0.5136841766361776,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.235910321873368,
+            "min_area_ratio_vs_material": 0.47351110961766557,
+            "min_wake_area": 0.11097916631664037,
+            "min_wake_angle_deg": 31.6214943840693
+          }
+        },
+        "dCL_new_vs_old": 3.8391512191537913e-13,
+        "dCDp_counts_new_vs_old": 7.432943149865423e-10
+      },
+      {
+        "alpha_deg": 20.0,
+        "fixed": {
+          "CL": 1.8787564908656664,
+          "CD_pressure": 0.3990161540978732,
+          "CM_y": -1.5606146436980068,
+          "aft_CL": 0.6867946599349736
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 18,
+          "seconds": 1.493,
+          "CL": 1.8440384673487888,
+          "CD_pressure": 0.3979802460341392,
+          "CM_y": -1.4072087827787725,
+          "aft_CL": 0.601489840058958,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.368358702610331,
+            "min_area_ratio_vs_material": 0.31873647180695996,
+            "min_wake_area": 0.07423765859017888,
+            "min_wake_angle_deg": 29.76081732266229
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 18,
+          "seconds": 1.503,
+          "CL": 1.8445587381426594,
+          "CD_pressure": 0.398095963431252,
+          "CM_y": -1.4082937902291024,
+          "aft_CL": 0.6019975737767591,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.368570600663428,
+            "min_area_ratio_vs_material": 0.31807258770139274,
+            "min_wake_area": 0.07384761113371137,
+            "min_wake_angle_deg": 29.781674816312453
+          }
+        },
+        "dCL_new_vs_old": 0.0005202707938705142,
+        "dCDp_counts_new_vs_old": 1.1571739711280227
+      }
+    ],
+    "swept30": [
+      {
+        "alpha_deg": -5.0,
+        "fixed": {
+          "CL": -0.3065662046941715,
+          "CD_pressure": 0.00557368496542485,
+          "CM_y": 0.21999122718093955,
+          "aft_CL": -0.3065662046941715
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 0.235,
+          "CL": -0.3111877251617639,
+          "CD_pressure": 0.005707129332110327,
+          "CM_y": 0.2237389666046591,
+          "aft_CL": -0.3111877251617639,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.11169235202461,
+            "min_area_ratio_vs_material": 0.5249284370721683,
+            "min_wake_area": 0.12301135560435925,
+            "min_wake_angle_deg": 27.28522365058509
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 0.234,
+          "CL": -0.3111877251617716,
+          "CD_pressure": 0.005707129332111292,
+          "CM_y": 0.22373896660466913,
+          "aft_CL": -0.3111877251617716,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.111692352034778,
+            "min_area_ratio_vs_material": 0.5249284370628142,
+            "min_wake_area": 0.12301135560261765,
+            "min_wake_angle_deg": 27.285223650542182
+          }
+        },
+        "dCL_new_vs_old": -7.716050021144838e-15,
+        "dCDp_counts_new_vs_old": 9.645062526431047e-12
+      },
+      {
+        "alpha_deg": 0.0,
+        "fixed": {
+          "CL": 2.2197521598599224e-14,
+          "CD_pressure": -0.008922728751822331,
+          "CM_y": -2.8917840344533374e-14,
+          "aft_CL": 2.2197521598599224e-14
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 0.262,
+          "CL": 5.821731985378165e-15,
+          "CD_pressure": -0.008922728751824146,
+          "CM_y": -8.32320323773672e-15,
+          "aft_CL": 5.821731985378165e-15,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.103969248696398,
+            "min_area_ratio_vs_material": 0.5247137714038983,
+            "min_wake_area": 0.12264878280076359,
+            "min_wake_angle_deg": 27.275804546060975
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 0.235,
+          "CL": 4.723998969780041e-14,
+          "CD_pressure": -0.008922728751822259,
+          "CM_y": -5.0161264031345354e-14,
+          "aft_CL": 4.723998969780041e-14,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.103969248712183,
+            "min_area_ratio_vs_material": 0.5247137714050817,
+            "min_wake_area": 0.12264878280097034,
+            "min_wake_angle_deg": 27.275804546048303
+          }
+        },
+        "dCL_new_vs_old": 4.1418257712422246e-14,
+        "dCDp_counts_new_vs_old": 1.887379141862766e-11
+      },
+      {
+        "alpha_deg": 2.0,
+        "fixed": {
+          "CL": 0.12318274856026742,
+          "CD_pressure": -0.0065909189117025506,
+          "CM_y": -0.08837300849346766,
+          "aft_CL": 0.12318274856026742
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 0.188,
+          "CL": 0.12490443492605184,
+          "CD_pressure": -0.006573586413855979,
+          "CM_y": -0.08971549806081663,
+          "aft_CL": 0.12490443492605184,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.10502906550592,
+            "min_area_ratio_vs_material": 0.5247597795646249,
+            "min_wake_area": 0.1227153283980212,
+            "min_wake_angle_deg": 27.28043439535031
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 0.187,
+          "CL": 0.12490443492605005,
+          "CD_pressure": -0.006573586413855908,
+          "CM_y": -0.0897154980608077,
+          "aft_CL": 0.12490443492605005,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.105029065494445,
+            "min_area_ratio_vs_material": 0.5247597795769721,
+            "min_wake_area": 0.12271532839842766,
+            "min_wake_angle_deg": 27.280434395388323
+          }
+        },
+        "dCL_new_vs_old": -1.790234627208065e-15,
+        "dCDp_counts_new_vs_old": 7.112366251504909e-13
+      },
+      {
+        "alpha_deg": 4.0,
+        "fixed": {
+          "CL": 0.24572907659940765,
+          "CD_pressure": 0.00037618158824051506,
+          "CM_y": -0.17631547508242082,
+          "aft_CL": 0.24572907659940765
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 0.232,
+          "CL": 0.2493178341322884,
+          "CD_pressure": 0.00045472012439841045,
+          "CM_y": -0.17917965217490373,
+          "aft_CL": 0.2493178341322884,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.108917845738356,
+            "min_area_ratio_vs_material": 0.5248722440462797,
+            "min_wake_area": 0.12290023029511137,
+            "min_wake_angle_deg": 27.291952122695537
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 0.22,
+          "CL": 0.24931783413229958,
+          "CD_pressure": 0.0004547201243987366,
+          "CM_y": -0.1791796521749201,
+          "aft_CL": 0.24931783413229958,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.108917845743763,
+            "min_area_ratio_vs_material": 0.5248722440408999,
+            "min_wake_area": 0.12290023029508336,
+            "min_wake_angle_deg": 27.29195212266156
+          }
+        },
+        "dCL_new_vs_old": 1.1185496973098452e-14,
+        "dCDp_counts_new_vs_old": 3.2612801348363973e-12
+      },
+      {
+        "alpha_deg": 8.0,
+        "fixed": {
+          "CL": 0.4864033463731468,
+          "CD_pressure": 0.027822154986621585,
+          "CM_y": -0.3491991901336435,
+          "aft_CL": 0.4864033463731468
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.267,
+          "CL": 0.4947235191101246,
+          "CD_pressure": 0.028281837425638744,
+          "CM_y": -0.3563470059628926,
+          "aft_CL": 0.4947235191101246,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.125748530847755,
+            "min_area_ratio_vs_material": 0.5238116086415339,
+            "min_wake_area": 0.1227683457753595,
+            "min_wake_angle_deg": 26.74554919898479
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.273,
+          "CL": 0.49472351911011847,
+          "CD_pressure": 0.028281837425638237,
+          "CM_y": -0.35634700596288676,
+          "aft_CL": 0.49472351911011847,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.125748530847497,
+            "min_area_ratio_vs_material": 0.5238116086437498,
+            "min_wake_area": 0.12276834577587885,
+            "min_wake_angle_deg": 26.74554919902718
+          }
+        },
+        "dCL_new_vs_old": -6.106226635438361e-15,
+        "dCDp_counts_new_vs_old": -5.065392549852277e-12
+      },
+      {
+        "alpha_deg": 12.0,
+        "fixed": {
+          "CL": 0.7171612270363106,
+          "CD_pressure": 0.07208283498929281,
+          "CM_y": -0.5152861808224178,
+          "aft_CL": 0.7171612270363106
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 6,
+          "seconds": 0.291,
+          "CL": 0.7323971391293785,
+          "CD_pressure": 0.07365220910102856,
+          "CM_y": -0.5294885637671398,
+          "aft_CL": 0.7323971391293785,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.234857751677124,
+            "min_area_ratio_vs_material": 0.5229065002007317,
+            "min_wake_area": 0.12255621098454648,
+            "min_wake_angle_deg": 25.751050810472243
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 6,
+          "seconds": 0.303,
+          "CL": 0.7323971391293962,
+          "CD_pressure": 0.07365220910102924,
+          "CM_y": -0.5294885637671604,
+          "aft_CL": 0.7323971391293962,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.234857751680831,
+            "min_area_ratio_vs_material": 0.5229065002080231,
+            "min_wake_area": 0.12255621098625541,
+            "min_wake_angle_deg": 25.751050810427923
+          }
+        },
+        "dCL_new_vs_old": 1.765254609153999e-14,
+        "dCDp_counts_new_vs_old": 6.800116025829084e-12
+      },
+      {
+        "alpha_deg": 16.0,
+        "fixed": {
+          "CL": 0.9335192755457102,
+          "CD_pressure": 0.1310031440573589,
+          "CM_y": -0.671343774158862,
+          "aft_CL": 0.9335192755457102
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 0.309,
+          "CL": 0.9587084685935586,
+          "CD_pressure": 0.13508595879439536,
+          "CM_y": -0.6965972316456277,
+          "aft_CL": 0.9587084685935586,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.372884733881145,
+            "min_area_ratio_vs_material": 0.5179732624597548,
+            "min_wake_area": 0.12139998338900504,
+            "min_wake_angle_deg": 24.636645826112336
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 0.328,
+          "CL": 0.9587084685935641,
+          "CD_pressure": 0.13508595879439508,
+          "CM_y": -0.6965972316456314,
+          "aft_CL": 0.9587084685935641,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.37288473388121,
+            "min_area_ratio_vs_material": 0.5179732624611847,
+            "min_wake_area": 0.12139998338934017,
+            "min_wake_angle_deg": 24.636645826108627
+          }
+        },
+        "dCL_new_vs_old": 5.440092820663267e-15,
+        "dCDp_counts_new_vs_old": -2.7755575615628914e-12
+      },
+      {
+        "alpha_deg": 20.0,
+        "fixed": {
+          "CL": 1.131540845607291,
+          "CD_pressure": 0.2017005462728921,
+          "CM_y": -0.8143345092802342,
+          "aft_CL": 1.131540845607291
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 0.349,
+          "CL": 1.170318371701107,
+          "CD_pressure": 0.21057381998518232,
+          "CM_y": -0.8556890711939849,
+          "aft_CL": 1.170318371701107,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.527782336371398,
+            "min_area_ratio_vs_material": 0.5136541272754166,
+            "min_wake_area": 0.12038768608017578,
+            "min_wake_angle_deg": 23.59307602062276
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 7,
+          "seconds": 0.359,
+          "CL": 1.1703183717010417,
+          "CD_pressure": 0.21057381998517846,
+          "CM_y": -0.8556890711939387,
+          "aft_CL": 1.1703183717010417,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.527782336372244,
+            "min_area_ratio_vs_material": 0.5136541272839108,
+            "min_wake_area": 0.12038768608216659,
+            "min_wake_angle_deg": 23.59307602064528
+          }
+        },
+        "dCL_new_vs_old": -6.52811138479592e-14,
+        "dCDp_counts_new_vs_old": -3.858025010572419e-11
+      }
+    ],
+    "taper10": [
+      {
+        "alpha_deg": -5.0,
+        "fixed": {
+          "CL": -0.32689965506464014,
+          "CD_pressure": 0.01158591810978889,
+          "CM_y": 0.2252377530631364,
+          "aft_CL": -0.32689965506464014
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.94,
+          "CL": -0.330894755266246,
+          "CD_pressure": 0.011934743367095787,
+          "CM_y": 0.2280533365076086,
+          "aft_CL": -0.330894755266246,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.027961851959937,
+            "min_area_ratio_vs_material": 0.5086444093343027,
+            "min_wake_area": 0.015477532820456495,
+            "min_wake_angle_deg": 7.362156426642768
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.922,
+          "CL": -0.33089475526626155,
+          "CD_pressure": 0.011934743367097232,
+          "CM_y": 0.22805333650762025,
+          "aft_CL": -0.33089475526626155,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.027961851992785,
+            "min_area_ratio_vs_material": 0.5086444093447386,
+            "min_wake_area": 0.0154775328209334,
+            "min_wake_angle_deg": 7.362156426864419
+          }
+        },
+        "dCL_new_vs_old": -1.554312234475219e-14,
+        "dCDp_counts_new_vs_old": 1.4450246554886803e-11
+      },
+      {
+        "alpha_deg": 0.0,
+        "fixed": {
+          "CL": -1.9126551093621625e-06,
+          "CD_pressure": -0.003334549741824827,
+          "CM_y": 3.611560812226553e-06,
+          "aft_CL": -1.9126551093621625e-06
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 0.604,
+          "CL": -1.9795078907293935e-06,
+          "CD_pressure": -0.0033345497428912876,
+          "CM_y": 3.66593309604878e-06,
+          "aft_CL": -1.9795078907293935e-06,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.04552205445165,
+            "min_area_ratio_vs_material": 0.5199211771661072,
+            "min_wake_area": 0.015962745121527063,
+            "min_wake_angle_deg": 7.588719225368109
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 3,
+          "seconds": 0.608,
+          "CL": -1.9795078840358143e-06,
+          "CD_pressure": -0.0033345497428916107,
+          "CM_y": 3.6659330883296983e-06,
+          "aft_CL": -1.9795078840358143e-06,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.04552205445222,
+            "min_area_ratio_vs_material": 0.5199211771688086,
+            "min_wake_area": 0.015962745121530262,
+            "min_wake_angle_deg": 7.588719225369026
+          }
+        },
+        "dCL_new_vs_old": 6.693579186338753e-15,
+        "dCDp_counts_new_vs_old": -3.2309224740068032e-12
+      },
+      {
+        "alpha_deg": 2.0,
+        "fixed": {
+          "CL": 0.13133209660773415,
+          "CD_pressure": -0.0009357824053574821,
+          "CM_y": -0.09047212143118614,
+          "aft_CL": 0.13133209660773415
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 0.759,
+          "CL": 0.13271530769935067,
+          "CD_pressure": -0.0008860773708633814,
+          "CM_y": -0.09141275828070428,
+          "aft_CL": 0.13271530769935067,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.038549764435697,
+            "min_area_ratio_vs_material": 0.5210148008439285,
+            "min_wake_area": 0.015959215410822517,
+            "min_wake_angle_deg": 7.587739804799072
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 4,
+          "seconds": 0.754,
+          "CL": 0.13271530769936118,
+          "CD_pressure": -0.0008860773708629697,
+          "CM_y": -0.09141275828071763,
+          "aft_CL": 0.13271530769936118,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.038549764591755,
+            "min_area_ratio_vs_material": 0.5210148008433979,
+            "min_wake_area": 0.015959215410829578,
+            "min_wake_angle_deg": 7.587739804801047
+          }
+        },
+        "dCL_new_vs_old": 1.0519363158323358e-14,
+        "dCDp_counts_new_vs_old": 4.117799851099946e-12
+      },
+      {
+        "alpha_deg": 4.0,
+        "fixed": {
+          "CL": 0.2620031229287841,
+          "CD_pressure": 0.006232874383893091,
+          "CM_y": -0.18050512211381217,
+          "aft_CL": 0.2620031229287841
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.926,
+          "CL": 0.26501542745606205,
+          "CD_pressure": 0.006445663484198359,
+          "CM_y": -0.18259859863721922,
+          "aft_CL": 0.26501542745606205,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.017806294511725,
+            "min_area_ratio_vs_material": 0.5195900612510005,
+            "min_wake_area": 0.015757133895236364,
+            "min_wake_angle_deg": 7.488432496810313
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.93,
+          "CL": 0.26501542745603274,
+          "CD_pressure": 0.006445663484196398,
+          "CM_y": -0.18259859863719222,
+          "aft_CL": 0.26501542745603274,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.017806294581124,
+            "min_area_ratio_vs_material": 0.5195900612560829,
+            "min_wake_area": 0.015757133894675666,
+            "min_wake_angle_deg": 7.488432496548695
+          }
+        },
+        "dCL_new_vs_old": -2.930988785010413e-14,
+        "dCDp_counts_new_vs_old": -1.9611048895917804e-11
+      },
+      {
+        "alpha_deg": 8.0,
+        "fixed": {
+          "CL": 0.518749118774555,
+          "CD_pressure": 0.0344730572671692,
+          "CM_y": -0.3574927092721523,
+          "aft_CL": 0.518749118774555
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.932,
+          "CL": 0.5267118946387159,
+          "CD_pressure": 0.03554584405858435,
+          "CM_y": -0.3633623162239228,
+          "aft_CL": 0.5267118946387159,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.072958997587143,
+            "min_area_ratio_vs_material": 0.4622095984405251,
+            "min_wake_area": 0.014264494503474678,
+            "min_wake_angle_deg": 6.810965567886674
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.945,
+          "CL": 0.5267118946386975,
+          "CD_pressure": 0.035545844058582333,
+          "CM_y": -0.3633623162239086,
+          "aft_CL": 0.5267118946386975,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.072958997627724,
+            "min_area_ratio_vs_material": 0.4622095984430914,
+            "min_wake_area": 0.014264494503586673,
+            "min_wake_angle_deg": 6.8109655679377905
+          }
+        },
+        "dCL_new_vs_old": -1.84297022087776e-14,
+        "dCDp_counts_new_vs_old": -2.0192181260370035e-11
+      },
+      {
+        "alpha_deg": 12.0,
+        "fixed": {
+          "CL": 0.7651836894729924,
+          "CD_pressure": 0.08001172585497196,
+          "CM_y": -0.5275143198808238,
+          "aft_CL": 0.7651836894729924
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.955,
+          "CL": 0.7818267248488321,
+          "CD_pressure": 0.08324222088873909,
+          "CM_y": -0.5404511327977511,
+          "aft_CL": 0.7818267248488321,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.16173938626427,
+            "min_area_ratio_vs_material": 0.38250064449357735,
+            "min_wake_area": 0.01191016535953978,
+            "min_wake_angle_deg": 5.728002108075821
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 5,
+          "seconds": 0.969,
+          "CL": 0.7818267248488683,
+          "CD_pressure": 0.08324222088874716,
+          "CM_y": -0.5404511327977862,
+          "aft_CL": 0.7818267248488683,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.16173938622601,
+            "min_area_ratio_vs_material": 0.38250064446124077,
+            "min_wake_area": 0.011910165360470485,
+            "min_wake_angle_deg": 5.728002108522601
+          }
+        },
+        "dCL_new_vs_old": 3.6193270602780103e-14,
+        "dCDp_counts_new_vs_old": 8.076872504148014e-11
+      },
+      {
+        "alpha_deg": 16.0,
+        "fixed": {
+          "CL": 0.9966448798413601,
+          "CD_pressure": 0.14062696950459208,
+          "CM_y": -0.6872607101406427,
+          "aft_CL": 0.9966448798413601
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 6,
+          "seconds": 1.141,
+          "CL": 1.0272164205952934,
+          "CD_pressure": 0.14834949835528968,
+          "CM_y": -0.7120302993488998,
+          "aft_CL": 1.0272164205952934,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.280512199171168,
+            "min_area_ratio_vs_material": 0.378802057638813,
+            "min_wake_area": 0.011386117928493466,
+            "min_wake_angle_deg": 5.517456119632771
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 6,
+          "seconds": 1.124,
+          "CL": 1.0272164205951704,
+          "CD_pressure": 0.14834949835527503,
+          "CM_y": -0.7120302993487913,
+          "aft_CL": 1.0272164205951704,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.280512199145127,
+            "min_area_ratio_vs_material": 0.3788020575889645,
+            "min_wake_area": 0.01138611792699511,
+            "min_wake_angle_deg": 5.517456118912897
+          }
+        },
+        "dCL_new_vs_old": -1.2301271112846734e-13,
+        "dCDp_counts_new_vs_old": -1.4654943925052066e-10
+      },
+      {
+        "alpha_deg": 20.0,
+        "fixed": {
+          "CL": 1.2090351559267982,
+          "CD_pressure": 0.21334747712743823,
+          "CM_y": -0.8336226339281304,
+          "aft_CL": 1.2090351559267982
+        },
+        "old_max_area_ratio_4": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 8,
+          "seconds": 1.497,
+          "CL": 1.2599086344877182,
+          "CD_pressure": 0.22925286964203678,
+          "CM_y": -0.8762687659862607,
+          "aft_CL": 1.2599086344877182,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.40736425865824,
+            "min_area_ratio_vs_material": 0.35161205570219967,
+            "min_wake_area": 0.010568834700266028,
+            "min_wake_angle_deg": 5.16838043554585
+          }
+        },
+        "new_max_area_ratio_inf": {
+          "converged": true,
+          "status": "completed",
+          "iterations": 8,
+          "seconds": 1.476,
+          "CL": 1.2599086344876973,
+          "CD_pressure": 0.229252869642035,
+          "CM_y": -0.8762687659862443,
+          "aft_CL": 1.2599086344876973,
+          "geometry_checks": {
+            "inner": true,
+            "map": true,
+            "step": true,
+            "loads": true,
+            "contacts": true,
+            "not_collapsed": true,
+            "geometry": true
+          },
+          "wake_shape": {
+            "max_area_ratio_vs_material": 8.407364258641895,
+            "min_area_ratio_vs_material": 0.3516120556844563,
+            "min_wake_area": 0.010568834699732695,
+            "min_wake_angle_deg": 5.168380435285638
+          }
+        },
+        "dCL_new_vs_old": -2.0872192862952943e-14,
+        "dCDp_counts_new_vs_old": -1.7763568394002505e-11
+      }
+    ]
+  }
+}

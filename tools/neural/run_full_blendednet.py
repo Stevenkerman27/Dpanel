@@ -1,52 +1,65 @@
-"""Reproducible full-scale BlendedNet training & blind-test audit pipeline.
+"""Reproducible full-scale BlendedNet training & validation audit pipeline (never reads official test).
 
-Steps (all resumable via existing ``metrics.json`` markers):
-  1. Lock a geometry-disjoint ``train/val`` split from ``shards/train`` (never touches
-     official ``shards/test`` during training or hyperparameter selection).
+Steps (resumable with strict step-signature invalidation):
+  1. Lock a geometry-disjoint ``train/val`` split from ``shards/train`` using the
+     unified canonical ``_geometry_split_hash`` (binding ``dataset_fingerprint``,
+     ``seed``, and ``n_val``; never touches official ``shards/test``).
   2. Train full-scale baselines:
-       - ``route_a``          (DirectAeroNet, 152k, no panel)
-       - ``route_c_h1_020``   (Exact free-wake + APHYNITY hybrid_k3, h1_weight=0.20)
-       - ``route_c_h1_100``   (Exact free-wake + APHYNITY hybrid_k3, h1_weight=1.00)
+       - ``route_a_direct_s42``  (DirectAeroNet, 152k, no panel)
+       - ``route_c_h1_020_s42``  (Exact free-wake + APHYNITY hybrid_k3, h1_weight=0.20)
+       - ``route_c_h1_100_s42``  (Exact free-wake + APHYNITY hybrid_k3, h1_weight=1.00)
   3. Select the winning Route C teacher purely on ``val`` ``best_score``.
-  4. Freeze the winning Route C and train ``route_d1_swap``
+  4. Freeze the winning Route C and train ``route_d1_swap_s42``
      (PanelSurrogateNet, full width=92, use_k3, vjp_weight=0.5, swap_weight=1.0).
-  5. Run ``tools.neural.audit_stage3`` on ``val`` (including Tier 1/2/3 gradients,
-     mesh invariance, OOD risk separation, and plots).
-  6. Perform one final blind evaluation on official ``shards/test`` and write
-     ``full_blind_test_report.json``.
+  5. Write a structured model manifest and run ``tools.neural.audit_stage3`` on ``val``
+     with explicit ``--exact-ref`` binding.
+
+Official ``shards/test`` is intentionally NOT evaluated here; once model selection
+and calibration are locked, run the separate append-only ``tools.neural.eval_final_test``.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import random
 import subprocess
 import sys
 
-import torch
-from torch.utils.data import DataLoader
-
-from panel.neural import AphynityCorrectionNet, HybridAeroModel, VirtualSensorSuite
-from tools.neural.audit_stage3 import (
-    _aggregate_per_geometry,
-    _load_model_spec,
-    _ood_risk_breakdown,
-    _paired_summary,
-)
-from tools.neural.training_common import (
-    PrecomputedAeroDataset,
-    _collate_cases,
-    _load_shards,
-    evaluate_model,
-)
+from tools.neural.training_common import _geometry_split_hash, _load_shards, file_sha256
 
 
-def _build_locked_split(precomputed: Path, split_path: Path, *, n_val: int = 100, seed: int = 42) -> dict:
-    if split_path.exists():
-        return json.loads(split_path.read_text(encoding="utf-8"))
-    recs, stats = _load_shards(precomputed / "shards" / "train", only_converged=True, require_rans=True, return_stats=True)
+def _build_locked_split(
+    precomputed: Path,
+    split_path: Path,
+    *,
+    n_val: int = 100,
+    seed: int = 42,
+    force: bool = False,
+) -> dict:
+    recs, stats = _load_shards(
+        precomputed / "shards" / "train", only_converged=True, require_rans=True, return_stats=True
+    )
+    dataset_fp = stats.get("dataset_fingerprint")
+    if split_path.exists() and not force:
+        saved = json.loads(split_path.read_text(encoding="utf-8"))
+        saved_fp = saved.get("dataset_fingerprint")
+        if (
+            saved.get("seed") == seed
+            and len(saved.get("val_geoms", [])) == n_val
+            and (saved_fp is None or saved_fp == dataset_fp)
+        ):
+            # Verify unified hash matches the actual train/val lists.
+            expected_h = _geometry_split_hash(saved["train_geoms"], saved["val_geoms"], [])
+            if saved.get("hash") == expected_h:
+                return saved
+        raise RuntimeError(
+            f"Existing split file {split_path} does not match current dataset/seed/n_val/hash "
+            f"(saved_fp={saved_fp!r} vs cur_fp={dataset_fp!r}). Pass --force to rebuild split."
+        )
+
     geoms = sorted({r["geom_name"] for r in recs})
     if len(geoms) < n_val + 50:
         raise RuntimeError(f"Expected >= {n_val + 50} valid geometries in {precomputed}, found {len(geoms)}")
@@ -56,120 +69,59 @@ def _build_locked_split(precomputed: Path, split_path: Path, *, n_val: int = 100
     val_geoms = sorted(shuffled[:n_val])
     train_geoms = sorted(shuffled[n_val:])
     payload = {
-        "schema": "dpanel_p3_locked_split_v1",
+        "schema": "dpanel_p3_locked_split_v2",
         "seed": seed,
+        "n_val": n_val,
+        "dataset_fingerprint": dataset_fp,
         "train_geoms": train_geoms,
         "val_geoms": val_geoms,
         "load_stats": stats,
+        "hash": _geometry_split_hash(train_geoms, val_geoms, []),
     }
-    payload["hash"] = hashlib.sha256(
-        json.dumps({"train": train_geoms, "val": val_geoms}, sort_keys=True).encode("utf-8")
-    ).hexdigest()[:16]
     split_path.parent.mkdir(parents=True, exist_ok=True)
-    split_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp = split_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp, split_path)
     return payload
 
 
-def _run_step(label: str, cmd: list[str], done_marker: Path, *, force: bool = False) -> None:
-    if not force and done_marker.exists():
-        print(f"[full] SKIP {label} (exists: {done_marker})", flush=True)
-        return
-    print(f"\n[full] === RUN {label} ===", flush=True)
+def _step_signature(label: str, cmd: list[str], extra_inputs: dict[str, object]) -> str:
+    payload = {"label": label, "cmd": cmd, "inputs": extra_inputs}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _run_step(
+    label: str,
+    cmd: list[str],
+    done_marker: Path,
+    *,
+    signature: str,
+    force: bool = False,
+) -> None:
+    sig_path = done_marker.with_suffix(".sig.json")
+    if not force and done_marker.exists() and sig_path.exists():
+        saved_sig = json.loads(sig_path.read_text(encoding="utf-8")).get("signature")
+        if saved_sig == signature:
+            print(f"[full] SKIP {label} (verified signature {signature}: {done_marker})", flush=True)
+            return
+        print(
+            f"[full] INVALIDATED {label} (saved sig={saved_sig!r} != current {signature!r}); re-running.",
+            flush=True,
+        )
+    print(f"\n[full] === RUN {label} (sig={signature}) ===", flush=True)
     print("[full] CMD:", " ".join(cmd), flush=True)
     res = subprocess.run(cmd)
     if res.returncode != 0:
         raise RuntimeError(f"Full pipeline step {label!r} failed with exit code {res.returncode}")
-
-
-def _evaluate_blind_test(
-    precomputed: Path,
-    rans_root: Path,
-    surr_root: Path,
-    best_c_name: str,
-    *,
-    batch: int,
-    device: torch.device,
-) -> dict:
-    test_recs, test_stats = _load_shards(
-        precomputed / "shards" / "test",
-        only_converged=True,
-        require_rans=True,
-        return_stats=True,
-    )
-    loader = DataLoader(
-        PrecomputedAeroDataset(test_recs, seed=99),
-        batch_size=batch,
-        shuffle=False,
-        collate_fn=_collate_cases,
-    )
-    sensors = VirtualSensorSuite()
-    best_c_ckpt = rans_root / best_c_name / "best.pt"
-    specs = [
-        "physics=physics",
-        f"route_a=direct:{rans_root / 'route_a_direct_s42' / 'best.pt'}",
-        f"route_c_h1_020=exact:{rans_root / 'route_c_h1_020_s42' / 'best.pt'}",
-        f"route_c_h1_100=exact:{rans_root / 'route_c_h1_100_s42' / 'best.pt'}",
-        f"route_d1_swap=fast:{surr_root / 'route_d1_swap_s42' / 'best.pt'}:{best_c_ckpt}",
-    ]
-    models = [_load_model_spec(s, device) for s in specs]
-
-    print(
-        f"\n[full] === BLIND TEST EVAL ({len(test_recs)} L1 cases, "
-        f"{len({r['geom_name'] for r in test_recs})} geoms) ===",
-        flush=True,
-    )
-    evals: dict[str, dict] = {}
-    per_geom: dict[str, dict[str, dict[str, float]]] = {}
-    ood_risk: dict[str, dict] = {}
-
-    for name, kind, mod in models:
-        if kind == "physics":
-            dummy = HybridAeroModel(
-                AphynityCorrectionNet(backbone="no_token", width=16, heads=2, layers=1, slices=(4,))
-            ).to(device).eval()
-            res = evaluate_model(dummy, loader, sensors, device, use_fast_mode=False, return_per_case=True)
-        elif kind == "fast":
-            res = evaluate_model(mod, loader, sensors, device, use_fast_mode=True, return_per_case=True)
-        else:
-            res = evaluate_model(mod, loader, sensors, device, use_fast_mode=False, return_per_case=True)
-
-        pc = res.pop("per_case")
-        evals[name] = res
-        per_geom[name] = _aggregate_per_geometry(pc)
-        ood_risk[name] = _ood_risk_breakdown(pc)
-        print(
-            f"[blind-test] {name:16s} | CL={res['CL_mae']:.4f} CD={res['CD_counts_mae']:.1f}cts "
-            f"(P95 {res['CD_counts_p95']:.1f}, p={res['CD_pressure_counts_mae']:.1f}/f={res['CD_friction_counts_mae']:.1f}) "
-            f"CMy={res['CMy_mae']:.4f} | Cp={res['Cp_rmse']:.4f} Cf={res['Cf_rmse']:.5f} | ood={100*res['ood_rate']:.1f}%",
-            flush=True,
-        )
-
-    best_c_key = "route_c_h1_020" if "020" in best_c_name else "route_c_h1_100"
-    paired = {
-        f"{best_c_key}_vs_route_a": _paired_summary(per_geom[best_c_key], per_geom["route_a"]),
-        "route_d1_swap_vs_route_a": _paired_summary(per_geom["route_d1_swap"], per_geom["route_a"]),
-        f"route_d1_swap_vs_{best_c_key}": _paired_summary(per_geom["route_d1_swap"], per_geom[best_c_key]),
-        "vs_physics": {n: _paired_summary(per_geom[n], per_geom["physics"]) for n in per_geom if n != "physics"},
-    }
-
-    report = {
-        "schema": "dpanel_p3_full_blind_test_v1",
-        "best_c_name": best_c_name,
-        "test_load_stats": test_stats,
-        "n_test_cases": len(test_recs),
-        "n_test_geoms": len({r["geom_name"] for r in test_recs}),
-        "evaluations": evals,
-        "ood_risk": ood_risk,
-        "paired_per_geometry": paired,
-    }
-    out_path = rans_root / "full_blind_test_report.json"
-    out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print(f"[full] Blind test report written to {out_path}", flush=True)
-    return report
+    if not done_marker.exists():
+        raise RuntimeError(f"Full pipeline step {label!r} did not produce expected artifact {done_marker}")
+    tmp_sig = sig_path.with_suffix(".json.tmp")
+    tmp_sig.write_text(json.dumps({"label": label, "signature": signature}, indent=2), encoding="utf-8")
+    os.replace(tmp_sig, sig_path)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run full-scale BlendedNet training & blind-test audit.")
+    parser = argparse.ArgumentParser(description="Run full-scale BlendedNet train/val pipeline (no test access).")
     parser.add_argument("--precomputed", type=str, required=True)
     parser.add_argument("--rans-out", type=str, required=True)
     parser.add_argument("--surr-out", type=str, required=True)
@@ -180,14 +132,12 @@ def main() -> None:
     parser.add_argument("--epochs-surr", type=int, default=45)
     parser.add_argument("--batch-corr", type=int, default=64)
     parser.add_argument("--batch-surr", type=int, default=32)
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, default="cuda")
     parser.add_argument("--num-threads", type=int, default=2)
     parser.add_argument("--skip-vsp-audits", action="store_true")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
-
-    if args.num_threads > 0:
-        torch.set_num_threads(int(args.num_threads))
 
     py = sys.executable
     pre = Path(args.precomputed)
@@ -197,9 +147,11 @@ def main() -> None:
     surr_root.mkdir(parents=True, exist_ok=True)
 
     split_path = rans_root / f"locked_split_full_val{args.n_val_geoms}.json"
-    split = _build_locked_split(pre, split_path, n_val=args.n_val_geoms, seed=42)
+    split = _build_locked_split(pre, split_path, n_val=args.n_val_geoms, seed=args.seed, force=args.force)
+    dataset_fp = split.get("dataset_fingerprint")
+    split_hash = split["hash"]
     print(
-        f"[full] Locked split {split_path} | hash={split['hash']} | "
+        f"[full] Locked split {split_path} | hash={split_hash} fp={dataset_fp} | "
         f"train_geoms={len(split['train_geoms'])} val_geoms={len(split['val_geoms'])}",
         flush=True,
     )
@@ -220,67 +172,98 @@ def main() -> None:
         "--num-threads", str(args.num_threads),
         "--device", args.device,
     ]
+    base_inputs = {"dataset_fp": dataset_fp, "split_hash": split_hash}
 
     # 1. Full-scale Route A baseline (DirectAeroNet, 152k, no panel)
-    out_a = rans_root / "route_a_direct_s42"
+    out_a = rans_root / f"route_a_direct_s{args.seed}"
+    cmd_a = [
+        py, "-u", "-m", "tools.neural.train_direct", *common_corr,
+        "--out", str(out_a), "--width", "92", "--edge-width", "24",
+        "--epochs", str(args.epochs_direct), "--lr", "1.8e-3", "--seed", str(args.seed),
+    ]
     _run_step(
-        "route_a_direct_s42",
-        [
-            py, "-u", "-m", "tools.neural.train_direct", *common_corr,
-            "--out", str(out_a), "--width", "92", "--edge-width", "24",
-            "--epochs", str(args.epochs_direct), "--lr", "1.8e-3", "--seed", "42",
-        ],
+        f"route_a_direct_s{args.seed}",
+        cmd_a,
         out_a / "metrics.json",
+        signature=_step_signature("route_a", cmd_a, base_inputs),
         force=args.force,
     )
 
     # 2. Full-scale Route C (hybrid_k3 Kirchhoff, h1_weight=0.20 vs 1.00)
-    for name, h1w in (("route_c_h1_020_s42", "0.20"), ("route_c_h1_100_s42", "1.0")):
+    c_names = (f"route_c_h1_020_s{args.seed}", f"route_c_h1_100_s{args.seed}")
+    for name, h1w in zip(c_names, ("0.20", "1.0")):
         out_c = rans_root / name
+        cmd_c = [
+            py, "-u", "-m", "tools.neural.train_correction", *common_corr,
+            "--out", str(out_c), "--backbone", "hybrid_k3",
+            "--width", "64", "--edge-width", "24",
+            "--h1-weight", h1w, "--epochs", str(args.epochs_corr), "--lr", "1.5e-3", "--seed", str(args.seed),
+        ]
         _run_step(
             name,
-            [
-                py, "-u", "-m", "tools.neural.train_correction", *common_corr,
-                "--out", str(out_c), "--backbone", "hybrid_k3",
-                "--width", "64", "--edge-width", "24",
-                "--h1-weight", h1w, "--epochs", str(args.epochs_corr), "--lr", "1.5e-3", "--seed", "42",
-            ],
+            cmd_c,
             out_c / "metrics.json",
+            signature=_step_signature(name, cmd_c, base_inputs),
             force=args.force,
         )
 
-    sc_020 = json.loads((rans_root / "route_c_h1_020_s42" / "metrics.json").read_text())["best_score"]
-    sc_100 = json.loads((rans_root / "route_c_h1_100_s42" / "metrics.json").read_text())["best_score"]
-    best_c_name = "route_c_h1_020_s42" if sc_020 <= sc_100 else "route_c_h1_100_s42"
+    sc_020 = json.loads((rans_root / c_names[0] / "metrics.json").read_text())["best_score"]
+    sc_100 = json.loads((rans_root / c_names[1] / "metrics.json").read_text())["best_score"]
+    best_c_name = c_names[0] if sc_020 <= sc_100 else c_names[1]
+    best_c_label = "route_c_h1_020" if best_c_name == c_names[0] else "route_c_h1_100"
     best_c_ckpt = rans_root / best_c_name / "best.pt"
-    print(f"[full] Selected Route C winner on val: {best_c_name} (h1_020={sc_020:.4f}, h1_100={sc_100:.4f})", flush=True)
+    best_c_sha = file_sha256(best_c_ckpt)
+    print(
+        f"[full] Selected Route C winner on val: {best_c_name} "
+        f"(h1_020={sc_020:.4f}, h1_100={sc_100:.4f}, sha={best_c_sha[:12]})",
+        flush=True,
+    )
 
     # 3. Full-scale Route D1-Swap (default width=92, use_k3, vjp=0.5, swap=1.0)
-    out_d1 = surr_root / "route_d1_swap_s42"
+    out_d1 = surr_root / f"route_d1_swap_s{args.seed}"
+    cmd_d1 = [
+        py, "-u", "-m", "tools.neural.train_surrogate", *common_surr,
+        "--out", str(out_d1), "--width", "92", "--use-k3", "--edge-width", "24",
+        "--epochs", str(args.epochs_surr), "--lr", "1.5e-3",
+        "--vjp-weight", "0.5", "--swap-weight", "1.0",
+        "--correction-ckpt", str(best_c_ckpt), "--seed", str(args.seed),
+    ]
     _run_step(
-        "route_d1_swap_s42",
-        [
-            py, "-u", "-m", "tools.neural.train_surrogate", *common_surr,
-            "--out", str(out_d1), "--width", "92", "--use-k3", "--edge-width", "24",
-            "--epochs", str(args.epochs_surr), "--lr", "1.5e-3",
-            "--vjp-weight", "0.5", "--swap-weight", "1.0",
-            "--correction-ckpt", str(best_c_ckpt), "--seed", "42",
-        ],
+        f"route_d1_swap_s{args.seed}",
+        cmd_d1,
         out_d1 / "metrics.json",
+        signature=_step_signature("route_d1_swap", cmd_d1, {**base_inputs, "teacher_sha": best_c_sha}),
         force=args.force,
     )
 
-    # 4. Unified val audit (with Tier 1/2/3 gradients, mesh invariance, OOD risk, plots)
+    # 4. Write structured model manifest & run unified val audit (no test access)
+    manifest = [
+        {"name": "physics", "kind": "physics"},
+        {"name": "route_a", "kind": "direct", "ckpt": str(out_a / "best.pt")},
+        {"name": "route_c_h1_020", "kind": "exact", "ckpt": str(rans_root / c_names[0] / "best.pt")},
+        {"name": "route_c_h1_100", "kind": "exact", "ckpt": str(rans_root / c_names[1] / "best.pt")},
+        {
+            "name": "route_d1_swap",
+            "kind": "fast",
+            "surrogate_ckpt": str(out_d1 / "best.pt"),
+            "correction_ckpt": str(best_c_ckpt),
+        },
+    ]
+    manifest_path = rans_root / "model_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    ckpt_shas = {
+        "route_a": file_sha256(out_a / "best.pt"),
+        "route_c_020": file_sha256(rans_root / c_names[0] / "best.pt"),
+        "route_c_100": file_sha256(rans_root / c_names[1] / "best.pt"),
+        "route_d1_swap": file_sha256(out_d1 / "best.pt"),
+    }
+
     audit_cmd = [
         py, "-u", "-m", "tools.neural.audit_stage3",
         "--precomputed", str(pre),
         "--split-file", str(split_path),
-        "--models",
-        "physics=physics",
-        f"route_a=direct:{out_a / 'best.pt'}",
-        f"route_c_h1_020=exact:{rans_root / 'route_c_h1_020_s42' / 'best.pt'}",
-        f"route_c_h1_100=exact:{rans_root / 'route_c_h1_100_s42' / 'best.pt'}",
-        f"route_d1_swap=fast:{out_d1 / 'best.pt'}:{best_c_ckpt}",
+        "--model-manifest", str(manifest_path),
+        "--exact-ref", best_c_label,
         "--out-json", str(rans_root / "full_val_audit_report.json"),
         "--plot-dir", str(rans_root),
         "--batch", str(args.batch_surr),
@@ -291,11 +274,22 @@ def main() -> None:
         audit_cmd.extend(["--data-root", args.data_root.strip()])
     if args.skip_vsp_audits:
         audit_cmd.append("--skip-vsp-audits")
-    _run_step("full_val_audit", audit_cmd, rans_root / "full_val_audit_report.json", force=args.force)
+    _run_step(
+        "full_val_audit",
+        audit_cmd,
+        rans_root / "full_val_audit_report.json",
+        signature=_step_signature("full_val_audit", audit_cmd, {**base_inputs, "ckpts": ckpt_shas}),
+        force=args.force,
+    )
 
-    # 5. Final blind evaluation on official shards/test
-    dev = torch.device(args.device if (args.device != "cuda" or torch.cuda.is_available()) else "cpu")
-    _evaluate_blind_test(pre, rans_root, surr_root, best_c_name, batch=args.batch_surr, device=dev)
+    print(
+        "\n[full] Train + Val pipeline complete (official test untouched).\n"
+        f"[full] When ready for a single append-only final test run, invoke:\n"
+        f"  {py} -u -m tools.neural.eval_final_test --precomputed {pre} "
+        f"--model-manifest {manifest_path} --out-dir {rans_root} --run-label v1 "
+        + (f"--data-root {args.data_root.strip()}" if args.data_root.strip() else ""),
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

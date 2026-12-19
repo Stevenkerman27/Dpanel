@@ -478,7 +478,26 @@ def test_shard_loader_filtering_taps_mask_and_cache_fingerprint(tmp_path):
     }
     shard_dir = tmp_path / "shards"
     shard_dir.mkdir()
-    torch.save([base_rec, rec_unconv, rec_selfint, rec_with_rans], shard_dir / "shard_0000.pt")
+    shard_file = shard_dir / "shard_0000.pt"
+    torch.save([base_rec, rec_unconv, rec_selfint, rec_with_rans], shard_file)
+
+    # Missing completed_cases.json manifest must be rejected by default (fail-closed).
+    with pytest.raises(RuntimeError, match="Missing completed_cases.json"):
+        _load_shards(shard_dir, only_converged=True, require_rans=True)
+
+    import json
+    from tools.neural.precompute_engine import file_sha256
+
+    (shard_dir / "completed_cases.json").write_text(
+        json.dumps(
+            {
+                "schema": "dpanel_p3_precompute_v2",
+                "fingerprint": "unit_test_fp",
+                "shards": [{"file": "shard_0000.pt", "sha256": file_sha256(shard_file)}],
+            }
+        ),
+        encoding="utf-8",
+    )
 
     # Strict converged filter with require_rans=True keeps only c_rans; require_rans=False keeps c_ok & c_rans.
     recs_rans, stats_r = _load_shards(shard_dir, only_converged=True, require_rans=True, return_stats=True)

@@ -330,6 +330,11 @@ def mesh_export_fingerprint(
     return payload
 
 
+def _geom_param_sha16(params: dict[str, float]) -> str:
+    canonical = {str(k): round(float(v), 8) for k, v in sorted(params.items())}
+    return hashlib.sha256(json.dumps(canonical, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
 def export_blendednet_vsp_meshes(
     model_vsp3: str | Path,
     geom_params: dict[str, dict[str, float]],
@@ -348,8 +353,9 @@ def export_blendednet_vsp_meshes(
 
     Calls ``ClearVSPModel(); ReadVSPFile(...); SetParmValUpdate(...)`` inside a local
     AngelScript scope per geometry so OpenVSP ``LinkMgr`` always fires for every geometry.
-    Verifies a deterministic mesh configuration fingerprint in ``cache_dir/mesh_fingerprint.json``
-    and refuses to silently mix stale meshes when parameters change unless ``overwrite_stale=True``.
+    Verifies both mesh configuration fingerprint and per-geometry ``geom_params`` hashes in
+    ``cache_dir/mesh_fingerprint.json`` and refuses to silently mix stale meshes unless
+    ``overwrite_stale=True``.
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -361,10 +367,13 @@ def export_blendednet_vsp_meshes(
     fp_path = cache_p / "mesh_fingerprint.json"
     existing_npz = list(cache_p.glob("*.npz"))
     stale_cache = False
+    saved_geom_hashes: dict[str, str] = {}
     if fp_path.exists():
         saved_fp = json.loads(fp_path.read_text(encoding="utf-8"))
         if saved_fp.get("fingerprint") != expected_fp["fingerprint"]:
             stale_cache = True
+        else:
+            saved_geom_hashes = dict(saved_fp.get("geom_param_hashes", {}))
     elif existing_npz:
         stale_cache = True
 
@@ -379,19 +388,42 @@ def export_blendednet_vsp_meshes(
             old_f.unlink()
         if fp_path.exists():
             fp_path.unlink()
+        saved_geom_hashes = {}
 
     out_paths: dict[str, Path] = {}
     missing: list[tuple[str, dict[str, float]]] = []
+    req_hashes = {gname: _geom_param_sha16(params) for gname, params in geom_params.items()}
 
     for gname, params in geom_params.items():
         npz_path = cache_p / f"{gname}.npz"
         out_paths[gname] = npz_path
+        cur_h = req_hashes[gname]
         if not npz_path.exists():
             missing.append((gname, params))
+        else:
+            saved_h = saved_geom_hashes.get(gname)
+            if saved_h != cur_h:
+                if not overwrite_stale:
+                    raise RuntimeError(
+                        f"Mesh cache geom_params hash mismatch for {gname!r} in {cache_p}: "
+                        f"saved={saved_h!r} vs expected={cur_h!r}. "
+                        "Use a fresh cache directory or pass overwrite_stale=True."
+                    )
+                npz_path.unlink()
+                missing.append((gname, params))
+
+    def _write_fp_atomic() -> None:
+        merged = dict(saved_geom_hashes)
+        merged.update(req_hashes)
+        payload = dict(expected_fp)
+        payload["geom_param_hashes"] = merged
+        tmp_fp = fp_path.with_suffix(".json.tmp")
+        tmp_fp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(tmp_fp, fp_path)
 
     if not missing:
-        if not fp_path.exists():
-            fp_path.write_text(json.dumps(expected_fp, indent=2), encoding="utf-8")
+        if not fp_path.exists() or any(saved_geom_hashes.get(g) != h for g, h in req_hashes.items()):
+            _write_fp_atomic()
         return out_paths
 
     vspscript_bin = Path(vsp_root) / ("vspscript.exe" if os.name == "nt" else "vspscript")
@@ -454,7 +486,7 @@ def export_blendednet_vsp_meshes(
                 xyz, faces = cap_open_wingtips_symmetric(xyz, faces)
                 npz_path = out_paths[gname]
                 tmp = npz_path.with_suffix(".tmp.npz")
-                np.savez(tmp, xyz=xyz, faces=faces)
+                np.savez(tmp, xyz=xyz, faces=faces, geom_param_sha16=np.array(req_hashes[gname]))
                 os.replace(tmp, npz_path)
             return len(chunk)
 
@@ -468,7 +500,7 @@ def export_blendednet_vsp_meshes(
             for fut in futs:
                 fut.result()
 
-    fp_path.write_text(json.dumps(expected_fp, indent=2), encoding="utf-8")
+    _write_fp_atomic()
     return out_paths
 
 

@@ -17,9 +17,11 @@ from .backbones import (
 )
 from .exact_bridge import (
     build_panel_mesh,
+    compact_surface_mesh,
     compute_exact_panel_load_gradients,
     differentiable_exact_panel_outlet,
     extract_panel_outlet_from_state,
+    panel_state_acceptance,
     solve_exact_panel_outlet,
 )
 from .features import (
@@ -65,6 +67,7 @@ __all__ = [
     "build_derived_features",
     "build_geometry_features",
     "build_panel_mesh",
+    "compact_surface_mesh",
     "compute_exact_panel_load_gradients",
     "compute_surface_loads_np",
     "count_parameters",
@@ -76,6 +79,7 @@ __all__ = [
     "flat_plate_cf_base",
     "integrate_surface_loads",
     "local_isentropic_mach",
+    "panel_state_acceptance",
     "pool_direct_trust_summary",
     "pool_trust_summary",
     "project_surface_field_conservative",

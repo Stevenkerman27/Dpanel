@@ -673,6 +673,11 @@ class DirectAeroNet(nn.Module):
         if bool(self.trust_monitor.fitted):
             summary = pool_direct_trust_summary(geom_feat, global_cond, geom.areas, geom.valid)
             guards.update(self.trust_monitor(summary))
+            guards["trust_monitor_calibrated"] = True
+            guards["trust_monitor_source"] = "direct"
+        else:
+            guards["trust_monitor_calibrated"] = False
+            guards["trust_monitor_source"] = "uncalibrated_direct"
 
         out: dict[str, object] = {
             "mode": "direct",

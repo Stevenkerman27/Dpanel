@@ -42,8 +42,13 @@ from tools.neural.training_common import (
     _vjp_gradient_metrics,
     composite_aero_score,
     evaluate_model,
+    file_sha256,
     load_split_records,
 )
+
+
+def _fmt_opt(val: float | None, fmt: str = ".4f", scale: float = 1.0) -> str:
+    return "null" if val is None else format(float(val) * scale, fmt)
 
 
 @torch.no_grad()
@@ -175,7 +180,8 @@ def main() -> None:
     parser.add_argument("--taps-only-frac", type=float, default=0.0)
     parser.add_argument("--max-cases", type=int, default=0)
     parser.add_argument("--split-file", type=str, default="")
-    parser.add_argument("--no-test", action="store_true")
+    parser.add_argument("--no-test", action="store_true", help="Do not load or evaluate test split (default behavior)")
+    parser.add_argument("--eval-test", action="store_true", help="Explicitly opt-in to load/evaluate test split")
     parser.add_argument("--allow-unconverged", action="store_true")
     parser.add_argument("--overfit", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
@@ -204,7 +210,7 @@ def main() -> None:
         split_file=split_path,
         seed=args.seed,
         overfit=args.overfit,
-        load_test=(not args.no_test),
+        load_test=bool(args.eval_test and not args.no_test),
     )
     train_recs = loaded["train_recs"]
     val_recs = loaded["val_recs"]
@@ -213,6 +219,7 @@ def main() -> None:
     val_geoms = list(loaded["val_geoms"])
     test_geoms = list(loaded["test_geoms"])
     split_hash = str(loaded["split_hash"])
+    dataset_fp = loaded.get("dataset_fingerprint")
 
     rng = random.Random(args.seed + 1)
     rng.shuffle(train_geoms)
@@ -253,7 +260,19 @@ def main() -> None:
         model, train_loader, dev, val_loader=(None if args.overfit else val_loader)
     )
 
-    teacher = _load_teacher_hybrid(Path(args.teacher_ckpt), dev) if args.teacher_ckpt.strip() else None
+    parent_ckpt_sha256: str | None = None
+    teacher = None
+    if args.teacher_ckpt.strip():
+        t_path = Path(args.teacher_ckpt)
+        parent_ckpt_sha256 = file_sha256(t_path)
+        teacher = _load_teacher_hybrid(t_path, dev)
+        if args.grad_distill_weight > 0.0:
+            n_vjp_tr = sum(
+                1 for r in train_recs
+                if r.get("has_valid_vjp", r.get("has_panel_valid", r.get("converged", False))) and "load_grad_xyz" in r
+            )
+            if n_vjp_tr == 0:
+                raise ValueError("--grad-distill-weight > 0 requires valid VJP targets, but train split has 0.")
     route_tag = "route_d2_distill" if teacher is not None else "route_a_direct"
 
     sensors = VirtualSensorSuite()
@@ -281,6 +300,7 @@ def main() -> None:
         t0 = time.perf_counter()
         model.train()
         loss_ep, dist_ep, grad_ep = [], [], []
+        active_sup_batches = 0
         for raw in train_loader:
             b = _to_device(raw, dev)
             opt.zero_grad()
@@ -295,9 +315,13 @@ def main() -> None:
             out = model(g_cur, b["alpha_deg"], b["mach"], b["reynolds"], return_balance=True)
             sens = sensors.evaluate(out["cp"], out["cf"], g_cur, b["alpha_deg"], b["targets"])
             data_loss = out["cp"].new_zeros(())
+            has_any_sensor = False
             for k, v in sens["losses"].items():
                 if sens["active"].get(k, False):
+                    has_any_sensor = True
                     data_loss = data_loss + sensor_w.get(k, 1.0) * v
+            if has_any_sensor or teacher is not None:
+                active_sup_batches += 1
 
             dist_loss = out["cp"].new_zeros(())
             gdist_loss = out["cp"].new_zeros(())
@@ -336,6 +360,8 @@ def main() -> None:
             dist_ep.append(float(dist_loss.detach().cpu()))
             grad_ep.append(float(gdist_loss.detach().cpu()))
         sched.step()
+        if active_sup_batches == 0:
+            raise ValueError("Training epoch had zero active supervision; aborting training.")
 
         val_m = evaluate_model(model, val_loader, sensors, dev)
         score = composite_aero_score(val_m)
@@ -358,7 +384,11 @@ def main() -> None:
                     "model_config": model.config,
                     "direct_net": model.state_dict(),
                     "teacher_ckpt": str(args.teacher_ckpt),
+                    "parent_ckpt_sha256": parent_ckpt_sha256,
+                    "dataset_fingerprint": dataset_fp,
                     "split_hash": split_hash,
+                    "train_geoms": sorted(set(train_geoms)),
+                    "val_geoms": val_geoms,
                     "best_epoch": epoch,
                     "val_metrics": val_m,
                 },
@@ -367,10 +397,11 @@ def main() -> None:
         if epoch == 1 or epoch % 10 == 0 or epoch == args.epochs:
             print(
                 f"ep {epoch:03d}/{args.epochs} ({row['seconds']:.1f}s) | "
-                f"val CL={val_m['CL_mae']:.4f} CD={val_m['CD_counts_mae']:.1f}cts "
-                f"(P95 {val_m['CD_counts_p95']:.1f}, p={val_m['CD_pressure_counts_mae']:.1f}/f={val_m['CD_friction_counts_mae']:.1f}) "
-                f"CMy={val_m['CMy_mae']:.4f} | Cp={val_m['Cp_rmse']:.4f} Cf={val_m['Cf_rmse']:.5f} "
-                f"| ood={100*val_m['ood_rate']:.1f}%",
+                f"val CL={_fmt_opt(val_m['CL_mae'])} CD={_fmt_opt(val_m['CD_counts_mae'], '.1f')}cts "
+                f"(P95 {_fmt_opt(val_m['CD_counts_p95'], '.1f')}, "
+                f"p={_fmt_opt(val_m['CD_pressure_counts_mae'], '.1f')}/f={_fmt_opt(val_m['CD_friction_counts_mae'], '.1f')}) "
+                f"CMy={_fmt_opt(val_m['CMy_mae'])} | Cp={_fmt_opt(val_m['Cp_rmse'])} Cf={_fmt_opt(val_m['Cf_rmse'], '.5f')} "
+                f"| ood={_fmt_opt(val_m['ood_rate'], '.1f', 100.0)}%",
                 flush=True,
             )
 
@@ -378,6 +409,9 @@ def main() -> None:
         "args": vars(args),
         "route": route_tag,
         "params": count_parameters(model),
+        "dataset_fingerprint": dataset_fp,
+        "parent_ckpt_sha256": parent_ckpt_sha256,
+        "best_ckpt_sha256": file_sha256(out_dir / "best.pt"),
         "load_stats": loaded["load_stats"],
         "split": {
             "hash": split_hash,
