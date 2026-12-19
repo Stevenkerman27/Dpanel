@@ -1,6 +1,6 @@
 # P3 路线图：可微智能增广三维面元求解器（亚声速可压缩、黏性与失速）
 
-> **状态**：阶段 1–3 与全量 BlendedNet 训练/官方盲测已全面闭环验收（[stage3_bwb_audit.json](../verification/neural/stage3_bwb_audit.json)、[full_blendednet_val_audit.json](../verification/neural/full_blendednet_val_audit.json)、[full_blendednet_blind_test.json](../verification/neural/full_blendednet_blind_test.json)）；Route C (`h1_weight=0.20`, 81k) 官方 99 几何盲测达 `CL=0.0040 / CD=10.4 cts / CMy=0.0017`，Route D1-Swap 快模式达 `CL=0.0046 / CD=10.7 cts (P95 44.2) / CMy=0.0020`（切换差 `2.58 cts`、Tier 2 `dCD/dp cos=0.986`）。下一步视代理恢复接入外部跨拓扑与高亚声速公开数据集做虚拟传感器实证。
+> **状态**：BlendedNet 全量训练与[官方 test 条件评估](../verification/neural/full_blendednet_blind_test.json)已完成，部署验收待补。99 几何 / 806 个 L1 通过工况中 C 和 D1-Swap 的 CD MAE 为 10.38 和 10.70 counts，直接模型 A 的壁面场更准。按[复审](../verification/neural/README.md)先修准入、续跑、真实观测、跨入口一致性和独立评估，再扩展数据。
 > **前置基线**：P1 自由尾迹闭环、P2-Polar、P2-1 亚声速 3D Göthert 压缩性与 P2-Prop 物理审计 #1–#8 已全部验收（见 [STATUS.md](../STATUS.md)）。  
 > **理论依据**：[Literature-Vault 势流与可微伴随技术路线综述](file:///D:/Literature-Vault/Literature/04-势流与可微伴随/智能增广势流与面元求解器技术路线综述.md)（APHYNITY、No-Token Transolver / ANO、B-GNN、PG-RANS-GNN、VortexNet、SATO、NeuralFoil）。
 
@@ -268,7 +268,7 @@ test/
 - [x] 实现 `backbones.py`（Arm A 纯 No-Token Transolver、Arm B 混合 $K=3$ 邻边残差，`bmm` 融合与因子化边滤波）与 `aphynity.py`（表面 $H^1$ 范数 + 自适应增广拉格朗日）；
 - [x] 实现 `exact_bridge.py` 并将精确模式（$M=0 / 0.4$ 固定尾迹与 $M=0.3$ 冻结涡线自由尾迹）与高速模式（Arm A/B）全几何 VJP 梯度用中心有限差分验证通过（相对误差 `< 1e-4`）；
 - [x] 合成玩具测试（用 DPanel + 人工解析可压缩/黏性/失速扰动场构造混合 `surface` + 仅 `integral` 数据），验证 APHYNITY 在附着区残差自动趋零、失速区准确拟合且欠定积分样本无棋盘格震荡。
-- [x] 完成随机面心微基准与 [真实顶点快模式复核](../verification/neural/README.md)；同任务 GRASS 速度验收见 Phase 3。
+- [x] 已完成[顶点 VJP 微基准](../verification/neural/vertex_vjp_pro6000.json)，参照为同仓 DirectAeroNet。
 
 #### Phase 1：公开数据拉取、筛选与离线 DPanel 基线批算（`.58` 双 RTX PRO 6000）
 - [x] 在 `.58` 完成仿 GRASS 建仓（裸仓 `/mnt/sda/zyx/dpanel.git`、工作树 `/mnt/sda/zyx/Dpanel`、数据目录 `/mnt/sda/zyx/Dpanel/data/{blendednet,shift_wing,wind_tunnel}`，`/mnt/sda` 余量 8.7 TB，GPU 0 空闲 95.6 GB，代理 `192.168.3.43:7890` 可达）及 **BlendedNet / SHIFT-Wing / MF-VortexNet** 摸底：
@@ -278,22 +278,24 @@ test/
 - [x] BlendedNet 已下载并解压，记录 4 个损坏 VTK；载荷表与可用表面样本分别计数。
 - [ ] 补充高亚声速、跨拓扑及固定 Re/M 的扫角数据。
 - [x] 打通 `model.vsp3 + geom_params.ini`（复用 `.58` 已有 OpenVSP `vspscript` 批导出 + 尖后缘闭合 + 移除 OpenVSP 极点 792 根针状翼尖面片改用镜像对称中弧线条带封盖 + `TECluster=1.0`，`F=1484` 闭表面）→ 6D 法向感知面积加权 FUN3D `(cp, cf)` 投影（`test/case_000` 投影 `ΔCL = -0.0013` / `-0.7%`，无修正前 DPanel 自由尾迹相对 FUN3D `Cp_rmse = 0.1029`、`CL = 0.1810 vs 0.1827` 差 `-0.9%`，3 步收敛）；
-- [x] 先建立配置指纹、失败样本隔离与覆盖率报告，验证重跑和 VJP 补算，再批算有效物理基线（`OutCluster=0.25, Tess_W=25, iterations=20, core_radius=0.08, max_nfev=320, preserve_loads=True`，对齐涡线 `max_area_ratio=inf` 后 6 构型 56 例 L1 有效率 **`53/56 (94.6%)`**、高迎角 `13/15 (86.7%)`、严格有效 VJP **`53/53 (100.0%)`**，投影 CD MAE 由 `9.52`（高迎角 `20.82`）降至 `1.10 counts`（`dCp_rms=0.0052`），详见 [stage2_bwb_audit.json](../verification/neural/stage2_bwb_audit.json)）。
+- [x] 建立配置指纹、自由尾迹分片有效性过滤和投影闭合检查；[阶段 2 小样本](../verification/neural/stage2_bwb_audit.json) 53/56 通过 L1、53/53 有 VJP。
+- [ ] 补齐同名改输入失效、索引/分片一致性、按字段补算 VJP、固定尾迹失败隔离、多部件入口对齐及涡线面积比门槛变更的四项工程对照。
 
 #### Phase 2：APHYNITY 修正头训练、主干消融与虚拟传感器验证（`.58`）
-- [x] 在锁定几何留出集（BlendedNet 前 130 构型中 `99 train / 30 val`，零碰官方 `test`，**仅沿自由尾迹主线**）正面对比 Route A、Route C（含 `no_token`/`cf_only`/`cp_only`/`additive`/`noh1`/`hetero` 消融）与 Route D（D1 基础/swap 级联 vs D2 单网/梯度蒸馏），完成成对统计、OOD 风险分离、重剖分网格不变性与 Tier 1/2/3 导数审计（[stage3_bwb_audit.json](../verification/neural/stage3_bwb_audit.json)）：锁定 **Route C (`hybrid_k3` + Kirchhoff)** 与 **Route D1-Swap (`vjp_w=0.5, swap_w=1.0`)** 为正式双模胜出架构。
-- [x] 执行**虚拟传感器消融实验**（`route_c_hetero`：30% 构型仅 $C_L/C_D$ 极曲线 + 20% 构型仅 32 稀疏测压孔），验证剥离 50% 致密表面监督后跨构型误差（`CL=0.0064 / CD=16.8 cts / CMy=0.0027`）仍全面优于 100% 致密表面训练的 Route A（`0.0083 / 20.0 cts / 0.0035`）；后续将在全量阶段叠加外部真实跨数据集（`OptiWing3D`、`MF-VortexNet`、`HiLiftAeroML` 纯积分与 CRM/ONERA M6 风洞测压）进一步实证。
-- [ ] 全量 BlendedNet（`999 train + 100 test`）+ 外部高亚声速/跨拓扑数据集训练与官方盲测 `test` 最终验收（目标：未见几何附着区 `CL MAE < 0.015`、`CD MAE < 15 cts`、高迎角失速峰与力矩拐折准确还原）。
+- [x] [阶段 3](../verification/neural/stage3_bwb_audit.json)：99 个训练几何 / 30 个验证几何，比较 A/C/D1/D2、主干和修正头消融、近似梯度和改网格漂移；模拟部分构型只给两项积分或从致密场随机抽 32 个测点。
+- [x] 全量 874 train / 100 val 的[条件评估](../verification/neural/full_blendednet_val_audit.json)，以及 A/D1 验证几何全部 885 行载荷的[独立复算](../verification/neural/README.md)。
+- [ ] 接入真实测点并验证掩码和逐指标有效数；修复空指标与约束误报、数据/模型清单和测试集隔离，分别报告各路线覆盖和共同交集。
+- [ ] 在独立数据上验收跨拓扑、高亚声速和固定工况扫角（目标：未见几何附着区 CL MAE < 0.015、CD MAE < 15 counts，另锁定场、力矩、失速及尾部误差标准）。
 
 #### Phase 3：免费 DPanel 大规模预训练快代理 $\hat{F}_p$ 与速度/双模切换验收（`.58`）
 - [ ] 用 DPanel 离线合成覆盖 BWB + 翼身 + 1–3 翼多翼构型（兼容 `GRASS-plane` CST 放样）的 2–5 万例自由尾迹基线及成对几何微扰；
 - [ ] 对比 No-Token 与 K=3 + VJP 代理，显式启用训练配置、核对标签覆盖率，按端到端切换误差和梯度选模。
-- [ ] **硬门禁验收**：
-  1. **速度门禁**：批量 64/256 架前向 + 全几何 VJP 耗时 **$\le 2.0\times$** `GRASS-plane` `B-no-token` Transolver；
+- [ ] **速度对照与双模验收**：
+  1. **速度对照**：按当前项目口径将 GRASS-plane 作为参考；相同任务测正式权重单例、批量 64/256 架前向 + 全几何 VJP 及拒算回退成本。
   2. **双模切换一致性**：将 $F_p^{\text{exact}}$ 切换为 $\hat{F}_p$ 后，端到端 $(C_L, C_D, C_M)$ 增量偏差显著小于总 RANS 误差，且表面梯度方向余弦相似度高。
 
 #### Phase 4：信任域护栏、多翼零样本复测与生成器对接
-- [ ] 启用 `guards.py`（`max_local_mach < 0.95` + 马氏距离置信度），并在未见多翼构型（如 CRM / 串列翼 / 风洞极曲线）上验证自由尾迹基线 + APHYNITY 修正头的零样本物理趋势；
+- [ ] 分别验证局部马赫数面积分位告警和马氏距离对任务超差的覆盖率、漏报与回退代价，再测 CRM / 串列翼等跨拓扑趋势；
 - [ ] 完成 1 项代表性全几何梯度优化闭环测试（如 BWB/后掠翼跨亚声速降阻优化），并按 Sperry (2026) 准则做优化后精确模式复算审计，验证无明显“代理投机”；
 - [ ] 封装面向 `GRASS-plane` 生成器的标准化冻结适配器接口，并更新 [docs/INTERFACE.md](INTERFACE.md) 与 [STATUS.md](../STATUS.md)。
 

@@ -5,7 +5,8 @@
 ## 当前正式选型（阶段 3 跨构型决策已锁定）
 
 - **正式修正头主干（Route C）**：`Arm B (hybrid_k3)` + **v2 零初始化 Kirchhoff 乘加头** + 折痕感知 `include_normal_dot=True`（`width=64, edge_width=24, heads=4, layers=2, slices=[16, 8]`，`81,397` 参数，FP32）。
-- **阶段 3 结论（[stage3_bwb_audit.json](../../verification/neural/stage3_bwb_audit.json)，锁定 99 train / 30 val 跨构型盲测，252 例）**：Route C 双种子验证 `CL=0.0057–0.0060 / CD=15.2–15.7 cts (P95 57.1–59.7) / CMy=0.0023–0.0025`，全面击败 2× 参数量的无 Panel 基线 Route A（`0.0083–0.0084 / 19.3–20.1 cts / 0.0035–0.0036`）及单网蒸馏 Route D2（`0.0082 / 18.3–19.1 cts`）；快模式 **Route D1-Swap** 阻力追平 Route C（`15.3 cts / P95 57.3`）并在网格不变性（`1.75 vs 20.8–24.2 cts`）、OOD 风险分离（`2.8×`）与真实 OpenVSP 设计模式梯度（`dCD/dp cos=0.903`）上全面胜出。全量 BlendedNet 自由尾迹增量预计算已于 `.58` GPU 0 启动；全量训练调优建议将 `h1_weight` 由 `1.0` 调轻至 `0.15–0.25` 以兼顾表面场精度（`noh1` 实测 `Cp=0.0688, Cf=0.00066`）与阻力泛化。
+- **适用范围**：全量测试的 L1 交集上，C 载荷优于 A，A 的壁面场更准。参考[复审](../../verification/neural/README.md)，不能由此推断未收敛工况、跨拓扑或 RANS 梯度精度。
+- **20261219_coverage_review**：只读 A/C/D1 冻结权重，校验划分与原始表。C 第 60 轮验证 Cp 约束超出 0.00161；808 例投影与表中 CD MAE 1.49 counts。另复现固定尾迹失败准入、缓存、测点和串列翼部件问题。指标与反例归入本目录同名实验，命令见复审 §6。
 
 ---
 
@@ -40,9 +41,9 @@
   - 分析图表：[fig1 极曲线](20261218_blendednet_overfit_28/figures/fig1_test_a_polars.png)、[fig2 收敛与剖面](20261218_blendednet_overfit_28/figures/fig2_test_a_v1_vs_v2_convergence.png)、[fig3 表面 Cp/Cf 云图](20261218_blendednet_overfit_28/figures/fig3_test_a_surface_maps.png)、[fig4 误差分解与奇点占比](20261218_blendednet_overfit_28/figures/fig4_test_a_error_breakdown.png)
 
 
-### 2026-12-19 全量 BlendedNet（874 train / 100 val / 99 官方盲测 test）闭环
+### 2026-12-19 全量 BlendedNet（874 train / 100 val / 99 个 test 几何的 L1 交集）
 - 复现脚本：`tools/neural/run_full_blendednet.py`（`.58` GPU 0，缓存 `precomputed_v2` `1.2 GB`，指纹 `25371ffb3166c15b`，切分 hash `2778d631b89ca9bb`）
-- 官方盲测（`806` L1 算例 / `99` 未见几何，[full_blendednet_blind_test.json](../../verification/neural/full_blendednet_blind_test.json)）：
+- 官方测试条件评估（806 个 L1 工况 / 99 几何，[报告](../../verification/neural/full_blendednet_blind_test.json)）：
   - `physics`: `CL=0.0317 | CD=152.9 cts (P95 520.3) | CMy=0.0135 | Cp=0.2655 | Cf=0.00152`
   - `route_a` (`DirectAeroNet`, 152k): `CL=0.0050 | CD=12.3 cts (P95 50.3) | CMy=0.0022 | Cp=0.0681 | Cf=0.00051 | ood=10.3%`
   - **`route_c_h1_020` (WINNER, 81k, `h1_weight=0.20`)**: **`CL=0.0040 | CD=10.4 cts (P95 44.7, p=9.7/f=3.9) | CMy=0.0017 | Cp=0.0799 | Cf=0.00062 | ood=4.8%`**（vs `route_a` 成对胜率 `CL 74.7% / CD 74.7% (-1.95 cts) / CMy 75.8%`；OOD 风险分离 `9.8 vs 22.5 cts` = **2.3×**）
