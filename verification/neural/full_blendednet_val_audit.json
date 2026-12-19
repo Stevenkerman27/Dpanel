@@ -1,0 +1,1295 @@
+{
+  "schema": "dpanel_p3_stage3_audit_v1",
+  "split_hash": "5026d33e53125c13",
+  "n_val_geoms": 100,
+  "n_val_cases": 808,
+  "evaluations": {
+    "physics": {
+      "count": 808,
+      "CL_mae": 0.031542494893074036,
+      "CD_counts_mae": 153.0580291748047,
+      "CD_counts_p95": 501.66821479797363,
+      "CD_pressure_counts_mae": 148.2586669921875,
+      "CD_friction_counts_mae": 12.687226295471191,
+      "CMy_mae": 0.013250687159597874,
+      "baseline_CL_mae": 0.031542494893074036,
+      "baseline_CD_counts_mae": 153.0580291748047,
+      "baseline_CMy_mae": 0.013250687159597874,
+      "Cp_rmse": 0.26652792096138,
+      "Cf_rmse": 0.0015214735176414251,
+      "Cf_raw_rmse": 0.001521473634056747,
+      "mean_h1": 0.0,
+      "ood_rate": 0.0,
+      "shock_rate": 0.14975246787071228,
+      "sensor_losses": {
+        "surface_cp": 0.02485517469736246,
+        "surface_cf": 0.1440711348102643,
+        "integral": 0.1281525080020611
+      },
+      "constraint_violations": {},
+      "max_constraint_violation": 0.0,
+      "regimes": {
+        "attached_low_M": {
+          "count": 303,
+          "CL_mae": 0.002416481962427497,
+          "CD_counts_mae": 83.52606201171875,
+          "CD_counts_p95": 197.8222727775572,
+          "CD_pressure_counts_mae": 72.68689727783203,
+          "CD_friction_counts_mae": 13.195783615112305,
+          "CMy_mae": 0.0013249769108369946,
+          "baseline_CL_mae": 0.002416481962427497,
+          "baseline_CD_counts_mae": 83.52606201171875,
+          "baseline_CMy_mae": 0.0013249769108369946,
+          "Cp_rmse": 0.08101658523082733,
+          "Cf_rmse": 0.001556997187435627
+        },
+        "high_subsonic_M35": {
+          "count": 241,
+          "CL_mae": 0.04502169415354729,
+          "CD_counts_mae": 131.30191040039062,
+          "CD_counts_p95": 537.4719202518463,
+          "CD_pressure_counts_mae": 140.1182861328125,
+          "CD_friction_counts_mae": 10.29561710357666,
+          "CMy_mae": 0.019150152802467346,
+          "baseline_CL_mae": 0.04502169415354729,
+          "baseline_CD_counts_mae": 131.30191040039062,
+          "baseline_CMy_mae": 0.019150152802467346,
+          "Cp_rmse": 0.30441537499427795,
+          "Cf_rmse": 0.0011044758139178157
+        },
+        "high_alpha_12deg": {
+          "count": 201,
+          "CL_mae": 0.10531219840049744,
+          "CD_counts_mae": 364.3464660644531,
+          "CD_counts_p95": 717.7647948265076,
+          "CD_pressure_counts_mae": 361.152099609375,
+          "CD_friction_counts_mae": 12.616541862487793,
+          "CMy_mae": 0.04294230788946152,
+          "baseline_CL_mae": 0.10531219840049744,
+          "baseline_CD_counts_mae": 364.3464660644531,
+          "baseline_CMy_mae": 0.04294230788946152,
+          "Cp_rmse": 0.7192171812057495,
+          "Cf_rmse": 0.001721086329780519
+        }
+      }
+    },
+    "route_a": {
+      "count": 808,
+      "CL_mae": 0.005266721360385418,
+      "CD_counts_mae": 11.258841514587402,
+      "CD_counts_p95": 46.48060724139213,
+      "CD_pressure_counts_mae": 10.602131843566895,
+      "CD_friction_counts_mae": 3.8697996139526367,
+      "CMy_mae": 0.0022172413300722837,
+      "baseline_CL_mae": 0.031542494893074036,
+      "baseline_CD_counts_mae": 153.0580291748047,
+      "baseline_CMy_mae": 0.013250687159597874,
+      "Cp_rmse": 0.06752317398786545,
+      "Cf_rmse": 0.0005019581294618547,
+      "Cf_raw_rmse": 0.0005019581294618547,
+      "mean_h1": 0.0,
+      "ood_rate": 0.05074257403612137,
+      "shock_rate": 0.013613861054182053,
+      "sensor_losses": {
+        "surface_cp": 0.0030236804875760125,
+        "surface_cf": 0.0168108030831298,
+        "integral": 0.0018694144919908678
+      },
+      "constraint_violations": {},
+      "max_constraint_violation": 0.0,
+      "regimes": {
+        "attached_low_M": {
+          "count": 303,
+          "CL_mae": 0.0017481953836977482,
+          "CD_counts_mae": 5.389278888702393,
+          "CD_counts_p95": 16.975319012999517,
+          "CD_pressure_counts_mae": 3.1697418689727783,
+          "CD_friction_counts_mae": 3.5944018363952637,
+          "CMy_mae": 0.0008342137443833053,
+          "baseline_CL_mae": 0.002416481962427497,
+          "baseline_CD_counts_mae": 83.52606201171875,
+          "baseline_CMy_mae": 0.0013249769108369946,
+          "Cp_rmse": 0.04214433953166008,
+          "Cf_rmse": 0.0005033081979490817
+        },
+        "high_subsonic_M35": {
+          "count": 241,
+          "CL_mae": 0.006059390027076006,
+          "CD_counts_mae": 10.887002944946289,
+          "CD_counts_p95": 45.79372704029083,
+          "CD_pressure_counts_mae": 10.603344917297363,
+          "CD_friction_counts_mae": 4.002326011657715,
+          "CMy_mae": 0.002738495357334614,
+          "baseline_CL_mae": 0.04502169415354729,
+          "baseline_CD_counts_mae": 131.30191040039062,
+          "baseline_CMy_mae": 0.019150152802467346,
+          "Cp_rmse": 0.07096559554338455,
+          "Cf_rmse": 0.00040011401870287955
+        },
+        "high_alpha_12deg": {
+          "count": 201,
+          "CL_mae": 0.011622495017945766,
+          "CD_counts_mae": 26.15912628173828,
+          "CD_counts_p95": 80.18516004085541,
+          "CD_pressure_counts_mae": 28.41124153137207,
+          "CD_friction_counts_mae": 3.6198010444641113,
+          "CMy_mae": 0.004364756867289543,
+          "baseline_CL_mae": 0.10531219840049744,
+          "baseline_CD_counts_mae": 364.3464660644531,
+          "baseline_CMy_mae": 0.04294230788946152,
+          "Cp_rmse": 0.11680000275373459,
+          "Cf_rmse": 0.0005568024353124201
+        }
+      }
+    },
+    "route_c_h1_020": {
+      "count": 808,
+      "CL_mae": 0.0038775226566940546,
+      "CD_counts_mae": 10.596195220947266,
+      "CD_counts_p95": 40.30781425535679,
+      "CD_pressure_counts_mae": 9.569911003112793,
+      "CD_friction_counts_mae": 3.8163986206054688,
+      "CMy_mae": 0.0017038848018273711,
+      "baseline_CL_mae": 0.031542494893074036,
+      "baseline_CD_counts_mae": 153.0580291748047,
+      "baseline_CMy_mae": 0.013250687159597874,
+      "Cp_rmse": 0.0803222730755806,
+      "Cf_rmse": 0.0006213933229446411,
+      "Cf_raw_rmse": 0.0006213933229446411,
+      "mean_h1": 1.3475557359365316,
+      "ood_rate": 0.05074257403612137,
+      "shock_rate": 0.02227722853422165,
+      "sensor_losses": {
+        "surface_cp": 0.0035867207020951006,
+        "surface_cf": 0.02494648227897974,
+        "integral": 0.001539079570927872
+      },
+      "constraint_violations": {},
+      "max_constraint_violation": 0.0,
+      "regimes": {
+        "attached_low_M": {
+          "count": 303,
+          "CL_mae": 0.0010493292938917875,
+          "CD_counts_mae": 5.099528789520264,
+          "CD_counts_p95": 13.770709745585911,
+          "CD_pressure_counts_mae": 2.6617188453674316,
+          "CD_friction_counts_mae": 3.6743783950805664,
+          "CMy_mae": 0.00047374286805279553,
+          "baseline_CL_mae": 0.002416481962427497,
+          "baseline_CD_counts_mae": 83.52606201171875,
+          "baseline_CMy_mae": 0.0013249769108369946,
+          "Cp_rmse": 0.041371505707502365,
+          "Cf_rmse": 0.0006483152974396944
+        },
+        "high_subsonic_M35": {
+          "count": 241,
+          "CL_mae": 0.005055335815995932,
+          "CD_counts_mae": 10.848767280578613,
+          "CD_counts_p95": 39.84667360782623,
+          "CD_pressure_counts_mae": 10.407266616821289,
+          "CD_friction_counts_mae": 4.135691165924072,
+          "CMy_mae": 0.0023143859580159187,
+          "baseline_CL_mae": 0.04502169415354729,
+          "baseline_CD_counts_mae": 131.30191040039062,
+          "baseline_CMy_mae": 0.019150152802467346,
+          "Cp_rmse": 0.08323973417282104,
+          "Cf_rmse": 0.0004573423939291388
+        },
+        "high_alpha_12deg": {
+          "count": 201,
+          "CL_mae": 0.009026678279042244,
+          "CD_counts_mae": 24.983549118041992,
+          "CD_counts_p95": 77.51613855361938,
+          "CD_pressure_counts_mae": 26.93743896484375,
+          "CD_friction_counts_mae": 3.4408702850341797,
+          "CMy_mae": 0.003666515927761793,
+          "baseline_CL_mae": 0.10531219840049744,
+          "baseline_CD_counts_mae": 364.3464660644531,
+          "baseline_CMy_mae": 0.04294230788946152,
+          "Cp_rmse": 0.1563670039176941,
+          "Cf_rmse": 0.0006900662556290627
+        }
+      }
+    },
+    "route_c_h1_100": {
+      "count": 808,
+      "CL_mae": 0.004565911833196878,
+      "CD_counts_mae": 12.14723014831543,
+      "CD_counts_p95": 49.70168508589268,
+      "CD_pressure_counts_mae": 11.047908782958984,
+      "CD_friction_counts_mae": 4.061209201812744,
+      "CMy_mae": 0.0018680914072319865,
+      "baseline_CL_mae": 0.031542494893074036,
+      "baseline_CD_counts_mae": 153.0580291748047,
+      "baseline_CMy_mae": 0.013250687159597874,
+      "Cp_rmse": 0.13817214965820312,
+      "Cf_rmse": 0.0008122652652673423,
+      "Cf_raw_rmse": 0.0008122652652673423,
+      "mean_h1": 0.44209695091614354,
+      "ood_rate": 0.05074257403612137,
+      "shock_rate": 0.05445544421672821,
+      "sensor_losses": {
+        "surface_cp": 0.006581180908072453,
+        "surface_cf": 0.0429523465438531,
+        "integral": 0.0017529764333560776
+      },
+      "constraint_violations": {},
+      "max_constraint_violation": 0.0,
+      "regimes": {
+        "attached_low_M": {
+          "count": 303,
+          "CL_mae": 0.0012155930744484067,
+          "CD_counts_mae": 5.269840240478516,
+          "CD_counts_p95": 14.212059322744604,
+          "CD_pressure_counts_mae": 3.388082504272461,
+          "CD_friction_counts_mae": 3.745635986328125,
+          "CMy_mae": 0.0005424302071332932,
+          "baseline_CL_mae": 0.002416481962427497,
+          "baseline_CD_counts_mae": 83.52606201171875,
+          "baseline_CMy_mae": 0.0013249769108369946,
+          "Cp_rmse": 0.0583374910056591,
+          "Cf_rmse": 0.0008354754536412656
+        },
+        "high_subsonic_M35": {
+          "count": 241,
+          "CL_mae": 0.006102795246988535,
+          "CD_counts_mae": 12.386383056640625,
+          "CD_counts_p95": 49.38207566738129,
+          "CD_pressure_counts_mae": 11.887813568115234,
+          "CD_friction_counts_mae": 4.4740166664123535,
+          "CMy_mae": 0.00255700689740479,
+          "baseline_CL_mae": 0.04502169415354729,
+          "baseline_CD_counts_mae": 131.30191040039062,
+          "baseline_CMy_mae": 0.019150152802467346,
+          "Cp_rmse": 0.14608989655971527,
+          "Cf_rmse": 0.0005690660327672958
+        },
+        "high_alpha_12deg": {
+          "count": 201,
+          "CL_mae": 0.010583573020994663,
+          "CD_counts_mae": 29.77566146850586,
+          "CD_counts_p95": 82.07663893699646,
+          "CD_pressure_counts_mae": 30.644655227661133,
+          "CD_friction_counts_mae": 3.7892298698425293,
+          "CMy_mae": 0.0037699623499065638,
+          "baseline_CL_mae": 0.10531219840049744,
+          "baseline_CD_counts_mae": 364.3464660644531,
+          "baseline_CMy_mae": 0.04294230788946152,
+          "Cp_rmse": 0.30352887511253357,
+          "Cf_rmse": 0.0009302211692556739
+        }
+      }
+    },
+    "route_d1_swap": {
+      "count": 808,
+      "CL_mae": 0.004822689574211836,
+      "CD_counts_mae": 10.459702491760254,
+      "CD_counts_p95": 39.88045547157526,
+      "CD_pressure_counts_mae": 9.347384452819824,
+      "CD_friction_counts_mae": 3.834944009780884,
+      "CMy_mae": 0.002097056247293949,
+      "baseline_CL_mae": 0.02891530655324459,
+      "baseline_CD_counts_mae": 151.2239532470703,
+      "baseline_CMy_mae": 0.012030568905174732,
+      "Cp_rmse": 0.07996062189340591,
+      "Cf_rmse": 0.0006373891956172884,
+      "Cf_raw_rmse": 0.0006373891956172884,
+      "mean_h1": 1.2872747091146617,
+      "ood_rate": 0.05074257403612137,
+      "shock_rate": 0.018564356490969658,
+      "sensor_losses": {
+        "surface_cp": 0.0037102816321958718,
+        "surface_cf": 0.02626589979403294,
+        "integral": 0.0017115853597016002
+      },
+      "constraint_violations": {},
+      "max_constraint_violation": 0.0,
+      "regimes": {
+        "attached_low_M": {
+          "count": 303,
+          "CL_mae": 0.0017518977401778102,
+          "CD_counts_mae": 5.2362189292907715,
+          "CD_counts_p95": 14.873080886900421,
+          "CD_pressure_counts_mae": 2.6480443477630615,
+          "CD_friction_counts_mae": 3.684748411178589,
+          "CMy_mae": 0.0008628118666820228,
+          "baseline_CL_mae": 0.0027426513843238354,
+          "baseline_CD_counts_mae": 83.81451416015625,
+          "baseline_CMy_mae": 0.0015160342445597053,
+          "Cp_rmse": 0.044437069445848465,
+          "Cf_rmse": 0.0006638058112002909
+        },
+        "high_subsonic_M35": {
+          "count": 241,
+          "CL_mae": 0.005751949734985828,
+          "CD_counts_mae": 10.587577819824219,
+          "CD_counts_p95": 41.91208630800247,
+          "CD_pressure_counts_mae": 10.063675880432129,
+          "CD_friction_counts_mae": 4.1855010986328125,
+          "CMy_mae": 0.002610889496281743,
+          "baseline_CL_mae": 0.041571058332920074,
+          "baseline_CD_counts_mae": 129.5544891357422,
+          "baseline_CMy_mae": 0.017488885670900345,
+          "Cp_rmse": 0.08391718566417694,
+          "Cf_rmse": 0.0004675112431868911
+        },
+        "high_alpha_12deg": {
+          "count": 201,
+          "CL_mae": 0.010298117063939571,
+          "CD_counts_mae": 24.254241943359375,
+          "CD_counts_p95": 78.18534970283508,
+          "CD_pressure_counts_mae": 26.034420013427734,
+          "CD_friction_counts_mae": 3.450793504714966,
+          "CMy_mae": 0.004052141215652227,
+          "baseline_CL_mae": 0.09457242488861084,
+          "baseline_CD_counts_mae": 355.959228515625,
+          "baseline_CMy_mae": 0.037673939019441605,
+          "Cp_rmse": 0.14951157569885254,
+          "Cf_rmse": 0.0007138486253097653
+        }
+      }
+    }
+  },
+  "ood_risk": {
+    "physics": {
+      "accepted": {
+        "count": 808,
+        "CL_mae": 0.03154249407596959,
+        "CD_counts_mae": 153.0580420423262,
+        "CMy_mae": 0.013250688241941594
+      },
+      "ood_flagged": {
+        "count": 0
+      }
+    },
+    "route_a": {
+      "accepted": {
+        "count": 767,
+        "CL_mae": 0.005137273410328809,
+        "CD_counts_mae": 11.181944843182508,
+        "CMy_mae": 0.0021730688544529986
+      },
+      "ood_flagged": {
+        "count": 41,
+        "CL_mae": 0.007688344660692099,
+        "CD_counts_mae": 12.697358664216065,
+        "CMy_mae": 0.0030435919193778096
+      }
+    },
+    "route_c_h1_020": {
+      "accepted": {
+        "count": 767,
+        "CL_mae": 0.003732319008525597,
+        "CD_counts_mae": 10.100139733292211,
+        "CMy_mae": 0.0016590773479514718
+      },
+      "ood_flagged": {
+        "count": 41,
+        "CL_mae": 0.006593893480873326,
+        "CD_counts_mae": 19.876048279971613,
+        "CMy_mae": 0.002542109839141187
+      }
+    },
+    "route_c_h1_100": {
+      "accepted": {
+        "count": 767,
+        "CL_mae": 0.004326069128843488,
+        "CD_counts_mae": 11.395735629612028,
+        "CMy_mae": 0.001818629604273426
+      },
+      "ood_flagged": {
+        "count": 41,
+        "CL_mae": 0.009052722862490066,
+        "CD_counts_mae": 26.205666138631543,
+        "CMy_mae": 0.002793389965961801
+      }
+    },
+    "route_d1_swap": {
+      "accepted": {
+        "count": 767,
+        "CL_mae": 0.004568970282112808,
+        "CD_counts_mae": 9.941622435910606,
+        "CMy_mae": 0.0020291479087766805
+      },
+      "ood_flagged": {
+        "count": 41,
+        "CL_mae": 0.009569101944202331,
+        "CD_counts_mae": 20.15157600510411,
+        "CMy_mae": 0.003367439261637628
+      }
+    }
+  },
+  "paired_per_geometry": {
+    "vs_physics": {
+      "route_a": {
+        "n_geoms": 100,
+        "CL_mae": {
+          "mean_delta": -0.025084340636710247,
+          "median_delta": -0.021462533938964565,
+          "iqr_delta": 0.02657939437776804,
+          "win_rate_a": 0.98
+        },
+        "CD_counts_mae": {
+          "mean_delta": -137.4922880036284,
+          "median_delta": -126.94602609479001,
+          "iqr_delta": 85.70570805316997,
+          "win_rate_a": 1.0
+        },
+        "CMy_mae": {
+          "mean_delta": -0.01055213293286296,
+          "median_delta": -0.008189179572380252,
+          "iqr_delta": 0.012949081578537715,
+          "win_rate_a": 0.96
+        }
+      },
+      "route_c_h1_020": {
+        "n_geoms": 100,
+        "CL_mae": {
+          "mean_delta": -0.026417760895943845,
+          "median_delta": -0.02254646619419671,
+          "iqr_delta": 0.025862094856953864,
+          "win_rate_a": 0.98
+        },
+        "CD_counts_mae": {
+          "mean_delta": -138.17861142077913,
+          "median_delta": -128.6112752588732,
+          "iqr_delta": 84.58747669812291,
+          "win_rate_a": 1.0
+        },
+        "CMy_mae": {
+          "mean_delta": -0.01104609101870405,
+          "median_delta": -0.008279452954108516,
+          "iqr_delta": 0.013142987865851156,
+          "win_rate_a": 0.99
+        }
+      },
+      "route_c_h1_100": {
+        "n_geoms": 100,
+        "CL_mae": {
+          "mean_delta": -0.025729843148688064,
+          "median_delta": -0.021665092231705783,
+          "iqr_delta": 0.02608203402439055,
+          "win_rate_a": 0.98
+        },
+        "CD_counts_mae": {
+          "mean_delta": -136.6658139403067,
+          "median_delta": -124.06947926618159,
+          "iqr_delta": 86.34229454894859,
+          "win_rate_a": 1.0
+        },
+        "CMy_mae": {
+          "mean_delta": -0.010876594224208454,
+          "median_delta": -0.008574053146211165,
+          "iqr_delta": 0.01316832496765225,
+          "win_rate_a": 0.98
+        }
+      },
+      "route_d1_swap": {
+        "n_geoms": 100,
+        "CL_mae": {
+          "mean_delta": -0.025492555199803424,
+          "median_delta": -0.02171830809675157,
+          "iqr_delta": 0.02644669539101111,
+          "win_rate_a": 0.97
+        },
+        "CD_counts_mae": {
+          "mean_delta": -138.2907660023077,
+          "median_delta": -128.56114480777512,
+          "iqr_delta": 85.33693209066988,
+          "win_rate_a": 1.0
+        },
+        "CMy_mae": {
+          "mean_delta": -0.010649028587527505,
+          "median_delta": -0.008099012503710886,
+          "iqr_delta": 0.013374829734513897,
+          "win_rate_a": 0.95
+        }
+      }
+    },
+    "vs_route_a": {
+      "physics": {
+        "n_geoms": 100,
+        "CL_mae": {
+          "mean_delta": 0.025084340636710247,
+          "median_delta": 0.021462533938964565,
+          "iqr_delta": 0.02657939437776804,
+          "win_rate_a": 0.02
+        },
+        "CD_counts_mae": {
+          "mean_delta": 137.4922880036284,
+          "median_delta": 126.94602609479001,
+          "iqr_delta": 85.70570805316997,
+          "win_rate_a": 0.0
+        },
+        "CMy_mae": {
+          "mean_delta": 0.01055213293286296,
+          "median_delta": 0.008189179572380252,
+          "iqr_delta": 0.012949081578537715,
+          "win_rate_a": 0.04
+        }
+      },
+      "route_c_h1_020": {
+        "n_geoms": 100,
+        "CL_mae": {
+          "mean_delta": -0.0013334202592335974,
+          "median_delta": -0.001217410946264863,
+          "iqr_delta": 0.0018335393009086451,
+          "win_rate_a": 0.83
+        },
+        "CD_counts_mae": {
+          "mean_delta": -0.686323417150726,
+          "median_delta": -0.8153391227126123,
+          "iqr_delta": 3.1063477924093603,
+          "win_rate_a": 0.66
+        },
+        "CMy_mae": {
+          "mean_delta": -0.00049395808584109,
+          "median_delta": -0.000403889242766632,
+          "iqr_delta": 0.0007377634368215997,
+          "win_rate_a": 0.81
+        }
+      },
+      "route_c_h1_100": {
+        "n_geoms": 100,
+        "CL_mae": {
+          "mean_delta": -0.0006455025119778131,
+          "median_delta": -0.0006358720369577877,
+          "iqr_delta": 0.001873617091526588,
+          "win_rate_a": 0.67
+        },
+        "CD_counts_mae": {
+          "mean_delta": 0.8264740633217116,
+          "median_delta": 0.9426870160632665,
+          "iqr_delta": 4.402018700445454,
+          "win_rate_a": 0.4
+        },
+        "CMy_mae": {
+          "mean_delta": -0.0003244612913454942,
+          "median_delta": -0.00027422824253638594,
+          "iqr_delta": 0.0008627514962831306,
+          "win_rate_a": 0.66
+        }
+      },
+      "route_d1_swap": {
+        "n_geoms": 100,
+        "CL_mae": {
+          "mean_delta": -0.0004082145630931741,
+          "median_delta": -0.0005809840202952424,
+          "iqr_delta": 0.001753141213622358,
+          "win_rate_a": 0.63
+        },
+        "CD_counts_mae": {
+          "mean_delta": -0.7984779986792968,
+          "median_delta": -0.7058969921535918,
+          "iqr_delta": 2.732610913614433,
+          "win_rate_a": 0.66
+        },
+        "CMy_mae": {
+          "mean_delta": -9.68956546645449e-05,
+          "median_delta": -9.072106331586838e-05,
+          "iqr_delta": 0.000728709987246446,
+          "win_rate_a": 0.58
+        }
+      }
+    }
+  },
+  "tier1_ad_vs_fd": {
+    "route_a": {
+      "ad": [
+        0.046527,
+        -0.004585,
+        -0.020382
+      ],
+      "fd": [
+        0.046529,
+        -0.00459,
+        -0.020387
+      ],
+      "max_rel_err": 0.000965909090909091,
+      "passed": true
+    },
+    "route_c_h1_020": {
+      "ad": [
+        0.021561,
+        -0.010459,
+        -0.012643
+      ],
+      "fd": [
+        0.021569,
+        -0.010461,
+        -0.012644
+      ],
+      "max_rel_err": 0.0003902418298999853,
+      "passed": true
+    },
+    "route_c_h1_100": {
+      "ad": [
+        0.019969,
+        -0.013003,
+        -0.013513
+      ],
+      "fd": [
+        0.019975,
+        -0.013005,
+        -0.013519
+      ],
+      "max_rel_err": 0.00044523287718606206,
+      "passed": true
+    },
+    "route_d1_swap": {
+      "ad": [
+        0.037062,
+        -0.002343,
+        -0.016374
+      ],
+      "fd": [
+        0.037067,
+        -0.002345,
+        -0.016369
+      ],
+      "max_rel_err": 0.0008371723590150914,
+      "passed": true
+    }
+  },
+  "tier2_design_gradients": {
+    "exact_ref": "route_c_h1_020",
+    "n_modes": 17,
+    "models": {
+      "physics_inviscid": {
+        "CL": {
+          "cosine": 0.8412,
+          "rel_l2": 0.5954,
+          "sign_agree": 1.0
+        },
+        "CD": {
+          "cosine": 0.4359,
+          "rel_l2": 0.9005,
+          "sign_agree": 0.7059
+        },
+        "CMy": {
+          "cosine": 0.9807,
+          "rel_l2": 0.217,
+          "sign_agree": 1.0
+        }
+      },
+      "route_a": {
+        "CL": {
+          "cosine": 0.9536,
+          "rel_l2": 0.3436,
+          "sign_agree": 0.8235
+        },
+        "CD": {
+          "cosine": 0.8696,
+          "rel_l2": 0.5486,
+          "sign_agree": 0.8824
+        },
+        "CMy": {
+          "cosine": 0.9952,
+          "rel_l2": 0.1002,
+          "sign_agree": 0.9412
+        }
+      },
+      "route_d1_swap": {
+        "CL": {
+          "cosine": 0.9589,
+          "rel_l2": 0.3105,
+          "sign_agree": 0.7059
+        },
+        "CD": {
+          "cosine": 0.9858,
+          "rel_l2": 0.1679,
+          "sign_agree": 1.0
+        },
+        "CMy": {
+          "cosine": 0.9933,
+          "rel_l2": 0.1177,
+          "sign_agree": 1.0
+        }
+      }
+    },
+    "modes": [
+      {
+        "geom": "geom_016",
+        "case": "case_0167",
+        "param": "B1",
+        "ref_exact": [
+          0.000237,
+          1.9e-05,
+          -0.000126
+        ],
+        "physics_inviscid": [
+          0.000246,
+          5e-06,
+          -0.000126
+        ],
+        "route_a": [
+          0.000297,
+          1.8e-05,
+          -0.000163
+        ],
+        "route_d1_swap": [
+          0.000296,
+          1.8e-05,
+          -0.000168
+        ]
+      },
+      {
+        "geom": "geom_016",
+        "case": "case_0167",
+        "param": "B3",
+        "ref_exact": [
+          0.000103,
+          3e-06,
+          -7.5e-05
+        ],
+        "physics_inviscid": [
+          9.6e-05,
+          -0.0,
+          -7.2e-05
+        ],
+        "route_a": [
+          0.000112,
+          1e-06,
+          -7.7e-05
+        ],
+        "route_d1_swap": [
+          9.9e-05,
+          3e-06,
+          -7.2e-05
+        ]
+      },
+      {
+        "geom": "geom_016",
+        "case": "case_0167",
+        "param": "C2",
+        "ref_exact": [
+          2.6e-05,
+          2e-06,
+          -5e-06
+        ],
+        "physics_inviscid": [
+          4.2e-05,
+          2e-06,
+          -1e-05
+        ],
+        "route_a": [
+          9e-06,
+          -1e-06,
+          -6e-06
+        ],
+        "route_d1_swap": [
+          5e-06,
+          2e-06,
+          -4e-06
+        ]
+      },
+      {
+        "geom": "geom_016",
+        "case": "case_0167",
+        "param": "C3",
+        "ref_exact": [
+          0.000265,
+          1.2e-05,
+          -0.000129
+        ],
+        "physics_inviscid": [
+          0.000235,
+          6e-06,
+          -0.000117
+        ],
+        "route_a": [
+          0.000269,
+          1.2e-05,
+          -0.00012
+        ],
+        "route_d1_swap": [
+          0.000236,
+          1.5e-05,
+          -0.00011
+        ]
+      },
+      {
+        "geom": "geom_016",
+        "case": "case_0167",
+        "param": "S1",
+        "ref_exact": [
+          2.9e-05,
+          -8e-06,
+          -0.000298
+        ],
+        "physics_inviscid": [
+          4.3e-05,
+          -0.0,
+          -0.000295
+        ],
+        "route_a": [
+          -1.3e-05,
+          -4.9e-05,
+          -0.000289
+        ],
+        "route_d1_swap": [
+          -6.1e-05,
+          -8e-06,
+          -0.000287
+        ]
+      },
+      {
+        "geom": "geom_018",
+        "case": "case_0183",
+        "param": "B1",
+        "ref_exact": [
+          0.000336,
+          6.8e-05,
+          -0.000228
+        ],
+        "physics_inviscid": [
+          0.000307,
+          1.1e-05,
+          -0.000225
+        ],
+        "route_a": [
+          0.00038,
+          7.1e-05,
+          -0.000258
+        ],
+        "route_d1_swap": [
+          0.000402,
+          7e-05,
+          -0.00026
+        ]
+      },
+      {
+        "geom": "geom_018",
+        "case": "case_0183",
+        "param": "B3",
+        "ref_exact": [
+          9.9e-05,
+          1.3e-05,
+          -6.6e-05
+        ],
+        "physics_inviscid": [
+          9.5e-05,
+          -1e-06,
+          -6.5e-05
+        ],
+        "route_a": [
+          0.000113,
+          1.2e-05,
+          -7.1e-05
+        ],
+        "route_d1_swap": [
+          0.00012,
+          1.3e-05,
+          -7.6e-05
+        ]
+      },
+      {
+        "geom": "geom_018",
+        "case": "case_0183",
+        "param": "C2",
+        "ref_exact": [
+          6.1e-05,
+          7e-06,
+          -1.7e-05
+        ],
+        "physics_inviscid": [
+          0.000208,
+          1.4e-05,
+          -9.9e-05
+        ],
+        "route_a": [
+          7e-06,
+          9e-06,
+          -1.3e-05
+        ],
+        "route_d1_swap": [
+          1e-05,
+          1e-05,
+          -6e-06
+        ]
+      },
+      {
+        "geom": "geom_018",
+        "case": "case_0183",
+        "param": "C3",
+        "ref_exact": [
+          0.000263,
+          3.7e-05,
+          -0.000167
+        ],
+        "physics_inviscid": [
+          8e-06,
+          -9e-06,
+          -2.9e-05
+        ],
+        "route_a": [
+          0.000318,
+          2.8e-05,
+          -0.000162
+        ],
+        "route_d1_swap": [
+          0.000273,
+          3.3e-05,
+          -0.000142
+        ]
+      },
+      {
+        "geom": "geom_018",
+        "case": "case_0183",
+        "param": "S1",
+        "ref_exact": [
+          4.9e-05,
+          1.8e-05,
+          -0.000752
+        ],
+        "physics_inviscid": [
+          5.3e-05,
+          1e-06,
+          -0.000848
+        ],
+        "route_a": [
+          0.000115,
+          1e-05,
+          -0.000729
+        ],
+        "route_d1_swap": [
+          -4.5e-05,
+          2.1e-05,
+          -0.000675
+        ]
+      },
+      {
+        "geom": "geom_018",
+        "case": "case_0183",
+        "param": "S3",
+        "ref_exact": [
+          -2.8e-05,
+          -2.6e-05,
+          -0.000368
+        ],
+        "physics_inviscid": [
+          -0.000202,
+          -1.1e-05,
+          -0.000337
+        ],
+        "route_a": [
+          0.000118,
+          -1.7e-05,
+          -0.00044
+        ],
+        "route_d1_swap": [
+          4e-05,
+          -1.6e-05,
+          -0.000418
+        ]
+      },
+      {
+        "geom": "geom_033",
+        "case": "case_0334",
+        "param": "B1",
+        "ref_exact": [
+          0.000275,
+          3.3e-05,
+          -9e-05
+        ],
+        "physics_inviscid": [
+          0.000342,
+          1.8e-05,
+          -0.000118
+        ],
+        "route_a": [
+          0.000273,
+          2.6e-05,
+          -9.8e-05
+        ],
+        "route_d1_swap": [
+          0.000305,
+          2.8e-05,
+          -0.000114
+        ]
+      },
+      {
+        "geom": "geom_033",
+        "case": "case_0334",
+        "param": "B3",
+        "ref_exact": [
+          0.000179,
+          9e-06,
+          -5.4e-05
+        ],
+        "physics_inviscid": [
+          0.000185,
+          2e-06,
+          -5.3e-05
+        ],
+        "route_a": [
+          0.000152,
+          9e-06,
+          -4.5e-05
+        ],
+        "route_d1_swap": [
+          0.000158,
+          1e-05,
+          -5e-05
+        ]
+      },
+      {
+        "geom": "geom_033",
+        "case": "case_0334",
+        "param": "C2",
+        "ref_exact": [
+          5.9e-05,
+          5e-06,
+          -1.6e-05
+        ],
+        "physics_inviscid": [
+          0.000148,
+          1.4e-05,
+          -5.4e-05
+        ],
+        "route_a": [
+          0.0,
+          1e-06,
+          -1e-06
+        ],
+        "route_d1_swap": [
+          5.2e-05,
+          6e-06,
+          -2.3e-05
+        ]
+      },
+      {
+        "geom": "geom_033",
+        "case": "case_0334",
+        "param": "C3",
+        "ref_exact": [
+          -2.9e-05,
+          2e-06,
+          4e-06
+        ],
+        "physics_inviscid": [
+          -0.000128,
+          -1.1e-05,
+          4.2e-05
+        ],
+        "route_a": [
+          7.2e-05,
+          4e-06,
+          -2.3e-05
+        ],
+        "route_d1_swap": [
+          8e-06,
+          1e-06,
+          2e-06
+        ]
+      },
+      {
+        "geom": "geom_033",
+        "case": "case_0334",
+        "param": "S1",
+        "ref_exact": [
+          3.4e-05,
+          -5e-06,
+          -0.000171
+        ],
+        "physics_inviscid": [
+          0.00018,
+          1.6e-05,
+          -0.000245
+        ],
+        "route_a": [
+          2.9e-05,
+          -3.2e-05,
+          -0.000153
+        ],
+        "route_d1_swap": [
+          -5.3e-05,
+          -1.4e-05,
+          -0.000181
+        ]
+      },
+      {
+        "geom": "geom_033",
+        "case": "case_0334",
+        "param": "S3",
+        "ref_exact": [
+          9.6e-05,
+          0.0,
+          -7.6e-05
+        ],
+        "physics_inviscid": [
+          8.1e-05,
+          4e-06,
+          -7.4e-05
+        ],
+        "route_a": [
+          0.000118,
+          -1e-06,
+          -7.4e-05
+        ],
+        "route_d1_swap": [
+          8.3e-05,
+          3e-06,
+          -7.3e-05
+        ]
+      }
+    ]
+  },
+  "tier3_neighbor_check": {
+    "n_close_pairs": 3605,
+    "criteria": "|dalpha|<=1.0 deg, |dM|<=0.04, distinct val geometries",
+    "models": {
+      "physics": {
+        "CL": {
+          "corr": 0.9356,
+          "sign_agree": 0.9417,
+          "delta_mae": 0.0182
+        },
+        "CD": {
+          "corr": 0.7746,
+          "sign_agree": 0.8061,
+          "delta_mae": 54.4798
+        },
+        "CMy": {
+          "corr": 0.9517,
+          "sign_agree": 0.9609,
+          "delta_mae": 0.0098
+        }
+      },
+      "route_a": {
+        "CL": {
+          "corr": 0.9857,
+          "sign_agree": 0.9662,
+          "delta_mae": 0.0069
+        },
+        "CD": {
+          "corr": 0.9747,
+          "sign_agree": 0.9329,
+          "delta_mae": 15.7065
+        },
+        "CMy": {
+          "corr": 0.9922,
+          "sign_agree": 0.9761,
+          "delta_mae": 0.0031
+        }
+      },
+      "route_c_h1_020": {
+        "CL": {
+          "corr": 0.99,
+          "sign_agree": 0.9767,
+          "delta_mae": 0.0053
+        },
+        "CD": {
+          "corr": 0.9768,
+          "sign_agree": 0.9395,
+          "delta_mae": 14.7522
+        },
+        "CMy": {
+          "corr": 0.9944,
+          "sign_agree": 0.9817,
+          "delta_mae": 0.0024
+        }
+      },
+      "route_c_h1_100": {
+        "CL": {
+          "corr": 0.9882,
+          "sign_agree": 0.9689,
+          "delta_mae": 0.0059
+        },
+        "CD": {
+          "corr": 0.9742,
+          "sign_agree": 0.9404,
+          "delta_mae": 15.4755
+        },
+        "CMy": {
+          "corr": 0.9937,
+          "sign_agree": 0.9792,
+          "delta_mae": 0.0026
+        }
+      },
+      "route_d1_swap": {
+        "CL": {
+          "corr": 0.988,
+          "sign_agree": 0.9659,
+          "delta_mae": 0.0064
+        },
+        "CD": {
+          "corr": 0.9775,
+          "sign_agree": 0.9401,
+          "delta_mae": 14.606
+        },
+        "CMy": {
+          "corr": 0.9933,
+          "sign_agree": 0.9759,
+          "delta_mae": 0.0029
+        }
+      }
+    },
+    "note": "BlendedNet samples 1 flow point per (Re, M, alpha); Tier 3 is an empirical cross-geometry delta check rather than an exact fixed-flow RANS adjoint."
+  },
+  "mesh_invariance": {
+    "n_geoms": 3,
+    "models": {
+      "physics": {
+        "alt_w25_oc050": {
+          "dCL_mae": 0.00012,
+          "dCD_counts_mae": 0.1,
+          "dCMy_mae": 8e-05
+        },
+        "alt_w33_oc025": {
+          "dCL_mae": 0.00582,
+          "dCD_counts_mae": 3.16,
+          "dCMy_mae": 0.00247
+        }
+      },
+      "route_a": {
+        "alt_w25_oc050": {
+          "dCL_mae": 0.00108,
+          "dCD_counts_mae": 0.34,
+          "dCMy_mae": 0.00045
+        },
+        "alt_w33_oc025": {
+          "dCL_mae": 0.00194,
+          "dCD_counts_mae": 6.33,
+          "dCMy_mae": 0.00105
+        }
+      },
+      "route_c_h1_020": {
+        "alt_w25_oc050": {
+          "dCL_mae": 0.00015,
+          "dCD_counts_mae": 0.25,
+          "dCMy_mae": 8e-05
+        },
+        "alt_w33_oc025": {
+          "dCL_mae": 0.00372,
+          "dCD_counts_mae": 1.74,
+          "dCMy_mae": 0.00145
+        }
+      },
+      "route_c_h1_100": {
+        "alt_w25_oc050": {
+          "dCL_mae": 0.00013,
+          "dCD_counts_mae": 0.16,
+          "dCMy_mae": 8e-05
+        },
+        "alt_w33_oc025": {
+          "dCL_mae": 0.00374,
+          "dCD_counts_mae": 1.75,
+          "dCMy_mae": 0.00127
+        }
+      },
+      "route_d1_swap": {
+        "alt_w25_oc050": {
+          "dCL_mae": 0.00044,
+          "dCD_counts_mae": 0.33,
+          "dCMy_mae": 0.00023
+        },
+        "alt_w33_oc025": {
+          "dCL_mae": 0.00229,
+          "dCD_counts_mae": 2.14,
+          "dCMy_mae": 0.00096
+        }
+      }
+    }
+  }
+}

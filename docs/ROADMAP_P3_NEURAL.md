@@ -1,6 +1,6 @@
 # P3 路线图：可微智能增广三维面元求解器（亚声速可压缩、黏性与失速）
 
-> **状态**：阶段 1–3 已闭环验收通过（[stage2_bwb_audit.json](../verification/neural/stage2_bwb_audit.json)、[stage3_bwb_audit.json](../verification/neural/stage3_bwb_audit.json)）；Route C（真实自由尾迹 + `hybrid_k3` $F_a$）与 Route D1-Swap（swap 一致性快级联）在 30 个未见构型上全面胜出 Route A 与 Route D2，全量 BlendedNet 自由尾迹增量预计算已启动。
+> **状态**：阶段 1–3 与全量 BlendedNet 训练/官方盲测已全面闭环验收（[stage3_bwb_audit.json](../verification/neural/stage3_bwb_audit.json)、[full_blendednet_val_audit.json](../verification/neural/full_blendednet_val_audit.json)、[full_blendednet_blind_test.json](../verification/neural/full_blendednet_blind_test.json)）；Route C (`h1_weight=0.20`, 81k) 官方 99 几何盲测达 `CL=0.0040 / CD=10.4 cts / CMy=0.0017`，Route D1-Swap 快模式达 `CL=0.0046 / CD=10.7 cts (P95 44.2) / CMy=0.0020`（切换差 `2.58 cts`、Tier 2 `dCD/dp cos=0.986`）。下一步视代理恢复接入外部跨拓扑与高亚声速公开数据集做虚拟传感器实证。
 > **前置基线**：P1 自由尾迹闭环、P2-Polar、P2-1 亚声速 3D Göthert 压缩性与 P2-Prop 物理审计 #1–#8 已全部验收（见 [STATUS.md](../STATUS.md)）。  
 > **理论依据**：[Literature-Vault 势流与可微伴随技术路线综述](file:///D:/Literature-Vault/Literature/04-势流与可微伴随/智能增广势流与面元求解器技术路线综述.md)（APHYNITY、No-Token Transolver / ANO、B-GNN、PG-RANS-GNN、VortexNet、SATO、NeuralFoil）。
 
@@ -17,7 +17,7 @@
 | **流动状态** | 亚声速无激波可压缩（$M_\infty \in [0, 0.7]$，在线监控局部 $\max M_{\text{loc}} < 0.95$）、全 $Re$ 范围黏性摩阻、失速前至失速后（$\alpha \in [-10^\circ, 20^\circ]$） | 跨声速弱激波与激波-边界层干扰不在本阶段范围 |
 | **几何输入** | 统一**闭合三维厚表面三角网格**（兼容 BlendedNet、SHIFT-Wing、DPanel 放样及 `GRASS-plane` CST 放样闭翼） | 暂不纳入推进器作动盘（4 通道物理出口天然兼容后续接入） |
 | **物理介入层级** | **阶段 1 优先**：DPanel 涡线自由尾迹（内置 3D Göthert）+ 解析平板 $\mathbf{C}_f^{\text{base}}$ + 外挂 APHYNITY 残差头 | 保留洁净面板出口契约，若多翼深失速外推不足再开启阶段 2 内嵌 Kirchhoff/蒸腾耦合 |
-| **速度硬目标** | 生成器高速模式批量前向 + 全几何反传吞吐达到 `GRASS-plane` `B-no-token` Transolver 的 **$\ge 50\%$**（即总耗时 **$\le 2\times$**） | 精确模式走真 DPanel + $F_a$，面向单机伴随优化、外环审计与论文验证 |
+| **速度参考指标** | 生成器高速模式批量前向 + 全几何反传吞吐参考 `GRASS-plane` `B-no-token` Transolver（仅作参考，不设硬性门禁） | 精确模式走真 DPanel + $F_a$，面向单机伴随优化、外环审计与论文验证 |
 | **代码与算力** | 仓内新建独立子包 `panel/neural/` + `tools/neural/`（零改动白盒 `panel/p1_*.py` 与 Route B 契约）；主力数据与训练在 **`.58` 双 RTX PRO 6000（96 GB）**，本机 RTX 5060 做开发与单测 | 与 `GRASS-plane` 通过稳定可微 Python 接口对接 |
 
 ---

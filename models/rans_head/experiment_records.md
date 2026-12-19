@@ -38,3 +38,14 @@
 - **产物与图表**：
   - 训练曲线：[training_curves.png](20261218_blendednet_overfit_28/training_curves.png)（由 `python -m tools.neural.plot_training --exp-dir models/rans_head/20261218_blendednet_overfit_28` 生成）
   - 分析图表：[fig1 极曲线](20261218_blendednet_overfit_28/figures/fig1_test_a_polars.png)、[fig2 收敛与剖面](20261218_blendednet_overfit_28/figures/fig2_test_a_v1_vs_v2_convergence.png)、[fig3 表面 Cp/Cf 云图](20261218_blendednet_overfit_28/figures/fig3_test_a_surface_maps.png)、[fig4 误差分解与奇点占比](20261218_blendednet_overfit_28/figures/fig4_test_a_error_breakdown.png)
+
+
+### 2026-12-19 全量 BlendedNet（874 train / 100 val / 99 官方盲测 test）闭环
+- 复现脚本：`tools/neural/run_full_blendednet.py`（`.58` GPU 0，缓存 `precomputed_v2` `1.2 GB`，指纹 `25371ffb3166c15b`，切分 hash `2778d631b89ca9bb`）
+- 官方盲测（`806` L1 算例 / `99` 未见几何，[full_blendednet_blind_test.json](../../verification/neural/full_blendednet_blind_test.json)）：
+  - `physics`: `CL=0.0317 | CD=152.9 cts (P95 520.3) | CMy=0.0135 | Cp=0.2655 | Cf=0.00152`
+  - `route_a` (`DirectAeroNet`, 152k): `CL=0.0050 | CD=12.3 cts (P95 50.3) | CMy=0.0022 | Cp=0.0681 | Cf=0.00051 | ood=10.3%`
+  - **`route_c_h1_020` (WINNER, 81k, `h1_weight=0.20`)**: **`CL=0.0040 | CD=10.4 cts (P95 44.7, p=9.7/f=3.9) | CMy=0.0017 | Cp=0.0799 | Cf=0.00062 | ood=4.8%`**（vs `route_a` 成对胜率 `CL 74.7% / CD 74.7% (-1.95 cts) / CMy 75.8%`；OOD 风险分离 `9.8 vs 22.5 cts` = **2.3×**）
+  - `route_c_h1_100` (81k, `h1_weight=1.0`): `CL=0.0045 | CD=12.1 cts (P95 51.5) | CMy=0.0018 | Cp=0.1374 | Cf=0.00081 | ood=4.8%`
+  - **`route_d1_swap` (快模式级联, `W=92` + 冻结 `h1_020`)**: **`CL=0.0046 | CD=10.7 cts (P95 44.2, p=10.0/f=3.9) | CMy=0.0020 | Cp=0.0795 | Cf=0.00064 | ood=5.1%`**（vs `route_a` 阻力胜率 **`71.7% (-1.61 cts)`**；OOD 风险分离 `9.9 vs 25.7 cts` = **2.6×**）
+- 局部产物（gitignore）：`models/rans_head/20261219_full_blendednet/`（含 `stage3_route_comparison.png`、`stage3_regime_breakdown.png`、`stage3_tier2_gradients.png` 与 JSON 报告）。

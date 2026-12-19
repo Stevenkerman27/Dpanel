@@ -47,3 +47,13 @@
   - 下步调优方向：为 `PanelSurrogateNet` 引入低开销 $K=3$ 局部边卷积（改善顶点局地差分表示）、提高梯度更新步数（`1000` 步验证过拟合极值 `vjp_cos > 0.95`），并在预计算时传入前向 `gamma` 降低 `status=2/5` 跳过率。
 - **产物与图表**：
   - 训练曲线：[training_curves.png](20261218_blendednet_vjp_overfit_16/training_curves.png)（由 `python -m tools.neural.plot_training --exp-dir models/panel_surrogate/20261218_blendednet_vjp_overfit_16` 生成）
+
+
+### 2026-12-19 全量 BlendedNet Route D1-Swap（`W=92, use_k3, vjp=0.5, swap=1.0`）闭环
+- 配置：冻结 `route_c_h1_020_s42`（81k），全量 `7,174` 训练算例（`7,149` 有效 VJP）/ `808` 验证算例，45 epochs，`batch=32`，`~35.5 s/ep`（`.58` GPU 0）。
+- 验证集精确 VJP 对齐（ep 45）：`cp=0.0875 (main=0.0490) | u=0.0290 | CL=0.0049 | CDp=4.7 cts | CMy=0.0023 | vjp_cos=0.985/0.982/0.986 (relL2=0.159)`。
+- Exact→Fast 切换偏差（val）：`CL=0.0021 | CD=2.58 cts (P95 9.21) | CMy=0.00093 | Cp=0.0328 | Cf=0.00010`。
+- 官方盲测（`806` L1 / `99` 未见几何）：`CL=0.0046 | CD=10.7 cts (P95 44.2) | CMy=0.0020 | Cp=0.0795 | Cf=0.00064`（vs `route_c_h1_020` 仅 `+0.34 cts`）。
+- Tier 2 真实 OpenVSP 设计微扰梯度（17 模态）：`dCL/dp cos=0.9589 (rel 0.310) | dCD/dp cos=0.9858 (rel 0.168, 100% 同号) | dCMy/dp cos=0.9933 (rel 0.118, 100% 同号)`。
+- 网格不变性（`W=25→33`）：`2.14 cts`（vs `route_a` `6.33 cts`，**3.0×** 更稳）。
+- 局部指标：`models/panel_surrogate/20261219_full_blendednet/route_d1_swap_s42_metrics.json`。
