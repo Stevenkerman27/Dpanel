@@ -15,7 +15,7 @@ import random
 
 import numpy as np
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, WeightedRandomSampler
 
 from panel.neural import (
     AphynityAugmentedLagrangian,
@@ -238,6 +238,14 @@ def _geometry_split_hash(
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
+def _record_geom_entity(rec: dict) -> str:
+    """Return canonical geometry entity ID (groups trajectory slices of one base wing)."""
+    meta = rec.get("meta")
+    if isinstance(meta, dict) and meta.get("geom_entity"):
+        return str(meta["geom_entity"])
+    return str(rec["geom_name"])
+
+
 def _split_by_geometry(
     records: list[dict],
     *,
@@ -252,17 +260,59 @@ def _split_by_geometry(
         overlap = train_set & val_set
         if overlap:
             raise ValueError(f"Split file {split_file} has overlapping train/val geometries: {sorted(overlap)[:5]}")
-        train_recs = [r for r in records if r["geom_name"] in train_set]
-        val_recs = [r for r in records if r["geom_name"] in val_set]
+        train_recs = [r for r in records if r["geom_name"] in train_set or _record_geom_entity(r) in train_set]
+        val_recs = [r for r in records if r["geom_name"] in val_set or _record_geom_entity(r) in val_set]
         return train_recs, val_recs
 
-    geoms = sorted({r["geom_name"] for r in records})
+    # Group records into connected equivalence classes unifying both geom_entity and mesh content
+    # hash so alias geometries with identical surfaces (e.g. Double-Delta suffix twins) never leak
+    # across train/val. Label each cluster by its lexicographically smallest entity name so
+    # datasets with unique meshes retain bit-for-bit identical split ordering.
+    parent: dict[str, str] = {}
+
+    def _find(k: str) -> str:
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    def _union(a: str, b: str) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    rec_ents: list[str] = []
+    seen_ent_hash: dict[str, str] = {}
+    for r in records:
+        ent = _record_geom_entity(r)
+        rec_ents.append(ent)
+        ek = f"e:{ent}"
+        parent.setdefault(ek, ek)
+        mh = seen_ent_hash.get(ent)
+        if mh is None:
+            mh = _record_mesh_hash(r)
+            seen_ent_hash[ent] = mh
+        hk = f"h:{mh}"
+        parent.setdefault(hk, hk)
+        _union(ek, hk)
+
+    cluster_min_ent: dict[str, str] = {}
+    for ent in seen_ent_hash:
+        root = _find(f"e:{ent}")
+        if root not in cluster_min_ent or ent < cluster_min_ent[root]:
+            cluster_min_ent[root] = ent
+    ent_to_cluster = {ent: cluster_min_ent[_find(f"e:{ent}")] for ent in seen_ent_hash}
+
+    clusters = sorted(set(ent_to_cluster.values()))
     rng = random.Random(seed)
-    rng.shuffle(geoms)
-    n_val = max(1, int(round(len(geoms) * val_fraction))) if len(geoms) > 1 else 0
-    val_geoms = set(geoms[:n_val])
-    train_recs = [r for r in records if r["geom_name"] not in val_geoms]
-    val_recs = [r for r in records if r["geom_name"] in val_geoms]
+    rng.shuffle(clusters)
+    n_val = max(1, int(round(len(clusters) * val_fraction))) if len(clusters) > 1 else 0
+    val_clusters = set(clusters[:n_val])
+    train_recs = [r for r, ent in zip(records, rec_ents) if ent_to_cluster[ent] not in val_clusters]
+    val_recs = [r for r, ent in zip(records, rec_ents) if ent_to_cluster[ent] in val_clusters]
     return train_recs, val_recs
 
 
@@ -271,32 +321,40 @@ def _check_geometry_entity_isolation(
     val_recs: list[dict],
     test_recs: list[dict],
 ) -> None:
-    """Verify neither geometry names nor actual surface mesh hashes leak across splits."""
-    def _collect(recs: list[dict]) -> tuple[set[str], dict[str, set[str]]]:
+    """Verify neither geometry names, entity IDs, nor actual surface mesh hashes leak across splits."""
+    def _collect(recs: list[dict]) -> tuple[set[str], set[str], dict[str, set[str]]]:
         names: set[str] = set()
+        entities: set[str] = set()
         hashes: dict[str, set[str]] = {}
-        seen_geom: set[str] = set()
+        seen_geom: set[tuple[str, str]] = set()
         for r in recs:
+            ds = str(r.get("dataset", ""))
             g = str(r["geom_name"])
-            names.add(g)
-            if g not in seen_geom:
-                seen_geom.add(g)
+            ent = _record_geom_entity(r)
+            names.add(f"{ds}:{g}" if ds else g)
+            entities.add(f"{ds}:{ent}" if ds else ent)
+            gk = (ds, g)
+            if gk not in seen_geom:
+                seen_geom.add(gk)
                 mh = _record_mesh_hash(r)
-                hashes.setdefault(mh, set()).add(g)
-        return names, hashes
+                hashes.setdefault(mh, set()).add(f"{ds}:{g}" if ds else g)
+        return names, entities, hashes
 
-    tr_n, tr_h = _collect(train_recs)
-    va_n, va_h = _collect(val_recs)
-    te_n, te_h = _collect(test_recs)
+    tr_n, tr_e, tr_h = _collect(train_recs)
+    va_n, va_e, va_h = _collect(val_recs)
+    te_n, te_e, te_h = _collect(test_recs)
 
-    for a_lbl, b_lbl, an, bn, ah, bh in (
-        ("train", "val", tr_n, va_n, tr_h, va_h),
-        ("train", "test", tr_n, te_n, tr_h, te_h),
-        ("val", "test", va_n, te_n, va_h, te_h),
+    for a_lbl, b_lbl, an, bn, ae, be, ah, bh in (
+        ("train", "val", tr_n, va_n, tr_e, va_e, tr_h, va_h),
+        ("train", "test", tr_n, te_n, tr_e, te_e, tr_h, te_h),
+        ("val", "test", va_n, te_n, va_e, te_e, va_h, te_h),
     ):
         name_ov = an & bn
         if name_ov:
             raise ValueError(f"Geometry name leakage between {a_lbl} and {b_lbl}: {sorted(name_ov)[:5]}")
+        ent_ov = ae & be
+        if ent_ov:
+            raise ValueError(f"Geometry entity leakage between {a_lbl} and {b_lbl}: {sorted(ent_ov)[:5]}")
         hash_ov = set(ah) & set(bh)
         if hash_ov:
             sample_h = sorted(hash_ov)[0]
@@ -304,6 +362,215 @@ def _check_geometry_entity_isolation(
                 f"Identical geometry mesh content leaked between {a_lbl} ({sorted(ah[sample_h])[:3]}) "
                 f"and {b_lbl} ({sorted(bh[sample_h])[:3]}), mesh_sha16={sample_h}"
             )
+
+
+def filter_records_by_domain(
+    records: list[dict],
+    *,
+    require_shock_free_max095: bool = False,
+    max_mach: float | None = None,
+    alpha_range: tuple[float, float] | None = None,
+) -> tuple[list[dict], dict[str, int]]:
+    """Filter precomputed records by explicit physical domain criteria and return drop counts."""
+    kept: list[dict] = []
+    dropped_shock = 0
+    dropped_mach = 0
+    dropped_alpha = 0
+    for r in records:
+        if require_shock_free_max095:
+            meta = r.get("meta") if isinstance(r.get("meta"), dict) else {}
+            sf = meta.get("shock_free_max095")
+            if sf is False:
+                dropped_shock += 1
+                continue
+        if max_mach is not None and float(r["mach"]) > float(max_mach) + 1e-9:
+            dropped_mach += 1
+            continue
+        if alpha_range is not None:
+            a = float(r["alpha_deg"])
+            if a < float(alpha_range[0]) - 1e-9 or a > float(alpha_range[1]) + 1e-9:
+                dropped_alpha += 1
+                continue
+        kept.append(r)
+    return kept, {
+        "input": len(records),
+        "kept": len(kept),
+        "dropped_shock_max095": dropped_shock,
+        "dropped_mach": dropped_mach,
+        "dropped_alpha": dropped_alpha,
+    }
+
+
+def build_balanced_sampler(
+    records: list[dict],
+    *,
+    temperature: float = 1.0,
+    seed: int = 42,
+) -> WeightedRandomSampler | None:
+    """Build a temperature-balanced multi-dataset sampler (tau=1 uniform, tau=0.5 sqrt, tau=0 equal)."""
+    tau = float(temperature)
+    if not (0.0 <= tau <= 1.0):
+        raise ValueError(f"balance temperature must be in [0, 1]; got {tau}")
+    counts: dict[str, int] = {}
+    for r in records:
+        ds = str(r.get("dataset", "unknown"))
+        counts[ds] = counts.get(ds, 0) + 1
+    if len(counts) <= 1 or abs(tau - 1.0) < 1e-9:
+        return None
+    ds_weights = {ds: float(n) ** (tau - 1.0) for ds, n in counts.items()}
+    sample_weights = torch.tensor(
+        [ds_weights[str(r.get("dataset", "unknown"))] for r in records],
+        dtype=torch.double,
+    )
+    gen = torch.Generator()
+    gen.manual_seed(int(seed))
+    return WeightedRandomSampler(sample_weights, num_samples=len(records), replacement=True, generator=gen)
+
+
+def load_multi_dataset_records(
+    manifest_path: Path,
+    *,
+    only_converged: bool = True,
+    require_rans: bool = True,
+    seed: int = 42,
+    overfit: bool = False,
+    load_test: bool = False,
+    require_manifest: bool = True,
+    max_cases_per_dataset: int = 0,
+) -> dict[str, object]:
+    """Load and merge multiple verified precomputed datasets with strict split isolation.
+
+    Manifest JSON format:
+    ``{"datasets": [{"name": "blendednet", "precomputed_dir": "...", "split_file": "...",
+                     "val_split": "val", "val_fraction": 0.12, "require_shock_free_max095": false}, ...]}``
+    """
+    spec = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    entries = list(spec.get("datasets", []))
+    if not entries:
+        raise ValueError(f"Dataset manifest {manifest_path} contains no datasets")
+
+    train_recs: list[dict] = []
+    val_recs: list[dict] = []
+    test_recs: list[dict] = []
+    load_stats: dict[str, object] = {}
+    fp_payload: dict[str, object] = {}
+
+    for entry in entries:
+        name = str(entry["name"])
+        pre_dir = Path(entry["precomputed_dir"])
+        pre_root = pre_dir / "shards"
+        ds_req_rans = bool(entry.get("require_rans", require_rans))
+        ds_sf = bool(entry.get("require_shock_free_max095", False))
+        ds_max_m = entry.get("max_mach")
+        ds_ar = tuple(entry["alpha_range"]) if entry.get("alpha_range") else None
+        ds_max = int(entry.get("max_cases", max_cases_per_dataset))
+
+        tr_raw, tr_st = _load_shards(
+            pre_root / str(entry.get("train_split", "train")),
+            only_converged=only_converged,
+            require_rans=ds_req_rans,
+            return_stats=True,
+            require_manifest=require_manifest,
+        )
+        tr_raw, tr_flt = filter_records_by_domain(
+            tr_raw, require_shock_free_max095=ds_sf, max_mach=ds_max_m, alpha_range=ds_ar
+        )
+        if ds_max > 0:
+            tr_raw = tr_raw[:ds_max]
+
+        val_split_name = entry.get("val_split")
+        has_explicit_val = (
+            bool(val_split_name) and (pre_root / str(val_split_name)).exists()
+        ) or (val_split_name is None and (pre_root / "val").exists() and not entry.get("split_file"))
+
+        va_st: dict[str, object] = {}
+        va_flt: dict[str, int] = {}
+        if overfit:
+            ds_tr, ds_va = tr_raw, tr_raw
+        elif has_explicit_val:
+            vs_name = str(val_split_name or "val")
+            va_raw, va_st = _load_shards(
+                pre_root / vs_name,
+                only_converged=only_converged,
+                require_rans=ds_req_rans,
+                return_stats=True,
+                require_manifest=require_manifest,
+            )
+            va_raw, va_flt = filter_records_by_domain(
+                va_raw, require_shock_free_max095=ds_sf, max_mach=ds_max_m, alpha_range=ds_ar
+            )
+            if ds_max > 0:
+                va_raw = va_raw[:ds_max]
+            ds_tr, ds_va = tr_raw, va_raw
+        else:
+            sf_path = Path(entry["split_file"]) if entry.get("split_file") else None
+            ds_tr, ds_va = _split_by_geometry(
+                tr_raw,
+                val_fraction=float(entry.get("val_fraction", 0.12)),
+                seed=int(entry.get("seed", seed)),
+                split_file=sf_path,
+            )
+
+        ds_te: list[dict] = []
+        te_st: dict[str, object] = {}
+        te_flt: dict[str, int] = {}
+        te_split_name = str(entry.get("test_split", "test"))
+        if load_test and not overfit and (pre_root / te_split_name).exists():
+            te_raw, te_st = _load_shards(
+                pre_root / te_split_name,
+                only_converged=only_converged,
+                require_rans=ds_req_rans,
+                return_stats=True,
+                require_manifest=require_manifest,
+            )
+            ds_te, te_flt = filter_records_by_domain(
+                te_raw, require_shock_free_max095=ds_sf, max_mach=ds_max_m, alpha_range=ds_ar
+            )
+
+        train_recs.extend(ds_tr)
+        val_recs.extend(ds_va)
+        test_recs.extend(ds_te)
+        load_stats[name] = {
+            "train": tr_st,
+            "train_filter": tr_flt,
+            "val": va_st,
+            "val_filter": va_flt,
+            "test": te_st,
+            "test_filter": te_flt,
+            "final_counts": {"train": len(ds_tr), "val": len(ds_va), "test": len(ds_te)},
+        }
+        fp_payload[name] = {
+            "train_fp": tr_st.get("dataset_fingerprint"),
+            "val_fp": va_st.get("dataset_fingerprint"),
+            "require_shock_free_max095": ds_sf,
+            "max_mach": ds_max_m,
+            "alpha_range": ds_ar,
+        }
+
+    if not train_recs:
+        raise RuntimeError(f"No valid training records loaded from manifest {manifest_path}")
+    if not overfit:
+        if not val_recs:
+            raise ValueError(f"No valid validation records loaded from manifest {manifest_path}")
+        _check_geometry_entity_isolation(train_recs, val_recs, test_recs)
+
+    train_geoms = sorted({f"{r.get('dataset', '')}:{r['geom_name']}" for r in train_recs})
+    val_geoms = sorted({f"{r.get('dataset', '')}:{r['geom_name']}" for r in val_recs})
+    test_geoms = sorted({f"{r.get('dataset', '')}:{r['geom_name']}" for r in test_recs})
+    combined_fp = hashlib.sha256(json.dumps(fp_payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    split_hash = _geometry_split_hash(train_geoms, val_geoms, test_geoms)
+    return {
+        "train_recs": train_recs,
+        "val_recs": val_recs,
+        "test_recs": test_recs,
+        "train_geoms": train_geoms,
+        "val_geoms": val_geoms,
+        "test_geoms": test_geoms,
+        "split_hash": split_hash,
+        "dataset_fingerprint": combined_fp,
+        "per_dataset_fingerprints": fp_payload,
+        "load_stats": load_stats,
+    }
 
 
 def load_split_records(
@@ -394,18 +661,18 @@ class PrecomputedAeroDataset(Dataset):
         self.taps_only = taps_only_geoms or set()
         self.n_taps = int(n_taps)
         rng = np.random.default_rng(seed)
-        self._geom_cache: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
-        self.geom_tap_indices: dict[str, np.ndarray] = {}
+        self._geom_cache: dict[tuple[str, str], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+        self.geom_tap_indices: dict[tuple[str, str], np.ndarray] = {}
 
         # Precompute geometry metadata and FIXED per-geometry simulated pressure-tap ports
-        # (deterministic by sorted geom_name so all flight conditions on one aircraft share ports).
-        geom_face_count: dict[str, int] = {}
+        # (deterministic by sorted (dataset, geom_name) so all flight conditions on one aircraft share ports).
+        geom_face_count: dict[tuple[str, str], int] = {}
         for rec in records:
-            gname = str(rec["geom_name"])
+            gkey = (str(rec.get("dataset", "")), str(rec["geom_name"]))
             n_f = int(rec["faces"].shape[0])
-            if gname not in geom_face_count:
-                geom_face_count[gname] = n_f
-            if gname not in self._geom_cache:
+            if gkey not in geom_face_count:
+                geom_face_count[gkey] = n_f
+            if gkey not in self._geom_cache:
                 nbr_t = rec["neighbors"].to(torch.long)
                 nmask_t = rec["neighbor_mask"].to(torch.bool)
                 comp_t = (
@@ -423,29 +690,32 @@ class PrecomputedAeroDataset(Dataset):
                     ref_point=tuple(float(v) for v in rec.get("ref_point", (0.0, 0.0, 0.0))),
                     component_id=comp_t,
                 )
-                self._geom_cache[gname] = (g1.centers[0], g1.normals[0], g1.areas[0], comp_t)
+                self._geom_cache[gkey] = (g1.centers[0], g1.normals[0], g1.areas[0], comp_t)
 
-        for gname in sorted(geom_face_count):
-            n_f = geom_face_count[gname]
+        for gkey in sorted(geom_face_count):
+            n_f = geom_face_count[gkey]
             k = min(self.n_taps, n_f)
-            self.geom_tap_indices[gname] = np.sort(rng.choice(n_f, size=k, replace=False).astype(np.int64))
+            self.geom_tap_indices[gkey] = np.sort(rng.choice(n_f, size=k, replace=False).astype(np.int64))
 
     def __len__(self) -> int:
         return len(self.records)
 
     def __getitem__(self, idx: int) -> dict:
         rec = self.records[idx]
+        ds = str(rec.get("dataset", ""))
         gname = str(rec["geom_name"])
+        gkey = (ds, gname)
+        ns_gname = f"{ds}:{gname}" if ds else gname
         mode = "full"
-        if gname in self.integral_only:
+        if gname in self.integral_only or ns_gname in self.integral_only:
             mode = "integral_only"
-        elif gname in self.taps_only:
+        elif gname in self.taps_only or ns_gname in self.taps_only:
             mode = "taps_only"
-        centers, normals, areas, comp_id = self._geom_cache[gname]
+        centers, normals, areas, comp_id = self._geom_cache[gkey]
         return {
             **rec,
             "sensor_mode": mode,
-            "tap_idx": self.geom_tap_indices[gname],
+            "tap_idx": self.geom_tap_indices[gkey],
             "_centers": centers,
             "_normals": normals,
             "_areas": areas,
@@ -531,10 +801,12 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
     reynolds = torch.zeros((bsz,), dtype=torch.float32)
     case_names: list[str] = []
     geom_names: list[str] = []
+    datasets: list[str] = []
 
     for b, (item, rt) in enumerate(zip(batch, real_taps_list)):
         case_names.append(str(item.get("case_name", f"case_{b}")))
         geom_names.append(str(item.get("geom_name", f"geom_{b}")))
+        datasets.append(str(item.get("dataset", "unknown")))
         n_f = int(item["faces"].shape[0])
         n_v = int(item["xyz"].shape[0])
         xyz_pad[b, :n_v] = item["xyz"].to(torch.float32)
@@ -676,6 +948,7 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         "reynolds": reynolds,
         "case_names": case_names,
         "geom_names": geom_names,
+        "datasets": datasets,
     }
 
 
@@ -711,6 +984,7 @@ def _to_device(batch: dict, device: torch.device) -> dict:
         "reynolds": batch["reynolds"].to(device),
         "case_names": batch.get("case_names", []),
         "geom_names": batch.get("geom_names", []),
+        "datasets": batch.get("datasets", []),
     }
 
 
@@ -818,8 +1092,10 @@ def evaluate_model(
     base_cl_errs, base_cd_errs, base_cm_errs = [], [], []
     cp_rmses, cf_rmses, cf_raw_rmses = [], [], []
     tap_sq_errs_all, tap_abs_errs_all = [], []
+    tap_case_sq_sums, tap_case_abs_sums, tap_case_counts = [], [], []
     has_cp_all, has_cf_all, int_mask_all = [], [], []
     alphas_all, machs_all = [], []
+    datasets_all: list[str] = []
     ood_flags, ood_valid_flags, shock_flags = [], [], []
     sensor_num: dict[str, float] = {}
     sensor_den: dict[str, int] = {}
@@ -899,6 +1175,9 @@ def evaluate_model(
         t_mask_b = b["targets"]["tap_mask"].to(torch.bool)
         per_case_tap_rmse: list[float | None] = [None] * bsz
         per_case_n_taps: list[int] = [int(t_mask_b[i].sum().item()) for i in range(bsz)]
+        case_sq_s = torch.zeros((bsz,), dtype=torch.float64)
+        case_abs_s = torch.zeros((bsz,), dtype=torch.float64)
+        case_cnt_s = torch.tensor(per_case_n_taps, dtype=torch.long)
         if bool(t_mask_b.any()):
             pred_taps = sensors.sample_taps(out["cp"], b["targets"]["tap_face_idx"], b["targets"]["tap_weights"])
             tap_diff = (pred_taps - b["targets"]["tap_cp"]).detach().cpu()
@@ -907,7 +1186,15 @@ def evaluate_model(
             tap_abs_errs_all.append(tap_diff[t_mask_cpu].abs())
             for i in range(bsz):
                 if per_case_n_taps[i] > 0:
-                    per_case_tap_rmse[i] = float(torch.sqrt(tap_diff[i][t_mask_cpu[i]].square().mean()))
+                    di = tap_diff[i][t_mask_cpu[i]].double()
+                    case_sq_s[i] = di.square().sum()
+                    case_abs_s[i] = di.abs().sum()
+                    per_case_tap_rmse[i] = float(torch.sqrt(di.square().mean()))
+        tap_case_sq_sums.append(case_sq_s)
+        tap_case_abs_sums.append(case_abs_s)
+        tap_case_counts.append(case_cnt_s)
+        ds_batch = b.get("datasets") or ["unknown"] * bsz
+        datasets_all.extend(str(x) for x in ds_batch)
 
         h1_batch = float(surface_h1_norm(out["delta_cp"], out["delta_cf"], b["geom"])["h1"].cpu())
         h1_num += h1_batch * bsz
@@ -939,6 +1226,7 @@ def evaluate_model(
                 has_both_i = has_cp_i and has_cf_i
                 per_case_rows.append(
                     {
+                        "dataset": ds_batch[i],
                         "case_name": cnames[i],
                         "geom_name": gnames[i],
                         "alpha_deg": float(b["alpha_deg"][i].cpu()),
@@ -991,6 +1279,9 @@ def evaluate_model(
     ood_cat = torch.cat(ood_flags)
     ood_v = torch.cat(ood_valid_flags)
     shock_cat = torch.cat(shock_flags)
+    tap_sq_case = torch.cat(tap_case_sq_sums)
+    tap_abs_case = torch.cat(tap_case_abs_sums)
+    tap_cnt_case = torch.cat(tap_case_counts)
 
     mean_sens = {k: float(sensor_num[k] / sensor_den[k]) for k in sensor_num if sensor_den.get(k, 0) > 0}
     if al is not None:
@@ -1045,11 +1336,15 @@ def evaluate_model(
     def _subset_metrics(mask: torch.Tensor) -> dict | None:
         if not bool(mask.any()):
             return None
+        sub_t_cnt = int(tap_cnt_case[mask].sum().item())
+        sub_t_rmse = float(torch.sqrt(tap_sq_case[mask].sum() / sub_t_cnt)) if sub_t_cnt > 0 else None
+        sub_t_mae = float(tap_abs_case[mask].sum() / sub_t_cnt) if sub_t_cnt > 0 else None
         return {
             "count": int(mask.sum()),
             "valid_CL": int((mask & int_m[:, 0]).sum()),
             "valid_CD": int((mask & int_m[:, 1]).sum()),
             "valid_CMy": int((mask & int_m[:, 2]).sum()),
+            "valid_taps": sub_t_cnt,
             "CL_mae": _masked_mean(cl_e, mask & int_m[:, 0]),
             "CD_counts_mae": _masked_mean(cd_e, mask & int_m[:, 1], 1e4),
             "CD_counts_p95": _masked_q95(cd_e, mask & int_m[:, 1], 1e4),
@@ -1061,7 +1356,15 @@ def evaluate_model(
             "baseline_CMy_mae": _masked_mean(bcm_e, mask & int_m[:, 2]),
             "Cp_rmse": _masked_mean(cp_r, mask & cp_m),
             "Cf_rmse": _masked_mean(cf_r, mask & cf_m),
+            "taps_rmse": sub_t_rmse,
+            "taps_mae": sub_t_mae,
         }
+
+    unique_ds = sorted(set(datasets_all))
+    by_dataset = {
+        ds_name: _subset_metrics(torch.tensor([d == ds_name for d in datasets_all], dtype=torch.bool))
+        for ds_name in unique_ds
+    }
 
     result: dict[str, object] = {
         "count": int(len(cl_e)),
@@ -1093,6 +1396,7 @@ def evaluate_model(
             "high_subsonic_M35": _subset_metrics(mm >= 0.35),
             "high_alpha_12deg": _subset_metrics(aa.abs() >= 12.0),
         },
+        "by_dataset": by_dataset,
     }
     if return_per_case:
         result["per_case"] = per_case_rows

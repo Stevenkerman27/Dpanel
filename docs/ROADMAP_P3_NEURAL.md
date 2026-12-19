@@ -1,6 +1,6 @@
 # P3 路线图：可微智能增广三维面元求解器（亚声速可压缩、黏性与失速）
 
-> **状态**：BlendedNet 全量训练、[官方 test 条件评估](../verification/neural/full_blendednet_blind_test.json)及[复审](../verification/neural/README.md) P0-1~P0-5 工程加固均已闭环（[全量验证 v2](../verification/neural/full_blendednet_val_audit.json)、[涡线面积比对照](../verification/neural/filament_area_ratio_audit.json)、[BWB 面积比对照](../verification/neural/bwb_area_ratio_audit.json)）。99 几何 / 806 L1 交集上 C 和 D1-Swap 的 CD MAE 为 10.38 和 10.70 counts，直接模型 A 的壁面场及划分外极端几何更准；当前三路线定位为 BWB 载荷筛选候选，下一步接外部跨拓扑、高亚声速与真实稀疏数据集做虚拟传感器实证。
+> **状态**：BlendedNet 全量闭环 + 复审 P0-1~P0-5 加固 + **4 组外部跨拓扑/高亚声速/真实稀疏数据集（`OptiWing3D`、`MF-VortexNet`、`Double-Delta`、`TUD-PROWIM-CAMB`）DPanel 自由尾迹+精确 VJP 基线全量预计算与 5 数据集联合清单验证已完成**（[5 数据集外部基线审计](../verification/neural/external_baselines_audit.json)，`train=10,364 / val=1,310`，官方 `test` 严格锁定）。下一步启动 5 数据集正式联合训练（Route C / D1-Swap / A）。
 > **前置基线**：P1 自由尾迹闭环、P2-Polar、P2-1 亚声速 3D Göthert 压缩性与 P2-Prop 物理审计 #1–#8 已全部验收（见 [STATUS.md](../STATUS.md)）。  
 > **理论依据**：[Literature-Vault 势流与可微伴随技术路线综述](file:///D:/Literature-Vault/Literature/04-势流与可微伴随/智能增广势流与面元求解器技术路线综述.md)（APHYNITY、No-Token Transolver / ANO、B-GNN、PG-RANS-GNN、VortexNet、SATO、NeuralFoil）。
 
@@ -276,16 +276,16 @@ test/
   - **SHIFT-Wing（`luminary-shift/Wing-sample` 自动审批、`luminary-shift/WING` 人工审批，需配置 `HF_TOKEN`）**：全库 10,384 例含体网格达 **9.21 TB**（禁止整库克隆）；待配 `HF_TOKEN` 后仅拉 `.json`（41 MB）筛选 $M_\infty \le 0.68$ 无激波子集（估 4,000–5,000 例），并仅用 `allow_patterns` 拉 `merged_surfaces.vtp + merged_surfaces_onshape_200k.stl`（~0.95–1.2 TB）。
   - **备选 `yiren6/MF-VortexNet`**：GitHub LFS 公开免登直连，`dataset/portable/` 仅 2.18 GB（$M\in[0.36, 0.49], \alpha\in[1^\circ, 18^\circ]$，含 `cp/cf/cl/cd/cm`）。
 - [x] BlendedNet 已下载并解压，记录 4 个损坏 VTK；载荷表与可用表面样本分别计数。
-- [ ] 补充高亚声速、跨拓扑及固定 Re/M 的扫角数据。
+- [x] 补充高亚声速、跨拓扑及固定 Re/M 的扫角数据：已通过 DRY 适配器（`tools/neural/external_adapters.py` + `precompute_external.py`）在 `.58` 全量完成 4 组外部数据集自由尾迹 + 精确 VJP 预计算（4,659/4,717 = **98.8%** L1，已解样本 **100%** VJP），并通过 5 数据集内容哈希等价类隔离与基线审计（[external_baselines_audit.json](../verification/neural/external_baselines_audit.json)）：`OptiWing3D`（1,505/1,539，高亚声速 $M\le 0.70$ + 真实 $H_{\text{tap}}$，激波护栏真跨声速召回 82%–86% / 误报 0.88%）、`MF-VortexNet`（644/644，纯三角翼 + 内域真实 $H_{\text{tap}}$）、`Double-Delta`（2,424/2,448，双三角翼大迎角全表面 $H_{\text{surf}}$）、`TUD-PROWIM-CAMB`（86/86，风洞固定 $Re/M$ 失速极曲线纯 $H_{\text{int}}$）。
 - [x] 打通 `model.vsp3 + geom_params.ini`（复用 `.58` 已有 OpenVSP `vspscript` 批导出 + 尖后缘闭合 + 移除 OpenVSP 极点 792 根针状翼尖面片改用镜像对称中弧线条带封盖 + `TECluster=1.0`，`F=1484` 闭表面）→ 6D 法向感知面积加权 FUN3D `(cp, cf)` 投影（`test/case_000` 投影 `ΔCL = -0.0013` / `-0.7%`，无修正前 DPanel 自由尾迹相对 FUN3D `Cp_rmse = 0.1029`、`CL = 0.1810 vs 0.1827` 差 `-0.9%`，3 步收敛）；
 - [x] 建立配置指纹、自由尾迹分片有效性过滤和投影闭合检查；[阶段 2 小样本](../verification/neural/stage2_bwb_audit.json) 53/56 通过 L1、53/53 有 VJP。
-- [ ] 补齐同名改输入失效、索引/分片一致性、按字段补算 VJP、固定尾迹失败隔离、多部件入口对齐及涡线面积比门槛变更的四项工程对照。
+- [x] 补齐同名改输入失效、索引/分片一致性、按字段补算 VJP、固定尾迹失败隔离、多部件入口对齐及涡线面积比门槛变更的四项工程对照（见 [audit_contracts.py](../tools/neural/audit_contracts.py)、[filament_area_ratio_audit.json](../verification/neural/filament_area_ratio_audit.json)、[bwb_area_ratio_audit.json](../verification/neural/bwb_area_ratio_audit.json)）。
 
 #### Phase 2：APHYNITY 修正头训练、主干消融与虚拟传感器验证（`.58`）
 - [x] [阶段 3](../verification/neural/stage3_bwb_audit.json)：99 个训练几何 / 30 个验证几何，比较 A/C/D1/D2、主干和修正头消融、近似梯度和改网格漂移；模拟部分构型只给两项积分或从致密场随机抽 32 个测点。
 - [x] 全量 874 train / 100 val 的[条件评估](../verification/neural/full_blendednet_val_audit.json)，以及 A/D1 验证几何全部 885 行载荷的[独立复算](../verification/neural/README.md)。
-- [ ] 接入真实测点并验证掩码和逐指标有效数；修复空指标与约束误报、数据/模型清单和测试集隔离，分别报告各路线覆盖和共同交集。
-- [ ] 在独立数据上验收跨拓扑、高亚声速和固定工况扫角（目标：未见几何附着区 CL MAE < 0.015、CD MAE < 15 counts，另锁定场、力矩、失速及尾部误差标准）。
+- [x] 接入真实测点并验证掩码和逐指标有效数；修复空指标与约束误报、数据/模型清单和测试集隔离（`OptiWing3D` + `MF-VortexNet` 真实测点、`max_dist` 翼尖越界掩码与 `(geom_entity, mesh_sha16)` 连通等价类切分已入回归并通过 5 数据集 `joint_v1_manifest.json` 校验）。
+- [ ] 基于 `joint_v1_manifest.json` 完成 5 数据集正式联合训练并在独立验证/测试集上验收跨拓扑、高亚声速和固定工况扫角（按数据集分别报告各路线覆盖与共同交集；目标：未见几何附着区 CL MAE < 0.015、CD MAE < 15 counts，另锁定场、力矩、失速及尾部误差标准）。
 
 #### Phase 3：免费 DPanel 大规模预训练快代理 $\hat{F}_p$ 与速度/双模切换验收（`.58`）
 - [ ] 用 DPanel 离线合成覆盖 BWB + 翼身 + 1–3 翼多翼构型（兼容 `GRASS-plane` CST 放样）的 2–5 万例自由尾迹基线及成对几何微扰；

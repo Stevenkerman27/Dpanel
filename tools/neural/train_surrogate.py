@@ -43,8 +43,10 @@ from tools.neural.training_common import (
     _collate_cases,
     _to_device,
     _vjp_gradient_metrics,
+    build_balanced_sampler,
     evaluate_model,
     file_sha256,
+    load_multi_dataset_records,
     load_split_records,
     restore_al_from_ckpt,
 )
@@ -374,7 +376,9 @@ def verify_dual_mode_swap(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Route D1 panel surrogate F_hat_p.")
-    parser.add_argument("--precomputed", type=str, required=True)
+    parser.add_argument("--precomputed", type=str, default="")
+    parser.add_argument("--dataset-manifest", type=str, default="", help="Multi-dataset JSON manifest for joint training")
+    parser.add_argument("--balance-temp", type=float, default=1.0, help="Multi-dataset sampling temperature (1.0=natural, 0.5=sqrt, 0.0=equal)")
     parser.add_argument("--out", type=str, default="", help="Experiment directory under models/panel_surrogate/")
     parser.add_argument("--width", type=int, default=92)
     parser.add_argument("--heads", type=int, default=4)
@@ -409,17 +413,30 @@ def main() -> None:
     random.seed(args.seed)
 
     dev = torch.device(args.device if (args.device != "cuda" or torch.cuda.is_available()) else "cpu")
-    split_path = Path(args.split_file) if args.split_file.strip() else None
-    loaded = load_split_records(
-        Path(args.precomputed),
-        only_converged=(not args.allow_unconverged),
-        require_rans=False,
-        max_cases=args.max_cases,
-        split_file=split_path,
-        seed=args.seed,
-        overfit=args.overfit,
-        load_test=bool(args.eval_test and not args.no_test),
-    )
+    if args.dataset_manifest.strip():
+        loaded = load_multi_dataset_records(
+            Path(args.dataset_manifest),
+            only_converged=(not args.allow_unconverged),
+            require_rans=False,
+            seed=args.seed,
+            overfit=args.overfit,
+            load_test=bool(args.eval_test and not args.no_test),
+            max_cases_per_dataset=args.max_cases,
+        )
+    elif args.precomputed.strip():
+        split_path = Path(args.split_file) if args.split_file.strip() else None
+        loaded = load_split_records(
+            Path(args.precomputed),
+            only_converged=(not args.allow_unconverged),
+            require_rans=False,
+            max_cases=args.max_cases,
+            split_file=split_path,
+            seed=args.seed,
+            overfit=args.overfit,
+            load_test=bool(args.eval_test and not args.no_test),
+        )
+    else:
+        raise ValueError("Provide either --precomputed or --dataset-manifest")
     train_recs = loaded["train_recs"]
     val_recs = loaded["val_recs"]
     test_recs = loaded["test_recs"]
@@ -429,7 +446,16 @@ def main() -> None:
     split_hash = str(loaded["split_hash"])
     dataset_fp = loaded.get("dataset_fingerprint")
 
-    train_loader = DataLoader(PrecomputedAeroDataset(train_recs), batch_size=args.batch, shuffle=True, collate_fn=_collate_cases)
+    train_ds = PrecomputedAeroDataset(train_recs)
+    train_sampler = build_balanced_sampler(train_recs, temperature=args.balance_temp, seed=args.seed)
+    fit_loader = DataLoader(train_ds, batch_size=args.batch, shuffle=False, collate_fn=_collate_cases)
+    train_loader = DataLoader(
+        train_ds,
+        batch_size=args.batch,
+        sampler=train_sampler,
+        shuffle=(train_sampler is None),
+        collate_fn=_collate_cases,
+    )
     val_loader = DataLoader(PrecomputedAeroDataset(val_recs), batch_size=args.batch, shuffle=False, collate_fn=_collate_cases)
     test_loader = (
         DataLoader(PrecomputedAeroDataset(test_recs), batch_size=args.batch, shuffle=False, collate_fn=_collate_cases)
@@ -447,7 +473,7 @@ def main() -> None:
         edge_width=args.edge_width if args.use_k3 else None,
         include_normal_dot=(not args.no_normal_dot) if args.use_k3 else False,
     ).to(dev)
-    _fit_surrogate_normalizers(model, train_loader, dev)
+    _fit_surrogate_normalizers(model, fit_loader, dev)
 
     parent_ckpt_sha256: str | None = None
     frozen_hybrid = None

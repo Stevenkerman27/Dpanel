@@ -67,6 +67,9 @@ class AeroCaseSpec:
     tap_weights: np.ndarray | None = None
     tap_cp: np.ndarray | None = None
     tap_mask: np.ndarray | None = None
+    tap_loader: Callable[[np.ndarray, np.ndarray], dict[str, np.ndarray]] | None = None
+    tap_content_hash: str | None = None
+    extra_meta: dict[str, object] | None = None
 
 
 def file_sha256(path: Path) -> str:
@@ -121,6 +124,11 @@ def case_content_signature(c: AeroCaseSpec, mesh_sha16: str) -> str:
         "tap_cp_sha16": _array_hash(c.tap_cp),
         "tap_mask_sha16": _array_hash(c.tap_mask),
     }
+    if c.tap_loader is not None or c.tap_content_hash is not None:
+        payload["has_tap_loader"] = bool(c.tap_loader is not None)
+        payload["tap_content_hash"] = str(c.tap_content_hash) if c.tap_content_hash is not None else None
+    if c.extra_meta is not None:
+        payload["extra_meta"] = c.extra_meta
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
@@ -659,27 +667,34 @@ def precompute_cases(
             if c.loads_rans is not None:
                 record["loads_rans"] = torch.tensor(list(c.loads_rans), dtype=torch.float32)
                 record["integral_mask"] = torch.tensor(list(c.integral_mask), dtype=torch.bool)
-            if c.tap_cp is not None and c.tap_face_idx is not None:
-                t_idx = np.asarray(c.tap_face_idx, dtype=np.int64)
+            tap_payload = c.tap_loader(xyz, faces) if c.tap_loader is not None else None
+            tap_cp_arr = tap_payload.get("tap_cp") if tap_payload is not None else c.tap_cp
+            tap_idx_arr = tap_payload.get("tap_face_idx") if tap_payload is not None else c.tap_face_idx
+            tap_w_arr = tap_payload.get("tap_weights") if tap_payload is not None else c.tap_weights
+            tap_m_arr = tap_payload.get("tap_mask") if tap_payload is not None else c.tap_mask
+            if tap_cp_arr is not None and tap_idx_arr is not None:
+                t_idx = np.asarray(tap_idx_arr, dtype=np.int64)
                 if t_idx.ndim == 1:
                     t_idx = t_idx[:, None]
-                t_cp = np.asarray(c.tap_cp, dtype=np.float32)
+                t_cp = np.asarray(tap_cp_arr, dtype=np.float32)
                 t_w = (
-                    np.asarray(c.tap_weights, dtype=np.float32)
-                    if c.tap_weights is not None
+                    np.asarray(tap_w_arr, dtype=np.float32)
+                    if tap_w_arr is not None
                     else np.full(t_idx.shape, 1.0 / max(t_idx.shape[1], 1), dtype=np.float32)
                 )
                 if t_w.ndim == 1:
                     t_w = t_w[:, None]
                 t_m = (
-                    np.asarray(c.tap_mask, dtype=bool)
-                    if c.tap_mask is not None
+                    np.asarray(tap_m_arr, dtype=bool)
+                    if tap_m_arr is not None
                     else np.isfinite(t_cp)
                 )
                 record["tap_face_idx"] = torch.from_numpy(t_idx.astype(np.int32))
                 record["tap_weights"] = torch.from_numpy(t_w.astype(np.float32))
                 record["tap_cp"] = torch.from_numpy(t_cp.astype(np.float32))
                 record["tap_mask"] = torch.from_numpy(t_m.astype(bool))
+            if c.extra_meta is not None:
+                record["meta"] = dict(c.extra_meta)
             if load_grad_xyz is not None:
                 record["load_grad_xyz"] = load_grad_xyz
 

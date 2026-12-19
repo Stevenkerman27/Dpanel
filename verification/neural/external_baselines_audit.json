@@ -1,0 +1,809 @@
+{
+  "schema": "dpanel_p3_external_baselines_v1",
+  "data_root": "/mnt/sda/zyx/Dpanel/data",
+  "include_test": false,
+  "datasets": {
+    "blendednet": {
+      "status": "ready",
+      "precomputed_dir": "/mnt/sda/zyx/Dpanel/data/blendednet/precomputed_v2",
+      "splits": {
+        "train": {
+          "split": "train",
+          "dataset_fingerprint": "25371ffb3166c15b",
+          "raw_total_in_summary": 8828,
+          "solved_total": 8602,
+          "valid_L1": 7982,
+          "valid_L1_rate": 0.9279,
+          "valid_VJP": 7957,
+          "valid_VJP_rate_of_L1": 0.9969,
+          "n_geom_entities_solved": 974,
+          "n_geom_entities_valid": 974,
+          "status_counts": {
+            "completed": 7032,
+            "invalid_self_intersection": 431
+          },
+          "n_failures": 226,
+          "mean_solve_seconds": 1.009,
+          "mean_vjp_seconds": 0.0,
+          "physics_baseline": {
+            "count": 7982,
+            "valid_counts": {
+              "total_cases": 7982,
+              "CL": 7982,
+              "CD": 7982,
+              "CMy": 7982,
+              "surface_cp": 7982,
+              "surface_cf": 7982,
+              "surface_both": 7982,
+              "taps": 0,
+              "ood_calibrated": 0,
+              "sensor_counts": {
+                "surface_cp": 7982,
+                "surface_cf": 7982,
+                "integral": 23946
+              }
+            },
+            "missing_reasons": {
+              "taps_rmse": "no_active_pressure_taps",
+              "ood_rate": "trust_monitor_uncalibrated",
+              "max_constraint_violation": "not_evaluated_no_tolerances"
+            },
+            "CL_mae": 0.031713590025901794,
+            "CD_counts_mae": 153.83338928222656,
+            "CD_counts_p95": 514.1584612429141,
+            "CMy_mae": 0.013492556288838387,
+            "Cp_rmse": 0.26654693484306335,
+            "Cf_rmse": 0.0015048347413539886,
+            "taps_rmse": null,
+            "taps_mae": null,
+            "shock_rate": 0.15071409940719604,
+            "regimes": {
+              "attached_low_M": {
+                "count": 3057,
+                "valid_CL": 3057,
+                "valid_CD": 3057,
+                "valid_CMy": 3057,
+                "valid_taps": 0,
+                "CL_mae": 0.0027045011520385742,
+                "CD_counts_mae": 85.89864349365234,
+                "CD_counts_p95": 210.88761463761327,
+                "CD_pressure_counts_mae": 74.59934997558594,
+                "CD_friction_counts_mae": 14.314433097839355,
+                "CMy_mae": 0.0014211173402145505,
+                "baseline_CL_mae": 0.0027045011520385742,
+                "baseline_CD_counts_mae": 85.89864349365234,
+                "baseline_CMy_mae": 0.0014211173402145505,
+                "Cp_rmse": 0.08355657011270523,
+                "Cf_rmse": 0.0016007000813260674,
+                "taps_rmse": null,
+                "taps_mae": null
+              },
+              "high_subsonic_M35": {
+                "count": 2425,
+                "valid_CL": 2425,
+                "valid_CD": 2425,
+                "valid_CMy": 2425,
+                "valid_taps": 0,
+                "CL_mae": 0.04436969384551048,
+                "CD_counts_mae": 130.6702880859375,
+                "CD_counts_p95": 540.2122437953947,
+                "CD_pressure_counts_mae": 139.08445739746094,
+                "CD_friction_counts_mae": 10.16335678100586,
+                "CMy_mae": 0.019079340621829033,
+                "baseline_CL_mae": 0.04436969384551048,
+                "baseline_CD_counts_mae": 130.6702880859375,
+                "baseline_CMy_mae": 0.019079340621829033,
+                "Cp_rmse": 0.3019501268863678,
+                "Cf_rmse": 0.001112312893383205,
+                "taps_rmse": null,
+                "taps_mae": null
+              },
+              "high_alpha_12deg": {
+                "count": 1956,
+                "valid_CL": 1956,
+                "valid_CD": 1956,
+                "valid_CMy": 1956,
+                "valid_taps": 0,
+                "CL_mae": 0.1068790853023529,
+                "CD_counts_mae": 368.7613220214844,
+                "CD_counts_p95": 726.3817824423313,
+                "CD_pressure_counts_mae": 366.8066101074219,
+                "CD_friction_counts_mae": 11.655797958374023,
+                "CMy_mae": 0.04413769766688347,
+                "baseline_CL_mae": 0.1068790853023529,
+                "baseline_CD_counts_mae": 368.7613220214844,
+                "baseline_CMy_mae": 0.04413769766688347,
+                "Cp_rmse": 0.72529536485672,
+                "Cf_rmse": 0.0016650025499984622,
+                "taps_rmse": null,
+                "taps_mae": null
+              }
+            }
+          }
+        }
+      }
+    },
+    "optiwing3d": {
+      "status": "ready",
+      "precomputed_dir": "/mnt/sda/zyx/Dpanel/data/optiwing3d/precomputed_v2",
+      "splits": {
+        "train": {
+          "split": "train",
+          "dataset_fingerprint": "041f805ce1e3e203",
+          "raw_total_in_summary": 1095,
+          "solved_total": 1071,
+          "valid_L1": 1071,
+          "valid_L1_rate": 1.0,
+          "valid_VJP": 1071,
+          "valid_VJP_rate_of_L1": 1.0,
+          "n_geom_entities_solved": 392,
+          "n_geom_entities_valid": 392,
+          "status_counts": {
+            "completed": 1071
+          },
+          "n_failures": 24,
+          "mean_solve_seconds": 0.714,
+          "mean_vjp_seconds": 0.788,
+          "domain_filter": {
+            "input": 1071,
+            "kept": 569,
+            "dropped_shock_max095": 502,
+            "dropped_mach": 0,
+            "dropped_alpha": 0
+          },
+          "excluded_transonic_shock_guard": {
+            "count": 502,
+            "shock_rate": 0.8207171559333801,
+            "CL_mae": 0.051363032311201096,
+            "CD_counts_mae": 37.8857307434082,
+            "taps_rmse": 0.175966277718544
+          },
+          "physics_baseline": {
+            "count": 569,
+            "valid_counts": {
+              "total_cases": 569,
+              "CL": 569,
+              "CD": 569,
+              "CMy": 0,
+              "surface_cp": 0,
+              "surface_cf": 0,
+              "surface_both": 0,
+              "taps": 471132,
+              "ood_calibrated": 0,
+              "sensor_counts": {
+                "taps": 471132,
+                "integral": 1138
+              }
+            },
+            "missing_reasons": {
+              "CMy_mae": "no_integral_CMy_labels",
+              "Cp_rmse": "no_surface_cp_labels",
+              "Cf_rmse": "no_surface_cf_labels",
+              "CD_pressure_counts_mae": "no_paired_surface_cp_cf_labels",
+              "ood_rate": "trust_monitor_uncalibrated",
+              "max_constraint_violation": "not_evaluated_no_tolerances"
+            },
+            "CL_mae": 0.030520347878336906,
+            "CD_counts_mae": 24.941635131835938,
+            "CD_counts_p95": 69.33461129665378,
+            "CMy_mae": null,
+            "Cp_rmse": null,
+            "Cf_rmse": null,
+            "taps_rmse": 0.1010245606303215,
+            "taps_mae": 0.051658712327480316,
+            "shock_rate": 0.008787346072494984,
+            "regimes": {
+              "attached_low_M": null,
+              "high_subsonic_M35": {
+                "count": 569,
+                "valid_CL": 569,
+                "valid_CD": 569,
+                "valid_CMy": 0,
+                "valid_taps": 471132,
+                "CL_mae": 0.030520347878336906,
+                "CD_counts_mae": 24.941635131835938,
+                "CD_counts_p95": 69.33461129665378,
+                "CD_pressure_counts_mae": null,
+                "CD_friction_counts_mae": null,
+                "CMy_mae": null,
+                "baseline_CL_mae": 0.030520347878336906,
+                "baseline_CD_counts_mae": 24.941635131835938,
+                "baseline_CMy_mae": null,
+                "Cp_rmse": null,
+                "Cf_rmse": null,
+                "taps_rmse": 0.10102456356913202,
+                "taps_mae": 0.05165871216341511
+              },
+              "high_alpha_12deg": null
+            }
+          }
+        },
+        "val": {
+          "split": "val",
+          "dataset_fingerprint": "041f805ce1e3e203",
+          "raw_total_in_summary": 220,
+          "solved_total": 213,
+          "valid_L1": 213,
+          "valid_L1_rate": 1.0,
+          "valid_VJP": 213,
+          "valid_VJP_rate_of_L1": 1.0,
+          "n_geom_entities_solved": 79,
+          "n_geom_entities_valid": 79,
+          "status_counts": {
+            "completed": 213
+          },
+          "n_failures": 7,
+          "mean_solve_seconds": 1.324,
+          "mean_vjp_seconds": 1.008,
+          "domain_filter": {
+            "input": 213,
+            "kept": 113,
+            "dropped_shock_max095": 100,
+            "dropped_mach": 0,
+            "dropped_alpha": 0
+          },
+          "excluded_transonic_shock_guard": {
+            "count": 100,
+            "shock_rate": 0.8600000143051147,
+            "CL_mae": 0.03623341768980026,
+            "CD_counts_mae": 39.964378356933594,
+            "taps_rmse": 0.1846380978822708
+          },
+          "physics_baseline": {
+            "count": 113,
+            "valid_counts": {
+              "total_cases": 113,
+              "CL": 113,
+              "CD": 113,
+              "CMy": 0,
+              "surface_cp": 0,
+              "surface_cf": 0,
+              "surface_both": 0,
+              "taps": 93564,
+              "ood_calibrated": 0,
+              "sensor_counts": {
+                "taps": 93564,
+                "integral": 226
+              }
+            },
+            "missing_reasons": {
+              "CMy_mae": "no_integral_CMy_labels",
+              "Cp_rmse": "no_surface_cp_labels",
+              "Cf_rmse": "no_surface_cf_labels",
+              "CD_pressure_counts_mae": "no_paired_surface_cp_cf_labels",
+              "ood_rate": "trust_monitor_uncalibrated",
+              "max_constraint_violation": "not_evaluated_no_tolerances"
+            },
+            "CL_mae": 0.026486562564969063,
+            "CD_counts_mae": 16.966938018798828,
+            "CD_counts_p95": 39.53493386507034,
+            "CMy_mae": null,
+            "Cp_rmse": null,
+            "Cf_rmse": null,
+            "taps_rmse": 0.09820143133401871,
+            "taps_mae": 0.04824265092611313,
+            "shock_rate": 0.008849557489156723,
+            "regimes": {
+              "attached_low_M": null,
+              "high_subsonic_M35": {
+                "count": 113,
+                "valid_CL": 113,
+                "valid_CD": 113,
+                "valid_CMy": 0,
+                "valid_taps": 93564,
+                "CL_mae": 0.026486562564969063,
+                "CD_counts_mae": 16.966938018798828,
+                "CD_counts_p95": 39.53493386507034,
+                "CD_pressure_counts_mae": null,
+                "CD_friction_counts_mae": null,
+                "CMy_mae": null,
+                "baseline_CL_mae": 0.026486562564969063,
+                "baseline_CD_counts_mae": 16.966938018798828,
+                "baseline_CMy_mae": null,
+                "Cp_rmse": null,
+                "Cf_rmse": null,
+                "taps_rmse": 0.09820142910111616,
+                "taps_mae": 0.04824264777475532
+              },
+              "high_alpha_12deg": null
+            }
+          }
+        }
+      }
+    },
+    "mf_vortexnet": {
+      "status": "ready",
+      "precomputed_dir": "/mnt/sda/zyx/Dpanel/data/mf_vortexnet/precomputed_v2",
+      "splits": {
+        "train": {
+          "split": "train",
+          "dataset_fingerprint": "3aee0d6261a119f9",
+          "raw_total_in_summary": 600,
+          "solved_total": 600,
+          "valid_L1": 600,
+          "valid_L1_rate": 1.0,
+          "valid_VJP": 600,
+          "valid_VJP_rate_of_L1": 1.0,
+          "n_geom_entities_solved": 15,
+          "n_geom_entities_valid": 15,
+          "status_counts": {
+            "completed": 600
+          },
+          "n_failures": 0,
+          "mean_solve_seconds": 0.484,
+          "mean_vjp_seconds": 0.516,
+          "physics_baseline": {
+            "count": 600,
+            "valid_counts": {
+              "total_cases": 600,
+              "CL": 600,
+              "CD": 600,
+              "CMy": 600,
+              "surface_cp": 0,
+              "surface_cf": 0,
+              "surface_both": 0,
+              "taps": 360000,
+              "ood_calibrated": 0,
+              "sensor_counts": {
+                "taps": 360000,
+                "integral": 1800
+              }
+            },
+            "missing_reasons": {
+              "Cp_rmse": "no_surface_cp_labels",
+              "Cf_rmse": "no_surface_cf_labels",
+              "CD_pressure_counts_mae": "no_paired_surface_cp_cf_labels",
+              "ood_rate": "trust_monitor_uncalibrated",
+              "max_constraint_violation": "not_evaluated_no_tolerances"
+            },
+            "CL_mae": 0.029472215101122856,
+            "CD_counts_mae": 151.0675506591797,
+            "CD_counts_p95": 483.38141292333603,
+            "CMy_mae": 0.005818393547087908,
+            "Cp_rmse": null,
+            "Cf_rmse": null,
+            "taps_rmse": 0.2639394700527191,
+            "taps_mae": 0.08775193989276886,
+            "shock_rate": 0.3333333432674408,
+            "regimes": {
+              "attached_low_M": null,
+              "high_subsonic_M35": {
+                "count": 600,
+                "valid_CL": 600,
+                "valid_CD": 600,
+                "valid_CMy": 600,
+                "valid_taps": 360000,
+                "CL_mae": 0.029472215101122856,
+                "CD_counts_mae": 151.0675506591797,
+                "CD_counts_p95": 483.38141292333603,
+                "CD_pressure_counts_mae": null,
+                "CD_friction_counts_mae": null,
+                "CMy_mae": 0.005818393547087908,
+                "baseline_CL_mae": 0.029472215101122856,
+                "baseline_CD_counts_mae": 151.0675506591797,
+                "baseline_CMy_mae": 0.005818393547087908,
+                "Cp_rmse": null,
+                "Cf_rmse": null,
+                "taps_rmse": 0.26393944574754863,
+                "taps_mae": 0.08775193665392944
+              },
+              "high_alpha_12deg": {
+                "count": 231,
+                "valid_CL": 231,
+                "valid_CD": 231,
+                "valid_CMy": 231,
+                "valid_taps": 138600,
+                "CL_mae": 0.05571184679865837,
+                "CD_counts_mae": 297.63409423828125,
+                "CD_counts_p95": 689.4950568675995,
+                "CD_pressure_counts_mae": null,
+                "CD_friction_counts_mae": null,
+                "CMy_mae": 0.010039160028100014,
+                "baseline_CL_mae": 0.05571184679865837,
+                "baseline_CD_counts_mae": 297.63409423828125,
+                "baseline_CMy_mae": 0.010039160028100014,
+                "Cp_rmse": null,
+                "Cf_rmse": null,
+                "taps_rmse": 0.4100890284746905,
+                "taps_mae": 0.16228948439799712
+              }
+            }
+          }
+        },
+        "val": {
+          "split": "val",
+          "dataset_fingerprint": "3aee0d6261a119f9",
+          "raw_total_in_summary": 44,
+          "solved_total": 44,
+          "valid_L1": 44,
+          "valid_L1_rate": 1.0,
+          "valid_VJP": 44,
+          "valid_VJP_rate_of_L1": 1.0,
+          "n_geom_entities_solved": 4,
+          "n_geom_entities_valid": 4,
+          "status_counts": {
+            "completed": 44
+          },
+          "n_failures": 0,
+          "mean_solve_seconds": 0.561,
+          "mean_vjp_seconds": 0.52,
+          "physics_baseline": {
+            "count": 44,
+            "valid_counts": {
+              "total_cases": 44,
+              "CL": 44,
+              "CD": 44,
+              "CMy": 44,
+              "surface_cp": 0,
+              "surface_cf": 0,
+              "surface_both": 0,
+              "taps": 26400,
+              "ood_calibrated": 0,
+              "sensor_counts": {
+                "taps": 26400,
+                "integral": 132
+              }
+            },
+            "missing_reasons": {
+              "Cp_rmse": "no_surface_cp_labels",
+              "Cf_rmse": "no_surface_cf_labels",
+              "CD_pressure_counts_mae": "no_paired_surface_cp_cf_labels",
+              "ood_rate": "trust_monitor_uncalibrated",
+              "max_constraint_violation": "not_evaluated_no_tolerances"
+            },
+            "CL_mae": 0.03724600002169609,
+            "CD_counts_mae": 384.04595947265625,
+            "CD_counts_p95": 1080.2114307880402,
+            "CMy_mae": 0.039645664393901825,
+            "Cp_rmse": null,
+            "Cf_rmse": null,
+            "taps_rmse": 0.49177977442741394,
+            "taps_mae": 0.15986596047878265,
+            "shock_rate": 0.5,
+            "regimes": {
+              "attached_low_M": null,
+              "high_subsonic_M35": {
+                "count": 44,
+                "valid_CL": 44,
+                "valid_CD": 44,
+                "valid_CMy": 44,
+                "valid_taps": 26400,
+                "CL_mae": 0.03724600002169609,
+                "CD_counts_mae": 384.04595947265625,
+                "CD_counts_p95": 1080.2114307880402,
+                "CD_pressure_counts_mae": null,
+                "CD_friction_counts_mae": null,
+                "CMy_mae": 0.039645664393901825,
+                "baseline_CL_mae": 0.03724600002169609,
+                "baseline_CD_counts_mae": 384.04595947265625,
+                "baseline_CMy_mae": 0.039645664393901825,
+                "Cp_rmse": null,
+                "Cf_rmse": null,
+                "taps_rmse": 0.4917797764385063,
+                "taps_mae": 0.15986597131706676
+              },
+              "high_alpha_12deg": {
+                "count": 28,
+                "valid_CL": 28,
+                "valid_CD": 28,
+                "valid_CMy": 28,
+                "valid_taps": 16800,
+                "CL_mae": 0.05213863402605057,
+                "CD_counts_mae": 556.566162109375,
+                "CD_counts_p95": 1246.7873319983478,
+                "CD_pressure_counts_mae": null,
+                "CD_friction_counts_mae": null,
+                "CMy_mae": 0.053661227226257324,
+                "baseline_CL_mae": 0.05213863402605057,
+                "baseline_CD_counts_mae": 556.566162109375,
+                "baseline_CMy_mae": 0.053661227226257324,
+                "Cp_rmse": null,
+                "Cf_rmse": null,
+                "taps_rmse": 0.6136439380703059,
+                "taps_mae": 0.22803510623694387
+              }
+            }
+          }
+        }
+      }
+    },
+    "double_delta": {
+      "status": "ready",
+      "precomputed_dir": "/mnt/sda/zyx/Dpanel/data/double_delta/precomputed_v2",
+      "splits": {
+        "train": {
+          "split": "train",
+          "dataset_fingerprint": "5eb63640d6e59249",
+          "raw_total_in_summary": 2304,
+          "solved_total": 2280,
+          "valid_L1": 2280,
+          "valid_L1_rate": 1.0,
+          "valid_VJP": 2280,
+          "valid_VJP_rate_of_L1": 1.0,
+          "n_geom_entities_solved": 254,
+          "n_geom_entities_valid": 254,
+          "status_counts": {
+            "completed": 2280
+          },
+          "n_failures": 24,
+          "mean_solve_seconds": 1.643,
+          "mean_vjp_seconds": 0.662,
+          "physics_baseline": {
+            "count": 2280,
+            "valid_counts": {
+              "total_cases": 2280,
+              "CL": 2280,
+              "CD": 2280,
+              "CMy": 2280,
+              "surface_cp": 2280,
+              "surface_cf": 2280,
+              "surface_both": 2280,
+              "taps": 0,
+              "ood_calibrated": 0,
+              "sensor_counts": {
+                "surface_cp": 2280,
+                "surface_cf": 2280,
+                "integral": 6840
+              }
+            },
+            "missing_reasons": {
+              "taps_rmse": "no_active_pressure_taps",
+              "ood_rate": "trust_monitor_uncalibrated",
+              "max_constraint_violation": "not_evaluated_no_tolerances"
+            },
+            "CL_mae": 0.12377157062292099,
+            "CD_counts_mae": 1019.3970947265625,
+            "CD_counts_p95": 2104.1826382279396,
+            "CMy_mae": 0.24078749120235443,
+            "Cp_rmse": 1.1021989583969116,
+            "Cf_rmse": 0.0011163278250023723,
+            "taps_rmse": null,
+            "taps_mae": null,
+            "shock_rate": 0.5890350937843323,
+            "regimes": {
+              "attached_low_M": null,
+              "high_subsonic_M35": null,
+              "high_alpha_12deg": {
+                "count": 2026,
+                "valid_CL": 2026,
+                "valid_CD": 2026,
+                "valid_CMy": 2026,
+                "valid_taps": 0,
+                "CL_mae": 0.12871244549751282,
+                "CD_counts_mae": 1092.4100341796875,
+                "CD_counts_p95": 2124.122492969036,
+                "CD_pressure_counts_mae": 1080.4801025390625,
+                "CD_friction_counts_mae": 12.15331745147705,
+                "CMy_mae": 0.2525031864643097,
+                "baseline_CL_mae": 0.12871244549751282,
+                "baseline_CD_counts_mae": 1092.4100341796875,
+                "baseline_CMy_mae": 0.2525031864643097,
+                "Cp_rmse": 1.1677577495574951,
+                "Cf_rmse": 0.0011330614797770977,
+                "taps_rmse": null,
+                "taps_mae": null
+              }
+            }
+          }
+        }
+      }
+    },
+    "prowim": {
+      "status": "ready",
+      "precomputed_dir": "/mnt/sda/zyx/Dpanel/data/wind_tunnel/tud_prowim_camb/precomputed_v2",
+      "splits": {
+        "train": {
+          "split": "train",
+          "dataset_fingerprint": "6098836894b71232",
+          "raw_total_in_summary": 38,
+          "solved_total": 38,
+          "valid_L1": 38,
+          "valid_L1_rate": 1.0,
+          "valid_VJP": 38,
+          "valid_VJP_rate_of_L1": 1.0,
+          "n_geom_entities_solved": 1,
+          "n_geom_entities_valid": 1,
+          "status_counts": {
+            "completed": 38
+          },
+          "n_failures": 0,
+          "mean_solve_seconds": 1.013,
+          "mean_vjp_seconds": 0.679,
+          "physics_baseline": {
+            "count": 38,
+            "valid_counts": {
+              "total_cases": 38,
+              "CL": 38,
+              "CD": 38,
+              "CMy": 0,
+              "surface_cp": 0,
+              "surface_cf": 0,
+              "surface_both": 0,
+              "taps": 0,
+              "ood_calibrated": 0,
+              "sensor_counts": {
+                "integral": 76
+              }
+            },
+            "missing_reasons": {
+              "CMy_mae": "no_integral_CMy_labels",
+              "Cp_rmse": "no_surface_cp_labels",
+              "Cf_rmse": "no_surface_cf_labels",
+              "CD_pressure_counts_mae": "no_paired_surface_cp_cf_labels",
+              "taps_rmse": "no_active_pressure_taps",
+              "ood_rate": "trust_monitor_uncalibrated",
+              "max_constraint_violation": "not_evaluated_no_tolerances"
+            },
+            "CL_mae": 0.05017711594700813,
+            "CD_counts_mae": 54.24470520019531,
+            "CD_counts_p95": 101.19892517104732,
+            "CMy_mae": null,
+            "Cp_rmse": null,
+            "Cf_rmse": null,
+            "taps_rmse": null,
+            "taps_mae": null,
+            "shock_rate": 0.0,
+            "regimes": {
+              "attached_low_M": {
+                "count": 30,
+                "valid_CL": 30,
+                "valid_CD": 30,
+                "valid_CMy": 0,
+                "valid_taps": 0,
+                "CL_mae": 0.037317100912332535,
+                "CD_counts_mae": 44.66484832763672,
+                "CD_counts_p95": 77.84149469807743,
+                "CD_pressure_counts_mae": null,
+                "CD_friction_counts_mae": null,
+                "CMy_mae": null,
+                "baseline_CL_mae": 0.037317100912332535,
+                "baseline_CD_counts_mae": 44.66484832763672,
+                "baseline_CMy_mae": null,
+                "Cp_rmse": null,
+                "Cf_rmse": null,
+                "taps_rmse": null,
+                "taps_mae": null
+              },
+              "high_subsonic_M35": null,
+              "high_alpha_12deg": null
+            }
+          }
+        },
+        "val": {
+          "split": "val",
+          "dataset_fingerprint": "6098836894b71232",
+          "raw_total_in_summary": 48,
+          "solved_total": 48,
+          "valid_L1": 48,
+          "valid_L1_rate": 1.0,
+          "valid_VJP": 48,
+          "valid_VJP_rate_of_L1": 1.0,
+          "n_geom_entities_solved": 1,
+          "n_geom_entities_valid": 1,
+          "status_counts": {
+            "completed": 48
+          },
+          "n_failures": 0,
+          "mean_solve_seconds": 0.774,
+          "mean_vjp_seconds": 0.587,
+          "physics_baseline": {
+            "count": 48,
+            "valid_counts": {
+              "total_cases": 48,
+              "CL": 48,
+              "CD": 48,
+              "CMy": 0,
+              "surface_cp": 0,
+              "surface_cf": 0,
+              "surface_both": 0,
+              "taps": 0,
+              "ood_calibrated": 0,
+              "sensor_counts": {
+                "integral": 96
+              }
+            },
+            "missing_reasons": {
+              "CMy_mae": "no_integral_CMy_labels",
+              "Cp_rmse": "no_surface_cp_labels",
+              "Cf_rmse": "no_surface_cf_labels",
+              "CD_pressure_counts_mae": "no_paired_surface_cp_cf_labels",
+              "taps_rmse": "no_active_pressure_taps",
+              "ood_rate": "trust_monitor_uncalibrated",
+              "max_constraint_violation": "not_evaluated_no_tolerances"
+            },
+            "CL_mae": 0.09147810935974121,
+            "CD_counts_mae": 66.16724395751953,
+            "CD_counts_p95": 143.38002912700176,
+            "CMy_mae": null,
+            "Cp_rmse": null,
+            "Cf_rmse": null,
+            "taps_rmse": null,
+            "taps_mae": null,
+            "shock_rate": 0.0,
+            "regimes": {
+              "attached_low_M": {
+                "count": 30,
+                "valid_CL": 30,
+                "valid_CD": 30,
+                "valid_CMy": 0,
+                "valid_taps": 0,
+                "CL_mae": 0.03522830456495285,
+                "CD_counts_mae": 49.85359191894531,
+                "CD_counts_p95": 75.59419143944977,
+                "CD_pressure_counts_mae": null,
+                "CD_friction_counts_mae": null,
+                "CMy_mae": null,
+                "baseline_CL_mae": 0.03522830456495285,
+                "baseline_CD_counts_mae": 49.85359191894531,
+                "baseline_CMy_mae": null,
+                "Cp_rmse": null,
+                "Cf_rmse": null,
+                "taps_rmse": null,
+                "taps_mae": null
+              },
+              "high_subsonic_M35": null,
+              "high_alpha_12deg": {
+                "count": 8,
+                "valid_CL": 8,
+                "valid_CD": 8,
+                "valid_CMy": 0,
+                "valid_taps": 0,
+                "CL_mae": 0.27517619729042053,
+                "CD_counts_mae": 132.26109313964844,
+                "CD_counts_p95": 146.93791419267654,
+                "CD_pressure_counts_mae": null,
+                "CD_friction_counts_mae": null,
+                "CMy_mae": null,
+                "baseline_CL_mae": 0.27517619729042053,
+                "baseline_CD_counts_mae": 132.26109313964844,
+                "baseline_CMy_mae": null,
+                "Cp_rmse": null,
+                "Cf_rmse": null,
+                "taps_rmse": null,
+                "taps_mae": null
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "joint_manifest_check": {
+    "manifest_path": "/mnt/sda/zyx/Dpanel/models/rans_head/20261219_external_baselines/joint_v1_manifest.json",
+    "n_datasets": 5,
+    "dataset_fingerprint": "aedbae8a6b6a0607",
+    "split_hash": "cf7786671596a3d0",
+    "train_cases": 10364,
+    "val_cases": 1310,
+    "train_geoms": 1680,
+    "val_geoms": 251,
+    "per_dataset_counts": {
+      "blendednet": {
+        "train": 7174,
+        "val": 808,
+        "test": 0
+      },
+      "optiwing3d": {
+        "train": 569,
+        "val": 113,
+        "test": 0
+      },
+      "mf_vortexnet": {
+        "train": 600,
+        "val": 44,
+        "test": 0
+      },
+      "double_delta": {
+        "train": 1983,
+        "val": 297,
+        "test": 0
+      },
+      "prowim": {
+        "train": 38,
+        "val": 48,
+        "test": 0
+      }
+    },
+    "isolation_verified": true
+  }
+}

@@ -39,9 +39,11 @@ from tools.neural.training_common import (  # noqa: F401 - re-exported for backw
     _load_shards,
     _split_by_geometry,
     _to_device,
+    build_balanced_sampler,
     composite_aero_score,
     evaluate_model,
     file_sha256,
+    load_multi_dataset_records,
     load_split_records,
 )
 
@@ -114,7 +116,9 @@ def _fit_normalizers_and_trust(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Route C APHYNITY correction head F_a.")
-    parser.add_argument("--precomputed", type=str, required=True, help="Directory with shards/train (and optional shards/test)")
+    parser.add_argument("--precomputed", type=str, default="", help="Directory with shards/train (and optional shards/test)")
+    parser.add_argument("--dataset-manifest", type=str, default="", help="Multi-dataset JSON manifest for joint training")
+    parser.add_argument("--balance-temp", type=float, default=1.0, help="Multi-dataset sampling temperature (1.0=natural, 0.5=sqrt, 0.0=equal)")
     parser.add_argument("--out", type=str, default="", help="Experiment directory under models/rans_head/")
     parser.add_argument("--backbone", choices=("no_token", "hybrid_k3"), default="hybrid_k3")
     parser.add_argument("--head-mode", choices=("kirchhoff", "additive"), default="kirchhoff")
@@ -150,17 +154,30 @@ def main() -> None:
     random.seed(args.seed)
 
     dev = torch.device(args.device if (args.device != "cuda" or torch.cuda.is_available()) else "cpu")
-    split_path = Path(args.split_file) if args.split_file.strip() else None
-    loaded = load_split_records(
-        Path(args.precomputed),
-        only_converged=(not args.allow_unconverged),
-        require_rans=True,
-        max_cases=args.max_cases,
-        split_file=split_path,
-        seed=args.seed,
-        overfit=args.overfit,
-        load_test=bool(args.eval_test and not args.no_test),
-    )
+    if args.dataset_manifest.strip():
+        loaded = load_multi_dataset_records(
+            Path(args.dataset_manifest),
+            only_converged=(not args.allow_unconverged),
+            require_rans=True,
+            seed=args.seed,
+            overfit=args.overfit,
+            load_test=bool(args.eval_test and not args.no_test),
+            max_cases_per_dataset=args.max_cases,
+        )
+    elif args.precomputed.strip():
+        split_path = Path(args.split_file) if args.split_file.strip() else None
+        loaded = load_split_records(
+            Path(args.precomputed),
+            only_converged=(not args.allow_unconverged),
+            require_rans=True,
+            max_cases=args.max_cases,
+            split_file=split_path,
+            seed=args.seed,
+            overfit=args.overfit,
+            load_test=bool(args.eval_test and not args.no_test),
+        )
+    else:
+        raise ValueError("Provide either --precomputed or --dataset-manifest")
     train_recs = loaded["train_recs"]
     val_recs = loaded["val_recs"]
     test_recs = loaded["test_recs"]
@@ -181,7 +198,15 @@ def main() -> None:
         train_recs, integral_only_geoms=int_geoms, taps_only_geoms=tap_geoms, seed=args.seed
     )
     val_ds = PrecomputedAeroDataset(val_recs, seed=args.seed + 2)
-    train_loader = DataLoader(train_ds, batch_size=args.batch, shuffle=True, collate_fn=_collate_cases)
+    train_sampler = build_balanced_sampler(train_recs, temperature=args.balance_temp, seed=args.seed)
+    fit_loader = DataLoader(train_ds, batch_size=args.batch, shuffle=False, collate_fn=_collate_cases)
+    train_loader = DataLoader(
+        train_ds,
+        batch_size=args.batch,
+        sampler=train_sampler,
+        shuffle=(train_sampler is None),
+        collate_fn=_collate_cases,
+    )
     val_loader = DataLoader(val_ds, batch_size=args.batch, shuffle=False, collate_fn=_collate_cases)
     test_loader = (
         DataLoader(PrecomputedAeroDataset(test_recs, seed=args.seed + 3), batch_size=args.batch, shuffle=False, collate_fn=_collate_cases)
@@ -203,7 +228,7 @@ def main() -> None:
     ).to(dev)
     model = HybridAeroModel(corr).to(dev)
     _fit_normalizers_and_trust(
-        model, train_loader, dev, val_loader=(None if args.overfit else val_loader)
+        model, fit_loader, dev, val_loader=(None if args.overfit else val_loader)
     )
 
     sensors = VirtualSensorSuite()
