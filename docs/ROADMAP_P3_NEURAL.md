@@ -1,6 +1,6 @@
 # P3 路线图：可微智能增广三维面元求解器（亚声速可压缩、黏性与失速）
 
-> **状态**：BlendedNet 全量闭环 + 复审 P0-1~P0-5 加固 + **4 组外部跨拓扑/高亚声速/真实稀疏数据集（`OptiWing3D`、`MF-VortexNet`、`Double-Delta`、`TUD-PROWIM-CAMB`）DPanel 自由尾迹+精确 VJP 基线全量预计算与 5 数据集联合清单验证已完成**（[5 数据集外部基线审计](../verification/neural/external_baselines_audit.json)，`train=10,364 / val=1,310`，官方 `test` 严格锁定）。下一步启动 5 数据集正式联合训练（Route C / D1-Swap / A）。
+> **状态**：**Stage A（统一五折 RANS 数据库 + 原始源异常核查 + `k=8, nw=0.08` 去锯齿保载荷投影）与 Stage B（零侧滑正交 24 通道 `features_v3`、`max|r|=0.7540, max_VIF=6.735` + 全量 5 折交叉验证 `Route C v3` / `v2` / `Route A v3` / `Route D1-Swap v3`）已全部验收**（原始 `14,036` → 剔除 `339` 原始缺陷 + 隔离 `755` 跨声速激波 + 单独追踪 `652` 洁净面元 L1 失败 → `12,290` 活跃五折 L1 池 / `2,165` 几何实体；外部零样本 `PROWIM n=86`）。下一步推进 Stage C（Kirchhoff 物理真空极限平滑饱和 + Ma & Zhao 选择感知护栏）与 Stage D/E（25k 多翼合成 DPanel+VJP 库、`GRASS-plane` 吞吐对标与优化闭环审计）。
 > **前置基线**：P1 自由尾迹闭环、P2-Polar、P2-1 亚声速 3D Göthert 压缩性与 P2-Prop 物理审计 #1–#8 已全部验收（见 [STATUS.md](../STATUS.md)）。  
 > **理论依据**：[Literature-Vault 势流与可微伴随技术路线综述](file:///D:/Literature-Vault/Literature/04-势流与可微伴随/智能增广势流与面元求解器技术路线综述.md)（APHYNITY、No-Token Transolver / ANO、B-GNN、PG-RANS-GNN、VortexNet、SATO、NeuralFoil）。
 
@@ -285,7 +285,7 @@ test/
 - [x] [阶段 3](../verification/neural/stage3_bwb_audit.json)：99 个训练几何 / 30 个验证几何，比较 A/C/D1/D2、主干和修正头消融、近似梯度和改网格漂移；模拟部分构型只给两项积分或从致密场随机抽 32 个测点。
 - [x] 全量 874 train / 100 val 的[条件评估](../verification/neural/full_blendednet_val_audit.json)，以及 A/D1 验证几何全部 885 行载荷的[独立复算](../verification/neural/README.md)。
 - [x] 接入真实测点并验证掩码和逐指标有效数；修复空指标与约束误报、数据/模型清单和测试集隔离（`OptiWing3D` + `MF-VortexNet` 真实测点、`max_dist` 翼尖越界掩码与 `(geom_entity, mesh_sha16)` 连通等价类切分已入回归并通过 5 数据集 `joint_v1_manifest.json` 校验）。
-- [ ] 基于 `joint_v1_manifest.json` 完成 5 数据集正式联合训练并在独立验证/测试集上验收跨拓扑、高亚声速和固定工况扫角（按数据集分别报告各路线覆盖与共同交集；目标：未见几何附着区 CL MAE < 0.015、CD MAE < 15 counts，另锁定场、力矩、失速及尾部误差标准）。
+- [x] 基于统一五折数据库 `unified_cv5_manifest.json`（`12,290` 洁净 L1 / `2,165` 几何实体，4 大 RANS 拓扑）完成正交 `features_v3`（零侧滑 24 通道，`max|r|=0.7540`, `max_VIF=6.735`）全量 5 折交叉验证并按数据集/工况/外部基准汇报（详见 [rans_head/experiment_records.md](../models/rans_head/experiment_records.md)）：`route_c_v3` 5 折 OOF `CL=0.00524±0.00068 / CD=14.06±1.08 cts (P95 53.1) / CMy=0.00382 / Cp_med=0.0643 (mean 0.0905*) / taps=0.0772`，附着低马赫（`n=3,342`）`CL=0.0011 / CD=4.58 cts`，零样本 `PROWIM` `CL=0.0410±0.0083`（较基线 `0.0732` 降 44%），跨音速激波告警 `754/755` 联合召回 **`100.00%`**（误报 `0.00%`）；快模式 `route_c_v3_fast` `CD=15.56±1.18 cts / Cp=0.0803` 全 5 折无尖峰全面胜黑盒 `route_a_v3`（`CD=19.04 cts`）。*注：`fold_4` `double_delta` 18°–19° 极端无粘 `|Cp_panel|=265..469` 漏过 Kirchhoff `alpha_cp` 待 Stage C 加物理真空极限饱和修复。
 
 #### Phase 3：免费 DPanel 大规模预训练快代理 $\hat{F}_p$ 与速度/双模切换验收（`.58`）
 - [ ] 用 DPanel 离线合成覆盖 BWB + 翼身 + 1–3 翼多翼构型（兼容 `GRASS-plane` CST 放样）的 2–5 万例自由尾迹基线及成对几何微扰；

@@ -15,9 +15,29 @@ import torch
 from torch.nn import functional as F
 
 GAMMA_AIR = 1.4
+FEATURE_SCHEMA_V2 = "dpanel_p3_features_v2"
+FEATURE_SCHEMA_V3 = "dpanel_p3_features_v3"
 GEOM_FEATURE_DIM = 10
 PHYS_FEATURE_DIM = 15
 GLOBAL_COND_DIM = 5
+GEOM_FEATURE_DIM_V3 = 12
+PHYS_FEATURE_DIM_V3 = 9
+GLOBAL_COND_DIM_V3 = 3
+
+
+def feature_dims(feature_version: str = "v2") -> tuple[int, int, int]:
+    """Return ``(geom_dim, phys_dim, cond_dim)`` for ``feature_version`` in ``{'v2', 'v3'}``."""
+    fv = str(feature_version).lower()
+    if fv == "v3":
+        return GEOM_FEATURE_DIM_V3, PHYS_FEATURE_DIM_V3, GLOBAL_COND_DIM_V3
+    if fv == "v2":
+        return GEOM_FEATURE_DIM, PHYS_FEATURE_DIM, GLOBAL_COND_DIM
+    raise ValueError(f"Unsupported feature_version {feature_version!r}; expected 'v2' or 'v3'")
+
+
+def feature_mach_index(feature_version: str = "v2") -> int:
+    """Index of freestream Mach inside ``global_cond`` (zero sideslip slot in v3)."""
+    return 1 if str(feature_version).lower() == "v3" else 2
 
 
 @dataclass
@@ -49,9 +69,9 @@ class PanelOutlet:
 class DerivedPanelFeatures:
     """Shared analytical feature bundle consumed identically by Exact and Fast modes."""
 
-    geom_features: torch.Tensor   # [B, N, 10] pure physical geometry features
-    phys_features: torch.Tensor   # [B, N, 15] panel-derived physics features
-    global_cond: torch.Tensor     # [B, 5] (sin a, cos a, M, beta, log10 Re)
+    geom_features: torch.Tensor   # [B, N, D_geom] pure physical geometry features
+    phys_features: torch.Tensor   # [B, N, D_phys] panel-derived physics features
+    global_cond: torch.Tensor     # [B, D_cond] v2: (sin a, cos a, M, beta, log10 Re); v3: (sin a, M, log10 Re - 6.5)
     cp_panel: torch.Tensor        # [B, N]
     u_e_tan: torch.Tensor         # [B, N, 3] strictly tangential u_e
     grad_cp: torch.Tensor         # [B, N, 3] dimensionless L_ref * grad_s(Cp_panel)
@@ -59,6 +79,9 @@ class DerivedPanelFeatures:
     re_x: torch.Tensor            # [B, N] approximate streamwise local Reynolds number
     cf_base: torch.Tensor         # [B, N, 3] analytical flat-plate skin friction baseline
     max_local_mach: torch.Tensor  # [B] max M_loc over valid faces
+    s1_hat: torch.Tensor | None = None  # [B, N, 3] Drela streamwise unit tangent (v3)
+    t2_hat: torch.Tensor | None = None  # [B, N, 3] Drela crossflow unit tangent (v3)
+    feature_version: str = "v2"
 
 
 def face_neighbors_k3(faces: np.ndarray | torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -448,6 +471,215 @@ def flat_plate_cf_base(
     return cf_mag.unsqueeze(-1) * u_hat
 
 
+def _spanwise_section_stats_v3(
+    centers: torch.Tensor,
+    areas: torch.Tensor,
+    valid: torch.Tensor,
+    alpha_deg: torch.Tensor,
+    ref_length: torch.Tensor,
+    *,
+    component_id: torch.Tensor | None = None,
+    span_bins: int = 32,
+    bin_sigma: float = 0.06,
+    soft_temp: float = 0.02,
+    tc_chord_bins: int = 16,
+    tc_span_bins: int = 12,
+) -> dict[str, torch.Tensor]:
+    """Smooth O(N) wind-axis spanwise section geometry invariants for ``features_v3``."""
+    dtype, device = centers.dtype, centers.device
+    batch, n_faces, _ = centers.shape
+    rad = torch.deg2rad(alpha_deg)
+    ca, sa = torch.cos(rad), torch.sin(rad)
+    u_inf = torch.stack((ca, torch.zeros_like(rad), sa), dim=-1)   # [B, 3]
+    w_inf = torch.stack((-sa, torch.zeros_like(rad), ca), dim=-1)  # [B, 3]
+    inv_l = 1.0 / ref_length.clamp_min(1e-12)
+
+    xi = torch.einsum("bni,bi->bn", centers, u_inf) * inv_l[:, None]
+    zeta = torch.einsum("bni,bi->bn", centers, w_inf) * inv_l[:, None]
+    y = centers[..., 1]
+    bin_centers = torch.linspace(-0.5, 0.5, span_bins, dtype=dtype, device=device)
+
+    def _run_subset(sub_valid: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        sv_f = sub_valid.to(dtype=dtype)
+        w_area = areas * sv_f
+        area_sum = w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)
+        has_any = sub_valid.any(dim=1, keepdim=True)
+
+        y_mean = (w_area * y).sum(dim=1, keepdim=True) / area_sum
+        y_rel = (y - y_mean) * inv_l[:, None]
+        y_std = torch.sqrt(((w_area * (y_rel * y_rel)).sum(dim=1, keepdim=True) / area_sum) + 1e-6)
+        eta = torch.tanh(y_rel / (2.5 * y_std)) * 0.5  # [-0.5, 0.5]
+
+        dist2 = (eta.unsqueeze(-1) - bin_centers.view(1, 1, span_bins)).square()
+        bin_w = torch.softmax(-dist2 / (2.0 * bin_sigma * bin_sigma), dim=-1)  # [B, N, M]
+
+        xi_mean = (w_area * xi).sum(dim=1, keepdim=True) / area_sum
+        xi_c = xi - xi_mean
+        zeta_mean = (w_area * zeta).sum(dim=1, keepdim=True) / area_sum
+        zeta_c = zeta - zeta_mean
+
+        # Local LE (softmin) and TE (softmax) in wind-axis streamwise coordinate.
+        sc_min = (-xi_c / soft_temp).masked_fill(~sub_valid, -1e9)
+        sc_min_max = torch.where(has_any, sc_min.max(dim=1, keepdim=True).values, torch.zeros_like(xi_mean))
+        e_min = torch.exp((sc_min - sc_min_max).clamp(min=-60.0, max=60.0)) * w_area
+        den_b = torch.einsum("bnm,bn->bm", bin_w, w_area).clamp_min(1e-30)
+        xi_le_b = xi_mean - soft_temp * (torch.log(torch.einsum("bnm,bn->bm", bin_w, e_min).clamp_min(1e-30) / den_b) + sc_min_max)
+
+        sc_max = (xi_c / soft_temp).masked_fill(~sub_valid, -1e9)
+        sc_max_max = torch.where(has_any, sc_max.max(dim=1, keepdim=True).values, torch.zeros_like(xi_mean))
+        e_max = torch.exp((sc_max - sc_max_max).clamp(min=-60.0, max=60.0)) * w_area
+        xi_te_b = xi_mean + soft_temp * (torch.log(torch.einsum("bnm,bn->bm", bin_w, e_max).clamp_min(1e-30) / den_b) + sc_max_max)
+
+        # Local LE sweep cos(Lambda_LE) = (1 + (d xi_le / d y_bar)^2)^(-1/2).
+        y_b = torch.einsum("bnm,bn->bm", bin_w, y_rel * w_area) / den_b
+        dxi_le = torch.zeros_like(xi_le_b)
+        dy_b = torch.ones_like(y_b)
+        if span_bins >= 3:
+            dxi_le[:, 1:-1] = xi_le_b[:, 2:] - xi_le_b[:, :-2]
+            dy_b[:, 1:-1] = y_b[:, 2:] - y_b[:, :-2]
+            dxi_le[:, 0] = xi_le_b[:, 1] - xi_le_b[:, 0]
+            dy_b[:, 0] = y_b[:, 1] - y_b[:, 0]
+            dxi_le[:, -1] = xi_le_b[:, -1] - xi_le_b[:, -2]
+            dy_b[:, -1] = y_b[:, -1] - y_b[:, -2]
+        tan_le2 = (dxi_le * dxi_le) / (dy_b * dy_b + 1e-4)
+        cos_lam_b = 1.0 / torch.sqrt(1.0 + tan_le2)
+
+        xi_le_f = torch.einsum("bnm,bm->bn", bin_w, xi_le_b)
+        xi_te_f = torch.einsum("bnm,bm->bn", bin_w, xi_te_b)
+        cos_lam_f = torch.einsum("bnm,bm->bn", bin_w, cos_lam_b)
+        dx_le_f = xi_le_f - xi_mean
+        c_loc_f = F.softplus((xi_te_f - xi_le_f - 0.05) / 0.02) * 0.02 + 0.05
+
+        # Smoothly clamped chordwise fraction xi_hat in [0, 1].
+        xi_hat_raw = (xi - xi_le_f) / c_loc_f
+        xi_hat_lo = F.softplus(xi_hat_raw / 0.03) * 0.03
+        xi_hat_f = 1.0 - F.softplus((1.0 - xi_hat_lo) / 0.03) * 0.03
+
+        # O(N * 192) opposite-skin local thickness & camber-plane height in wind axes.
+        g_xi = torch.linspace(0.0, 1.0, tc_chord_bins, dtype=dtype, device=device)
+        g_eta = torch.linspace(-0.5, 0.5, tc_span_bins, dtype=dtype, device=device)
+        gx_w = torch.softmax(-(xi_hat_f.unsqueeze(-1) - g_xi.view(1, 1, tc_chord_bins)).square() / (2.0 * 0.08 * 0.08), dim=-1)
+        ge_w = torch.softmax(-(eta.unsqueeze(-1) - g_eta.view(1, 1, tc_span_bins)).square() / (2.0 * 0.10 * 0.10), dim=-1)
+        grid_w = (gx_w.unsqueeze(-1) * ge_w.unsqueeze(-2)).reshape(batch, n_faces, tc_chord_bins * tc_span_bins)
+
+        tz = 0.015
+        z_max_s = (zeta_c / tz).masked_fill(~sub_valid, -1e9)
+        z_max_m = torch.where(has_any, z_max_s.max(dim=1, keepdim=True).values, torch.zeros_like(zeta_mean))
+        ez_max = torch.exp((z_max_s - z_max_m).clamp(min=-60.0, max=60.0)) * w_area
+        z_den = torch.einsum("bng,bn->bg", grid_w, w_area).clamp_min(1e-30)
+        z_up_g = zeta_mean + tz * (torch.log(torch.einsum("bng,bn->bg", grid_w, ez_max).clamp_min(1e-30) / z_den) + z_max_m)
+
+        z_min_s = (-zeta_c / tz).masked_fill(~sub_valid, -1e9)
+        z_min_m = torch.where(has_any, z_min_s.max(dim=1, keepdim=True).values, torch.zeros_like(zeta_mean))
+        ez_min = torch.exp((z_min_s - z_min_m).clamp(min=-60.0, max=60.0)) * w_area
+        z_lo_g = zeta_mean - tz * (torch.log(torch.einsum("bng,bn->bg", grid_w, ez_min).clamp_min(1e-30) / z_den) + z_min_m)
+
+        z_up_f = torch.einsum("bng,bg->bn", grid_w, z_up_g)
+        z_lo_f = torch.einsum("bng,bg->bn", grid_w, z_lo_g)
+        tau_f = F.softplus((z_up_f - z_lo_f) / 0.01) * 0.01
+        tc_loc_f = (tau_f / c_loc_f).clamp(max=1.5)
+        z_mid_f = 0.5 * (z_up_f + z_lo_f) - zeta_mean
+        return xi_le_f, xi_te_f, dx_le_f, y_rel, z_mid_f, xi_hat_f, c_loc_f, tc_loc_f, cos_lam_f, eta, xi
+
+    if component_id is None:
+        out_t = _run_subset(valid)
+    else:
+        n_comp = int(component_id.masked_fill(~valid, 0).max().item()) + 1 if bool(valid.any()) else 1
+        if n_comp <= 1:
+            out_t = _run_subset(valid)
+        else:
+            acc = [torch.zeros((batch, n_faces), dtype=dtype, device=device) for _ in range(11)]
+            for cid in range(n_comp):
+                cmask = valid & (component_id == cid)
+                sub_t = _run_subset(cmask)
+                for k_i in range(11):
+                    acc[k_i] = torch.where(cmask, sub_t[k_i], acc[k_i])
+            out_t = tuple(acc)
+
+    names = ("xi_le", "xi_te", "dx_le", "y_rel", "z_mid", "xi_hat", "c_loc", "tc_loc", "cos_lam_le", "eta", "xi")
+    res = {k: v for k, v in zip(names, out_t)}
+    # Whole-configuration mid-chord longitudinal offset (preserves wing/tail stagger & avoids sweep-chord collinearity).
+    w_glob = areas * valid.to(dtype=dtype)
+    xi_glob_mean = (w_glob * res["xi"]).sum(dim=1, keepdim=True) / w_glob.sum(dim=1, keepdim=True).clamp_min(1e-12)
+    res["dx_mid"] = 0.5 * (res["xi_le"] + res["xi_te"]) - xi_glob_mean
+    res["u_inf"] = u_inf
+    res["w_inf"] = w_inf
+    return res
+
+
+def _drela_tangent_frame(
+    u_e_tan: torch.Tensor,
+    normals: torch.Tensor,
+    u_inf: torch.Tensor,
+    *,
+    eps_u: float = 1e-2,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """NaN-free C^inf orthonormal surface tangent frame ``(s1_hat, t2_hat)`` with ``t2 = n x s1``."""
+    e_y = u_inf.new_zeros((u_inf.shape[0], 3))
+    e_y[:, 1] = 1.0
+    u_e_b = u_inf.unsqueeze(1)
+    e_y_b = e_y.unsqueeze(1)
+    a1 = u_e_b - (u_e_b * normals).sum(dim=-1, keepdim=True) * normals
+    a2 = e_y_b - (e_y_b * normals).sum(dim=-1, keepdim=True) * normals
+    a1_n2 = (a1 * a1).sum(dim=-1, keepdim=True)
+    # Zero-cancellation unit tangent fallback everywhere on S^2.
+    fb_raw = torch.where(a1_n2 >= 0.25, a1, a2)
+    f_hat = fb_raw / torch.sqrt((fb_raw * fb_raw).sum(dim=-1, keepdim=True) + 1e-16)
+
+    u_n2 = (u_e_tan * u_e_tan).sum(dim=-1, keepdim=True)
+    blend = torch.exp(-u_n2 / (eps_u * eps_u))
+    v1 = u_e_tan + eps_u * blend * f_hat
+    s1_hat = v1 / torch.sqrt((v1 * v1).sum(dim=-1, keepdim=True) + 1e-16)
+    t2_hat = torch.cross(normals, s1_hat, dim=-1)
+    t2_hat = t2_hat / torch.sqrt((t2_hat * t2_hat).sum(dim=-1, keepdim=True) + 1e-16)
+    return s1_hat, t2_hat
+
+
+def _curvature_v3_k3(
+    centers: torch.Tensor,
+    normals: torch.Tensor,
+    neighbors: torch.Tensor,
+    neighbor_mask: torch.Tensor,
+    ref_length: torch.Tensor,
+    s1_hat: torch.Tensor | None = None,
+    t2_hat: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Crease-decoupled mean curvature, mesh-invariant dihedral indicator, and directional anisotropy."""
+    nbr_centers = _gather_neighbors(centers, neighbors)
+    nbr_normals = _gather_neighbors(normals, neighbors)
+    inv_l = (1.0 / ref_length.clamp_min(1e-12))[:, None, None, None]
+    d_vec = (nbr_centers - centers.unsqueeze(2)) * inv_l  # [B, N, 3, 3]
+    dn = nbr_normals - normals.unsqueeze(2)
+    n_dot = (normals.unsqueeze(2) * nbr_normals).sum(dim=-1)  # [B, N, 3]
+
+    mask_f = neighbor_mask.to(dtype=centers.dtype)
+    cos_pos = n_dot.clamp_min(0.0)
+    w_smooth = mask_f * (cos_pos * cos_pos)
+    denom = w_smooth.sum(dim=-1).clamp_min(1e-6)
+    d2 = (d_vec * d_vec).sum(dim=-1) + 1e-5
+    signed_k = ((dn * d_vec).sum(dim=-1) / d2 * w_smooth).sum(dim=-1) / denom
+    kappa_h = torch.asinh(signed_k)
+
+    # Mesh-size-invariant dihedral crease indicator in [0, 2] (0=flat, 1=90 deg rim, 2=sharp TE).
+    crease_raw = (1.0 - n_dot).clamp_min(0.0)
+    crease_logits = torch.where(neighbor_mask, crease_raw / 0.1, torch.full_like(crease_raw, -1e9))
+    has_nbr = neighbor_mask.any(dim=-1, keepdim=True)
+    w_cr = torch.softmax(crease_logits, dim=-1)
+    psi_crease = torch.where(has_nbr.squeeze(-1), (w_cr * crease_raw * mask_f).sum(dim=-1), torch.zeros_like(kappa_h))
+
+    if s1_hat is None or t2_hat is None:
+        return kappa_h, psi_crease, torch.zeros_like(kappa_h)
+
+    ds1 = (d_vec * s1_hat.unsqueeze(2)).sum(dim=-1)
+    ds2 = (d_vec * t2_hat.unsqueeze(2)).sum(dim=-1)
+    dn1 = (dn * s1_hat.unsqueeze(2)).sum(dim=-1)
+    dn2 = (dn * t2_hat.unsqueeze(2)).sum(dim=-1)
+    k_s1 = (w_smooth * ds1 * dn1).sum(dim=-1) / ((w_smooth * ds1 * ds1).sum(dim=-1) + 1e-5)
+    k_s2 = (w_smooth * ds2 * dn2).sum(dim=-1) / ((w_smooth * ds2 * ds2).sum(dim=-1) + 1e-5)
+    kappa_aniso = torch.asinh(0.5 * (k_s1 - k_s2))
+    return kappa_h, psi_crease, kappa_aniso
+
+
 def _local_curvature_k3(
     centers: torch.Tensor,
     normals: torch.Tensor,
@@ -476,15 +708,49 @@ def build_geometry_features(
     alpha_deg: float | torch.Tensor,
     mach: float | torch.Tensor,
     reynolds: float | torch.Tensor,
+    *,
+    feature_version: str = "v2",
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Pure physical geometry features ``[B, N, 10]``, global condition ``[B, 5]``, ``s_tilde``, ``re_x``."""
+    """Pure physical geometry features, global condition, ``s_tilde``, and ``re_x``."""
     batch = geom.centers.shape[0]
     dtype, device = geom.centers.dtype, geom.centers.device
     alpha_b = _as_batch_1d(alpha_deg, batch, dtype=dtype, device=device)
     mach_b = _as_batch_1d(mach, batch, dtype=dtype, device=device)
     re_b = _as_batch_1d(reynolds, batch, dtype=dtype, device=device)
-
+    rad = torch.deg2rad(alpha_b)
     valid_f = geom.valid.to(dtype=dtype)
+
+    if str(feature_version).lower() == "v3":
+        st = _spanwise_section_stats_v3(
+            geom.centers, geom.areas, geom.valid, alpha_b, geom.ref_length,
+            component_id=geom.component_id,
+        )
+        kappa_h, psi_crease, _ = _curvature_v3_k3(
+            geom.centers, geom.normals, geom.neighbors, geom.neighbor_mask, geom.ref_length
+        )
+        geom_feat = torch.cat(
+            (
+                st["dx_mid"].unsqueeze(-1),         # 1 (whole-config mid-chord longitudinal offset)
+                st["y_rel"].unsqueeze(-1),          # 1
+                st["z_mid"].unsqueeze(-1),          # 1 (camber-plane height, orthogonal to n_z)
+                geom.normals,                       # 3
+                st["xi_hat"].unsqueeze(-1),         # 1
+                torch.log(st["c_loc"]).unsqueeze(-1),  # 1
+                st["tc_loc"].unsqueeze(-1),         # 1
+                st["cos_lam_le"].unsqueeze(-1),     # 1
+                kappa_h.unsqueeze(-1),              # 1 (crease-decoupled mean curvature)
+                psi_crease.unsqueeze(-1),           # 1 (mesh-size-invariant dihedral indicator)
+            ),
+            dim=-1,
+        )
+        geom_feat = geom_feat * valid_f.unsqueeze(-1)
+        # Zero sideslip slot: strictly (sin alpha, Mach, log10(Re) - 6.5).
+        global_cond = torch.stack((torch.sin(rad), mach_b, torch.log10(re_b.clamp_min(1.0)) - 6.5), dim=-1)
+        s_tilde = F.softplus((st["xi"] - st["xi_le"]) / 0.01) * 0.01 + 1e-3
+        s_tilde = s_tilde * valid_f + 1e-3 * (1.0 - valid_f)
+        re_x = re_b[:, None] * s_tilde
+        return geom_feat, global_cond, s_tilde, re_x
+
     w_area = geom.areas * valid_f
     area_sum = w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)
     centroid = (w_area.unsqueeze(-1) * geom.centers).sum(dim=1, keepdim=True) / area_sum.unsqueeze(-1)
@@ -493,7 +759,6 @@ def build_geometry_features(
     k_signed, k_unsigned = _local_curvature_k3(
         geom.centers, geom.normals, geom.neighbors, geom.neighbor_mask, geom.ref_length
     )
-    rad = torch.deg2rad(alpha_b)
     u_inf = torch.stack((torch.cos(rad), torch.zeros_like(rad), torch.sin(rad)), dim=-1)
     n_dot_u = torch.einsum("bni,bi->bn", geom.normals, u_inf)
 
@@ -528,14 +793,20 @@ def build_derived_features(
     reynolds: float | torch.Tensor,
     *,
     precomputed_geom: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    feature_version: str = "v2",
 ) -> DerivedPanelFeatures:
     """Derive all dimensionless physics features identically from Exact or Fast 4ch PanelOutlet."""
     batch = geom.centers.shape[0]
     dtype, device = geom.centers.dtype, geom.centers.device
+    alpha_b = _as_batch_1d(alpha_deg, batch, dtype=dtype, device=device)
     mach_b = _as_batch_1d(mach, batch, dtype=dtype, device=device)
+    re_b = _as_batch_1d(reynolds, batch, dtype=dtype, device=device)
+    fv = str(feature_version).lower()
 
     if precomputed_geom is None:
-        geom_feat, global_cond, _, re_x = build_geometry_features(geom, alpha_deg, mach, reynolds)
+        geom_feat, global_cond, _, re_x = build_geometry_features(
+            geom, alpha_deg, mach, reynolds, feature_version=fv
+        )
     else:
         geom_feat, global_cond, _, re_x = precomputed_geom
     valid_f = geom.valid.to(dtype=dtype)
@@ -548,8 +819,110 @@ def build_derived_features(
     grad_cp = surface_gradient_k3(
         outlet.cp, geom.centers, geom.normals, geom.neighbors, geom.neighbor_mask, geom.ref_length
     )
-    dcp_ds = (grad_cp * u_hat).sum(dim=-1)
     m_loc = local_isentropic_mach(outlet.cp, mach_b)
+    max_local_mach = m_loc.masked_fill(~geom.valid, 0.0).max(dim=1).values
+
+    if fv == "v3":
+        st = _spanwise_section_stats_v3(
+            geom.centers, geom.areas, geom.valid, alpha_b, geom.ref_length,
+            component_id=geom.component_id,
+        )
+        s1_hat, t2_hat = _drela_tangent_frame(u_e_tan, geom.normals, st["u_inf"])
+        _, _, kappa_aniso = _curvature_v3_k3(
+            geom.centers, geom.normals, geom.neighbors, geom.neighbor_mask, geom.ref_length,
+            s1_hat=s1_hat, t2_hat=t2_hat,
+        )
+        # Mirror-symmetric outboard crossflow sign factor (dimensionless y_rel).
+        w_area = geom.areas * valid_f
+        area_sum = w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)
+        y_rel = st["y_rel"]
+        y_half = torch.sqrt(((w_area * y_rel.square()).sum(dim=1, keepdim=True) / area_sum) + 1e-6) * 2.0
+        outboard = torch.tanh(y_rel / (0.05 * y_half).clamp_min(1e-4))
+        y_mean = torch.zeros_like(area_sum)
+
+        u_e_out = (u_e_tan[..., 1] / torch.sqrt((u_e_tan * u_e_tan).sum(dim=-1) + 1e-6)) * outboard
+        dcp_s1 = (grad_cp * s1_hat).sum(dim=-1)
+        dcp_t2 = (grad_cp * t2_hat).sum(dim=-1) * outboard
+
+        # Stagnation-attachment wrap-aware running length Re_s & same-skin suction-peak recovery.
+        span_bins = 24
+        b_ctrs = torch.linspace(-0.5, 0.5, span_bins, dtype=dtype, device=device).view(1, 1, span_bins)
+        bin_w = torch.softmax(-(st["eta"].unsqueeze(-1) - b_ctrs).square() / (2.0 * 0.08 * 0.08), dim=-1)
+        has_any = geom.valid.any(dim=1, keepdim=True)
+
+        stag_score = (outlet.cp - 2.0 * st["xi_hat"]) / 0.25
+        stag_score = stag_score.masked_fill(~geom.valid, -1e9)
+        stag_max = torch.where(has_any, stag_score.max(dim=1, keepdim=True).values, torch.zeros_like(y_mean))
+        w_stag = torch.exp((stag_score - stag_max).clamp(min=-60.0, max=60.0)) * w_area
+        xi_stag_b = torch.einsum("bnm,bn->bm", bin_w, w_stag * st["xi"]) / torch.einsum("bnm,bn->bm", bin_w, w_stag).clamp_min(1e-30)
+        xi_stag_f = torch.einsum("bnm,bm->bn", bin_w, xi_stag_b)
+        s_attach = torch.sqrt((st["xi"] - xi_stag_f).square() + 0.01 * 0.01) + 1e-3
+        re_s = re_b[:, None] * s_attach
+
+        # Same-skin upstream suction peak u_max & xi_m via soft upper/lower skin masks.
+        w_up = torch.sigmoid(geom.normals[..., 2] / 0.15)
+        w_lo = 1.0 - w_up
+        u_peak_parts = []
+        xi_m_parts = []
+        for sk_w in (w_up, w_lo):
+            wa_s = w_area * sk_w
+            pk_sc = (u_mag / 0.15).masked_fill(~geom.valid, -1e9)
+            pk_m = torch.where(has_any, pk_sc.max(dim=1, keepdim=True).values, torch.zeros_like(y_mean))
+            ew = torch.exp((pk_sc - pk_m).clamp(min=-60.0, max=60.0)) * wa_s
+            ew_den = torch.einsum("bnm,bn->bm", bin_w, ew).clamp_min(1e-30)
+            u_pk_b = torch.einsum("bnm,bn->bm", bin_w, ew * u_mag) / ew_den
+            xm_b = torch.einsum("bnm,bn->bm", bin_w, ew * st["xi_hat"]) / ew_den
+            u_peak_parts.append(torch.einsum("bnm,bm->bn", bin_w, u_pk_b))
+            xi_m_parts.append(torch.einsum("bnm,bm->bn", bin_w, xm_b))
+        u_peak = w_up * u_peak_parts[0] + w_lo * u_peak_parts[1]
+        xi_m = w_up * xi_m_parts[0] + w_lo * xi_m_parts[1]
+
+        down_gate = torch.sigmoid((st["xi_hat"] - xi_m) / 0.05)
+        cp_rec_raw = 1.0 - (u_mag * u_mag) / (u_peak * u_peak + 1e-4)
+        cp_rec_lo = F.softplus(cp_rec_raw / 0.05) * 0.05
+        cp_rec = (1.0 - F.softplus((1.0 - cp_rec_lo) / 0.05) * 0.05) * down_gate
+
+        dxi_rec = F.softplus((st["xi_hat"] - xi_m) / 0.03) * 0.03 + 1e-3
+        g_adv = F.softplus(dcp_s1 / 0.25) * 0.25
+        re_factor = torch.pow((re_s * 1e-6).clamp_min(1e-3), -0.1)
+        stratford = cp_rec * torch.sqrt(dxi_rec * g_adv + 1e-8) * re_factor
+
+        cf_base = flat_plate_cf_base(u_e_tan, geom.normals, re_s) * valid_f.unsqueeze(-1)
+        psi_sonic = F.softplus((m_loc - 0.55) / 0.08) * 0.08
+        xi_stag_raw = (xi_stag_f - st["xi_le"]) / st["c_loc"]
+        xi_stag_hat = 0.5 + 0.7 * torch.tanh((xi_stag_raw - 0.5) / 0.7)
+        phys_feat = torch.stack(
+            (
+                torch.asinh(outlet.cp),                      # 1
+                u_e_out,                                     # 2 mirror-symmetric crossflow ratio
+                torch.asinh(dcp_s1),                         # 3 streamwise dCp/ds1
+                torch.asinh(dcp_t2),                         # 4 mirror-symmetric crossflow dCp/dt2
+                psi_sonic,                                   # 5 supercritical compressibility ramp (orthogonal to Mach)
+                xi_stag_hat,                                 # 6 smooth dimensionless attachment-line shift
+                cp_rec,                                      # 7 canonical pressure recovery factor
+                torch.asinh(stratford / 0.35),               # 8 Stratford separation index
+                kappa_aniso,                                 # 9 curvature anisotropy (orthogonal to kappa_H)
+            ),
+            dim=-1,
+        )
+        phys_feat = phys_feat * valid_f.unsqueeze(-1)
+        return DerivedPanelFeatures(
+            geom_features=geom_feat,
+            phys_features=phys_feat,
+            global_cond=global_cond,
+            cp_panel=outlet.cp * valid_f,
+            u_e_tan=u_e_tan * valid_f.unsqueeze(-1),
+            grad_cp=grad_cp * valid_f.unsqueeze(-1),
+            m_loc=m_loc * valid_f,
+            re_x=re_s,
+            cf_base=cf_base,
+            max_local_mach=max_local_mach,
+            s1_hat=s1_hat * valid_f.unsqueeze(-1),
+            t2_hat=t2_hat * valid_f.unsqueeze(-1),
+            feature_version="v3",
+        )
+
+    dcp_ds = (grad_cp * u_hat).sum(dim=-1)
     cf_base = flat_plate_cf_base(u_e_tan, geom.normals, re_x)
     cf_base = cf_base * valid_f.unsqueeze(-1)
     cf_mag = torch.sqrt((cf_base * cf_base).sum(dim=-1) + 1e-12)
@@ -569,7 +942,6 @@ def build_derived_features(
         dim=-1,
     )
     phys_feat = phys_feat * valid_f.unsqueeze(-1)
-    max_local_mach = m_loc.masked_fill(~geom.valid, 0.0).max(dim=1).values
 
     return DerivedPanelFeatures(
         geom_features=geom_feat,
@@ -582,4 +954,5 @@ def build_derived_features(
         re_x=re_x,
         cf_base=cf_base,
         max_local_mach=max_local_mach,
+        feature_version="v2",
     )

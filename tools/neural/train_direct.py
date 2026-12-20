@@ -40,12 +40,14 @@ from tools.neural.training_common import (
     _collate_cases,
     _to_device,
     _vjp_gradient_metrics,
+    assert_cv_ckpt_compatible,
     build_balanced_sampler,
     composite_aero_score,
     evaluate_model,
     file_sha256,
     load_multi_dataset_records,
     load_split_records,
+    load_unified_cv_records,
 )
 
 
@@ -64,11 +66,14 @@ def _fit_direct_normalizers_and_trust(
     in_sum = in_sq = out_sum = out_sq = None
     in_count = out_count = 0
     train_trust = []
+    fv = str(getattr(model, "feature_version", "v2"))
     for raw in train_loader:
         b = _to_device(raw, device)
         g = b["geom"]
         valid = g.valid
-        geom_feat, global_cond, _, _ = build_geometry_features(g, b["alpha_deg"], b["mach"], b["reynolds"])
+        geom_feat, global_cond, _, _ = build_geometry_features(
+            g, b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
+        )
         cond_exp = global_cond[:, None, :].expand(-1, geom_feat.shape[1], -1)
         x_raw = torch.cat((geom_feat, cond_exp), dim=-1)[valid].double()
         if in_sum is None:
@@ -107,7 +112,7 @@ def _fit_direct_normalizers_and_trust(
         for raw in val_loader:
             b = _to_device(raw, device)
             geom_feat, global_cond, _, _ = build_geometry_features(
-                b["geom"], b["alpha_deg"], b["mach"], b["reynolds"]
+                b["geom"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
             )
             vs.append(pool_direct_trust_summary(geom_feat, global_cond, b["geom"].areas, b["geom"].valid).cpu())
         if vs:
@@ -163,13 +168,19 @@ def _teacher_approx_vertex_gradient(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Route A (Direct RANS) or Route D2 (Distilled Single-Net).")
+    parser.add_argument("--unified-manifest", type=str, default="", help="Unified 5-fold RANS manifest JSON (preferred)")
+    parser.add_argument("--cv-mode", choices=("five_fold", "one_fold_overfit"), default="five_fold")
+    parser.add_argument("--fold", type=int, choices=range(5), default=0)
+    parser.add_argument("--analysis-only-dataset", type=str, default="", help="Explicit single-dataset diagnostic filter")
+    parser.add_argument("--allow-legacy-single-dataset", action="store_true", help="Allow legacy --precomputed/--dataset-manifest")
     parser.add_argument("--precomputed", type=str, default="")
-    parser.add_argument("--dataset-manifest", type=str, default="", help="Multi-dataset JSON manifest for joint training")
+    parser.add_argument("--dataset-manifest", type=str, default="", help="Legacy multi-dataset JSON manifest")
     parser.add_argument("--balance-temp", type=float, default=1.0, help="Multi-dataset sampling temperature (1.0=natural, 0.5=sqrt, 0.0=equal)")
     parser.add_argument("--out", type=str, default="", help="Experiment directory under models/rans_head/")
     parser.add_argument("--width", type=int, default=92)
     parser.add_argument("--edge-width", type=int, default=24)
     parser.add_argument("--no-k3", action="store_true", help="Disable K=3 local geometric edge residual")
+    parser.add_argument("--feature-version", choices=("v2", "v3"), default="v3")
     parser.add_argument("--no-normal-dot", action="store_true", help="Disable n_i·n_j crease feature on K=3 edges")
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--layers", type=int, default=2)
@@ -205,7 +216,18 @@ def main() -> None:
     sensor_w = {"surface_cp": sw_vals[0], "surface_cf": sw_vals[1], "taps": sw_vals[2], "integral": sw_vals[3]}
 
     dev = torch.device(args.device if (args.device != "cuda" or torch.cuda.is_available()) else "cpu")
-    if args.dataset_manifest.strip():
+    if args.unified_manifest.strip():
+        loaded = load_unified_cv_records(
+            Path(args.unified_manifest),
+            cv_mode=args.cv_mode,
+            fold=args.fold,
+            only_converged=(not args.allow_unconverged),
+            require_rans=True,
+            analysis_only_dataset=args.analysis_only_dataset.strip(),
+        )
+    elif args.dataset_manifest.strip():
+        if not args.allow_legacy_single_dataset:
+            raise ValueError("Pass --unified-manifest (preferred) or --allow-legacy-single-dataset for legacy --dataset-manifest")
         loaded = load_multi_dataset_records(
             Path(args.dataset_manifest),
             only_converged=(not args.allow_unconverged),
@@ -216,6 +238,11 @@ def main() -> None:
             max_cases_per_dataset=args.max_cases,
         )
     elif args.precomputed.strip():
+        if not args.allow_legacy_single_dataset:
+            raise ValueError(
+                "Single-dataset --precomputed formal training is disabled; pass --unified-manifest "
+                "(or --allow-legacy-single-dataset for analysis/tests)."
+            )
         split_path = Path(args.split_file) if args.split_file.strip() else None
         loaded = load_split_records(
             Path(args.precomputed),
@@ -228,7 +255,11 @@ def main() -> None:
             load_test=bool(args.eval_test and not args.no_test),
         )
     else:
-        raise ValueError("Provide either --precomputed or --dataset-manifest")
+        raise ValueError("Provide --unified-manifest (or legacy --precomputed/--dataset-manifest with --allow-legacy-single-dataset)")
+    cv_mode_rec = loaded.get("cv_mode")
+    cv_fold_rec = loaded.get("cv_fold")
+    unified_manifest_sha = loaded.get("unified_manifest_sha256")
+    is_overfit = bool(args.overfit or cv_mode_rec == "one_fold_overfit")
     train_recs = loaded["train_recs"]
     val_recs = loaded["val_recs"]
     test_recs = loaded["test_recs"]
@@ -278,9 +309,10 @@ def main() -> None:
         use_local_k3=(not args.no_k3),
         edge_width=args.edge_width if (not args.no_k3) else None,
         include_normal_dot=(not args.no_normal_dot) if (not args.no_k3) else False,
+        feature_version=args.feature_version,
     ).to(dev)
     _fit_direct_normalizers_and_trust(
-        model, fit_loader, dev, val_loader=(None if args.overfit else val_loader)
+        model, fit_loader, dev, val_loader=(None if is_overfit else val_loader)
     )
 
     parent_ckpt_sha256: str | None = None
@@ -288,6 +320,14 @@ def main() -> None:
     if args.teacher_ckpt.strip():
         t_path = Path(args.teacher_ckpt)
         parent_ckpt_sha256 = file_sha256(t_path)
+        t_ckpt_meta = torch.load(t_path, map_location="cpu", weights_only=False)
+        assert_cv_ckpt_compatible(
+            t_ckpt_meta,
+            expected_cv_mode=cv_mode_rec,
+            expected_fold=cv_fold_rec,
+            expected_split_hash=split_hash,
+            label="teacher_ckpt",
+        )
         teacher = _load_teacher_hybrid(t_path, dev)
         if args.grad_distill_weight > 0.0:
             n_vjp_tr = sum(
@@ -409,6 +449,9 @@ def main() -> None:
                     "teacher_ckpt": str(args.teacher_ckpt),
                     "parent_ckpt_sha256": parent_ckpt_sha256,
                     "dataset_fingerprint": dataset_fp,
+                    "unified_manifest_sha256": unified_manifest_sha,
+                    "cv_mode": cv_mode_rec,
+                    "cv_fold": cv_fold_rec,
                     "split_hash": split_hash,
                     "train_geoms": sorted(set(train_geoms)),
                     "val_geoms": val_geoms,
@@ -433,6 +476,9 @@ def main() -> None:
         "route": route_tag,
         "params": count_parameters(model),
         "dataset_fingerprint": dataset_fp,
+        "unified_manifest_sha256": unified_manifest_sha,
+        "cv_mode": cv_mode_rec,
+        "cv_fold": cv_fold_rec,
         "parent_ckpt_sha256": parent_ckpt_sha256,
         "best_ckpt_sha256": file_sha256(out_dir / "best.pt"),
         "load_stats": loaded["load_stats"],

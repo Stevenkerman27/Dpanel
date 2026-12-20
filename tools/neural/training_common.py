@@ -573,6 +573,150 @@ def load_multi_dataset_records(
     }
 
 
+def load_unified_cv_records(
+    manifest_path: Path,
+    *,
+    cv_mode: str = "five_fold",
+    fold: int = 0,
+    only_converged: bool = True,
+    require_rans: bool = True,
+    require_manifest: bool = True,
+    analysis_only_dataset: str = "",
+) -> dict[str, object]:
+    """Load unified 5-fold RANS database with strict cross-fold isolation & completeness checks.
+
+    Modes:
+      - ``"five_fold"``: ``train = union(fold_j for j != fold)``, ``val = fold_k``.
+      - ``"one_fold_overfit"``: ``train = val = fold_k`` (capacity / sanity check on 1/5 multi-dataset slice).
+
+    Formal runs require all four RANS datasets (``blendednet``, ``double_delta``,
+    ``optiwing3d``, ``mf_vortexnet``) to be non-empty in both ``train`` and ``val`` unless
+    ``analysis_only_dataset`` is explicitly specified for diagnostics.
+    """
+    if cv_mode not in ("five_fold", "one_fold_overfit"):
+        raise ValueError(f"Unsupported cv_mode {cv_mode!r}; expected 'five_fold' or 'one_fold_overfit'")
+    mp = Path(manifest_path)
+    manifest_sha = file_sha256(mp)
+    manifest = json.loads(mp.read_text(encoding="utf-8"))
+    if manifest.get("schema") != "dpanel_p3_unified_cv5_v1":
+        raise ValueError(
+            f"Expected unified manifest schema 'dpanel_p3_unified_cv5_v1', got {manifest.get('schema')!r}"
+        )
+    n_folds = int(manifest.get("n_folds", 5))
+    f_idx = int(fold)
+    if not (0 <= f_idx < n_folds):
+        raise ValueError(f"fold must be in [0, {n_folds - 1}]; got {f_idx}")
+    expected_datasets = tuple(str(d) for d in manifest.get("datasets", ()))
+    folds_meta = manifest["folds"]
+
+    def _load_one_fold(k: int) -> tuple[list[dict], dict[str, object]]:
+        f_key = f"fold_{k}"
+        fm = folds_meta[f_key]
+        f_dir = Path(fm["dir"])
+        idx_path = f_dir / "completed_cases.json"
+        if fm.get("index_sha256") and idx_path.exists():
+            actual_idx_sha = file_sha256(idx_path)
+            if actual_idx_sha != str(fm["index_sha256"]):
+                raise RuntimeError(
+                    f"Unified DB index checksum mismatch for {f_key}: manifest={fm['index_sha256']} vs disk={actual_idx_sha}"
+                )
+        recs, st = _load_shards(
+            f_dir,
+            only_converged=only_converged,
+            require_rans=require_rans,
+            return_stats=True,
+            require_manifest=require_manifest,
+        )
+        if analysis_only_dataset:
+            recs = [r for r in recs if str(r.get("dataset", "")) == analysis_only_dataset]
+        return recs, st
+
+    load_stats: dict[str, object] = {}
+    if cv_mode == "one_fold_overfit":
+        fold_recs, fold_st = _load_one_fold(f_idx)
+        train_recs = fold_recs
+        val_recs = fold_recs
+        load_stats[f"fold_{f_idx}"] = fold_st
+    else:
+        train_recs = []
+        val_recs = []
+        for k in range(n_folds):
+            recs_k, st_k = _load_one_fold(k)
+            load_stats[f"fold_{k}"] = st_k
+            if k == f_idx:
+                val_recs.extend(recs_k)
+            else:
+                train_recs.extend(recs_k)
+        _check_geometry_entity_isolation(train_recs, val_recs, [])
+
+    if not train_recs or not val_recs:
+        raise RuntimeError(
+            f"Unified CV load produced empty split (train={len(train_recs)}, val={len(val_recs)}) "
+            f"for cv_mode={cv_mode}, fold={f_idx}, analysis_only_dataset={analysis_only_dataset!r}"
+        )
+
+    tr_ds_set = {str(r.get("dataset", "")) for r in train_recs}
+    va_ds_set = {str(r.get("dataset", "")) for r in val_recs}
+    if not analysis_only_dataset:
+        miss_tr = sorted(set(expected_datasets) - tr_ds_set)
+        miss_va = sorted(set(expected_datasets) - va_ds_set)
+        if miss_tr or miss_va:
+            raise ValueError(
+                f"Unified training forbids incomplete RANS datasets (missing train={miss_tr}, val={miss_va}). "
+                "Pass --analysis-only-dataset only for explicit single-dataset diagnostics."
+            )
+
+    train_geoms = sorted({f"{r.get('dataset', '')}:{r['geom_name']}" for r in train_recs})
+    val_geoms = sorted({f"{r.get('dataset', '')}:{r['geom_name']}" for r in val_recs})
+    split_hash = _geometry_split_hash(train_geoms, val_geoms, [])
+    return {
+        "train_recs": train_recs,
+        "val_recs": val_recs,
+        "test_recs": [],
+        "train_geoms": train_geoms,
+        "val_geoms": val_geoms,
+        "test_geoms": [],
+        "split_hash": split_hash,
+        "dataset_fingerprint": manifest.get("dataset_fingerprint"),
+        "unified_manifest_sha256": manifest_sha,
+        "unified_manifest_path": str(mp),
+        "cv_mode": cv_mode,
+        "cv_fold": f_idx,
+        "analysis_only_dataset": analysis_only_dataset,
+        "load_stats": load_stats,
+    }
+
+
+def assert_cv_ckpt_compatible(
+    ckpt: dict,
+    *,
+    expected_cv_mode: str | None,
+    expected_fold: int | None,
+    expected_split_hash: str,
+    label: str = "checkpoint",
+) -> None:
+    """Prevent cross-fold RANS leakage when pairing frozen F_a with surrogate / student trainers."""
+    if expected_cv_mode is None:
+        return
+    rec_mode = ckpt.get("cv_mode")
+    rec_fold = ckpt.get("cv_fold")
+    rec_split = ckpt.get("split_hash")
+    if rec_mode is None or rec_fold is None:
+        raise ValueError(
+            f"Paired {label} is missing cv_mode/cv_fold metadata; refusing to pair with unified CV run "
+            f"(expected cv_mode={expected_cv_mode!r}, fold={expected_fold})."
+        )
+    if str(rec_mode) != str(expected_cv_mode) or int(rec_fold) != int(expected_fold):
+        raise ValueError(
+            f"Cross-fold leakage blocked: paired {label} has cv_mode={rec_mode!r}, fold={rec_fold}, "
+            f"but current run is cv_mode={expected_cv_mode!r}, fold={expected_fold}."
+        )
+    if rec_split and str(rec_split) != str(expected_split_hash):
+        raise ValueError(
+            f"Split mismatch blocked: paired {label} split_hash={rec_split!r} != current {expected_split_hash!r}."
+        )
+
+
 def load_split_records(
     precomputed_dir: Path,
     *,
@@ -661,14 +805,17 @@ class PrecomputedAeroDataset(Dataset):
         self.taps_only = taps_only_geoms or set()
         self.n_taps = int(n_taps)
         rng = np.random.default_rng(seed)
-        self._geom_cache: dict[tuple[str, str], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
-        self.geom_tap_indices: dict[tuple[str, str], np.ndarray] = {}
+        self._geom_cache: dict[tuple[str, str, str], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+        self.geom_tap_indices: dict[tuple[str, str, str], np.ndarray] = {}
+        self._mesh_hashes: list[str] = []
 
         # Precompute geometry metadata and FIXED per-geometry simulated pressure-tap ports
-        # (deterministic by sorted (dataset, geom_name) so all flight conditions on one aircraft share ports).
-        geom_face_count: dict[tuple[str, str], int] = {}
+        # keyed by content-addressed (dataset, geom_name, mesh_sha16).
+        geom_face_count: dict[tuple[str, str, str], int] = {}
         for rec in records:
-            gkey = (str(rec.get("dataset", "")), str(rec["geom_name"]))
+            m_sha = _record_mesh_hash(rec)
+            self._mesh_hashes.append(m_sha)
+            gkey = (str(rec.get("dataset", "")), str(rec["geom_name"]), m_sha)
             n_f = int(rec["faces"].shape[0])
             if gkey not in geom_face_count:
                 geom_face_count[gkey] = n_f
@@ -704,7 +851,7 @@ class PrecomputedAeroDataset(Dataset):
         rec = self.records[idx]
         ds = str(rec.get("dataset", ""))
         gname = str(rec["geom_name"])
-        gkey = (ds, gname)
+        gkey = (ds, gname, self._mesh_hashes[idx])
         ns_gname = f"{ds}:{gname}" if ds else gname
         mode = "full"
         if gname in self.integral_only or ns_gname in self.integral_only:
@@ -1118,7 +1265,10 @@ def evaluate_model(
             cf_base = out["cf_base"]
         else:
             out = model(b["geom"], b["alpha_deg"], b["mach"], b["reynolds"])
-            d_base = build_derived_features(b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"])
+            d_base = build_derived_features(
+                b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"],
+                feature_version=str(getattr(model, "feature_version", "v2")),
+            )
             cp_base = d_base.cp_panel
             cf_base = d_base.cf_base
 

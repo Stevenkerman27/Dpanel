@@ -45,6 +45,7 @@ from tools.neural.training_common import (  # noqa: F401 - re-exported for backw
     file_sha256,
     load_multi_dataset_records,
     load_split_records,
+    load_unified_cv_records,
 )
 
 
@@ -63,9 +64,12 @@ def _fit_normalizers_and_trust(
     in_sum = in_sq = phys_sum = phys_sq = None
     count = 0
     trust_summaries = []
+    fv = str(getattr(model, "feature_version", "v2"))
     for raw in train_loader:
         b = _to_device(raw, device)
-        d = build_derived_features(b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"])
+        d = build_derived_features(
+            b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
+        )
         valid = b["geom"].valid
         cond_exp = d.global_cond[:, None, :].expand(-1, d.geom_features.shape[1], -1)
         x_raw = torch.cat((d.geom_features, d.phys_features, cond_exp), dim=-1)[valid].double()
@@ -99,7 +103,9 @@ def _fit_normalizers_and_trust(
         val_summaries = []
         for raw in val_loader:
             b = _to_device(raw, device)
-            d = build_derived_features(b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"])
+            d = build_derived_features(
+                b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
+            )
             val_summaries.append(
                 pool_trust_summary(d.phys_features, d.global_cond, b["geom"].areas, b["geom"].valid).cpu()
             )
@@ -116,11 +122,17 @@ def _fit_normalizers_and_trust(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Route C APHYNITY correction head F_a.")
-    parser.add_argument("--precomputed", type=str, default="", help="Directory with shards/train (and optional shards/test)")
-    parser.add_argument("--dataset-manifest", type=str, default="", help="Multi-dataset JSON manifest for joint training")
+    parser.add_argument("--unified-manifest", type=str, default="", help="Unified 5-fold RANS manifest JSON (preferred)")
+    parser.add_argument("--cv-mode", choices=("five_fold", "one_fold_overfit"), default="five_fold")
+    parser.add_argument("--fold", type=int, choices=range(5), default=0)
+    parser.add_argument("--analysis-only-dataset", type=str, default="", help="Explicit single-dataset diagnostic filter")
+    parser.add_argument("--allow-legacy-single-dataset", action="store_true", help="Allow legacy --precomputed/--dataset-manifest")
+    parser.add_argument("--precomputed", type=str, default="", help="Legacy directory with shards/train")
+    parser.add_argument("--dataset-manifest", type=str, default="", help="Legacy multi-dataset JSON manifest")
     parser.add_argument("--balance-temp", type=float, default=1.0, help="Multi-dataset sampling temperature (1.0=natural, 0.5=sqrt, 0.0=equal)")
     parser.add_argument("--out", type=str, default="", help="Experiment directory under models/rans_head/")
     parser.add_argument("--backbone", choices=("no_token", "hybrid_k3"), default="hybrid_k3")
+    parser.add_argument("--feature-version", choices=("v2", "v3"), default="v3")
     parser.add_argument("--head-mode", choices=("kirchhoff", "additive"), default="kirchhoff")
     parser.add_argument("--correct-mode", choices=("both", "cf_only", "cp_only"), default="both")
     parser.add_argument("--width", type=int, default=64)
@@ -154,7 +166,18 @@ def main() -> None:
     random.seed(args.seed)
 
     dev = torch.device(args.device if (args.device != "cuda" or torch.cuda.is_available()) else "cpu")
-    if args.dataset_manifest.strip():
+    if args.unified_manifest.strip():
+        loaded = load_unified_cv_records(
+            Path(args.unified_manifest),
+            cv_mode=args.cv_mode,
+            fold=args.fold,
+            only_converged=(not args.allow_unconverged),
+            require_rans=True,
+            analysis_only_dataset=args.analysis_only_dataset.strip(),
+        )
+    elif args.dataset_manifest.strip():
+        if not args.allow_legacy_single_dataset:
+            raise ValueError("Pass --unified-manifest (preferred) or --allow-legacy-single-dataset for legacy --dataset-manifest")
         loaded = load_multi_dataset_records(
             Path(args.dataset_manifest),
             only_converged=(not args.allow_unconverged),
@@ -165,6 +188,11 @@ def main() -> None:
             max_cases_per_dataset=args.max_cases,
         )
     elif args.precomputed.strip():
+        if not args.allow_legacy_single_dataset:
+            raise ValueError(
+                "Single-dataset --precomputed formal training is disabled; pass --unified-manifest "
+                "(or --allow-legacy-single-dataset for analysis/tests)."
+            )
         split_path = Path(args.split_file) if args.split_file.strip() else None
         loaded = load_split_records(
             Path(args.precomputed),
@@ -177,7 +205,11 @@ def main() -> None:
             load_test=bool(args.eval_test and not args.no_test),
         )
     else:
-        raise ValueError("Provide either --precomputed or --dataset-manifest")
+        raise ValueError("Provide --unified-manifest (or legacy --precomputed/--dataset-manifest with --allow-legacy-single-dataset)")
+    cv_mode_rec = loaded.get("cv_mode")
+    cv_fold_rec = loaded.get("cv_fold")
+    unified_manifest_sha = loaded.get("unified_manifest_sha256")
+    is_overfit = bool(args.overfit or cv_mode_rec == "one_fold_overfit")
     train_recs = loaded["train_recs"]
     val_recs = loaded["val_recs"]
     test_recs = loaded["test_recs"]
@@ -225,10 +257,11 @@ def main() -> None:
         include_normal_dot=(not args.no_normal_dot),
         head_mode=args.head_mode,
         correct_mode=args.correct_mode,
+        feature_version=args.feature_version,
     ).to(dev)
     model = HybridAeroModel(corr).to(dev)
     _fit_normalizers_and_trust(
-        model, fit_loader, dev, val_loader=(None if args.overfit else val_loader)
+        model, fit_loader, dev, val_loader=(None if is_overfit else val_loader)
     )
 
     sensors = VirtualSensorSuite()
@@ -326,6 +359,9 @@ def main() -> None:
                     "trust_monitor": model.trust_monitor.state_dict(),
                     "al_state": al.state_dict(),
                     "dataset_fingerprint": dataset_fp,
+                    "unified_manifest_sha256": unified_manifest_sha,
+                    "cv_mode": cv_mode_rec,
+                    "cv_fold": cv_fold_rec,
                     "split_hash": split_hash,
                     "train_geoms": sorted(set(train_geoms)),
                     "val_geoms": val_geoms,
@@ -349,6 +385,9 @@ def main() -> None:
         "args": vars(args),
         "params": count_parameters(corr),
         "dataset_fingerprint": dataset_fp,
+        "unified_manifest_sha256": unified_manifest_sha,
+        "cv_mode": cv_mode_rec,
+        "cv_fold": cv_fold_rec,
         "best_ckpt_sha256": file_sha256(out_dir / "best.pt"),
         "load_stats": loaded["load_stats"],
         "split": {

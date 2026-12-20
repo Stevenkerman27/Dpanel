@@ -1,15 +1,16 @@
 # DPanel 面板代理（$\hat{F}_p$）实验记录
 
-更新：2026-12-19。本目录存放 `PanelSurrogateNet`（纯 No-Token Transolver 及其梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
+更新：2026-12-20。本目录存放 `PanelSurrogateNet`（纯 No-Token Transolver 及其梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
 
-## 当前状态与选型（阶段 3 已锁定 **Route D1-Swap**）
+## 当前状态与选型（Stage B 统一五折 `Route D1-Swap v3` 已验收）
 
-- **正式选型**：**`PanelSurrogateNet`（No-Token Transolver + $K=3$ 折痕感知局部边残差 + Sobolev VJP `--vjp-weight 0.5` + 冻结 $F_a$ 切换一致性 `--swap-weight 1.0`）**（`width=92, edge_width=24, heads=4, layers=2, slices=[16, 8]`，`152,180` 参数，硬壁面切向投影 $\mathbf{u}_e \cdot \mathbf{n} = 0$）。
-- **阶段 3 跨构型决策结论（30 个未见 BWB 构型，252 例）**：
-  - 冻结 $F_a$ 切换一致性约束将 Exact→Fast 切换阻力偏差从 `10.68 cts (P95 51.78)` 腰斩至 **`4.97–5.06 cts (P95 18.87–21.89)`**（双种子一致）；
-  - 端到端高速精度达 **`CL=0.0074 / CD=15.3 cts (P95 57.3) / CMy=0.0030`**（阻力追平真实自由尾迹 Route C `15.3 cts`，显著优于单网蒸馏 D2 `18.3–19.1 cts` 与直预测 Route A `20.0 cts`）；
-  - 未见构型精确面板 VJP 余弦达 **`0.964 / 0.950 / 0.967`**，且 18 组真实 OpenVSP 设计模式耦合导数对齐 **`dCL/dCD/dCMy cos = 0.854 / 0.903 / 0.997`**、重剖分网格不变性 `1.75 cts`（优 Route A/D2 `12×–14×`）。
-- **20261219_coverage_review**：用全量冻结权重重放 100 个验证几何的 885 个载荷工况，D1 CD MAE 10.86、P95 42.24 counts，OOD 漏报 80/95 个单例误差 >25 counts 的工况。跨模型记录统一见[复审](../../verification/neural/README.md)，原始指标位于 rans_head 同名实验。
+- **正式选型**：**`PanelSurrogateNet v3`（No-Token Transolver + $K=3$ 折痕感知局部边残差 + 零侧滑正交 `features_v3` + FiLM + Sobolev VJP `--vjp-weight 0.10 --vjp-every 4` + 冻结 $F_a$ 切换一致性 `--swap-weight 0.25`）**（`width=96, edge_width=24, heads=4, layers=2, slices=[16, 8]`，`166,116` 参数，硬壁面切向投影 $\mathbf{u}_e \cdot \mathbf{n} = 0$）。
+- **统一五折交叉验证（`12,290` 未见几何 L1 算例 / `12,261` 有效冻结尾迹 VJP，4 大 RANS 拓扑，严格 `fold_k ↔ fold_k` 配对防泄露）**：
+  - 面板出口场与载荷 OOF：`cp_main = 0.0539 ± 0.0023`、`u_e = 0.0275 ± 0.0010`、`CL = 0.0048 ± 0.0005`、`CDp = 5.72 ± 0.29 cts`、`CMy = 0.0033 ± 0.0003`；
+  - 冻结尾迹教师 VJP 一致性（**注：非 RANS 梯度真值**）：`vjp_cos(CL/CDp/CMy) = 0.9425±0.0032 / 0.9175±0.0029 / 0.9444±0.0032`（`relL2 = 0.3447 ± 0.0089`）；
+  - 端到端 Fast Mode（$\hat{F}_p + F_a$，零运行时 DPanel 求解）：`CL = 0.00643 ± 0.00064`、`CD = 15.56 ± 1.18 cts (P95 58.8)`、`CMy = 0.00469 ± 0.00070`、`Cp = 0.0803 ± 0.0022`（全 5 折无 `double_delta` 尖峰），跨音速激波告警与联合召回均为 **`100.00%`**（附着区误报 `0.00%`），全面优于直出黑盒 `Route A v3`（`CD = 19.04 cts`）。
+- **历史阶段 3 结论（BlendedNet `30` 未见构型 / `252` 例）**：冻结 $F_a$ 切换一致性将 Exact→Fast 切换阻力偏差从 `10.68 → 4.97–5.06 cts`，18 组真实 OpenVSP 设计模式导数 `dCL/dCD/dCMy cos = 0.854 / 0.903 / 0.997`。
+- **20261219_coverage_review**：全量 BlendedNet 验证集 885 工况重放与反例统一见[复审](../../verification/neural/README.md)。
 
 ---
 
@@ -19,6 +20,7 @@
 
 | 实验目录 | 数据与标签 | 对比变体（`best.pt`） | 关键指标 | 结论与下一步行动 |
 |---|---|---|---|---|
+| [`20261220_surrogate_v3_cv5`](20261220_surrogate_v3_cv5/) | 统一五折库 `unified_cv5_manifest.json`（`12,290` L1 / `12,261` 有效冻结尾迹 VJP，4 大 RANS 拓扑，严格 `fold_k ↔ fold_k` 配对 `route_c_v3`） | `overfit_fold0_surrogate_v3`（`60 ep, batch=32, vjp_every=2`）<br>**`route_d1_v3/fold_{0..4}`（`60 ep, batch=64, vjp=0.10 every 4, swap=0.25`）** | 1 折过拟合：`cp_main=0.0770, u_e=0.0349, CL=0.0084, CDp=9.1 cts, vjp_cos=0.942/0.914/0.945`<br>**5 折 OOF**：`cp_main=0.0539±0.0023, u_e=0.0275±0.0010, CL=0.0048±0.0005, CDp=5.72±0.29 cts, CMy=0.0033±0.0003`<br>**冻结尾迹教师 VJP 余弦**：`0.943±0.003 / 0.917±0.003 / 0.944±0.003`（`relL2=0.345±0.009`） | ① 五折极度稳定，端到端快模式 `route_c_v3_fast`（`CD=15.56 cts, Cp=0.0803`）零尖峰全面优于黑盒 `Route A v3`；<br>② 注：上述 VJP 仅衡量冻结尾迹面元教师一致性，不等同 RANS 梯度真值；<br>③ 下一步：Stage D 构建 25k 多翼合成 DPanel+VJP 库强化跨构型与 `GRASS-plane` 吞吐对标。图表：[surrogate_oof](20261220_surrogate_v3_cv5/route_d1_v3/fig_surrogate_cv5_oof.png)。 |
 | [`20261219_stage3_130g`](20261219_stage3_130g/) | BlendedNet 锁定 `99 train (813, vjp=810) / 30 val (252)` 跨构型留出集（严格 L1 自由尾迹，`100 ep, batch=32, lr=2e-3`） | `route_d1_base_s42`（`vjp=0.5, swap=0`）<br>**`route_d1_swap_s42/s43`（`vjp=0.5, swap=1.0`，冻结 Route C `hybrid_k3`）** | `d1_base`：`cp_main=0.0871, CL=0.0099, CDp=7.2 cts`，`vjp_cos=0.969/0.959/0.970 (relL2=0.245)`；切换偏差 `CL=0.0063 / CD=10.68 cts (P95 51.8)`，端到端 `CD=19.4 cts (P95 74.1)`<br>**`d1_swap_s42`**：切换偏差 **`CL=0.0045 / CD=5.06 cts (P95 21.9) / CMy=0.0017`**，端到端 **`CL=0.0074 / CD=15.3 cts (P95 57.3) / CMy=0.0030`**；<br>**`d1_swap_s43`**：切换偏差 **`CL=0.0049 / CD=4.97 cts (P95 18.9) / CMy=0.0017`**，端到端 **`CD=16.1 cts (P95 58.6)`** | ① 冻结 $F_a$ 切换一致性损失根治了级联误差放大（切换 CD 降 53%、端到端追平 Exact Mode `15.3 cts`）；<br>② Tier 2 真实 OpenVSP 设计模式耦合导数 `dCD/dp cos` 从 `0.569 → 0.903`（`relL2 1.03 → 0.43`）；<br>③ 锁定为快模式正式方案，全量阶段微调宽度压入 `≤2.0×` 速度门禁。 |
 | [`20261218_blendednet_vjp_overfit_16`](20261218_blendednet_vjp_overfit_16/) | BlendedNet `train` 前 16 例，7/16 例附带精确 DPanel 伴随 VJP（`0.48 s/例`）；250 步（`batch=16`） | `no_vjp`（`vjp=0.0`）<br>`with_vjp_0p5`（`vjp=0.5`） | `no_vjp`：`Cp=0.3553, CL=0.0193`，**梯度余弦 `-0.073 / -0.143 / -0.110` (`relL2=2.406`)**<br>`with_vjp_0p5`：`Cp=0.3986, CL=0.0448`，**梯度余弦 `+0.713 / +0.446 / +0.724` (`relL2=0.753`)** | 证伪无 VJP 场拟合路线（梯度反向）；暴露 250 步未收透、缺局部边算子与冷启动 VJP 跳过率高三大瓶颈。 |
 | [`20261218_blendednet_vjp_overfit_16_k3`](20261218_blendednet_vjp_overfit_16_k3/) | 同 16 例，接入 `_FixedWakeImplicit` 精确全牛顿抛光后 **16/16（100%）** 均通过 `relative_step <= 1e-8` 门限；1,000 步（`500 ep, batch=8, lr=3e-3`） | `no_k3_no_vjp`（142k）<br>`no_k3_vjp0p5`（142k）<br>**`k3_vjp0p5`（152k, `+K=3`）** | `no_k3_no_vjp`：`Cp=0.2170 (main 0.1460), CL=0.0103, CDp=6.7 cts`，梯度余弦 `+0.096/+0.068/+0.090` (`relL2=1.752`)<br>`no_k3_vjp0p5`：`Cp=0.2796 (main 0.2146), CL=0.0242, CDp=12.1 cts`，梯度余弦 `+0.768/+0.765/+0.778` (`relL2=0.607`)<br>**`k3_vjp0p5`：`Cp=0.2274 (main 0.1564), u_e=0.0727, CL=0.0180, CDp=5.5 cts`，梯度余弦 `+0.925 / +0.922 / +0.931` (`relL2=0.369`)** | ① **仅增 `6.8%` 参数的 $K=3$ 局部边残差将 VJP 梯度余弦从 `0.77 → 0.925–0.931`、`relL2` 降 `40%`、`CDp` 误差减半至 `5.5 cts`**；<br>② 即使 1,000 步，`no_vjp` 梯度仍近正交（`0.07–0.10`）；<br>③ 附着工况 `Cp_rmse = 0.065–0.096`，残余误差集中于高迎角 `-50..-74` 翼尖吸力尖峰。 |

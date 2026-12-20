@@ -7,13 +7,13 @@ from torch.nn import functional as F
 
 from .backbones import AphynityCorrectionNet, PanelSurrogateNet
 from .features import (
-    GLOBAL_COND_DIM,
-    PHYS_FEATURE_DIM,
     PanelOutlet,
     SurfaceGeometry,
     _gather_neighbors,
     build_derived_features,
     build_geometry_features,
+    feature_dims,
+    feature_mach_index,
     local_isentropic_mach,
 )
 from .guards import MahalanobisTrustMonitor, pool_trust_summary, shock_onset_guard
@@ -211,15 +211,18 @@ class HybridAeroModel(nn.Module):
         super().__init__()
         self.correction_head = correction_head
         self.panel_surrogate = panel_surrogate
+        self.feature_version = str(getattr(correction_head, "feature_version", "v2")).lower()
+        _, phys_dim, cond_dim = feature_dims(self.feature_version)
+        sum_dim = 2 * phys_dim + cond_dim
         self.trust_monitor = (
             trust_monitor
             if trust_monitor is not None
-            else MahalanobisTrustMonitor(2 * PHYS_FEATURE_DIM + GLOBAL_COND_DIM)
+            else MahalanobisTrustMonitor(sum_dim)
         )
         self.fast_trust_monitor = (
             fast_trust_monitor
             if fast_trust_monitor is not None
-            else MahalanobisTrustMonitor(2 * PHYS_FEATURE_DIM + GLOBAL_COND_DIM)
+            else MahalanobisTrustMonitor(sum_dim)
         )
         self.shock_threshold = float(shock_threshold)
 
@@ -235,24 +238,31 @@ class HybridAeroModel(nn.Module):
         return_balance: bool = False,
     ) -> dict[str, object]:
         surrogate_balance = None
-        precomputed_geom = build_geometry_features(geom, alpha_deg, mach, reynolds)
+        fv = self.feature_version
+        precomputed_geom = build_geometry_features(
+            geom, alpha_deg, mach, reynolds, feature_version=fv
+        )
         if panel_outlet is None:
             if self.panel_surrogate is None:
                 raise ValueError("Fast Mode requires panel_surrogate, or supply exact panel_outlet")
             mode = "fast"
+            surr_fv = str(getattr(self.panel_surrogate, "feature_version", fv)).lower()
+            surr_pre = precomputed_geom if surr_fv == fv else None
             if return_balance:
                 panel_outlet, surrogate_balance = self.panel_surrogate(
-                    geom, alpha_deg, mach, precomputed_geom=precomputed_geom, return_balance=True
+                    geom, alpha_deg, mach, precomputed_geom=surr_pre, return_balance=True
                 )
             else:
                 panel_outlet = self.panel_surrogate(
-                    geom, alpha_deg, mach, precomputed_geom=precomputed_geom, return_balance=False
+                    geom, alpha_deg, mach, precomputed_geom=surr_pre, return_balance=False
                 )
         else:
             mode = "exact"
 
         derived = build_derived_features(
-            geom, panel_outlet, alpha_deg, mach, reynolds, precomputed_geom=precomputed_geom
+            geom, panel_outlet, alpha_deg, mach, reynolds,
+            precomputed_geom=precomputed_geom,
+            feature_version=fv,
         )
         if return_balance:
             delta_cp, delta_cf, corr_balance = self.correction_head(geom, derived, return_balance=True)
@@ -268,7 +278,7 @@ class HybridAeroModel(nn.Module):
 
         # Evaluate transonic shock guard on the corrected physical Cp field (area-quantile filtered)
         # so inviscid LE/tip spikes do not trigger spurious shock alerts on subsonic cases.
-        mach_b = derived.global_cond[:, 2]
+        mach_b = derived.global_cond[:, feature_mach_index(fv)]
         m_loc_hat = local_isentropic_mach(cp_hat, mach_b)
         guards = shock_onset_guard(
             m_loc_hat, geom.valid, areas=geom.areas, threshold=self.shock_threshold

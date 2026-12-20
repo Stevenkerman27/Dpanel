@@ -43,11 +43,13 @@ from tools.neural.training_common import (
     _collate_cases,
     _to_device,
     _vjp_gradient_metrics,
+    assert_cv_ckpt_compatible,
     build_balanced_sampler,
     evaluate_model,
     file_sha256,
     load_multi_dataset_records,
     load_split_records,
+    load_unified_cv_records,
     restore_al_from_ckpt,
 )
 
@@ -56,12 +58,16 @@ from tools.neural.training_common import (
 def _fit_surrogate_normalizers(model: PanelSurrogateNet, loader: DataLoader, device: torch.device) -> None:
     in_sum = in_sq = out_sum = out_sq = None
     count = 0
+    fv = str(getattr(model, "feature_version", "v2"))
+    cond_dim = int(getattr(model, "inviscid_cond_dim", 4))
     for raw in loader:
         b = _to_device(raw, device)
         g = b["geom"]
         valid = g.valid
-        geom_feat, global_cond, _, _ = build_geometry_features(g, b["alpha_deg"], b["mach"], reynolds=1e6)
-        cond_exp = global_cond[:, None, :4].expand(-1, geom_feat.shape[1], -1)
+        geom_feat, global_cond, _, _ = build_geometry_features(
+            g, b["alpha_deg"], b["mach"], reynolds=1e6, feature_version=fv
+        )
+        cond_exp = global_cond[:, None, :cond_dim].expand(-1, geom_feat.shape[1], -1)
         x_raw = torch.cat((geom_feat, cond_exp), dim=-1)[valid].double()
         y_raw = torch.cat((b["outlet"].cp.unsqueeze(-1), b["outlet"].u_e), dim=-1)[valid].double()
         if in_sum is None:
@@ -294,11 +300,14 @@ def fit_fast_trust_monitor(
     val_loader: DataLoader | None = None,
 ) -> None:
     hybrid.eval()
+    fv = str(getattr(hybrid, "feature_version", "v2"))
     train_sums = []
     for raw in train_loader:
         b = _to_device(raw, device)
         outlet_fa = hybrid.panel_surrogate(b["geom"], b["alpha_deg"], b["mach"], return_balance=False)
-        d = build_derived_features(b["geom"], outlet_fa, b["alpha_deg"], b["mach"], b["reynolds"])
+        d = build_derived_features(
+            b["geom"], outlet_fa, b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
+        )
         train_sums.append(pool_trust_summary(d.phys_features, d.global_cond, b["geom"].areas, b["geom"].valid).cpu())
     val_sums = None
     if val_loader is not None:
@@ -306,7 +315,9 @@ def fit_fast_trust_monitor(
         for raw in val_loader:
             b = _to_device(raw, device)
             outlet_fa = hybrid.panel_surrogate(b["geom"], b["alpha_deg"], b["mach"], return_balance=False)
-            d = build_derived_features(b["geom"], outlet_fa, b["alpha_deg"], b["mach"], b["reynolds"])
+            d = build_derived_features(
+                b["geom"], outlet_fa, b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
+            )
             vs.append(pool_trust_summary(d.phys_features, d.global_cond, b["geom"].areas, b["geom"].valid).cpu())
         if vs:
             val_sums = torch.cat(vs, dim=0)
@@ -376,20 +387,27 @@ def verify_dual_mode_swap(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Route D1 panel surrogate F_hat_p.")
+    parser.add_argument("--unified-manifest", type=str, default="", help="Unified 5-fold RANS manifest JSON (preferred)")
+    parser.add_argument("--cv-mode", choices=("five_fold", "one_fold_overfit"), default="five_fold")
+    parser.add_argument("--fold", type=int, choices=range(5), default=0)
+    parser.add_argument("--analysis-only-dataset", type=str, default="", help="Explicit single-dataset diagnostic filter")
+    parser.add_argument("--allow-legacy-single-dataset", action="store_true", help="Allow legacy --precomputed/--dataset-manifest")
     parser.add_argument("--precomputed", type=str, default="")
-    parser.add_argument("--dataset-manifest", type=str, default="", help="Multi-dataset JSON manifest for joint training")
+    parser.add_argument("--dataset-manifest", type=str, default="", help="Legacy multi-dataset JSON manifest")
     parser.add_argument("--balance-temp", type=float, default=1.0, help="Multi-dataset sampling temperature (1.0=natural, 0.5=sqrt, 0.0=equal)")
     parser.add_argument("--out", type=str, default="", help="Experiment directory under models/panel_surrogate/")
     parser.add_argument("--width", type=int, default=92)
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--layers", type=int, default=2)
     parser.add_argument("--use-k3", action="store_true", help="Enable K=3 local geometric edge residual")
+    parser.add_argument("--feature-version", choices=("v2", "v3"), default="v3")
     parser.add_argument("--edge-width", type=int, default=24)
     parser.add_argument("--no-normal-dot", action="store_true", help="Disable n_i·n_j crease feature on K=3 edges")
     parser.add_argument("--epochs", type=int, default=80)
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--lr", type=float, default=2e-3)
     parser.add_argument("--vjp-weight", type=float, default=0.0, help="Sobolev VJP weight on exact DPanel d(CL,CDp,CMy)/dxyz")
+    parser.add_argument("--vjp-every", type=int, default=1, help="Apply Sobolev VJP supervision every N train steps (1=every step)")
     parser.add_argument("--swap-weight", type=float, default=0.0, help="Frozen-F_a swap-consistency weight (requires --correction-ckpt)")
     parser.add_argument("--max-cases", type=int, default=0)
     parser.add_argument("--split-file", type=str, default="", help="Optional locked JSON with train_geoms/val_geoms")
@@ -413,7 +431,18 @@ def main() -> None:
     random.seed(args.seed)
 
     dev = torch.device(args.device if (args.device != "cuda" or torch.cuda.is_available()) else "cpu")
-    if args.dataset_manifest.strip():
+    if args.unified_manifest.strip():
+        loaded = load_unified_cv_records(
+            Path(args.unified_manifest),
+            cv_mode=args.cv_mode,
+            fold=args.fold,
+            only_converged=(not args.allow_unconverged),
+            require_rans=False,
+            analysis_only_dataset=args.analysis_only_dataset.strip(),
+        )
+    elif args.dataset_manifest.strip():
+        if not args.allow_legacy_single_dataset:
+            raise ValueError("Pass --unified-manifest (preferred) or --allow-legacy-single-dataset for legacy --dataset-manifest")
         loaded = load_multi_dataset_records(
             Path(args.dataset_manifest),
             only_converged=(not args.allow_unconverged),
@@ -424,6 +453,11 @@ def main() -> None:
             max_cases_per_dataset=args.max_cases,
         )
     elif args.precomputed.strip():
+        if not args.allow_legacy_single_dataset:
+            raise ValueError(
+                "Single-dataset --precomputed formal training is disabled; pass --unified-manifest "
+                "(or --allow-legacy-single-dataset for analysis/tests)."
+            )
         split_path = Path(args.split_file) if args.split_file.strip() else None
         loaded = load_split_records(
             Path(args.precomputed),
@@ -436,7 +470,11 @@ def main() -> None:
             load_test=bool(args.eval_test and not args.no_test),
         )
     else:
-        raise ValueError("Provide either --precomputed or --dataset-manifest")
+        raise ValueError("Provide --unified-manifest (or legacy --precomputed/--dataset-manifest with --allow-legacy-single-dataset)")
+    cv_mode_rec = loaded.get("cv_mode")
+    cv_fold_rec = loaded.get("cv_fold")
+    unified_manifest_sha = loaded.get("unified_manifest_sha256")
+    is_overfit = bool(args.overfit or cv_mode_rec == "one_fold_overfit")
     train_recs = loaded["train_recs"]
     val_recs = loaded["val_recs"]
     test_recs = loaded["test_recs"]
@@ -472,6 +510,7 @@ def main() -> None:
         use_local_k3=args.use_k3,
         edge_width=args.edge_width if args.use_k3 else None,
         include_normal_dot=(not args.no_normal_dot) if args.use_k3 else False,
+        feature_version=args.feature_version,
     ).to(dev)
     _fit_surrogate_normalizers(model, fit_loader, dev)
 
@@ -480,6 +519,14 @@ def main() -> None:
     if args.correction_ckpt.strip():
         c_path = Path(args.correction_ckpt)
         parent_ckpt_sha256 = file_sha256(c_path)
+        c_ckpt_meta = torch.load(c_path, map_location="cpu", weights_only=False)
+        assert_cv_ckpt_compatible(
+            c_ckpt_meta,
+            expected_cv_mode=cv_mode_rec,
+            expected_fold=cv_fold_rec,
+            expected_split_hash=split_hash,
+            label="correction_ckpt",
+        )
         if args.swap_weight > 0.0:
             frozen_hybrid, _ = _load_frozen_hybrid(c_path, dev)
 
@@ -502,25 +549,27 @@ def main() -> None:
         )
     print(
         f"[train_surrogate] params={count_parameters(model):,} k3={args.use_k3} "
-        f"vjp_w={args.vjp_weight} swap_w={args.swap_weight} | "
+        f"vjp_w={args.vjp_weight} (every {max(args.vjp_every, 1)}) swap_w={args.swap_weight} | "
         f"train={len(train_recs)} (vjp={n_vjp_train}) val={len(val_recs)} split={split_hash} dev={dev}",
         flush=True,
     )
 
     best_score = float("inf")
     history = []
+    vjp_every = max(int(args.vjp_every), 1)
     for epoch in range(1, args.epochs + 1):
         t0 = time.perf_counter()
         model.train()
         losses_ep = []
         swap_ep = []
-        for raw in train_loader:
+        for step_idx, raw in enumerate(train_loader):
             b = _to_device(raw, dev)
             opt.zero_grad()
+            step_vjp_w = args.vjp_weight if (step_idx % vjp_every == 0) else 0.0
             ld = _surrogate_loss(
                 model,
                 b,
-                vjp_weight=args.vjp_weight,
+                vjp_weight=step_vjp_w,
                 swap_weight=args.swap_weight,
                 frozen_hybrid=frozen_hybrid,
             )
@@ -571,6 +620,9 @@ def main() -> None:
                     "model_config": model.config,
                     "panel_surrogate": model.state_dict(),
                     "dataset_fingerprint": dataset_fp,
+                    "unified_manifest_sha256": unified_manifest_sha,
+                    "cv_mode": cv_mode_rec,
+                    "cv_fold": cv_fold_rec,
                     "split_hash": split_hash,
                     "train_geoms": train_geoms,
                     "val_geoms": val_geoms,
@@ -601,6 +653,9 @@ def main() -> None:
         "args": vars(args),
         "params": count_parameters(model),
         "dataset_fingerprint": dataset_fp,
+        "unified_manifest_sha256": unified_manifest_sha,
+        "cv_mode": cv_mode_rec,
+        "cv_fold": cv_fold_rec,
         "parent_ckpt_sha256": parent_ckpt_sha256,
         "load_stats": loaded["load_stats"],
         "split": {
@@ -621,7 +676,7 @@ def main() -> None:
             val_loader,
             dev,
             train_loader=train_loader,
-            val_loader=(None if args.overfit else val_loader),
+            val_loader=(None if is_overfit else val_loader),
             return_hybrid=True,
         )
         summary["val_dual_mode_swap"] = val_swap
@@ -644,7 +699,7 @@ def main() -> None:
                 test_loader,
                 dev,
                 train_loader=train_loader,
-                val_loader=(None if args.overfit else val_loader),
+                val_loader=(None if is_overfit else val_loader),
             )
     (out_dir / "metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 

@@ -521,3 +521,107 @@ def test_shard_loader_filtering_taps_mask_and_cache_fingerprint(tmp_path):
     dummy_vsp.write_text("<vsp/>", encoding="utf-8")
     with pytest.raises(RuntimeError, match="fingerprint mismatch"):
         export_blendednet_vsp_meshes(dummy_vsp, {"geom_000": {}}, cache_dir, out_cluster=0.25)
+
+
+def test_features_v3_invariance_crease_stability_stagnation_and_double_backward():
+    """Stage B verification for features_v3: zero sideslip, invariances, O(1) crease, stagnation, Sobolev VJP."""
+    from panel.neural import AphynityCorrectionNet, HybridAeroModel, PanelSurrogateNet, feature_dims
+
+    assert feature_dims("v3") == (12, 9, 3)
+
+    # 1. Translation & scale invariance + zero sideslip slot
+    wing = _small_wing()
+    xyz = torch.tensor(wing.xyz, dtype=torch.float64)
+    faces = torch.tensor(wing.faces, dtype=torch.long)
+    g0 = surface_geometry_from_xyz(xyz, faces, ref_area=wing.reference_area, ref_chord=wing.chord, ref_point=(0.25, 0.0, 0.0))
+    cp = -0.6 * torch.sin(g0.centers[..., 0]) + 0.2 * g0.normals[..., 2]
+    u_raw = torch.stack((torch.ones_like(cp), 0.1 * g0.centers[..., 1], 0.05 * cp), dim=-1)
+    u_e = u_raw - (u_raw * g0.normals).sum(dim=-1, keepdim=True) * g0.normals
+    outlet = PanelOutlet(cp=cp, u_e=u_e)
+
+    d0 = build_derived_features(g0, outlet, alpha_deg=6.0, mach=0.45, reynolds=3e6, feature_version="v3")
+    assert d0.geom_features.shape[-1] == 12
+    assert d0.phys_features.shape[-1] == 9
+    assert d0.global_cond.shape[-1] == 3
+    assert d0.s1_hat is not None and d0.t2_hat is not None
+
+    shift = torch.tensor([11.3, -4.7, 2.9], dtype=torch.float64)
+    scale = 3.5
+    g1 = surface_geometry_from_xyz(
+        xyz * scale + shift, faces,
+        ref_area=wing.reference_area * scale * scale,
+        ref_chord=wing.chord * scale,
+        ref_point=tuple(v * scale + float(s) for v, s in zip((0.25, 0.0, 0.0), shift)),
+    )
+    d1 = build_derived_features(g1, outlet, alpha_deg=6.0, mach=0.45, reynolds=3e6, feature_version="v3")
+    assert torch.allclose(d0.geom_features, d1.geom_features, atol=1e-10, rtol=1e-10)
+    assert torch.allclose(d0.phys_features, d1.phys_features, atol=1e-10, rtol=1e-10)
+    assert torch.allclose(d0.cf_base, d1.cf_base, atol=1e-12, rtol=1e-12)
+
+    # 2. Sharp-TE / wingtip refinement stability: kappa_H & psi_crease stay bounded O(1) (no 1/h blow-up).
+    w_coarse = make_wing(chord_panels=6, span_panels=8, span=4.0, wake_panels=2)
+    w_fine = make_wing(chord_panels=12, span_panels=16, span=4.0, wake_panels=2)
+    gc = surface_geometry_from_xyz(torch.tensor(w_coarse.xyz, dtype=torch.float64), torch.tensor(w_coarse.faces, dtype=torch.long), ref_chord=w_coarse.chord)
+    gf = surface_geometry_from_xyz(torch.tensor(w_fine.xyz, dtype=torch.float64), torch.tensor(w_fine.faces, dtype=torch.long), ref_chord=w_fine.chord)
+    oc = PanelOutlet(cp=torch.zeros((1, len(w_coarse.faces)), dtype=torch.float64), u_e=torch.zeros((1, len(w_coarse.faces), 3), dtype=torch.float64))
+    of = PanelOutlet(cp=torch.zeros((1, len(w_fine.faces)), dtype=torch.float64), u_e=torch.zeros((1, len(w_fine.faces), 3), dtype=torch.float64))
+    dc = build_derived_features(gc, oc, alpha_deg=4.0, mach=0.2, reynolds=2e6, feature_version="v3")
+    df = build_derived_features(gf, of, alpha_deg=4.0, mach=0.2, reynolds=2e6, feature_version="v3")
+    # psi_crease is channel 11 in geom_features; must stay in [0, 2.01].
+    assert float(dc.geom_features[..., 11].max()) <= 2.01 and float(df.geom_features[..., 11].max()) <= 2.01
+    # Crease-decoupled kappa_H (channel 10) must stay O(1) and mesh-invariant at mid-chord and sharp TE
+    # (while resolving true rounded-LE curvature 1/r_le under refinement).
+    for g_m, d_m in ((gc, dc), (gf, df)):
+        xm = g_m.centers[0, :, 0]
+        kh_m = d_m.geom_features[0, :, 10].abs()
+        assert float(kh_m[(xm >= 0.2) & (xm <= 0.8)].max()) < 0.5
+        assert float(kh_m[xm > 0.9].max()) < 0.1
+    assert abs(float(df.geom_features[0, :, 11].max()) - float(dc.geom_features[0, :, 11].max())) < 0.05
+
+    # 3. Exact stagnation safety (u_e = 0): orthonormal Drela frame & finite autograd w.r.t. xyz & u_e.
+    xyz_req = xyz.clone().requires_grad_(True)
+    u_zero = torch.zeros_like(u_e, requires_grad=True)
+    g_st = surface_geometry_from_xyz(xyz_req, faces, ref_area=wing.reference_area, ref_chord=wing.chord)
+    d_st = build_derived_features(g_st, PanelOutlet(cp=cp, u_e=u_zero), alpha_deg=5.0, mach=0.3, reynolds=2e6, feature_version="v3")
+    s1_n = torch.linalg.vector_norm(d_st.s1_hat, dim=-1)
+    t2_n = torch.linalg.vector_norm(d_st.t2_hat, dim=-1)
+    assert torch.allclose(s1_n, torch.ones_like(s1_n), atol=1e-10)
+    assert torch.allclose(t2_n, torch.ones_like(t2_n), atol=1e-10)
+    assert float((d_st.s1_hat * d_st.t2_hat).sum(dim=-1).abs().max()) < 1e-10
+    assert float((d_st.s1_hat * g_st.normals).sum(dim=-1).abs().max()) < 1e-10
+    (d_st.phys_features.sum() + d_st.geom_features.sum()).backward()
+    assert torch.isfinite(xyz_req.grad).all() and torch.isfinite(u_zero.grad).all()
+
+    # 4. Intrinsic 2-channel Cf tangency + second-order Sobolev VJP double-backward + FD check.
+    torch.manual_seed(13)
+    surr = PanelSurrogateNet(width=24, heads=4, layers=2, slices=(6, 4), use_local_k3=True, include_normal_dot=True, feature_version="v3").double()
+    corr = AphynityCorrectionNet(backbone="hybrid_k3", width=24, heads=4, layers=2, slices=(6, 4), include_normal_dot=True, feature_version="v3").double()
+    assert corr.out_head.out_features == 4
+    with torch.no_grad():
+        corr.out_head.weight.normal_(0.0, 0.04)
+        corr.out_head.bias.normal_(0.0, 0.01)
+    hybrid = HybridAeroModel(corr, panel_surrogate=surr)
+    assert hybrid.trust_monitor.feature_dim == 21
+
+    # Check FD match of Fast Mode v3 geometry VJP.
+    def _eval(x_in: torch.Tensor) -> torch.Tensor:
+        gm = surface_geometry_from_xyz(x_in, faces, ref_area=wing.reference_area, ref_chord=wing.chord)
+        out = hybrid(gm, alpha_deg=6.0, mach=0.35, reynolds=3e6, panel_outlet=None)
+        assert float((out["delta_cf"] * gm.normals).sum(dim=-1).abs().max().detach()) < 1e-13
+        return out["CL"][0] - 2.0 * out["CD"][0] + 0.5 * out["CM_y"][0]
+
+    xr = xyz.clone().requires_grad_(True)
+    val = _eval(xr)
+    gx = torch.autograd.grad(val, xr, create_graph=True)[0]
+    assert torch.isfinite(gx).all()
+    # Second-order double-backward into PanelSurrogateNet & AphynityCorrectionNet weights!
+    gx.square().sum().backward()
+    assert any(p.grad is not None and torch.isfinite(p.grad).all() and float(p.grad.abs().sum()) > 0 for p in surr.parameters())
+
+    direction = torch.zeros_like(xyz)
+    direction[:, 2] = 0.04 * torch.sin(math.pi * xyz[:, 0]) * torch.cos(0.5 * xyz[:, 1])
+    with torch.no_grad():
+        fd = float((_eval(xyz + 1e-6 * direction) - _eval(xyz - 1e-6 * direction)) / 2e-6)
+    ad = float((gx.detach() * direction).sum())
+    assert abs(ad - fd) / max(abs(fd), 1e-8) < 1e-5
+

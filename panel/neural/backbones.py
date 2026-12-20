@@ -22,6 +22,8 @@ from .features import (
     SurfaceGeometry,
     _gather_neighbors,
     build_geometry_features,
+    feature_dims,
+    feature_mach_index,
     local_isentropic_mach,
 )
 from .guards import MahalanobisTrustMonitor, shock_onset_guard
@@ -223,6 +225,7 @@ class SurfaceOperatorBlock(nn.Module):
         edge_width: int | None = None,
         include_normal_dot: bool = False,
         phys_skip_dim: int = 0,
+        cond_dim: int = 0,
     ) -> None:
         super().__init__()
         self.norm1 = nn.LayerNorm(width)
@@ -239,11 +242,15 @@ class SurfaceOperatorBlock(nn.Module):
             else None
         )
         self.phys_skip = nn.Linear(phys_skip_dim, width) if phys_skip_dim > 0 else None
+        self.cond_film = nn.Linear(cond_dim, 2 * width) if cond_dim > 0 else None
         self.ffn = nn.Sequential(
             nn.Linear(width, ffn_width),
             nn.SiLU(),
             nn.Linear(ffn_width, width),
         )
+        if self.cond_film is not None:
+            nn.init.zeros_(self.cond_film.weight)
+            nn.init.zeros_(self.cond_film.bias)
 
     def forward(
         self,
@@ -251,6 +258,7 @@ class SurfaceOperatorBlock(nn.Module):
         geom: SurfaceGeometry,
         *,
         phys_features: torch.Tensor | None = None,
+        global_cond: torch.Tensor | None = None,
         cp_panel: torch.Tensor | None = None,
         edge_geom: torch.Tensor | None = None,
         return_balance: bool = False,
@@ -272,7 +280,11 @@ class SurfaceOperatorBlock(nn.Module):
         if self.phys_skip is not None and phys_features is not None:
             hidden = hidden + self.phys_skip(phys_features) * valid_f
 
-        hidden = (hidden + self.ffn(self.norm2(hidden))) * valid_f
+        h2 = self.norm2(hidden)
+        if self.cond_film is not None and global_cond is not None:
+            gamma_f, beta_f = self.cond_film(global_cond).chunk(2, dim=-1)
+            h2 = h2 * (1.0 + gamma_f.unsqueeze(1)) + beta_f.unsqueeze(1)
+        hidden = (hidden + self.ffn(h2)) * valid_f
         if return_balance:
             return hidden, balance
         return hidden
@@ -284,6 +296,11 @@ def _init_linear_weights(module: nn.Module) -> None:
             nn.init.trunc_normal_(m.weight, std=0.02)
             if m.bias is not None:
                 nn.init.zeros_(m.bias)
+    # Preserve exact zero-init on FiLM layers across blocks.
+    for m in module.modules():
+        if isinstance(m, SurfaceOperatorBlock) and m.cond_film is not None:
+            nn.init.zeros_(m.cond_film.weight)
+            nn.init.zeros_(m.cond_film.bias)
 
 
 class PanelSurrogateNet(nn.Module):
@@ -305,6 +322,7 @@ class PanelSurrogateNet(nn.Module):
         use_local_k3: bool = False,
         edge_width: int | None = None,
         include_normal_dot: bool = False,
+        feature_version: str = "v2",
     ) -> None:
         super().__init__()
         slice_list = [slices] * layers if isinstance(slices, int) else list(slices)
@@ -312,13 +330,17 @@ class PanelSurrogateNet(nn.Module):
             raise ValueError("slices length must match layers")
         self.use_local_k3 = bool(use_local_k3)
         self.include_normal_dot = bool(include_normal_dot)
+        self.feature_version = str(feature_version).lower()
+        geom_dim, _, cond_dim_all = feature_dims(self.feature_version)
+        self.inviscid_cond_dim = 2 if self.feature_version == "v3" else 4
         self.config = dict(
             width=int(width), heads=int(heads), layers=int(layers),
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), dropout=float(dropout),
             use_local_k3=self.use_local_k3, edge_width=edge_width,
             include_normal_dot=self.include_normal_dot,
+            feature_version=self.feature_version,
         )
-        in_dim = GEOM_FEATURE_DIM + 4  # geom[10] + (sin a, cos a, M, beta)
+        in_dim = geom_dim + self.inviscid_cond_dim
         self.preprocess = nn.Sequential(
             nn.Linear(in_dim, 2 * width),
             nn.SiLU(),
@@ -334,6 +356,7 @@ class PanelSurrogateNet(nn.Module):
                     edge_width=edge_width,
                     include_normal_dot=self.include_normal_dot,
                     phys_skip_dim=0,
+                    cond_dim=(self.inviscid_cond_dim if self.feature_version == "v3" else 0),
                 )
                 for s in slice_list
             ]
@@ -355,10 +378,12 @@ class PanelSurrogateNet(nn.Module):
         return_balance: bool = False,
     ) -> PanelOutlet | tuple[PanelOutlet, torch.Tensor]:
         if precomputed_geom is None:
-            geom_feat, global_cond, _, _ = build_geometry_features(geom, alpha_deg, mach, reynolds=1e6)
+            geom_feat, global_cond, _, _ = build_geometry_features(
+                geom, alpha_deg, mach, reynolds=1e6, feature_version=self.feature_version
+            )
         else:
             geom_feat, global_cond, _, _ = precomputed_geom
-        inviscid_cond = global_cond[:, :4]  # (sin a, cos a, M, beta)
+        inviscid_cond = global_cond[:, : self.inviscid_cond_dim]
         cond_exp = inviscid_cond[:, None, :].expand(-1, geom_feat.shape[1], -1)
         x_raw = torch.cat((geom_feat, cond_exp), dim=-1)
         x = (x_raw - self.in_mean.to(x_raw)) / self.in_std.to(x_raw).clamp_min(1e-6)
@@ -373,10 +398,14 @@ class PanelSurrogateNet(nn.Module):
         balances = []
         for block in self.blocks:
             if return_balance:
-                hidden, bal = block(hidden, geom, edge_geom=edge_geom, return_balance=True)
+                hidden, bal = block(
+                    hidden, geom, global_cond=inviscid_cond, edge_geom=edge_geom, return_balance=True
+                )
                 balances.append(bal)
             else:
-                hidden = block(hidden, geom, edge_geom=edge_geom, return_balance=False)
+                hidden = block(
+                    hidden, geom, global_cond=inviscid_cond, edge_geom=edge_geom, return_balance=False
+                )
 
         raw_out = self.head(hidden) * self.out_std.to(hidden) + self.out_mean.to(hidden)
         cp = raw_out[..., 0] * geom.valid.to(dtype=hidden.dtype)
@@ -413,6 +442,7 @@ class AphynityCorrectionNet(nn.Module):
         cf_output_scale: float = 0.01,
         head_mode: str = "kirchhoff",
         correct_mode: str = "both",
+        feature_version: str = "v2",
     ) -> None:
         super().__init__()
         if backbone not in ("no_token", "hybrid_k3"):
@@ -429,15 +459,19 @@ class AphynityCorrectionNet(nn.Module):
         self.cf_output_scale = float(cf_output_scale)
         self.head_mode = str(head_mode)
         self.correct_mode = str(correct_mode)
+        self.feature_version = str(feature_version).lower()
+        geom_dim, phys_dim, cond_dim = feature_dims(self.feature_version)
+        self.intrinsic_cf = self.feature_version == "v3"
         self.config = dict(
             backbone=backbone, width=int(width), heads=int(heads), layers=int(layers),
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), edge_width=edge_width,
             include_normal_dot=self.include_normal_dot,
             dropout=float(dropout), cf_output_scale=self.cf_output_scale,
             head_mode=self.head_mode, correct_mode=self.correct_mode,
+            feature_version=self.feature_version,
         )
 
-        in_dim = GEOM_FEATURE_DIM + PHYS_FEATURE_DIM + GLOBAL_COND_DIM
+        in_dim = geom_dim + phys_dim + cond_dim
         self.preprocess = nn.Sequential(
             nn.Linear(in_dim, 2 * width),
             nn.SiLU(),
@@ -453,22 +487,22 @@ class AphynityCorrectionNet(nn.Module):
                     use_local_k3=use_k3,
                     edge_width=edge_width,
                     include_normal_dot=self.include_normal_dot,
-                    phys_skip_dim=PHYS_FEATURE_DIM,
+                    phys_skip_dim=phys_dim,
+                    cond_dim=(cond_dim if self.feature_version == "v3" else 0),
                 )
                 for s in slice_list
             ]
         )
         self.out_norm = nn.LayerNorm(width)
-        # 5 channels: (alpha_cp, beta_cp, delta_cf_x, delta_cf_y, delta_cf_z)
-        # delta_cp = tanh(alpha_cp) * cp_panel + beta_cp:
-        #   - O(1) Kirchhoff suction-collapse damping (alpha_cp -> -1) & compressibility amplification;
-        #   - Hard zero initialization still yields exact delta_cp == 0, delta_cf == 0 at epoch 0.
-        self.out_head = nn.Linear(width, 5)
+        # v2: 5 ch (alpha_cp, beta_cp, dcf_x, dcf_y, dcf_z)
+        # v3: 4 ch (alpha_cp, beta_cp, dcf_s1, dcf_t2) in intrinsic Drela tangent frame
+        out_ch = 4 if self.intrinsic_cf else 5
+        self.out_head = nn.Linear(width, out_ch)
 
         self.register_buffer("in_mean", torch.zeros(in_dim))
         self.register_buffer("in_std", torch.ones(in_dim))
-        self.register_buffer("phys_mean", torch.zeros(PHYS_FEATURE_DIM))
-        self.register_buffer("phys_std", torch.ones(PHYS_FEATURE_DIM))
+        self.register_buffer("phys_mean", torch.zeros(phys_dim))
+        self.register_buffer("phys_std", torch.ones(phys_dim))
 
         _init_linear_weights(self)
         # Hard zero initialization so training starts at exact physical baseline F_a == 0.
@@ -503,6 +537,7 @@ class AphynityCorrectionNet(nn.Module):
                 hidden, bal = block(
                     hidden, geom,
                     phys_features=phys_norm,
+                    global_cond=derived.global_cond,
                     cp_panel=derived.cp_panel,
                     edge_geom=edge_geom,
                     return_balance=True,
@@ -512,6 +547,7 @@ class AphynityCorrectionNet(nn.Module):
                 hidden = block(
                     hidden, geom,
                     phys_features=phys_norm,
+                    global_cond=derived.global_cond,
                     cp_panel=derived.cp_panel,
                     edge_geom=edge_geom,
                     return_balance=False,
@@ -530,6 +566,12 @@ class AphynityCorrectionNet(nn.Module):
 
         if self.correct_mode == "cp_only":
             delta_cf = torch.zeros_like(derived.cf_base)
+        elif self.intrinsic_cf:
+            if derived.s1_hat is None or derived.t2_hat is None:
+                raise ValueError("Intrinsic 2-channel Cf head (v3) requires Drela tangent frame (s1_hat, t2_hat)")
+            dcf_s1 = raw[..., 2:3] * self.cf_output_scale
+            dcf_t2 = raw[..., 3:4] * self.cf_output_scale
+            delta_cf = (dcf_s1 * derived.s1_hat + dcf_t2 * derived.t2_hat) * valid_f
         else:
             dcf_raw = raw[..., 2:5] * self.cf_output_scale
             # Enforce strict wall tangency on skin-friction correction.
@@ -577,6 +619,7 @@ class DirectAeroNet(nn.Module):
         edge_width: int | None = 24,
         include_normal_dot: bool = True,
         shock_threshold: float = 0.95,
+        feature_version: str = "v2",
     ) -> None:
         super().__init__()
         slice_list = [slices] * layers if isinstance(slices, int) else list(slices)
@@ -585,6 +628,8 @@ class DirectAeroNet(nn.Module):
         self.use_local_k3 = bool(use_local_k3)
         self.include_normal_dot = bool(include_normal_dot)
         self.shock_threshold = float(shock_threshold)
+        self.feature_version = str(feature_version).lower()
+        geom_dim, _, cond_dim = feature_dims(self.feature_version)
         self.config = dict(
             width=int(width),
             heads=int(heads),
@@ -596,8 +641,9 @@ class DirectAeroNet(nn.Module):
             edge_width=edge_width,
             include_normal_dot=self.include_normal_dot,
             shock_threshold=self.shock_threshold,
+            feature_version=self.feature_version,
         )
-        in_dim = GEOM_FEATURE_DIM + GLOBAL_COND_DIM
+        in_dim = geom_dim + cond_dim
         self.preprocess = nn.Sequential(
             nn.Linear(in_dim, 2 * width),
             nn.SiLU(),
@@ -616,6 +662,7 @@ class DirectAeroNet(nn.Module):
                     edge_width=edge_width,
                     include_normal_dot=self.include_normal_dot,
                     phys_skip_dim=0,
+                    cond_dim=(cond_dim if self.feature_version == "v3" else 0),
                 )
                 for s in slice_list
             ]
@@ -625,7 +672,7 @@ class DirectAeroNet(nn.Module):
         self.register_buffer("in_std", torch.ones(in_dim))
         self.register_buffer("out_mean", torch.zeros(4))
         self.register_buffer("out_std", torch.ones(4))
-        self.trust_monitor = MahalanobisTrustMonitor(2 * GEOM_FEATURE_DIM + GLOBAL_COND_DIM)
+        self.trust_monitor = MahalanobisTrustMonitor(2 * geom_dim + cond_dim)
         _init_linear_weights(self)
 
     def forward(
@@ -638,7 +685,9 @@ class DirectAeroNet(nn.Module):
         symmetry_factor: float = 1.0,
         return_balance: bool = False,
     ) -> dict[str, object]:
-        geom_feat, global_cond, _, _ = build_geometry_features(geom, alpha_deg, mach, reynolds)
+        geom_feat, global_cond, _, _ = build_geometry_features(
+            geom, alpha_deg, mach, reynolds, feature_version=self.feature_version
+        )
         cond_exp = global_cond[:, None, :].expand(-1, geom_feat.shape[1], -1)
         x_raw = torch.cat((geom_feat, cond_exp), dim=-1)
         x = (x_raw - self.in_mean.to(x_raw)) / self.in_std.to(x_raw).clamp_min(1e-6)
@@ -654,10 +703,14 @@ class DirectAeroNet(nn.Module):
         balances = []
         for block in self.blocks:
             if return_balance:
-                hidden, bal = block(hidden, geom, edge_geom=edge_geom, return_balance=True)
+                hidden, bal = block(
+                    hidden, geom, global_cond=global_cond, edge_geom=edge_geom, return_balance=True
+                )
                 balances.append(bal)
             else:
-                hidden = block(hidden, geom, edge_geom=edge_geom, return_balance=False)
+                hidden = block(
+                    hidden, geom, global_cond=global_cond, edge_geom=edge_geom, return_balance=False
+                )
 
         raw_out = self.head(hidden) * self.out_std.to(hidden) + self.out_mean.to(hidden)
         cp_hat = raw_out[..., 0] * valid_2d
@@ -666,7 +719,8 @@ class DirectAeroNet(nn.Module):
             cp_hat, cf_hat, geom, alpha_deg, symmetry_factor=symmetry_factor
         )
 
-        m_loc_hat = local_isentropic_mach(cp_hat, global_cond[:, 2])
+        m_idx = feature_mach_index(self.feature_version)
+        m_loc_hat = local_isentropic_mach(cp_hat, global_cond[:, m_idx])
         guards = shock_onset_guard(
             m_loc_hat, geom.valid, areas=geom.areas, threshold=self.shock_threshold
         )
