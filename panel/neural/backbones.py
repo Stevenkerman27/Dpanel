@@ -25,6 +25,7 @@ from .features import (
     feature_dims,
     feature_mach_index,
     local_isentropic_mach,
+    saturate_panel_cp,
 )
 from .guards import MahalanobisTrustMonitor, shock_onset_guard
 from .sensors import integrate_surface_loads, project_tangential
@@ -71,6 +72,22 @@ class NoTokenPhysicsSlice(nn.Module):
         count = valid.sum().clamp_min(1)
         mean_p = weights.masked_fill(~mask, 0.0).sum(dim=(0, 2)) / count
         return (weights.shape[-1] * mean_p.square().sum(dim=-1) - 1.0).mean()
+
+    def effective_cp_base(
+        self,
+        derived: DerivedPanelFeatures,
+        valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Return effective panel Cp baseline (smoothly suction-saturated when enabled)."""
+        if not self.suction_saturation:
+            base = derived.cp_panel
+        else:
+            m_idx = feature_mach_index(self.feature_version)
+            mach_b = derived.global_cond[:, m_idx]
+            base = saturate_panel_cp(derived.cp_panel, mach_b)
+        if valid is not None:
+            base = base * valid.to(dtype=base.dtype)
+        return base
 
     def forward(
         self,
@@ -174,6 +191,22 @@ class LocalK3EdgeResidual(nn.Module):
         self.proj_out = nn.Linear(self.edge_width, self.width)
         self.gate = nn.Parameter(torch.full((1, 1, self.width), 0.1))
 
+    def effective_cp_base(
+        self,
+        derived: DerivedPanelFeatures,
+        valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Return effective panel Cp baseline (smoothly suction-saturated when enabled)."""
+        if not self.suction_saturation:
+            base = derived.cp_panel
+        else:
+            m_idx = feature_mach_index(self.feature_version)
+            mach_b = derived.global_cond[:, m_idx]
+            base = saturate_panel_cp(derived.cp_panel, mach_b)
+        if valid is not None:
+            base = base * valid.to(dtype=base.dtype)
+        return base
+
     def forward(
         self,
         hidden: torch.Tensor,
@@ -251,6 +284,22 @@ class SurfaceOperatorBlock(nn.Module):
         if self.cond_film is not None:
             nn.init.zeros_(self.cond_film.weight)
             nn.init.zeros_(self.cond_film.bias)
+
+    def effective_cp_base(
+        self,
+        derived: DerivedPanelFeatures,
+        valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Return effective panel Cp baseline (smoothly suction-saturated when enabled)."""
+        if not self.suction_saturation:
+            base = derived.cp_panel
+        else:
+            m_idx = feature_mach_index(self.feature_version)
+            mach_b = derived.global_cond[:, m_idx]
+            base = saturate_panel_cp(derived.cp_panel, mach_b)
+        if valid is not None:
+            base = base * valid.to(dtype=base.dtype)
+        return base
 
     def forward(
         self,
@@ -368,6 +417,22 @@ class PanelSurrogateNet(nn.Module):
         self.register_buffer("out_std", torch.ones(4))
         _init_linear_weights(self)
 
+    def effective_cp_base(
+        self,
+        derived: DerivedPanelFeatures,
+        valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Return effective panel Cp baseline (smoothly suction-saturated when enabled)."""
+        if not self.suction_saturation:
+            base = derived.cp_panel
+        else:
+            m_idx = feature_mach_index(self.feature_version)
+            mach_b = derived.global_cond[:, m_idx]
+            base = saturate_panel_cp(derived.cp_panel, mach_b)
+        if valid is not None:
+            base = base * valid.to(dtype=base.dtype)
+        return base
+
     def forward(
         self,
         geom: SurfaceGeometry,
@@ -443,6 +508,7 @@ class AphynityCorrectionNet(nn.Module):
         head_mode: str = "kirchhoff",
         correct_mode: str = "both",
         feature_version: str = "v2",
+        suction_saturation: bool = False,
     ) -> None:
         super().__init__()
         if backbone not in ("no_token", "hybrid_k3"):
@@ -460,6 +526,7 @@ class AphynityCorrectionNet(nn.Module):
         self.head_mode = str(head_mode)
         self.correct_mode = str(correct_mode)
         self.feature_version = str(feature_version).lower()
+        self.suction_saturation = bool(suction_saturation)
         geom_dim, phys_dim, cond_dim = feature_dims(self.feature_version)
         self.intrinsic_cf = self.feature_version == "v3"
         self.config = dict(
@@ -469,6 +536,7 @@ class AphynityCorrectionNet(nn.Module):
             dropout=float(dropout), cf_output_scale=self.cf_output_scale,
             head_mode=self.head_mode, correct_mode=self.correct_mode,
             feature_version=self.feature_version,
+            suction_saturation=self.suction_saturation,
         )
 
         in_dim = geom_dim + phys_dim + cond_dim
@@ -508,6 +576,22 @@ class AphynityCorrectionNet(nn.Module):
         # Hard zero initialization so training starts at exact physical baseline F_a == 0.
         nn.init.zeros_(self.out_head.weight)
         nn.init.zeros_(self.out_head.bias)
+
+    def effective_cp_base(
+        self,
+        derived: DerivedPanelFeatures,
+        valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Return effective panel Cp baseline (smoothly suction-saturated when enabled)."""
+        if not self.suction_saturation:
+            base = derived.cp_panel
+        else:
+            m_idx = feature_mach_index(self.feature_version)
+            mach_b = derived.global_cond[:, m_idx]
+            base = saturate_panel_cp(derived.cp_panel, mach_b)
+        if valid is not None:
+            base = base * valid.to(dtype=base.dtype)
+        return base
 
     def forward(
         self,
@@ -562,7 +646,8 @@ class AphynityCorrectionNet(nn.Module):
         else:
             alpha_cp = torch.tanh(raw[..., 0])
             beta_cp = raw[..., 1]
-            delta_cp = (alpha_cp * derived.cp_panel + beta_cp) * valid_2d
+            cp_base = self.effective_cp_base(derived)
+            delta_cp = (alpha_cp * cp_base + beta_cp) * valid_2d
 
         if self.correct_mode == "cp_only":
             delta_cf = torch.zeros_like(derived.cf_base)
@@ -674,6 +759,22 @@ class DirectAeroNet(nn.Module):
         self.register_buffer("out_std", torch.ones(4))
         self.trust_monitor = MahalanobisTrustMonitor(2 * geom_dim + cond_dim)
         _init_linear_weights(self)
+
+    def effective_cp_base(
+        self,
+        derived: DerivedPanelFeatures,
+        valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Return effective panel Cp baseline (smoothly suction-saturated when enabled)."""
+        if not self.suction_saturation:
+            base = derived.cp_panel
+        else:
+            m_idx = feature_mach_index(self.feature_version)
+            mach_b = derived.global_cond[:, m_idx]
+            base = saturate_panel_cp(derived.cp_panel, mach_b)
+        if valid is not None:
+            base = base * valid.to(dtype=base.dtype)
+        return base
 
     def forward(
         self,

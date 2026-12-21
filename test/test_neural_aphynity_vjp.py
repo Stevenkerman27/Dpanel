@@ -448,3 +448,140 @@ def test_direct_net_vjp_and_head_ablation_and_swap_loss(tmp_path):
     # 5. Verify unified evaluate_model supports DirectAeroNet seamlessly.
     em = evaluate_model(dnet.float(), loader, VirtualSensorSuite(), torch.device("cpu"), return_per_case=True)
     assert em["count"] == 1 and "CD_pressure_counts_mae" in em and len(em["per_case"]) == 1
+
+
+def test_aphynity_suction_saturation_backward_compat_and_vjp():
+    from panel.neural import (
+        AphynityCorrectionNet,
+        HybridAeroModel,
+        PanelOutlet,
+        PanelSurrogateNet,
+        build_derived_features,
+        surface_geometry_from_xyz,
+        surface_h1_norm,
+    )
+
+    wing = _small_wing()
+    xyz = torch.tensor(wing.xyz, dtype=torch.float64)
+    faces = torch.tensor(wing.faces, dtype=torch.long)
+    geom = surface_geometry_from_xyz(xyz, faces, ref_area=wing.reference_area, ref_chord=wing.chord)
+    n_f = geom.centers.shape[1]
+
+    # Legacy checkpoint compatibility: missing suction_saturation defaults to False.
+    legacy_cfg = dict(
+        backbone="hybrid_k3", width=16, heads=2, layers=1, slices=(4,),
+        include_normal_dot=True, feature_version="v3",
+    )
+    net_leg = AphynityCorrectionNet(**legacy_cfg).double()
+    assert net_leg.suction_saturation is False
+    cp_spike = torch.full((1, n_f), -450.0, dtype=torch.float64)
+    u_spike = torch.zeros((1, n_f, 3), dtype=torch.float64)
+    u_spike[..., 0] = 1.0
+    out_leg = HybridAeroModel(net_leg)(geom, 18.0, 0.25, 3e6, panel_outlet=PanelOutlet(cp=cp_spike, u_e=u_spike))
+    assert float(out_leg["cp"].min()) < -400.0
+
+    # Saturation enabled: cp_hat is bounded even at epoch-0 zero-init, delta_cp stays small in H^1.
+    net_sat = AphynityCorrectionNet(**legacy_cfg, suction_saturation=True).double()
+    assert net_sat.config["suction_saturation"] is True
+    hyb_sat = HybridAeroModel(net_sat, panel_surrogate=PanelSurrogateNet(width=16, heads=2, layers=1, slices=(4,), use_local_k3=True, feature_version="v3").double())
+    out_sat = hyb_sat(geom, 18.0, 0.25, 3e6, panel_outlet=PanelOutlet(cp=cp_spike, u_e=u_spike))
+    assert float(out_sat["cp"].min()) >= -12.1
+    assert float(out_sat["cp_panel"].min()) == -450.0
+    assert float(out_sat["cp_panel_base"].min()) >= -12.1
+    assert float(surface_h1_norm(out_sat["delta_cp"], out_sat["delta_cf"], geom)["h1"]) < 1e-12
+
+    # VJP finite-difference check in Exact Mode with raw cp=-450 & Fast Mode.
+    with torch.no_grad():
+        net_sat.out_head.weight.normal_(0.0, 0.03)
+        net_sat.out_head.bias.normal_(0.0, 0.01)
+    direction = torch.zeros_like(xyz)
+    direction[:, 2] = 0.03 * torch.sin(3.0 * xyz[:, 0])
+    for mode_fast in (False, True):
+        def _obj(x_in: torch.Tensor) -> torch.Tensor:
+            gm = surface_geometry_from_xyz(x_in, faces, ref_area=wing.reference_area, ref_chord=wing.chord)
+            po = None if mode_fast else PanelOutlet(cp=cp_spike, u_e=u_spike)
+            res = hyb_sat(gm, 18.0, 0.25, 3e6, panel_outlet=po)
+            return res["CL"][0] - 1.5 * res["CD"][0] + 0.5 * res["CM_y"][0]
+
+        xr = xyz.clone().requires_grad_(True)
+        (g_ad,) = torch.autograd.grad(_obj(xr), xr)
+        assert torch.isfinite(g_ad).all()
+        with torch.no_grad():
+            fd = float((_obj(xyz + 1e-6 * direction) - _obj(xyz - 1e-6 * direction)) / 2e-6)
+        ad = float((g_ad.detach() * direction).sum())
+        assert abs(ad - fd) / max(abs(fd), 1e-6) < 1e-4
+
+
+def test_zero_leakage_group_oob_mahalanobis_and_calibrated_risk_monitor():
+    from panel.neural import (
+        AphynityCorrectionNet,
+        CalibratedRiskMonitor,
+        HybridAeroModel,
+        MahalanobisTrustMonitor,
+        PanelOutlet,
+        build_risk_summary,
+        risk_feature_dim,
+        surface_geometry_from_xyz,
+    )
+
+    torch.manual_seed(7)
+    n_g, per_g = 25, 4
+    n = n_g * per_g
+    d_maha = 21
+    d_risk = risk_feature_dim("v3")
+    assert d_risk == 30
+
+    x_maha = torch.randn((n, d_maha), dtype=torch.float64)
+    gids = [f"ds:geom_{i // per_g}" for i in range(n)]
+
+    # Group-OOB Mahalanobis calibration without val_summaries, evaluated on unseen held-out points.
+    x_maha_val = torch.randn((n, d_maha), dtype=torch.float64)
+    tm = MahalanobisTrustMonitor(d_maha, confidence_quantile=0.90)
+    tm.fit(x_maha, val_summaries=None, group_ids=gids)
+    assert bool(tm.fitted)
+    out_m = tm(x_maha_val)
+    ood_frac = float(out_m["ood_warning"].float().mean())
+    assert 0.02 < ood_frac < 0.30
+
+    # Synthetic heteroscedastic risk targets correlated with feature 24 (|sin(alpha)|) and residual.
+    x_risk = torch.randn((n, d_risk), dtype=torch.float64)
+    sig = 1.2 * x_risk[:, 24] + 0.9 * x_risk[:, 25]
+    cd_err = torch.exp(2.0 + 0.9 * sig + 0.1 * torch.randn(n, dtype=torch.float64)) - 1.0
+    cd_err = cd_err.clamp_min(0.0)
+    cp_rmse = (0.04 + 0.03 * torch.sigmoid(sig)).clamp_min(0.001)
+
+    rm = CalibratedRiskMonitor(d_risk, threshold_counts=25.0, conformal_quantile=0.75, ood_slope_counts=10.0)
+    diag = rm.fit(x_risk, cd_err, cp_rmse=cp_rmse, group_ids=gids)
+    assert bool(rm.fitted)
+    assert diag["oob_r2_log_cd"] > 0.6
+
+    # Monotone increase with mahalanobis_excess.
+    pred_in = rm(x_risk[:5], mahalanobis_excess=torch.zeros(5, dtype=torch.float64))
+    pred_ood = rm(x_risk[:5], mahalanobis_excess=torch.full((5,), 2.0, dtype=torch.float64))
+    assert torch.all(pred_ood["pred_cd_err_counts"] > pred_in["pred_cd_err_counts"] + 19.0)
+
+    # End-to-end smooth gradient d(risk_penalty)/d(xyz) through HybridAeroModel.
+    wing = _small_wing()
+    xyz = torch.tensor(wing.xyz, dtype=torch.float64, requires_grad=True)
+    faces = torch.tensor(wing.faces, dtype=torch.long)
+    geom = surface_geometry_from_xyz(xyz, faces, ref_area=wing.reference_area, ref_chord=wing.chord)
+    n_f = geom.centers.shape[1]
+    corr = AphynityCorrectionNet(
+        backbone="hybrid_k3", width=16, heads=2, layers=1, slices=(4,),
+        include_normal_dot=True, feature_version="v3", suction_saturation=True,
+    ).double()
+    with torch.no_grad():
+        corr.out_head.weight.normal_(0.0, 0.02)
+    hyb = HybridAeroModel(corr).double()
+    hyb.trust_monitor.fit(torch.randn((20, 21), dtype=torch.float64), group_ids=[f"g{i}" for i in range(20)])
+    hyb.risk_monitor.fit(x_risk.float(), cd_err.float(), cp_rmse=cp_rmse.float(), group_ids=gids)
+    out_h = hyb(
+        geom, 8.0, 0.3, 2e6,
+        panel_outlet=PanelOutlet(cp=torch.zeros((1, n_f), dtype=torch.float64), u_e=torch.tensor([1.0, 0.0, 0.0], dtype=torch.float64).expand(1, n_f, 3).clone()),
+    )
+    assert out_h["guards"]["risk_monitor_calibrated"] is True
+    assert "combined_guard_warning" in out_h["guards"]
+    out_h["guards"]["risk_penalty"].sum().backward()
+    assert torch.isfinite(xyz.grad).all()
+    assert float(xyz.grad.abs().sum()) > 0.0
+

@@ -55,8 +55,12 @@ def _load_route_model(kind: str, ckpt_path: Path, device: torch.device, surr_pat
         mod = HybridAeroModel(corr, panel_surrogate=surr).to(device).eval()
         if "trust_monitor" in ckpt:
             mod.trust_monitor.load_state_dict(ckpt["trust_monitor"])
+        if "risk_monitor" in ckpt:
+            mod.risk_monitor.load_state_dict(ckpt["risk_monitor"])
         if s_ckpt is not None and "fast_trust_monitor" in s_ckpt:
             mod.fast_trust_monitor.load_state_dict(s_ckpt["fast_trust_monitor"])
+        if s_ckpt is not None and "fast_risk_monitor" in s_ckpt:
+            mod.fast_risk_monitor.load_state_dict(s_ckpt["fast_risk_monitor"])
         return mod, ckpt
     raise ValueError(f"Unknown kind {kind!r}")
 
@@ -163,39 +167,50 @@ def _eval_shock_guard_on_records(
             "combined_shock_or_ood_recall": None,
             "reason": "no matched panel-valid transonic shock records found",
         }
-    fv = str(getattr(mod, "feature_version", "v2"))
+    is_hybrid = isinstance(mod, HybridAeroModel)
     loader = DataLoader(PrecomputedAeroDataset(recs), batch_size=batch_size, shuffle=False, collate_fn=_collate_cases)
     n_tot = 0
     n_shock = 0
+    n_legacy_max = 0
     n_ood = 0
+    n_risk = 0
     n_comb = 0
-    ood_supported = isinstance(mod, HybridAeroModel)
     for raw in loader:
         b = _to_device(raw, device)
-        outlet = (
-            mod.panel_surrogate(b["geom"], b["alpha_deg"], b["mach"], return_balance=False)
-            if (ood_supported and kind == "fast" and mod.panel_surrogate is not None)
-            else b["outlet"]
-        )
-        d = build_derived_features(b["geom"], outlet, b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv)
-        sh = shock_onset_guard(d.m_loc, threshold=0.95)["shock_onset_warning"].to(torch.bool).cpu()
-        if ood_supported:
-            tm = mod.fast_trust_monitor if (kind == "fast" and mod.fast_trust_monitor.fitted) else mod.trust_monitor
-            if tm.fitted:
-                ts = pool_trust_summary(d.phys_features, d.global_cond, b["geom"].areas, b["geom"].valid)
-                oo = tm(ts)["ood_warning"].to(torch.bool).cpu()
-            else:
-                oo = torch.zeros_like(sh)
+        if is_hybrid:
+            out = mod(
+                b["geom"], b["alpha_deg"], b["mach"], b["reynolds"],
+                panel_outlet=None if kind == "fast" else b["outlet"],
+            )
+            g = out["guards"]
+            sh = g["shock_onset_warning"].to(torch.bool).cpu()
+            oo = g["ood_warning"].to(torch.bool).cpu() if bool(g.get("trust_monitor_calibrated", False)) else torch.zeros_like(sh)
+            rk = g["risk_warning"].to(torch.bool).cpu() if bool(g.get("risk_monitor_calibrated", False)) else torch.zeros_like(sh)
+            cb = g["combined_guard_warning"].to(torch.bool).cpu() if "combined_guard_warning" in g else (sh | oo | rk)
+            sh_leg = shock_onset_guard(out["derived"].m_loc, b["geom"].valid, threshold=0.95)["shock_onset_warning"].to(torch.bool).cpu()
         else:
-            oo = torch.zeros_like(sh)
+            out = mod(b["geom"], b["alpha_deg"], b["mach"], b["reynolds"])
+            g = out["guards"]
+            sh = g["shock_onset_warning"].to(torch.bool).cpu()
+            oo = g["ood_warning"].to(torch.bool).cpu() if bool(g.get("trust_monitor_calibrated", False)) else torch.zeros_like(sh)
+            rk = torch.zeros_like(sh)
+            cb = g["combined_guard_warning"].to(torch.bool).cpu() if "combined_guard_warning" in g else (sh | oo)
+            sh_leg = shock_onset_guard(
+                build_derived_features(b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version=str(getattr(mod, "feature_version", "v2"))).m_loc,
+                b["geom"].valid, threshold=0.95,
+            )["shock_onset_warning"].to(torch.bool).cpu()
         n_tot += int(sh.numel())
         n_shock += int(sh.sum().item())
+        n_legacy_max += int(sh_leg.sum().item())
         n_ood += int(oo.sum().item())
-        n_comb += int((sh | oo).sum().item())
+        n_risk += int(rk.sum().item())
+        n_comb += int(cb.sum().item())
     return {
         "transonic_shock_count": n_tot,
         "shock_guard_recall": float(n_shock / max(n_tot, 1)),
-        "ood_recall": (float(n_ood / max(n_tot, 1)) if ood_supported else None),
+        "legacy_raw_max_panel_mach_recall": float(n_legacy_max / max(n_tot, 1)),
+        "ood_recall": float(n_ood / max(n_tot, 1)),
+        "risk_recall": (float(n_risk / max(n_tot, 1)) if is_hybrid else None),
         "combined_shock_or_ood_recall": float(n_comb / max(n_tot, 1)),
     }
 
@@ -382,8 +397,9 @@ def _evaluate_surrogate_cv5(
         m_json = surr_dir / f"fold_{k}" / "metrics.json"
         if m_json.exists():
             mj = json.loads(m_json.read_text(encoding="utf-8"))
-            if "swap_eval" in mj and "swap_delta_fast_vs_exact" in mj["swap_eval"]:
-                vm["swap_delta"] = mj["swap_eval"]["swap_delta_fast_vs_exact"]
+            sw_blk = mj.get("val_dual_mode_swap") or mj.get("swap_eval") or {}
+            if "swap_delta_fast_vs_exact" in sw_blk:
+                vm["swap_delta"] = sw_blk["swap_delta_fast_vs_exact"]
         folds.append(vm)
         print(
             f"[surr-oof:fold_{k}] cp={vm['cp_rmse']:.4f} main={vm['cp_main_rmse']:.4f} "

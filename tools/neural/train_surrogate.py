@@ -47,6 +47,7 @@ from tools.neural.training_common import (
     build_balanced_sampler,
     evaluate_model,
     file_sha256,
+    fit_calibrated_risk_monitor,
     load_multi_dataset_records,
     load_split_records,
     load_unified_cv_records,
@@ -101,6 +102,8 @@ def _load_frozen_hybrid(correction_ckpt_path: Path, device: torch.device) -> tup
     hybrid = HybridAeroModel(corr).to(device).eval()
     if "trust_monitor" in ckpt:
         hybrid.trust_monitor.load_state_dict(ckpt["trust_monitor"])
+    if "risk_monitor" in ckpt:
+        hybrid.risk_monitor.load_state_dict(ckpt["risk_monitor"])
     return hybrid, ckpt
 
 
@@ -297,36 +300,34 @@ def fit_fast_trust_monitor(
     train_loader: DataLoader,
     device: torch.device,
     *,
-    val_loader: DataLoader | None = None,
-) -> None:
+    threshold_counts: float = 25.0,
+) -> dict[str, float]:
+    """Calibrate Fast-Mode Mahalanobis & Risk monitors strictly inside ``train_loader`` (zero val touch)."""
     hybrid.eval()
     fv = str(getattr(hybrid, "feature_version", "v2"))
     train_sums = []
+    group_ids: list[str] = []
     for raw in train_loader:
         b = _to_device(raw, device)
+        bsz = int(b["alpha_deg"].shape[0])
         outlet_fa = hybrid.panel_surrogate(b["geom"], b["alpha_deg"], b["mach"], return_balance=False)
         d = build_derived_features(
             b["geom"], outlet_fa, b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
         )
         train_sums.append(pool_trust_summary(d.phys_features, d.global_cond, b["geom"].areas, b["geom"].valid).cpu())
-    val_sums = None
-    if val_loader is not None:
-        vs = []
-        for raw in val_loader:
-            b = _to_device(raw, device)
-            outlet_fa = hybrid.panel_surrogate(b["geom"], b["alpha_deg"], b["mach"], return_balance=False)
-            d = build_derived_features(
-                b["geom"], outlet_fa, b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
-            )
-            vs.append(pool_trust_summary(d.phys_features, d.global_cond, b["geom"].areas, b["geom"].valid).cpu())
-        if vs:
-            val_sums = torch.cat(vs, dim=0)
+        ds_b = b.get("datasets") or ["unknown"] * bsz
+        gn_b = b.get("geom_names") or [f"geom_{i}" for i in range(bsz)]
+        group_ids.extend(f"{ds}:{gn}" for ds, gn in zip(ds_b, gn_b))
     all_train = torch.cat(train_sums, dim=0)
     if len(all_train) >= 2:
         hybrid.fast_trust_monitor.fit(
             all_train.to(device),
-            val_summaries=val_sums.to(device) if val_sums is not None else None,
+            val_summaries=None,
+            group_ids=group_ids,
         )
+    return fit_calibrated_risk_monitor(
+        hybrid, train_loader, device, threshold_counts=threshold_counts, use_fast_mode=True
+    )
 
 
 def verify_dual_mode_swap(
@@ -336,14 +337,17 @@ def verify_dual_mode_swap(
     device: torch.device,
     *,
     train_loader: DataLoader | None = None,
-    val_loader: DataLoader | None = None,
     return_hybrid: bool = False,
+    threshold_counts: float = 25.0,
 ) -> dict | tuple[dict, HybridAeroModel]:
     """Measure Exact Mode (F_p^exact + F_a) vs Fast Mode (F_hat_p + F_a) swap delta on eval set."""
     hybrid, c_ckpt = _load_frozen_hybrid(correction_ckpt_path, device)
     hybrid.panel_surrogate = surrogate.eval()
+    fast_risk_diag: dict[str, float] | None = None
     if train_loader is not None:
-        fit_fast_trust_monitor(hybrid, train_loader, device, val_loader=val_loader)
+        fast_risk_diag = fit_fast_trust_monitor(
+            hybrid, train_loader, device, threshold_counts=threshold_counts
+        )
 
     sensors = VirtualSensorSuite()
     al_restored = restore_al_from_ckpt(c_ckpt)
@@ -379,6 +383,8 @@ def verify_dual_mode_swap(
             "Cf_rmse": float(torch.cat(swap_cf).mean()),
         },
         "fast_trust_monitor_fitted": bool(hybrid.fast_trust_monitor.fitted),
+        "fast_risk_monitor_fitted": bool(hybrid.fast_risk_monitor.fitted),
+        "fast_risk_fit_diag": fast_risk_diag,
     }
     if return_hybrid:
         return res, hybrid
@@ -675,12 +681,14 @@ def main() -> None:
             Path(args.correction_ckpt),
             val_loader,
             dev,
-            train_loader=train_loader,
-            val_loader=(None if is_overfit else val_loader),
+            train_loader=fit_loader,
             return_hybrid=True,
         )
         summary["val_dual_mode_swap"] = val_swap
         ckpt["fast_trust_monitor"] = hybrid_cal.fast_trust_monitor.state_dict()
+        if bool(hybrid_cal.fast_risk_monitor.fitted):
+            ckpt["fast_risk_monitor"] = hybrid_cal.fast_risk_monitor.state_dict()
+            ckpt["fast_risk_fit_diag"] = val_swap.get("fast_risk_fit_diag")
         ckpt["correction_ckpt"] = str(args.correction_ckpt)
         ckpt["parent_ckpt_sha256"] = parent_ckpt_sha256
         torch.save(ckpt, out_dir / "best.pt")
@@ -698,8 +706,7 @@ def main() -> None:
                 Path(args.correction_ckpt),
                 test_loader,
                 dev,
-                train_loader=train_loader,
-                val_loader=(None if is_overfit else val_loader),
+                train_loader=fit_loader,
             )
     (out_dir / "metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 

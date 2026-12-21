@@ -16,7 +16,14 @@ from .features import (
     feature_mach_index,
     local_isentropic_mach,
 )
-from .guards import MahalanobisTrustMonitor, pool_trust_summary, shock_onset_guard
+from .guards import (
+    CalibratedRiskMonitor,
+    MahalanobisTrustMonitor,
+    build_risk_summary,
+    pool_trust_summary,
+    risk_feature_dim,
+    shock_onset_guard,
+)
 from .sensors import integrate_surface_loads
 
 
@@ -206,6 +213,8 @@ class HybridAeroModel(nn.Module):
         panel_surrogate: PanelSurrogateNet | None = None,
         trust_monitor: MahalanobisTrustMonitor | None = None,
         fast_trust_monitor: MahalanobisTrustMonitor | None = None,
+        risk_monitor: CalibratedRiskMonitor | None = None,
+        fast_risk_monitor: CalibratedRiskMonitor | None = None,
         shock_threshold: float = 0.95,
     ) -> None:
         super().__init__()
@@ -214,6 +223,7 @@ class HybridAeroModel(nn.Module):
         self.feature_version = str(getattr(correction_head, "feature_version", "v2")).lower()
         _, phys_dim, cond_dim = feature_dims(self.feature_version)
         sum_dim = 2 * phys_dim + cond_dim
+        r_dim = risk_feature_dim(self.feature_version)
         self.trust_monitor = (
             trust_monitor
             if trust_monitor is not None
@@ -223,6 +233,16 @@ class HybridAeroModel(nn.Module):
             fast_trust_monitor
             if fast_trust_monitor is not None
             else MahalanobisTrustMonitor(sum_dim)
+        )
+        self.risk_monitor = (
+            risk_monitor
+            if risk_monitor is not None
+            else CalibratedRiskMonitor(r_dim)
+        )
+        self.fast_risk_monitor = (
+            fast_risk_monitor
+            if fast_risk_monitor is not None
+            else CalibratedRiskMonitor(r_dim)
         )
         self.shock_threshold = float(shock_threshold)
 
@@ -270,7 +290,8 @@ class HybridAeroModel(nn.Module):
             delta_cp, delta_cf = self.correction_head(geom, derived, return_balance=False)
             corr_balance = None
 
-        cp_hat = derived.cp_panel + delta_cp
+        cp_base = self.correction_head.effective_cp_base(derived, geom.valid)
+        cp_hat = cp_base + delta_cp
         cf_hat = derived.cf_base + delta_cf
         loads_dict = integrate_surface_loads(
             cp_hat, cf_hat, geom, alpha_deg, symmetry_factor=symmetry_factor
@@ -297,6 +318,31 @@ class HybridAeroModel(nn.Module):
             guards["trust_monitor_calibrated"] = False
             guards["trust_monitor_source"] = f"uncalibrated_{mode}"
 
+        active_risk = self.fast_risk_monitor if mode == "fast" else self.risk_monitor
+        if bool(active_risk.fitted):
+            maha_d = guards.get("mahalanobis_distance")
+            maha_ex = guards.get("mahalanobis_excess")
+            r_sum = build_risk_summary(
+                geom,
+                derived,
+                delta_cp,
+                delta_cf,
+                mahalanobis_distance=maha_d,
+                feature_version=fv,
+                symmetry_factor=symmetry_factor,
+            )
+            guards.update(active_risk(r_sum, mahalanobis_excess=maha_ex))
+            guards["risk_monitor_calibrated"] = True
+            guards["risk_monitor_source"] = mode
+        else:
+            guards["risk_monitor_calibrated"] = False
+            guards["risk_monitor_source"] = f"uncalibrated_{mode}"
+
+        sh_w = guards["shock_onset_warning"]
+        oo_w = guards.get("ood_warning", torch.zeros_like(sh_w))
+        rk_w = guards.get("risk_warning", torch.zeros_like(sh_w))
+        guards["combined_guard_warning"] = sh_w | oo_w | rk_w
+
         out: dict[str, object] = {
             "mode": mode,
             "cp": cp_hat,
@@ -304,6 +350,7 @@ class HybridAeroModel(nn.Module):
             "delta_cp": delta_cp,
             "delta_cf": delta_cf,
             "cp_panel": derived.cp_panel,
+            "cp_panel_base": cp_base,
             "u_e_panel": derived.u_e_tan,
             "cf_base": derived.cf_base,
             "loads": loads_dict["loads"],

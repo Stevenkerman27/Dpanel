@@ -60,15 +60,15 @@ def _fit_direct_normalizers_and_trust(
     model: DirectAeroNet,
     train_loader: DataLoader,
     device: torch.device,
-    *,
-    val_loader: DataLoader | None = None,
 ) -> None:
     in_sum = in_sq = out_sum = out_sq = None
     in_count = out_count = 0
     train_trust = []
+    group_ids: list[str] = []
     fv = str(getattr(model, "feature_version", "v2"))
     for raw in train_loader:
         b = _to_device(raw, device)
+        bsz = int(b["alpha_deg"].shape[0])
         g = b["geom"]
         valid = g.valid
         geom_feat, global_cond, _, _ = build_geometry_features(
@@ -83,6 +83,9 @@ def _fit_direct_normalizers_and_trust(
             in_sq += x_raw.square().sum(0)
         in_count += int(x_raw.shape[0])
         train_trust.append(pool_direct_trust_summary(geom_feat, global_cond, g.areas, valid).cpu())
+        ds_b = b.get("datasets") or ["unknown"] * bsz
+        gn_b = b.get("geom_names") or [f"geom_{i}" for i in range(bsz)]
+        group_ids.extend(f"{ds}:{gn}" for ds, gn in zip(ds_b, gn_b))
 
         has_surf = b["targets"]["has_surface_cp"] & b["targets"]["has_surface_cf"]
         if bool(has_surf.any()):
@@ -106,23 +109,12 @@ def _fit_direct_normalizers_and_trust(
         model.out_mean.copy_(out_mean.to(model.out_mean))
         model.out_std.copy_(out_std.to(model.out_std))
 
-    val_trust = None
-    if val_loader is not None:
-        vs = []
-        for raw in val_loader:
-            b = _to_device(raw, device)
-            geom_feat, global_cond, _, _ = build_geometry_features(
-                b["geom"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
-            )
-            vs.append(pool_direct_trust_summary(geom_feat, global_cond, b["geom"].areas, b["geom"].valid).cpu())
-        if vs:
-            val_trust = torch.cat(vs, dim=0)
-
     all_train = torch.cat(train_trust, dim=0)
     if len(all_train) >= 2:
         model.trust_monitor.fit(
             all_train.to(device),
-            val_summaries=val_trust.to(device) if val_trust is not None else None,
+            val_summaries=None,
+            group_ids=group_ids,
         )
 
 
@@ -311,9 +303,7 @@ def main() -> None:
         include_normal_dot=(not args.no_normal_dot) if (not args.no_k3) else False,
         feature_version=args.feature_version,
     ).to(dev)
-    _fit_direct_normalizers_and_trust(
-        model, fit_loader, dev, val_loader=(None if is_overfit else val_loader)
-    )
+    _fit_direct_normalizers_and_trust(model, fit_loader, dev)
 
     parent_ckpt_sha256: str | None = None
     teacher = None

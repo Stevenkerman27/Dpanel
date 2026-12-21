@@ -625,3 +625,42 @@ def test_features_v3_invariance_crease_stability_stagnation_and_double_backward(
     ad = float((gx.detach() * direction).sum())
     assert abs(ad - fd) / max(abs(fd), 1e-8) < 1e-5
 
+
+def test_saturate_panel_cp_identity_vacuum_and_vjp():
+    from panel.neural import saturate_panel_cp
+
+    # 1. Near-identity on attached subsonic flows.
+    cp_att_lo = torch.linspace(-4.0, 1.2, 128, dtype=torch.float64).unsqueeze(0)
+    for m_val in (0.0, 0.25, 0.50):
+        sat = saturate_panel_cp(cp_att_lo, m_val)
+        assert float((sat - cp_att_lo).abs().max()) < 1e-3, f"Identity failed at M={m_val}"
+
+    cp_att_hi = torch.linspace(-0.75, 1.10, 128, dtype=torch.float64).unsqueeze(0)
+    sat_hi = saturate_panel_cp(cp_att_hi, 0.70)
+    assert float((sat_hi - cp_att_hi).abs().max()) < 1e-3
+
+    # 2. Strict thermodynamic positivity & M->0 incompressible suction floor on unphysical spikes.
+    cp_ext = torch.tensor([[-1000.0, -500.0, -250.0, -20.0, 0.0, 5.0, 100.0]], dtype=torch.float64)
+    for m_val in (0.05, 0.15, 0.35, 0.50, 0.70):
+        sat = saturate_panel_cp(cp_ext, m_val)
+        p_ratio = 1.0 + 0.5 * 1.4 * (m_val * m_val) * sat
+        assert float(p_ratio.min()) >= 0.045, f"Vacuum violation at M={m_val}: p_ratio={float(p_ratio.min())}"
+        assert float(sat.min()) >= -12.05
+        assert float(sat.max()) <= 2.51
+
+    # 3. Finite-difference gradient check across saturation knee.
+    cp_r = torch.tensor([[-500.0, -12.0, -3.5, 0.0, 2.5, 50.0]], dtype=torch.float64, requires_grad=True)
+    m_t = torch.tensor([0.35], dtype=torch.float64)
+    y = saturate_panel_cp(cp_r, m_t)
+    w = torch.linspace(0.5, 1.5, cp_r.shape[1], dtype=torch.float64).unsqueeze(0)
+    (g_ad,) = torch.autograd.grad((y * w).sum(), cp_r)
+    assert torch.isfinite(g_ad).all()
+    eps = 1e-6
+    for j in range(cp_r.shape[1]):
+        dp = torch.zeros_like(cp_r)
+        dp[0, j] = eps
+        with torch.no_grad():
+            fd = float((((saturate_panel_cp(cp_r + dp, m_t) - saturate_panel_cp(cp_r - dp, m_t)) * w).sum()) / (2.0 * eps))
+        assert abs(float(g_ad[0, j]) - fd) < 1e-5
+
+

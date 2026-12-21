@@ -39,10 +39,18 @@ from .features import (
     feature_mach_index,
     flat_plate_cf_base,
     local_isentropic_mach,
+    saturate_panel_cp,
     surface_geometry_from_xyz,
     surface_gradient_k3,
 )
-from .guards import MahalanobisTrustMonitor, pool_trust_summary, shock_onset_guard
+from .guards import (
+    CalibratedRiskMonitor,
+    MahalanobisTrustMonitor,
+    build_risk_summary,
+    pool_trust_summary,
+    risk_feature_dim,
+    shock_onset_guard,
+)
 from .sensors import (
     VirtualSensorSuite,
     compute_surface_loads_np,
@@ -56,6 +64,7 @@ from .sensors import (
 __all__ = [
     "AphynityAugmentedLagrangian",
     "AphynityCorrectionNet",
+    "CalibratedRiskMonitor",
     "DerivedPanelFeatures",
     "DirectAeroNet",
     "FEATURE_SCHEMA_V2",
@@ -73,6 +82,7 @@ __all__ = [
     "build_derived_features",
     "build_geometry_features",
     "build_panel_mesh",
+    "build_risk_summary",
     "compact_surface_mesh",
     "compute_exact_panel_load_gradients",
     "compute_surface_loads_np",
@@ -93,6 +103,8 @@ __all__ = [
     "project_surface_field_conservative",
     "project_surface_rans_to_panel",
     "project_tangential",
+    "risk_feature_dim",
+    "saturate_panel_cp",
     "shock_onset_guard",
     "solve_exact_panel_outlet",
     "surface_geometry_from_xyz",

@@ -24,6 +24,7 @@ from panel.neural import (
     SurfaceGeometry,
     VirtualSensorSuite,
     build_derived_features,
+    build_risk_summary,
     face_connected_components,
     integrate_surface_loads,
     project_tangential,
@@ -1220,6 +1221,74 @@ def _masked_q95(vals: torch.Tensor, m: torch.Tensor, scale: float = 1.0) -> floa
 
 
 @torch.no_grad()
+def fit_calibrated_risk_monitor(
+    model: HybridAeroModel,
+    fit_loader,
+    device: torch.device,
+    *,
+    threshold_counts: float = 25.0,
+    use_fast_mode: bool = False,
+) -> dict[str, float]:
+    """Fit ``CalibratedRiskMonitor`` via 5-fold group CV strictly inside ``fit_loader``."""
+    model.eval()
+    fv = str(getattr(model, "feature_version", "v2"))
+    summaries: list[torch.Tensor] = []
+    cd_errs: list[torch.Tensor] = []
+    has_cds: list[torch.Tensor] = []
+    cp_rmses: list[torch.Tensor] = []
+    has_cps: list[torch.Tensor] = []
+    group_ids: list[str] = []
+
+    for raw in fit_loader:
+        b = _to_device(raw, device)
+        bsz = int(b["alpha_deg"].shape[0])
+        out = model(
+            b["geom"],
+            b["alpha_deg"],
+            b["mach"],
+            b["reynolds"],
+            panel_outlet=None if use_fast_mode else b["outlet"],
+        )
+        maha_d = out["guards"].get("mahalanobis_distance")
+        r_sum = build_risk_summary(
+            b["geom"],
+            out["derived"],
+            out["delta_cp"],
+            out["delta_cf"],
+            mahalanobis_distance=maha_d,
+            feature_version=fv,
+        )
+        tgt_cd = b["targets"]["integral_loads"][:, 1]
+        cd_e = (out["CD"] - tgt_cd).abs() * 1e4
+        h_cd = b["targets"]["integral_mask"][:, 1].to(torch.bool)
+
+        w = b["geom"].areas * b["geom"].valid.float()
+        wn = w / w.sum(dim=1, keepdim=True).clamp_min(1e-12)
+        cp_r = torch.sqrt(((out["cp"] - b["targets"]["surface_cp"]).square() * wn).sum(dim=1))
+        h_cp = b["targets"]["has_surface_cp"].to(torch.bool)
+
+        summaries.append(r_sum.cpu())
+        cd_errs.append(cd_e.cpu())
+        has_cds.append(h_cd.cpu())
+        cp_rmses.append(cp_r.cpu())
+        has_cps.append(h_cp.cpu())
+        ds_b = b.get("datasets") or ["unknown"] * bsz
+        gn_b = b.get("geom_names") or [f"geom_{i}" for i in range(bsz)]
+        group_ids.extend(f"{ds}:{gn}" for ds, gn in zip(ds_b, gn_b))
+
+    target_monitor = model.fast_risk_monitor if use_fast_mode else model.risk_monitor
+    return target_monitor.fit(
+        torch.cat(summaries, dim=0).to(device),
+        torch.cat(cd_errs, dim=0).to(device),
+        has_cd=torch.cat(has_cds, dim=0).to(device),
+        cp_rmse=torch.cat(cp_rmses, dim=0).to(device),
+        has_cp=torch.cat(has_cps, dim=0).to(device),
+        group_ids=group_ids,
+        threshold_counts=threshold_counts,
+    )
+
+
+@torch.no_grad()
 def evaluate_model(
     model: torch.nn.Module,
     loader,
@@ -1244,6 +1313,7 @@ def evaluate_model(
     alphas_all, machs_all = [], []
     datasets_all: list[str] = []
     ood_flags, ood_valid_flags, shock_flags = [], [], []
+    risk_flags, risk_valid_flags, comb_flags = [], [], []
     sensor_num: dict[str, float] = {}
     sensor_den: dict[str, int] = {}
     h1_num = 0.0
@@ -1355,14 +1425,40 @@ def evaluate_model(
         guards = out["guards"]
         shock_b = guards["shock_onset_warning"].to(torch.float32).cpu()
         shock_flags.append(shock_b)
+        q_mach_b = guards.get("q_local_mach")
+        q_mach_cpu = q_mach_b.cpu() if q_mach_b is not None else None
         tm_cal = bool(guards.get("trust_monitor_calibrated", "ood_warning" in guards))
         ood_b = guards["ood_warning"].to(torch.float32).cpu() if (tm_cal and "ood_warning" in guards) else None
+        maha_b = guards.get("mahalanobis_distance")
+        maha_cpu = maha_b.cpu() if (tm_cal and maha_b is not None) else None
         if ood_b is not None:
             ood_flags.append(ood_b)
             ood_valid_flags.append(torch.ones((bsz,), dtype=torch.bool))
         else:
             ood_flags.append(torch.zeros((bsz,), dtype=torch.float32))
             ood_valid_flags.append(torch.zeros((bsz,), dtype=torch.bool))
+
+        rm_cal = bool(guards.get("risk_monitor_calibrated", False))
+        risk_b = guards["risk_warning"].to(torch.float32).cpu() if (rm_cal and "risk_warning" in guards) else None
+        pred_cd_e_b = guards.get("pred_cd_err_counts")
+        pred_cd_e_cpu = pred_cd_e_b.cpu() if (rm_cal and pred_cd_e_b is not None) else None
+        if risk_b is not None:
+            risk_flags.append(risk_b)
+            risk_valid_flags.append(torch.ones((bsz,), dtype=torch.bool))
+        else:
+            risk_flags.append(torch.zeros((bsz,), dtype=torch.float32))
+            risk_valid_flags.append(torch.zeros((bsz,), dtype=torch.bool))
+
+        comb_b_raw = guards.get("combined_guard_warning")
+        if comb_b_raw is not None:
+            comb_b = comb_b_raw.to(torch.float32).cpu()
+        else:
+            comb_b = (
+                (shock_b > 0.5)
+                | ((ood_b > 0.5) if ood_b is not None else torch.zeros((bsz,), dtype=torch.bool))
+                | ((risk_b > 0.5) if risk_b is not None else torch.zeros((bsz,), dtype=torch.bool))
+            ).to(torch.float32)
+        comb_flags.append(comb_b)
 
         if return_per_case:
             cnames = b.get("case_names") or [f"case_{i}" for i in range(bsz)]
@@ -1405,7 +1501,13 @@ def evaluate_model(
                         "tap_cp_rmse": per_case_tap_rmse[i],
                         "trust_monitor_calibrated": tm_cal,
                         "ood": (bool(ood_b[i] > 0.5) if ood_b is not None else None),
+                        "maha_dist": (float(maha_cpu[i]) if maha_cpu is not None else None),
+                        "q_local_mach": (float(q_mach_cpu[i]) if q_mach_cpu is not None else None),
                         "shock": bool(shock_b[i] > 0.5),
+                        "risk_monitor_calibrated": rm_cal,
+                        "risk": (bool(risk_b[i] > 0.5) if risk_b is not None else None),
+                        "pred_cd_err_counts": (float(pred_cd_e_cpu[i]) if pred_cd_e_cpu is not None else None),
+                        "combined_guard": bool(comb_b[i] > 0.5),
                     }
                 )
 
@@ -1428,6 +1530,9 @@ def evaluate_model(
     mm = torch.cat(machs_all)
     ood_cat = torch.cat(ood_flags)
     ood_v = torch.cat(ood_valid_flags)
+    risk_cat = torch.cat(risk_flags)
+    risk_v = torch.cat(risk_valid_flags)
+    comb_cat = torch.cat(comb_flags)
     shock_cat = torch.cat(shock_flags)
     tap_sq_case = torch.cat(tap_case_sq_sums)
     tap_abs_case = torch.cat(tap_case_abs_sums)
@@ -1461,6 +1566,7 @@ def evaluate_model(
         "surface_both": int(surf_both.sum()),
         "taps": n_taps_total,
         "ood_calibrated": int(ood_v.sum()),
+        "risk_calibrated": int(risk_v.sum()),
         "sensor_counts": dict(sensor_den),
     }
     missing_reasons: dict[str, str] = {}
@@ -1480,6 +1586,8 @@ def evaluate_model(
         missing_reasons["taps_rmse"] = "no_active_pressure_taps"
     if valid_counts["ood_calibrated"] == 0:
         missing_reasons["ood_rate"] = "trust_monitor_uncalibrated"
+    if valid_counts["risk_calibrated"] == 0:
+        missing_reasons["risk_rate"] = "risk_monitor_uncalibrated"
     if max_viol is None:
         missing_reasons["max_constraint_violation"] = constraint_status
 
@@ -1536,6 +1644,8 @@ def evaluate_model(
         "taps_mae": taps_mae,
         "mean_h1": float(h1_num / max(h1_den, 1)),
         "ood_rate": _masked_mean(ood_cat, ood_v),
+        "risk_rate": _masked_mean(risk_cat, risk_v),
+        "combined_guard_rate": float(comb_cat.mean()),
         "shock_rate": float(shock_cat.mean()),
         "sensor_losses": mean_sens,
         "constraint_status": constraint_status,

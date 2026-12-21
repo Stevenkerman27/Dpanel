@@ -376,6 +376,36 @@ def local_isentropic_mach(
     return torch.where(active, m_loc.clamp_min(0.0), torch.zeros_like(m_loc))
 
 
+def saturate_panel_cp(
+    cp_panel: torch.Tensor,
+    mach: float | torch.Tensor,
+    *,
+    gamma: float = GAMMA_AIR,
+    p_ratio_min: float = 0.05,
+    cp_incomp_floor: float = -12.0,
+    cp_stag_cap: float = 2.5,
+    knee_frac: float = 0.04,
+    stag_knee: float = 0.15,
+) -> torch.Tensor:
+    """Smooth C^inf physical vacuum & subsonic suction saturation for Kirchhoff Cp base.
+
+    Prevents unphysical inviscid sharp-leading-edge suction spikes (e.g. ``|Cp| ~ 265..469``
+    on sharp double-delta wings at high alpha) from leaking through the multiplicative
+    Kirchhoff head while remaining near-identity (< 1e-3 error) on attached subsonic flows.
+    """
+    m_b = _as_batch_1d(mach, cp_panel.shape[0], dtype=cp_panel.dtype, device=cp_panel.device)
+    m = m_b[:, None]
+    b_vac = 2.0 * (1.0 - float(p_ratio_min)) / (float(gamma) * (m * m + 1e-4))
+    a_inc = abs(float(cp_incomp_floor))
+    tau_m = 0.5
+    c_cap = a_inc - tau_m * F.softplus((a_inc - b_vac) / tau_m)
+    tau_lo = (float(knee_frac) * c_cap).clamp(min=0.10, max=0.50)
+    tau_hi = float(stag_knee)
+    cp_lo = -c_cap + tau_lo * F.softplus((cp_panel + c_cap) / tau_lo)
+    cp_sat = float(cp_stag_cap) - tau_hi * F.softplus((float(cp_stag_cap) - cp_lo) / tau_hi)
+    return cp_sat
+
+
 def approximate_streamwise_reynolds(
     centers: torch.Tensor,
     areas: torch.Tensor,

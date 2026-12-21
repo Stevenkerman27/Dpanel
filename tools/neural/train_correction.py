@@ -43,6 +43,7 @@ from tools.neural.training_common import (  # noqa: F401 - re-exported for backw
     composite_aero_score,
     evaluate_model,
     file_sha256,
+    fit_calibrated_risk_monitor,
     load_multi_dataset_records,
     load_split_records,
     load_unified_cv_records,
@@ -58,15 +59,15 @@ def _fit_normalizers_and_trust(
     model: HybridAeroModel,
     train_loader: DataLoader,
     device: torch.device,
-    *,
-    val_loader: DataLoader | None = None,
 ) -> None:
     in_sum = in_sq = phys_sum = phys_sq = None
     count = 0
     trust_summaries = []
+    group_ids: list[str] = []
     fv = str(getattr(model, "feature_version", "v2"))
     for raw in train_loader:
         b = _to_device(raw, device)
+        bsz = int(b["alpha_deg"].shape[0])
         d = build_derived_features(
             b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
         )
@@ -86,6 +87,9 @@ def _fit_normalizers_and_trust(
             phys_sq += p_raw.square().sum(dim=0)
         count += int(x_raw.shape[0])
         trust_summaries.append(pool_trust_summary(d.phys_features, d.global_cond, b["geom"].areas, valid).cpu())
+        ds_b = b.get("datasets") or ["unknown"] * bsz
+        gn_b = b.get("geom_names") or [f"geom_{i}" for i in range(bsz)]
+        group_ids.extend(f"{ds}:{gn}" for ds, gn in zip(ds_b, gn_b))
 
     in_mean = in_sum / max(count, 1)
     in_std = torch.sqrt((in_sq / max(count, 1) - in_mean.square()).clamp_min(1e-6))
@@ -98,25 +102,13 @@ def _fit_normalizers_and_trust(
     head.phys_mean.copy_(p_mean.to(head.phys_mean))
     head.phys_std.copy_(p_std.to(head.phys_std))
 
-    val_trust = None
-    if val_loader is not None:
-        val_summaries = []
-        for raw in val_loader:
-            b = _to_device(raw, device)
-            d = build_derived_features(
-                b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
-            )
-            val_summaries.append(
-                pool_trust_summary(d.phys_features, d.global_cond, b["geom"].areas, b["geom"].valid).cpu()
-            )
-        if val_summaries:
-            val_trust = torch.cat(val_summaries, dim=0)
-
     all_trust = torch.cat(trust_summaries, dim=0)
     if len(all_trust) >= 2:
+        # Strict zero-leakage threshold calibration via deterministic group-OOB CV inside train folds.
         model.trust_monitor.fit(
             all_trust.to(device),
-            val_summaries=val_trust.to(device) if val_trust is not None else None,
+            val_summaries=None,
+            group_ids=group_ids,
         )
 
 
@@ -137,6 +129,8 @@ def main() -> None:
     parser.add_argument("--correct-mode", choices=("both", "cf_only", "cp_only"), default="both")
     parser.add_argument("--width", type=int, default=64)
     parser.add_argument("--edge-width", type=int, default=24)
+    parser.add_argument("--no-suction-saturation", action="store_true", help="Disable smooth physical vacuum/suction saturation on Kirchhoff Cp base")
+    parser.add_argument("--risk-threshold-counts", type=float, default=25.0, help="Target CD error threshold (counts) for CalibratedRiskMonitor")
     parser.add_argument("--no-normal-dot", action="store_true", help="Disable n_i·n_j crease feature on K=3 edges")
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--layers", type=int, default=2)
@@ -258,11 +252,10 @@ def main() -> None:
         head_mode=args.head_mode,
         correct_mode=args.correct_mode,
         feature_version=args.feature_version,
+        suction_saturation=(not args.no_suction_saturation),
     ).to(dev)
     model = HybridAeroModel(corr).to(dev)
-    _fit_normalizers_and_trust(
-        model, fit_loader, dev, val_loader=(None if is_overfit else val_loader)
-    )
+    _fit_normalizers_and_trust(model, fit_loader, dev)
 
     sensors = VirtualSensorSuite()
     al = AphynityAugmentedLagrangian(
@@ -381,6 +374,25 @@ def main() -> None:
                 flush=True,
             )
 
+    # Reload best checkpoint and calibrate selection-aware risk monitor strictly on train_recs (zero val touch).
+    best_ckpt = torch.load(out_dir / "best.pt", map_location=dev, weights_only=False)
+    corr.load_state_dict(best_ckpt["correction_head"])
+    model.trust_monitor.load_state_dict(best_ckpt["trust_monitor"])
+    risk_diag = fit_calibrated_risk_monitor(
+        model, fit_loader, dev, threshold_counts=args.risk_threshold_counts, use_fast_mode=False
+    )
+    best_ckpt["risk_monitor"] = model.risk_monitor.state_dict()
+    best_ckpt["risk_fit_diag"] = risk_diag
+    torch.save(best_ckpt, out_dir / "best.pt")
+    post_cal_val = evaluate_model(model, val_loader, sensors, dev, al=al)
+    print(
+        f"[train_correction] risk_cal reg={risk_diag['reg_best']} oob_r2_log_cd={risk_diag['oob_r2_log_cd']:.3f} "
+        f"scale={risk_diag['conformal_scale_cd']:.3f} | "
+        f"val risk={_fmt_opt(post_cal_val.get('risk_rate'), '.1f', 100.0)}% "
+        f"comb={_fmt_opt(post_cal_val.get('combined_guard_rate'), '.1f', 100.0)}%",
+        flush=True,
+    )
+
     summary = {
         "args": vars(args),
         "params": count_parameters(corr),
@@ -389,6 +401,8 @@ def main() -> None:
         "cv_mode": cv_mode_rec,
         "cv_fold": cv_fold_rec,
         "best_ckpt_sha256": file_sha256(out_dir / "best.pt"),
+        "risk_fit_diag": risk_diag,
+        "post_calibration_val_metrics": post_cal_val,
         "load_stats": loaded["load_stats"],
         "split": {
             "hash": split_hash,
@@ -400,9 +414,6 @@ def main() -> None:
         "history": history,
     }
     if test_loader is not None:
-        best_ckpt = torch.load(out_dir / "best.pt", map_location=dev, weights_only=False)
-        corr.load_state_dict(best_ckpt["correction_head"])
-        model.trust_monitor.load_state_dict(best_ckpt["trust_monitor"])
         summary["test_metrics"] = evaluate_model(model, test_loader, sensors, dev, al=al)
         print("[train_correction] TEST:", json.dumps(summary["test_metrics"], indent=2), flush=True)
     (out_dir / "metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")

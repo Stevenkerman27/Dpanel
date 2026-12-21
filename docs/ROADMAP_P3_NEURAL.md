@@ -285,7 +285,7 @@ test/
 - [x] [阶段 3](../verification/neural/stage3_bwb_audit.json)：99 个训练几何 / 30 个验证几何，比较 A/C/D1/D2、主干和修正头消融、近似梯度和改网格漂移；模拟部分构型只给两项积分或从致密场随机抽 32 个测点。
 - [x] 全量 874 train / 100 val 的[条件评估](../verification/neural/full_blendednet_val_audit.json)，以及 A/D1 验证几何全部 885 行载荷的[独立复算](../verification/neural/README.md)。
 - [x] 接入真实测点并验证掩码和逐指标有效数；修复空指标与约束误报、数据/模型清单和测试集隔离（`OptiWing3D` + `MF-VortexNet` 真实测点、`max_dist` 翼尖越界掩码与 `(geom_entity, mesh_sha16)` 连通等价类切分已入回归并通过 5 数据集 `joint_v1_manifest.json` 校验）。
-- [x] 基于统一五折数据库 `unified_cv5_manifest.json`（`12,290` 洁净 L1 / `2,165` 几何实体，4 大 RANS 拓扑）完成正交 `features_v3`（零侧滑 24 通道，`max|r|=0.7540`, `max_VIF=6.735`）全量 5 折交叉验证并按数据集/工况/外部基准汇报（详见 [rans_head/experiment_records.md](../models/rans_head/experiment_records.md)）：`route_c_v3` 5 折 OOF `CL=0.00524±0.00068 / CD=14.06±1.08 cts (P95 53.1) / CMy=0.00382 / Cp_med=0.0643 (mean 0.0905*) / taps=0.0772`，附着低马赫（`n=3,342`）`CL=0.0011 / CD=4.58 cts`，零样本 `PROWIM` `CL=0.0410±0.0083`（较基线 `0.0732` 降 44%），跨音速激波告警 `754/755` 联合召回 **`100.00%`**（误报 `0.00%`）；快模式 `route_c_v3_fast` `CD=15.56±1.18 cts / Cp=0.0803` 全 5 折无尖峰全面胜黑盒 `route_a_v3`（`CD=19.04 cts`）。*注：`fold_4` `double_delta` 18°–19° 极端无粘 `|Cp_panel|=265..469` 漏过 Kirchhoff `alpha_cp` 待 Stage C 加物理真空极限饱和修复。
+- [x] 基于统一五折数据库 `unified_cv5_manifest.json`（`12,290` 洁净 L1 / `2,165` 几何实体，4 大 RANS 拓扑）完成正交 `features_v3`（零侧滑 24 通道，`max|r|=0.7540`, `max_VIF=6.735`）全量 5 折交叉验证并完成 **Stage C Kirchhoff 物理真空/吸力平滑饱和**（详见 [rans_head/experiment_records.md](../models/rans_head/experiment_records.md)）：`route_c_v3_sat` 5 折 OOF `CL=0.00563±0.00064 / CD=14.32±1.29 cts (P95 54.6) / CMy=0.00427 / Cp=0.0798±0.0013 (med 0.0657, P95 0.168) / taps=0.0795`，全部 5/5 折无尖峰（`fold_4: 0.1461→0.0801`，`double_delta` 最差算例 `dd_19240101XC α=19°` `RMSE 28.67→0.64`）；附着低马赫（`n=3,342`）`CL=0.0012 / CD=4.54 cts / Cp=0.0341`；零样本 `PROWIM` `CL=0.0457±0.0069`（较基线 `0.0732` 降 `37.6%`）；配对快模式 `route_c_v3_sat_fast` `CD=16.53 cts / Cp=0.0809±0.0019`（`PanelSurrogateNet v3-Sat` 冻结尾迹教师 VJP 余弦 `0.942/0.915/0.944`，非 RANS 梯度真值）。
 
 #### Phase 3：免费 DPanel 大规模预训练快代理 $\hat{F}_p$ 与速度/双模切换验收（`.58`）
 - [ ] 用 DPanel 离线合成覆盖 BWB + 翼身 + 1–3 翼多翼构型（兼容 `GRASS-plane` CST 放样）的 2–5 万例自由尾迹基线及成对几何微扰；
@@ -295,7 +295,7 @@ test/
   2. **双模切换一致性**：将 $F_p^{\text{exact}}$ 切换为 $\hat{F}_p$ 后，端到端 $(C_L, C_D, C_M)$ 增量偏差显著小于总 RANS 误差，且表面梯度方向余弦相似度高。
 
 #### Phase 4：信任域护栏、多翼零样本复测与生成器对接
-- [ ] 分别验证局部马赫数面积分位告警和马氏距离对任务超差的覆盖率、漏报与回退代价，再测 CRM / 串列翼等跨拓扑趋势；
+- [ ] 已完成局部马赫面积分位（`q0.995` vs `q0.998/q0.999/max/dual_q999` 同输入审计，`q0.995` 保留 `0.00%` 附着误报与 `1.37%` 全亚声速误报、`754/755` 联合召回 `94.91%`）、零泄露组外 `MahalanobisTrustMonitor` 与 `CalibratedRiskMonitor` 的覆盖率/超差漏报率及 GPU 回退代价审计（@20% 回退 `Exact`: `CD 14.32→8.87 cts`, `rec25=64.6%/miss=35.4%`, `rec50=74.1%`, 有效延迟 `116.8 ms/例` vs 纯 Exact `581.1 ms/例`）；待补 CRM / 串列翼等跨拓扑多翼零样本趋势复测；
 - [ ] 完成 1 项代表性全几何梯度优化闭环测试（如 BWB/后掠翼跨亚声速降阻优化），并按 Sperry (2026) 准则做优化后精确模式复算审计，验证无明显“代理投机”；
 - [ ] 封装面向 `GRASS-plane` 生成器的标准化冻结适配器接口，并更新 [docs/INTERFACE.md](INTERFACE.md) 与 [STATUS.md](../STATUS.md)。
 
