@@ -432,10 +432,79 @@ def load_design(job, options):
 
 
 def load_benchmark(job, options):
-    """Load a preset benchmark geometry and archived reference results into a Web job."""
+    """Load a preset benchmark geometry or randomly sampled dataset case into a Web job."""
     from tools.web.benchmarks import load_benchmark_record
+    from tools.web.dataset_cases import is_dataset_bench_id, load_dataset_case_record
 
     bench_id = str(options.get("id") or "")
+    if is_dataset_bench_id(bench_id):
+        raw_seed = options.get("seed")
+        seed = int(raw_seed) if raw_seed not in (None, "", -1) else None
+        raw_fold = options.get("fold")
+        fold = int(raw_fold) if raw_fold not in (None, "", -1) else None
+        case_name = str(options.get("case_name") or "").strip() or None
+        mesh_stub, meta, surface_dict, result_dict, logs = load_dataset_case_record(
+            bench_id, seed=seed, case_name=case_name, fold=fold
+        )
+        design = dict(
+            name=bench_id,
+            kind="dataset",
+            readonly=True,
+            design_name=meta.get("dataset"),
+            geom_name=meta.get("geom_name"),
+            case_name=meta.get("case_name"),
+        )
+        job.build = dict(
+            design=design,
+            mesh=dict(vertices=mesh_stub["coordinates"], faces=mesh_stub["faces"]),
+            reference=dict(
+                area=float(mesh_stub["reference_area"]),
+                chord=float(mesh_stub["reference_chord"]),
+                point=list(mesh_stub["reference_point"]),
+            ),
+        )
+        mesh_dir = job.run_dir / "mesh"
+        mesh_dir.mkdir(parents=True, exist_ok=True)
+        (mesh_dir / "surface.json").write_text(json.dumps(surface_dict), encoding="utf-8")
+        mesh_info = dict(
+            panels=len(mesh_stub["faces"]),
+            vertices=len(mesh_stub["coordinates"]),
+            wake_groups=0,
+            wake_panels=0,
+            reference_area=float(mesh_stub["reference_area"]),
+            mesh_type="dataset",
+            tag=meta.get("tag"),
+            size_label=meta.get("size_label"),
+        )
+        mesh_options = dict(
+            size=meta.get("size_label") or "dataset",
+            sizes=[meta.get("size_label") or "dataset"],
+            alpha=float(result_dict.get("alpha", 0.0)),
+        )
+        res = dict(result_dict)
+        res["readonly"] = True
+        res["mesh_info"] = mesh_info
+        job.readonly = True
+        job.mesh_info = mesh_info
+        job.mesh_options = mesh_options
+        job.result = res
+        job.state = "done"
+        job.log = list(logs)
+        for key, value in {
+            "params": {},
+            "bodies": [],
+            "build": job.build,
+            "mesh_info": mesh_info,
+            "mesh_options": mesh_options,
+            "summary": res,
+        }.items():
+            (job.run_dir / (key + ".json")).write_text(json.dumps(value), encoding="utf-8")
+        (job.run_dir / "solve.log").write_text("\n".join(logs) + "\n", encoding="utf-8")
+        record = load_run(job.run_dir.name)
+        record["log"] = list(job.log)
+        record["readonly"] = True
+        return record
+
     mesh, meta, surface_dict, result_dict, logs = load_benchmark_record(bench_id)
     design = dict(
         name=bench_id,

@@ -502,8 +502,26 @@ function updateHint() {
              state.mesh.alpha !== angles()[0]) hint.textContent = '网格参数已变化，请重新生成';
     else hint.textContent = '壁面 ' + state.mesh.faces.length + ' 面板 · 尾迹 ' + state.mesh.wake_panels + ' 面板';
   } else if (state.tab === 'result') {
+    const modeLabels = {
+      quad_cp: '左上: DPanel · 右上: RANS头 · 左下: 实际RANS · 右下: 误差（壁面 Cp）',
+      quad_cf: '左上: DPanel基线 · 右上: RANS头 · 左下: 实际RANS · 右下: 误差（|Cf|）',
+      quad_cf_stream: '左上: DPanel基线 · 右上: RANS头 · 左下: 实际RANS · 右下: 误差（蓝=分离回流 Cf_s<0）',
+      quad_mach: '左上: DPanel · 右上: RANS头 · 左下: 实际RANS · 右下: 误差（局部马赫数 M_loc）',
+      quad_cd_density: '左上: DPanel · 右上: RANS头 · 左下: 实际RANS · 右下: 误差（局部阻力密度 dCD/dA）',
+      quad_delta_cp: '左上: 吸力饱和修正 · 右上: RANS头ΔCp · 左下: 真实ΔCp · 右下: 误差',
+      cp: state.result?.dataset_case ? 'DPanel 壁面 Cp_panel' : '壁面 Cp',
+      cp_rans_head: '最新 RANS 头预测 Cp',
+      cp_delta: 'RANS 头修正 ΔCp（预测 − DPanel）',
+      cp_rans_true: 'RANS 真值 Cp（去锯齿投影）',
+      cp_err_head: 'RANS 头误差（预测 − 真值）',
+      cf_head: '最新 RANS 头壁面 |Cf|',
+      cf_true: 'RANS 真值壁面 |Cf|',
+    };
     hint.textContent = state.result && state.result.field
-      ? (state.resultViewMode.startsWith('dC') ? '沿外法向 · 对称位移' + (state.result.mode === 'free' ? ' · 冻结尾迹' : '') : state.resultViewMode === 'cp' ? '壁面 Cp' : '压力积分 · 半展向') : '切换「收敛/对照」视图或点击求解生成 3D Cp';
+      ? (state.resultViewMode.startsWith('dC')
+          ? '沿外法向 · 对称位移' + (state.result.mode === 'free' ? ' · 冻结尾迹' : '')
+          : (modeLabels[state.resultViewMode] || '压力积分 · 半展向'))
+      : '切换「收敛/对照」视图或点击求解生成 3D Cp';
   }
 }
 
@@ -1152,12 +1170,186 @@ function drawActuatorDisksOverlay(target, project, toScreen) {
   target.restore();
 }
 
+const QUAD_VIEW_SPECS = {
+  quad_cp: {
+    label: 'Cp',
+    unit: '壁面 Cp',
+    panelKey: 'cp',
+    trueKey: 'cp_rans_true',
+    headKey: 'cp_rans_head',
+    errKey: 'cp_err_head',
+    tapPanel: 'cp_panel',
+    tapTrue: 'cp_true',
+    tapHead: 'cp_head',
+    tapErr: 'cp_err',
+    tlTitle: '左上 · DPanel 预测 Cp',
+    blTitle: '左下 · 实际 RANS Cp',
+    trTitle: '右上 · 纯 RANS 头预测 Cp',
+    brTitle: '右下 · 误差 Cp (预测 − 真值)',
+    physicalSigned: false,
+    note: '共享色阶 Cp（左=吸力峰）',
+    digits: 4,
+  },
+  quad_cf: {
+    label: '|Cf|',
+    unit: '壁面 |Cf|',
+    panelKey: 'cf_panel',
+    trueKey: 'cf_true',
+    headKey: 'cf_head',
+    errKey: 'cf_err_head',
+    tlTitle: '左上 · DPanel 平板基线 |Cf|',
+    blTitle: '左下 · 实际 RANS |Cf|',
+    trTitle: '右上 · 纯 RANS 头预测 |Cf|',
+    brTitle: '右下 · 误差 |Cf| (预测 − 真值)',
+    physicalSigned: false,
+    note: '共享色阶 |Cf|（红=高摩阻）',
+    digits: 5,
+  },
+  quad_cf_stream: {
+    label: 'Cf_s',
+    unit: '流向摩阻 Cf_s',
+    panelKey: 'cf_stream_panel',
+    trueKey: 'cf_stream_true',
+    headKey: 'cf_stream_head',
+    errKey: 'cf_stream_err',
+    tlTitle: '左上 · DPanel 平板基线 Cf_s',
+    blTitle: '左下 · 实际 RANS Cf_s',
+    trTitle: '右上 · 纯 RANS 头预测 Cf_s',
+    brTitle: '右下 · 误差 Cf_s (预测 − 真值)',
+    physicalSigned: true,
+    note: '蓝=分离回流 (Cf_s<0) · 白=0 · 红=附着',
+    digits: 5,
+  },
+  quad_mach: {
+    label: 'M_loc',
+    unit: '局部马赫数 M_loc',
+    panelKey: 'mach_panel',
+    trueKey: 'mach_true',
+    headKey: 'mach_head',
+    errKey: 'mach_err',
+    tapPanel: 'mach_panel',
+    tapTrue: 'mach_true',
+    tapHead: 'mach_head',
+    tapErr: 'mach_err',
+    tlTitle: '左上 · DPanel 预测 M_loc',
+    blTitle: '左下 · 实际 RANS M_loc',
+    trTitle: '右上 · 纯 RANS 头预测 M_loc',
+    brTitle: '右下 · 误差 M_loc (预测 − 真值)',
+    physicalSigned: false,
+    note: '共享色阶 M_loc（红=跨音速加速区）',
+    digits: 3,
+  },
+  quad_cd_density: {
+    label: 'f_D',
+    unit: '局部阻力密度 dCD/dA',
+    panelKey: 'cd_dens_panel',
+    trueKey: 'cd_dens_true',
+    headKey: 'cd_dens_head',
+    errKey: 'cd_dens_err',
+    tlTitle: '左上 · DPanel 阻力密度 f_D',
+    blTitle: '左下 · 实际 RANS 阻力密度 f_D',
+    trTitle: '右上 · 纯 RANS 头阻力密度 f_D',
+    brTitle: '右下 · 误差 f_D (预测 − 真值)',
+    physicalSigned: true,
+    note: '蓝=前缘推力 (f_D<0) · 红=阻力 (f_D>0)',
+    digits: 4,
+  },
+  quad_delta_cp: {
+    label: 'ΔCp',
+    unit: '黏性压力修正 ΔCp',
+    panelKey: 'cp_delta_panel',
+    trueKey: 'cp_delta_true',
+    headKey: 'cp_delta',
+    errKey: 'cp_delta_err',
+    tapPanel: 'delta_panel',
+    tapTrue: 'delta_true',
+    tapHead: 'delta_head',
+    tapErr: 'delta_err',
+    tlTitle: '左上 · 基线吸力饱和修正 ΔCp_sat',
+    blTitle: '左下 · 实际 RANS 残差 ΔCp_true',
+    trTitle: '右上 · 纯 RANS 头输出 ΔCp_hat',
+    brTitle: '右下 · 误差 (ΔCp_hat − ΔCp_true)',
+    physicalSigned: true,
+    note: '蓝=增吸力修正 (<0) · 红=降吸力修正 (>0)',
+    digits: 4,
+  },
+};
+
+function signedDivergingColor(scalar, hiAbs, alpha) {
+  const safeHi = Math.max(hiAbs, 1e-12);
+  const end = scalar < 0 ? [24, 91, 193] : [208, 38, 42];
+  const t = Math.min(1, Math.sqrt(Math.abs(scalar / safeHi)));
+  const rgb = end.map((v) => Math.round(245 + (v - 245) * t));
+  return 'rgba(' + rgb.join(',') + ',' + (alpha === undefined ? 0.96 : alpha) + ')';
+}
+
+function computeArrayBounds(arrays, signed, fullRange, errQuantile) {
+  let rawLo = Infinity, rawHi = -Infinity;
+  const vals = [];
+  for (const arr of arrays) {
+    if (!arr) continue;
+    for (let i = 0; i < arr.length; i += 1) {
+      const v = arr[i];
+      if (!Number.isFinite(v)) continue;
+      if (v < rawLo) rawLo = v;
+      if (v > rawHi) rawHi = v;
+      if (!fullRange) vals.push(signed ? Math.abs(v) : v);
+    }
+  }
+  if (rawLo > rawHi) return { lo: -1, hi: 1, rawLo: 0, rawHi: 0, clipped: false };
+  if (signed) {
+    let hi = Math.max(-rawLo, rawHi, 1e-12);
+    let clipped = false;
+    if (!fullRange && vals.length >= 20) {
+      vals.sort((a, b) => a - b);
+      const qHi = sortedQuantile(vals, errQuantile || 0.99);
+      if (qHi > 1e-12 && qHi < hi) { hi = qHi; clipped = true; }
+    }
+    return { lo: -hi, hi, rawLo, rawHi, clipped };
+  }
+  let lo = rawLo, hi = rawHi;
+  if (!fullRange && vals.length >= 20) {
+    vals.sort((a, b) => a - b);
+    const qLo = sortedQuantile(vals, 0.02);
+    const qHi = sortedQuantile(vals, 0.995);
+    if (qHi > qLo) { lo = qLo; hi = qHi; }
+  }
+  if (hi <= lo) { lo -= 1e-6; hi += 1e-6; }
+  return { lo, hi, rawLo, rawHi, clipped: lo > rawLo + 1e-9 || hi < rawHi - 1e-9 };
+}
+
 function sceneField() {
   const field = state.result && state.result.field;
   if (!field || !field.cp || !field.cp.length) return null;
   const key = state.resultViewMode;
+  if (Object.prototype.hasOwnProperty.call(QUAD_VIEW_SPECS, key)) {
+    const spec = QUAD_VIEW_SPECS[key];
+    if (!field[spec.headKey]) return null;
+    const panelArr = field[spec.panelKey] || null;
+    const trueArr = field[spec.trueKey] || null;
+    const headArr = field[spec.headKey];
+    const errArr = field[spec.errKey] || null;
+    return {
+      vertices: field.vertices,
+      faces: field.faces,
+      wake: field.wake_faces || [],
+      mode: 'quad_compare',
+      quadKey: key,
+      spec,
+      panelArr,
+      trueArr,
+      headArr,
+      errArr,
+      taps3d: (spec.tapTrue && field.taps_3d && field.taps_3d[spec.tapTrue]) ? field.taps_3d : null,
+      mirror: false,
+      fitFacesOnly: true,
+    };
+  }
   if (!field[key]) return null;
-  return { vertices: field.vertices, faces: field.faces, cp: field[key], sensitivity: key !== 'cp',
+  const isSigned = key === 'dCL_dn' || key === 'dCD_dn' || key === 'cp_delta' || key === 'cp_err_head';
+  const isCf = key === 'cf_head' || key === 'cf_true';
+  return { vertices: field.vertices, faces: field.faces, cp: field[key], sensitivity: isSigned,
+           isCf, fieldKey: key,
            refined: key === 'cp' && field.refined, refinedWake: key === 'cp' && field.refined_wake,
            wake: field.wake_faces || [], mode: 'cp', mirror: false, fitFacesOnly: true };
 }
@@ -1229,13 +1421,23 @@ function drawSpanwisePressure(kind, width, height, result, targetContext) {
   if (!field || !field.cp || !field.faces || !field.vertices) return false;
   const alpha = Number(result.alpha ?? result.options?.alpha ?? 0) * Math.PI / 180;
   const referenceArea = Number(field.reference_area || result.reference_area || (result.mesh_info && result.mesh_info.reference_area) || 1);
-  const distribution = spanwisePressure(field, alpha, referenceArea);
-  if (!distribution) return false;
-  const { edges } = distribution;
+
+  const seriesSpecs = [{ label: 'DPanel', color: '#60a5fa', dashed: true, cpArr: field.cp }];
+  if (field.cp_rans_head) seriesSpecs.push({ label: 'RANS头预测', color: '#58c98a', dashed: false, cpArr: field.cp_rans_head });
+  if (field.cp_rans_true) seriesSpecs.push({ label: '实际RANS', color: '#f59e0b', dashed: false, cpArr: field.cp_rans_true });
+
+  const distributions = seriesSpecs.map((s) => ({
+    ...s,
+    dist: spanwisePressure({ ...field, cp: s.cpArr }, alpha, referenceArea),
+  })).filter((s) => s.dist);
+  if (!distributions.length) return false;
+  const edges = distributions[0].dist.edges;
   const yMax = edges[edges.length - 1];
-  const values = distribution[kind];
-  const maxAbs = values.reduce((largest, value) => Math.max(largest, Math.abs(value)), 1e-9);
-  const pad = { left: 74, right: 24, top: 38, bottom: 48 };
+  let maxAbs = 1e-9;
+  distributions.forEach((s) => {
+    s.dist[kind].forEach((v) => { maxAbs = Math.max(maxAbs, Math.abs(v)); });
+  });
+  const pad = { left: 74, right: 24, top: 44, bottom: 48 };
   const plotWidth = width - pad.left - pad.right, plotHeight = height - pad.top - pad.bottom;
   context.fillStyle = '#0d1116'; context.fillRect(0, 0, width, height);
   context.strokeStyle = '#34404e'; context.lineWidth = 1; context.beginPath();
@@ -1244,21 +1446,45 @@ function drawSpanwisePressure(kind, width, height, result, targetContext) {
   context.strokeStyle = '#283340'; context.beginPath(); context.moveTo(pad.left, zeroY); context.lineTo(width - pad.right, zeroY); context.stroke();
   context.fillStyle = '#dce6f2'; context.font = 'bold 15px "Microsoft YaHei", sans-serif';
   context.fillText(kind === 'lift' ? '压力积分升力展向分布' : '压力积分阻力展向分布', pad.left, 24);
+  if (distributions.length > 1) {
+    let lx = pad.left + 190;
+    context.font = '12px "Microsoft YaHei", sans-serif';
+    distributions.forEach((s) => {
+      context.save();
+      context.strokeStyle = s.color;
+      context.lineWidth = 2.2;
+      if (s.dashed) context.setLineDash([5, 3]);
+      context.beginPath(); context.moveTo(lx, 20); context.lineTo(lx + 18, 20); context.stroke();
+      context.setLineDash([]);
+      context.fillStyle = '#d7e3f1';
+      context.fillText(s.label, lx + 23, 24);
+      context.restore();
+      lx += context.measureText(s.label).width + 44;
+    });
+  }
   context.fillStyle = '#9aa7b8'; context.font = '13px "Microsoft YaHei", sans-serif';
   context.fillText((kind === 'lift' ? 'dCL/d|y|' : 'dCD/d|y|') + ' [1/m]', 8, pad.top + 8);
   context.fillText('0', pad.left - 18, zeroY + 4);
   context.fillText(field.span_edges ? '尾缘站位 |y| [m]' : '半展向 |y| [m]', width / 2 - 52, height - 14);
   context.fillText('0', pad.left - 4, height - pad.bottom + 20);
   context.fillText(yMax.toFixed(2), width - pad.right - 36, height - pad.bottom + 20);
-  context.strokeStyle = kind === 'lift' ? '#58c98a' : '#e0a15c'; context.lineWidth = 2; context.beginPath();
-  values.forEach((value, i) => {
-    const x1 = pad.left + plotWidth * edges[i] / yMax;
-    const x2 = pad.left + plotWidth * edges[i + 1] / yMax;
-    const y = zeroY - value / maxAbs * (plotHeight * 0.46);
-    if (i === 0) context.moveTo(x1, y); else context.lineTo(x1, y);
-    context.lineTo(x2, y);
+  distributions.forEach((s) => {
+    const values = s.dist[kind];
+    context.save();
+    context.strokeStyle = s.color;
+    context.lineWidth = 2.1;
+    if (s.dashed) context.setLineDash([6, 4]);
+    context.beginPath();
+    values.forEach((value, i) => {
+      const x1 = pad.left + plotWidth * edges[i] / yMax;
+      const x2 = pad.left + plotWidth * edges[i + 1] / yMax;
+      const y = zeroY - value / maxAbs * (plotHeight * 0.46);
+      if (i === 0) context.moveTo(x1, y); else context.lineTo(x1, y);
+      context.lineTo(x2, y);
+    });
+    context.stroke();
+    context.restore();
   });
-  context.stroke();
   return true;
 }
 
@@ -2302,6 +2528,214 @@ function drawPolar(rows, width, height) {
   drawCompare(state.rawResult, width, height);
 }
 
+function drawTapsOverlay(target, tapXyz, tapVals, width, height, bounds, signed) {
+  if (!tapXyz || !tapVals || !tapXyz.length) return;
+  const center = viewFit.center;
+  const radius = viewFit.radius;
+  const scale = 0.46 * Math.min(width, height) / radius * cam.zoom;
+  const pts = tapXyz.map((p, idx) => {
+    const pr = viewMatrix([p[0] - center[0], p[1] - center[1], p[2] - center[2]], cam);
+    return { sx: width / 2 + pr.sx * scale, sy: height / 2 + pr.sy * scale, depth: pr.depth, v: tapVals[idx] };
+  });
+  pts.sort((a, b) => b.depth - a.depth);
+  target.save();
+  for (const pt of pts) {
+    if (!Number.isFinite(pt.v)) continue;
+    target.fillStyle = signed
+      ? signedDivergingColor(pt.v, bounds.hi, 0.96)
+      : cpColor(pt.v, bounds.lo, bounds.hi, 0.96);
+    target.beginPath();
+    target.arc(pt.sx, pt.sy, 3.6, 0, Math.PI * 2);
+    target.fill();
+    target.strokeStyle = 'rgba(0,0,0,0.65)';
+    target.lineWidth = 0.8;
+    target.stroke();
+  }
+  target.restore();
+}
+
+function drawIntegralCard(target, x, y, w, h, title, lines, accent) {
+  target.save();
+  target.fillStyle = 'rgba(13, 19, 28, 0.86)';
+  target.strokeStyle = accent || '#38506b';
+  target.lineWidth = 1.2;
+  target.fillRect(x, y, w, h);
+  target.strokeRect(x, y, w, h);
+  target.font = '600 12px "Microsoft YaHei", sans-serif';
+  target.fillStyle = '#dce8f7';
+  target.fillText(title, x + 12, y + 22);
+  target.font = '11.5px Consolas, "Microsoft YaHei", sans-serif';
+  target.fillStyle = '#b4c6db';
+  lines.forEach((ln, idx) => target.fillText(ln, x + 12, y + 42 + idx * 17));
+  target.restore();
+}
+
+function drawQuadCompare(scene, width, height) {
+  const halfW = width / 2;
+  const halfH = height / 2;
+  const spec = scene.spec;
+  const dc = state.result?.dataset_case || {};
+  const ci = dc.case_info || {};
+  const mi = dc.model_info || {};
+  const mts = dc.metrics || {};
+  const lds = dc.loads || {};
+  const gds = dc.guards || {};
+  const isTapOnly = !scene.trueArr && Boolean(scene.taps3d);
+  const isIntegralOnly = !scene.trueArr && !scene.taps3d;
+
+  const physRefs = isTapOnly
+    ? [scene.headArr, scene.taps3d[spec.tapTrue]]
+    : [scene.trueArr || scene.headArr, scene.headArr];
+  const sharedBounds = computeArrayBounds(physRefs, Boolean(spec.physicalSigned), !!state.cpFullRange, 0.99);
+
+  const errSource = scene.errArr || (isTapOnly ? scene.taps3d[spec.tapErr] : null);
+  const errBounds = errSource ? computeArrayBounds([errSource], true, !!state.cpFullRange, 0.99) : null;
+
+  const renderQuad = (qx, qy, arr, opts) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(qx, qy, halfW, halfH);
+    ctx.clip();
+    ctx.translate(qx, qy);
+    const sc = arr
+      ? { vertices: scene.vertices, faces: scene.faces, cp: arr, mode: 'cp', mirror: false, sensitivity: Boolean(opts.signed) }
+      : { vertices: scene.vertices, faces: scene.faces, mode: 'plain', mirror: false, sensitivity: false };
+    renderScene(sc, halfW, halfH, { boundsOverride: opts.bounds, skipLegend: true, overlays: false });
+    if (opts.tapVals) {
+      drawTapsOverlay(ctx, scene.taps3d.xyz, opts.tapVals, halfW, halfH, opts.bounds, Boolean(opts.signed));
+    }
+    ctx.restore();
+  };
+
+  // Top-Left: DPanel prediction
+  renderQuad(0, 0, scene.panelArr, { bounds: sharedBounds, signed: spec.physicalSigned });
+  // Top-Right: Pure RANS head prediction
+  renderQuad(halfW, 0, scene.headArr, { bounds: sharedBounds, signed: spec.physicalSigned });
+  // Bottom-Left: Actual RANS (dense / 3D taps / integral-only wind tunnel)
+  renderQuad(0, halfH, scene.trueArr, {
+    bounds: sharedBounds,
+    signed: spec.physicalSigned,
+    tapVals: isTapOnly ? scene.taps3d[spec.tapTrue] : null,
+  });
+  // Bottom-Right: Error (Head - Actual RANS)
+  renderQuad(halfW, halfH, scene.errArr, {
+    bounds: errBounds || sharedBounds,
+    signed: true,
+    tapVals: isTapOnly ? scene.taps3d[spec.tapErr] : null,
+  });
+
+  // Translucent wind-tunnel integral cards when no spatial ground truth exists (e.g. PROWIM)
+  if (isIntegralOnly) {
+    const lt = lds.rans_true || {};
+    const lh = lds.rans_head || {};
+    const fmt = (v, d) => (v == null || !Number.isFinite(Number(v)) ? '-' : Number(v).toFixed(d));
+    drawIntegralCard(ctx, 14, halfH + 54, Math.min(280, halfW - 28), 88, '风洞/积分真值（无壁面场）', [
+      'CL  = ' + fmt(lt.CL, 4),
+      'CD  = ' + (lt.CD == null ? '-' : (Number(lt.CD) * 1e4).toFixed(1) + ' cts'),
+      'CMy = ' + fmt(lt.CM_y, 4),
+    ], '#f59e0b');
+    const dcl = (lt.CL != null && lh.CL != null) ? (lh.CL - lt.CL) : null;
+    const dcd = (lt.CD != null && lh.CD != null) ? ((lh.CD - lt.CD) * 1e4) : null;
+    drawIntegralCard(ctx, halfW + 14, halfH + 54, Math.min(290, halfW - 28), 88, '积分载荷误差 (RANS头 − 真值)', [
+      'ΔCL = ' + (dcl == null ? '-' : (dcl >= 0 ? '+' : '') + dcl.toFixed(4)),
+      'ΔCD = ' + (dcd == null ? '-' : (dcd >= 0 ? '+' : '') + dcd.toFixed(1) + ' cts'),
+      '模型 = ' + (mi.is_oof ? '未见 OOF' : '零样本外推'),
+    ], '#ef4444');
+  }
+
+  // Grid dividers
+  ctx.save();
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(halfW, 0); ctx.lineTo(halfW, height);
+  ctx.moveTo(0, halfH); ctx.lineTo(width, halfH);
+  ctx.stroke();
+
+  const fmtNum = (v, d) => (v == null || !Number.isFinite(Number(v)) ? '-' : Number(v).toFixed(d));
+  const subTL = [];
+  const subTR = [];
+  const subBL = [];
+  const subBR = [];
+  const qk = scene.quadKey;
+  if (qk === 'quad_cp') {
+    if (mts.cp_rmse_panel != null) subTL.push('RMSE vs 真值 ' + fmtNum(mts.cp_rmse_panel, 4));
+    else if (mts.tap_rmse_panel != null) subTL.push('测点RMSE ' + fmtNum(mts.tap_rmse_panel, 4));
+    if (lds.panel_inviscid?.CL != null) subTL.push('CL ' + fmtNum(lds.panel_inviscid.CL, 4));
+    if (mts.cp_rmse_head != null) subTR.push('RMSE vs 真值 ' + fmtNum(mts.cp_rmse_head, 4));
+    else if (mts.tap_rmse_head != null) subTR.push('测点RMSE ' + fmtNum(mts.tap_rmse_head, 4));
+    if (lds.rans_head?.CL != null) subTR.push('CL ' + fmtNum(lds.rans_head.CL, 4));
+    if (lds.rans_true?.CL != null) subBL.push('CL ' + fmtNum(lds.rans_true.CL, 4));
+    if (isTapOnly) subBL.push('3D 稀疏测压点 (' + (ci.n_taps || 0) + ' 个)');
+    if (mts.cp_p95_err != null) subBR.push('P95|err| ' + fmtNum(mts.cp_p95_err, 4));
+    if (gds.pred_cd_err_counts != null) subBR.push('风险预测 ' + fmtNum(gds.pred_cd_err_counts, 1) + ' cts');
+  } else if (qk === 'quad_cf') {
+    if (mts.cf_rmse_base != null) subTL.push('Cf RMSE ' + fmtNum(mts.cf_rmse_base, 5));
+    if (mts.cf_rmse_head != null) subTR.push('Cf RMSE ' + fmtNum(mts.cf_rmse_head, 5));
+    if (lds.rans_head?.CD_friction != null) subTR.push('CDf ' + (lds.rans_head.CD_friction * 1e4).toFixed(1) + ' cts');
+  } else if (qk === 'quad_cf_stream') {
+    if (mts.sep_area_frac_head != null) subTR.push('分离区 ' + (mts.sep_area_frac_head * 100).toFixed(2) + '%');
+    if (mts.sep_area_frac_true != null) subBL.push('分离区 ' + (mts.sep_area_frac_true * 100).toFixed(2) + '%');
+    if (mts.cf_stream_rmse_head != null) subBR.push('RMSE ' + fmtNum(mts.cf_stream_rmse_head, 5));
+  } else if (qk === 'quad_mach') {
+    if (mts.mach_rmse_panel != null) subTL.push('M_loc RMSE ' + fmtNum(mts.mach_rmse_panel, 4));
+    if (mts.mach_rmse_head != null) subTR.push('M_loc RMSE ' + fmtNum(mts.mach_rmse_head, 4));
+    if (gds.max_local_mach != null) subTR.push('max M_loc ' + fmtNum(gds.max_local_mach, 3));
+    if (gds.shock_onset_warning != null) subBR.push(gds.shock_onset_warning ? '激波护栏告警' : '无激波');
+  } else if (qk === 'quad_cd_density') {
+    if (mts.cd_dens_rmse_panel != null) subTL.push('RMSE ' + fmtNum(mts.cd_dens_rmse_panel, 4));
+    if (mts.cd_dens_rmse_head != null) subTR.push('RMSE ' + fmtNum(mts.cd_dens_rmse_head, 4));
+    if (lds.rans_head?.CD != null) subTR.push('CD ' + (lds.rans_head.CD * 1e4).toFixed(1) + ' cts');
+    if (lds.rans_true?.CD != null) subBL.push('CD ' + (lds.rans_true.CD * 1e4).toFixed(1) + ' cts');
+  } else if (qk === 'quad_delta_cp') {
+    if (gds.suction_saturation) subTL.push('Kirchhoff 吸力饱和已启用');
+    if (mts.cp_rmse_head != null) subBR.push('RMSE ' + fmtNum(mts.cp_rmse_head, 4));
+  }
+
+  const trBadge = mi.is_oof ? ' (未见 OOF)' : (mi.ckpt_rel ? ' (外推)' : '');
+  const drawHeader = (hx, hy, title, sub) => {
+    ctx.font = '600 12.5px "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = '#e5edf7';
+    ctx.fillText(title, hx + 12, hy + 22);
+    if (sub) {
+      ctx.font = '11px Consolas, "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#92a8c2';
+      ctx.fillText(sub, hx + 12, hy + 39);
+    }
+  };
+  drawHeader(0, 0, spec.tlTitle, subTL.join(' · '));
+  drawHeader(halfW, 0, spec.trTitle + trBadge, subTR.join(' · '));
+  drawHeader(0, halfH, isTapOnly ? (spec.blTitle + ' (测压点)') : spec.blTitle, subBL.join(' · '));
+  drawHeader(halfW, halfH, spec.brTitle, subBR.join(' · '));
+  ctx.restore();
+
+  // Shared primary colorbar (left column, TL/BL/TR)
+  const leg = el('legend');
+  leg.classList.remove('hidden');
+  leg.classList.add('quad-physical');
+  leg.classList.toggle('signed', Boolean(spec.physicalSigned));
+  el('cpMax').textContent = sharedBounds.lo.toPrecision(spec.digits);
+  el('cpMin').textContent = sharedBounds.hi.toPrecision(spec.digits);
+  leg.querySelector('.legend-note').textContent =
+    spec.note + (sharedBounds.clipped ? ' · 截断' : (state.cpFullRange ? ' · 全范围' : ''));
+
+  // Dedicated signed error colorbar (bottom-right quadrant)
+  const errLeg = el('errorLegend');
+  if (errLeg) {
+    if (errBounds) {
+      errLeg.classList.remove('hidden');
+      errLeg.classList.add('signed');
+      el('errMin').textContent = errBounds.lo.toPrecision(spec.digits);
+      el('errMax').textContent = errBounds.hi.toPrecision(spec.digits);
+      errLeg.querySelector('.legend-note').textContent =
+        '右下误差 ' + spec.label + (errBounds.clipped ? ' · P99截断' : ' · 全范围');
+    } else {
+      errLeg.classList.add('hidden');
+    }
+  }
+  drawAxes(width, height);
+}
+
 function draw() {
   syncCanvasSize();
   const ratio = window.devicePixelRatio || 1;
@@ -2309,6 +2743,10 @@ function draw() {
   const width = view.width / ratio, height = view.height / ratio;
   ctx.fillStyle = '#0d1116';
   ctx.fillRect(0, 0, width, height);
+  const errLeg = el('errorLegend');
+  const mainLeg = el('legend');
+  if (errLeg) errLeg.classList.add('hidden');
+  if (mainLeg) mainLeg.classList.remove('quad-physical');
   if (state.tab === 'result' && state.resultViewMode === 'convergence' && state.rawResult?.convergence) {
     el('viewEmpty').style.display = 'none';
     el('legend').classList.add('hidden');
@@ -2346,6 +2784,10 @@ function draw() {
   }
   const key = state.tab + '|' + (state.jobId || state.build?.job || '') + '|' + scene.mode + '|' + scene.vertices.length;
   if (viewFit.key !== key) { fitScene(scene); viewFit.key = key; }
+  if (scene.mode === 'quad_compare') {
+    drawQuadCompare(scene, width, height);
+    return;
+  }
   renderScene(scene, width, height);
   drawAxes(width, height);
   el('legend').classList.toggle('hidden', !(scene.mode === 'cp'));
@@ -2387,19 +2829,31 @@ function renderScene(scene, width, height, targetOptions) {
 
   let cpLo = 0, cpHi = 1;
   if (scene.cp) {
-    const bounds = computeCpBounds(scene.cp, scene.faces.length, !!scene.sensitivity, !!state.cpFullRange);
+    const bounds = options.boundsOverride || computeCpBounds(scene.cp, scene.faces.length, !!scene.sensitivity, !!state.cpFullRange);
     cpLo = bounds.lo;
     cpHi = bounds.hi;
-    el('legend').classList.toggle('signed', !!scene.sensitivity);
-    el('cpMax').textContent = cpLo.toPrecision(5);
-    el('cpMin').textContent = cpHi.toPrecision(5);
-    el('legend').querySelector('.legend-note').textContent = scene.sensitivity
-      ? (state.resultViewMode === 'dCL_dn' ? '∂CL/∂n' : '∂CD/∂n') + ' · m⁻¹'
-      : '壁面 Cp · α ' + state.result.alpha + '°' +
-        (bounds.clipped
-          ? ' · 2%–99.5%（极值 ' + bounds.rawLo.toFixed(2) + '..' + bounds.rawHi.toFixed(2) + '）'
-          : (state.cpFullRange ? ' · 全范围' : '')) +
-        (scene.refined?.some?.(Boolean) || scene.refinedWake?.some?.(Boolean) ? ' · 洋红线：加密区' : '');
+    if (!options.skipLegend) {
+      el('legend').classList.toggle('signed', !!scene.sensitivity);
+      el('cpMax').textContent = cpLo.toPrecision(5);
+      el('cpMin').textContent = cpHi.toPrecision(5);
+      const keyLabelMap = {
+        cp_delta: 'ΔCp (RANS头 − DPanel)',
+        cp_err_head: 'Cp 误差 (预测 − 真值)',
+        cp_rans_head: 'RANS 头预测 Cp',
+        cp_rans_true: 'RANS 真值 Cp',
+        cf_head: 'RANS 头 |Cf|',
+        cf_true: 'RANS 真值 |Cf|',
+      };
+      el('legend').querySelector('.legend-note').textContent = scene.sensitivity
+        ? (state.resultViewMode === 'dCL_dn' ? '∂CL/∂n · m⁻¹'
+          : state.resultViewMode === 'dCD_dn' ? '∂CD/∂n · m⁻¹'
+          : (keyLabelMap[scene.fieldKey] || '差分'))
+        : (keyLabelMap[scene.fieldKey] || ('壁面 Cp · α ' + state.result.alpha + '°')) +
+          (bounds.clipped
+            ? ' · 2%–99.5%（极值 ' + bounds.rawLo.toFixed(2) + '..' + bounds.rawHi.toFixed(2) + '）'
+            : (state.cpFullRange ? ' · 全范围' : '')) +
+          (scene.refined?.some?.(Boolean) || scene.refinedWake?.some?.(Boolean) ? ' · 洋红线：加密区' : '');
+    }
   }
 
   const toScreen = (p) => [width / 2 + p.sx * scale, height / 2 + p.sy * scale];
@@ -2415,7 +2869,7 @@ function renderScene(scene, width, height, targetOptions) {
       const scalar = scene.cp[item.index];
       if (scene.sensitivity) {
         const end = scalar < 0 ? [24,91,193] : [208,38,42];
-        const t = Math.sqrt(Math.abs(scalar/cpHi));
+        const t = Math.min(1, Math.sqrt(Math.abs(scalar / Math.max(cpHi, 1e-12))));
         target.fillStyle = 'rgb(' + end.map(v => Math.round(245+(v-245)*t)).join(',') + ')';
       } else target.fillStyle = cpColor(scalar, cpLo, cpHi, 0.95);
       target.fill();
@@ -2557,6 +3011,8 @@ function openResult(result) {
 
   if (result?.convergence) {
     state.resultViewMode = el('resultViewMode').value = 'convergence';
+  } else if (result?.dataset_case && result?.field?.cp_rans_head) {
+    state.resultViewMode = el('resultViewMode').value = 'quad_cp';
   } else if (result?.reference_polars) {
     state.resultViewMode = el('resultViewMode').value = 'compare';
   } else if (state.batch) {
@@ -2732,8 +3188,27 @@ function renderResult() {
   }
   const modes = el('resultViewMode');
   for (const key of ['dCL_dn','dCD_dn']) modes.querySelector('[value="'+key+'"]').disabled = !state.result?.field?.[key];
+  const f = state.result?.field || {};
+  const dsModeChecks = {
+    quad_cp: Boolean(f.cp && f.cp_rans_head),
+    quad_cf: Boolean(f.cf_head),
+    quad_cf_stream: Boolean(f.cf_stream_head),
+    quad_mach: Boolean(f.mach_head),
+    quad_cd_density: Boolean(f.cd_dens_head),
+    quad_delta_cp: Boolean(f.cp_delta && f.cp_rans_head),
+    cp_rans_head: Boolean(f.cp_rans_head),
+    cp_delta: Boolean(f.cp_delta),
+    cp_rans_true: Boolean(f.cp_rans_true),
+    cp_err_head: Boolean(f.cp_err_head),
+    cf_head: Boolean(f.cf_head),
+    cf_true: Boolean(f.cf_true),
+  };
+  Object.entries(dsModeChecks).forEach(([k, avail]) => {
+    const opt = modes.querySelector('[value="' + k + '"]');
+    if (opt) opt.hidden = opt.disabled = !avail;
+  });
   if (modes.selectedOptions[0]?.disabled) {
-    state.resultViewMode = modes.value = hasConv ? 'convergence' : (hasCmp ? 'compare' : 'cp');
+    state.resultViewMode = modes.value = hasConv ? 'convergence' : (dsModeChecks.quad_cp ? 'quad_cp' : (hasCmp ? 'compare' : 'cp'));
     renderPolarSeriesBar();
   }
   const table = el('resultTable');
@@ -2852,6 +3327,34 @@ function renderResult() {
   if (options.solve_device) setResultRow('线性求解设备', options.solve_device.toUpperCase());
   if (result.kutta) setResultRow('Kutta 闭包', result.kutta);
   if (result.ncpu !== undefined) setResultRow('CPU 线程', String(result.ncpu));
+  if (result.dataset_case) {
+    const dc = result.dataset_case;
+    const ci = dc.case_info || {};
+    const mi = dc.model_info || {};
+    const lds = dc.loads || {};
+    const mts = dc.metrics || {};
+    const gds = dc.guards || {};
+    setResultRow('数据集 / 几何 / 算例', (ci.dataset || '-') + ' / ' + (ci.geom_name || '-') + ' / ' + (ci.case_name || '-'));
+    setResultRow('工况 (α / M / Re)', Number(ci.alpha_deg).toFixed(2) + '° / ' + Number(ci.mach).toFixed(3) + ' / ' + Number(ci.reynolds).toExponential(2));
+    setResultRow('最新 RANS 头检查点', (mi.ckpt_rel || '-') + ' (' + (mi.feature_version || '-') + ', ep=' + (mi.best_epoch ?? '-') + (mi.is_oof ? ', 严格未见 OOF' : ', 外推') + ')');
+    const fmtTri = (obj) => obj ? ('CL ' + fmt(obj.CL, 4) + ' / CD ' + (obj.CD == null ? '-' : (Number(obj.CD) * 1e4).toFixed(1) + 'cts') + ' / CMy ' + fmt(obj.CM_y, 4)) : '-';
+    setResultRow('无粘 DPanel', fmtTri(lds.panel_inviscid));
+    setResultRow('DPanel + 平板 Cf 基线', fmtTri(lds.panel_baseline));
+    setResultRow('最新 RANS 头预测', fmtTri(lds.rans_head));
+    setResultRow('RANS / 风洞真值', fmtTri(lds.rans_true));
+    if (mts.cp_rmse_head != null) {
+      setResultRow('壁面 Cp RMSE (DPanel → RANS头)', fmt(mts.cp_rmse_panel, 4) + ' → ' + fmt(mts.cp_rmse_head, 4));
+    }
+    if (mts.cf_rmse_head != null) {
+      setResultRow('壁面 Cf RMSE (基线 → RANS头)', fmt(mts.cf_rmse_base, 5) + ' → ' + fmt(mts.cf_rmse_head, 5));
+    }
+    if (mts.tap_rmse_head != null) {
+      setResultRow('真实测压点 Cp RMSE (DPanel → RANS头)', fmt(mts.tap_rmse_panel, 4) + ' → ' + fmt(mts.tap_rmse_head, 4) + ' (' + (ci.n_taps || 0) + ' 点)');
+    }
+    if (gds.ood_warning != null || gds.shock_onset_warning != null) {
+      setResultRow('护栏 (OOD / 激波)', (gds.ood_warning ? 'OOD告警' : '域内') + ' (conf=' + fmt(gds.confidence, 3) + ') / ' + (gds.shock_onset_warning ? '激波告警' : '无激波') + ' (max M_loc=' + fmt(gds.max_local_mach, 3) + ')', Boolean(gds.ood_warning || gds.shock_onset_warning));
+    }
+  }
   if (result.note) setResultRow('对照说明', result.note, false);
   if (result.span_efficiency != null) setResultRow('展向效率 e', fmt(result.span_efficiency, 4));
   const refs = rawRes?.references || rawRes?.convergence?.references;
@@ -2877,7 +3380,9 @@ function renderResult() {
 function applyReadOnly() {
   const locked = Boolean(state.readOnly);
   if (el('readonlyBadge')) el('readonlyBadge').hidden = !locked || !state.result;
-  if (el('unlockCase')) el('unlockCase').hidden = !locked;
+  const isDataset = state.build?.design?.kind === 'dataset';
+  if (el('unlockCase')) el('unlockCase').hidden = !locked || isDataset;
+  if (el('resampleDataset')) el('resampleDataset').hidden = !isDataset;
   if (el('caseActions')) el('caseActions').hidden = !(state.build?.design);
   if (locked || state.busy) {
     READONLY_LOCK_IDS.forEach((id) => { if (el(id)) el(id).disabled = true; });
@@ -2889,6 +3394,7 @@ function applyReadOnly() {
     });
   }
   if (el('unlockCase')) el('unlockCase').disabled = state.busy;
+  if (el('resampleDataset')) el('resampleDataset').disabled = state.busy;
   if (el('editParts')) el('editParts').disabled = state.busy;
 }
 
@@ -3172,10 +3678,12 @@ async function refreshRunHistory() {
 
 function showDesign(design) {
   const active = Boolean(design);
+  const isDataset = design?.kind === 'dataset';
   for (const id of ['partList', 'editor']) el(id).closest('.card').hidden = active;
   if (el('caseActions')) el('caseActions').hidden = !active;
   el('editParts').hidden = !active;
-  if (el('unlockCase')) el('unlockCase').hidden = !(active && state.readOnly);
+  if (el('unlockCase')) el('unlockCase').hidden = !(active && state.readOnly && !isDataset);
+  if (el('resampleDataset')) el('resampleDataset').hidden = !isDataset;
   el('build').hidden = active;
   if (active && el('benchmarkName').querySelector('option[value="' + design.name + '"]')) {
     el('benchmarkName').value = design.name;
@@ -3206,10 +3714,25 @@ el('loadBenchmark').onclick = async () => {
     const data = await api('/api/benchmark', { id: benchId });
     applyRunRecord(data);
     el('runHistory').value = '';
-    logLine('已加载只读对照结果与三维几何：' + benchId);
+    logLine((benchId.startsWith('dataset:') ? '已随机加载数据集算例与 DPanel/RANS 头对照：' : '已加载只读对照结果与三维几何：') + benchId);
   } catch (error) { logLine('[错误] ' + error.message); }
   finally { setBusy(false); }
 };
+
+if (el('resampleDataset')) {
+  el('resampleDataset').addEventListener('click', async () => {
+    const benchId = state.build?.design?.name || el('benchmarkName').value;
+    if (!benchId || !benchId.startsWith('dataset:') || state.busy) return;
+    setBusy(true);
+    try {
+      const data = await api('/api/benchmark', { id: benchId });
+      applyRunRecord(data);
+      el('runHistory').value = '';
+      logLine('已重新随机抽样：' + (data.result?.dataset_case?.case_info?.case_name || benchId));
+    } catch (error) { logLine('[错误] ' + error.message); }
+    finally { setBusy(false); }
+  });
+}
 
 el('unlockCase').addEventListener('click', async () => {
   if (state.busy || !state.jobId) return;
@@ -3380,11 +3903,14 @@ el('newWorkbench').addEventListener('click', () => {
   window.location.reload();
 });
 ['alpha', 'size'].forEach((id) => el(id).addEventListener('input', updateHint));
-el('legend').addEventListener('click', () => {
-  if (state.resultViewMode !== 'cp') return;
+const toggleFullRange = () => {
+  if (is2dChartView()) return;
   state.cpFullRange = !state.cpFullRange;
+  cpBoundsCache = null;
   draw();
-});
+};
+el('legend').addEventListener('click', toggleFullRange);
+if (el('errorLegend')) el('errorLegend').addEventListener('click', toggleFullRange);
 
 function renderDevices(devices, preferredId) {
   state.devices = devices || [{ id: 'cpu', label: 'CPU', available: true }];

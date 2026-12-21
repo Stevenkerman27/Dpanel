@@ -28,6 +28,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from scipy.spatial import cKDTree
 
+from panel.neural import load_rans_mesh_smoothing_config
 from panel.p1_lifting_g1 import _quad_flip_bd, make_wing
 from panel.p1_symmetry import mirror_faces
 from tools.neural.precompute_engine import AeroCaseSpec, file_sha256
@@ -194,11 +195,11 @@ def map_taps_to_faces(
     xyz: np.ndarray,
     faces: np.ndarray,
     *,
-    k: int = 3,
+    k: int | None = None,
     use_xy_only: bool = False,
-    normal_z_thresh: float = 0.1,
+    normal_z_thresh: float | None = None,
     max_dist: float | None = None,
-    eps: float = 1e-8,
+    eps: float | None = None,
 ) -> dict[str, np.ndarray]:
     """Map real sparse pressure taps onto K nearest same-side DPanel faces with IDW weights.
 
@@ -210,6 +211,10 @@ def map_taps_to_faces(
         max_dist: Optional maximum nearest-face distance; taps farther away (e.g. beyond a clipped
             wingtip) are masked out (``tap_mask=False``) instead of snapping to boundary faces.
     """
+    tcfg = load_rans_mesh_smoothing_config().taps
+    k = tcfg.k_nearest if k is None else int(k)
+    normal_z_thresh = tcfg.normal_z_thresh if normal_z_thresh is None else float(normal_z_thresh)
+    eps = tcfg.idw_eps if eps is None else float(eps)
     pts = np.asarray(tap_coords, dtype=np.float64)
     side = np.asarray(tap_side, dtype=np.int64).reshape(-1)
     cp = np.asarray(tap_cp, dtype=np.float64).reshape(-1)
@@ -289,12 +294,19 @@ def _build_optiwing3d_mesh(
     coords_9x192x2: np.ndarray,
     span_stations_9: np.ndarray,
     *,
-    half_span: float = 2.50,
-    nc: int = 18,
-    ns_half: int = 16,
-    cap_panels: int = 4,
+    half_span: float | None = None,
+    nc: int | None = None,
+    ns_half: int | None = None,
+    cap_panels: int | None = None,
+    min_half_thickness: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Loft watertight symmetric sharp-TE rectangular 3D wing (b/2=2.5c) from 9 ADflow sections."""
+    owcfg = load_rans_mesh_smoothing_config().mesh_extraction.optiwing3d_loft
+    half_span = owcfg.half_span if half_span is None else float(half_span)
+    nc = owcfg.nc if nc is None else int(nc)
+    ns_half = owcfg.ns_half if ns_half is None else int(ns_half)
+    cap_panels = owcfg.cap_panels if cap_panels is None else int(cap_panels)
+    min_ht = owcfg.min_half_thickness if min_half_thickness is None else float(min_half_thickness)
     co = np.asarray(coords_9x192x2, dtype=np.float64)
     ys = np.asarray(span_stations_9, dtype=np.float64)
     xi = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, nc + 1)))
@@ -315,7 +327,7 @@ def _build_optiwing3d_mesh(
         zu_s[0] = zl_s[0] = z_le
         zu_s[-1] = zl_s[-1] = z_te
         zm = 0.5 * (zu_s[1:-1] + zl_s[1:-1])
-        ht = np.maximum(0.5 * (zu_s[1:-1] - zl_s[1:-1]), 1e-4)
+        ht = np.maximum(0.5 * (zu_s[1:-1] - zl_s[1:-1]), min_ht)
         zu_s[1:-1] = zm + ht
         zl_s[1:-1] = zm - ht
         zu_9.append(zu_s)
@@ -362,16 +374,25 @@ def build_optiwing3d_specs(
     data_root: Path,
     split: str,
     *,
-    half_span: float = 2.50,
-    nc: int = 18,
-    ns_half: int = 16,
-    cap_panels: int = 4,
-    tap_stride: int = 2,
-    tap_k: int = 3,
+    half_span: float | None = None,
+    nc: int | None = None,
+    ns_half: int | None = None,
+    cap_panels: int | None = None,
+    tap_stride: int | None = None,
+    tap_k: int | None = None,
     deduplicate: bool = True,
     max_cases: int = 0,
 ) -> tuple[list[AeroCaseSpec], dict[str, object]]:
     """Build ``AeroCaseSpec`` items for OptiWing3D subsonic (M <= 0.70) split."""
+    rcfg = load_rans_mesh_smoothing_config()
+    owcfg = rcfg.mesh_extraction.optiwing3d_loft
+    tcfg = rcfg.taps
+    half_span = owcfg.half_span if half_span is None else float(half_span)
+    nc = owcfg.nc if nc is None else int(nc)
+    ns_half = owcfg.ns_half if ns_half is None else int(ns_half)
+    cap_panels = owcfg.cap_panels if cap_panels is None else int(cap_panels)
+    tap_stride = tcfg.optiwing3d_stride if tap_stride is None else int(tap_stride)
+    tap_k = tcfg.k_nearest if tap_k is None else int(tap_k)
     file_split = "validation" if split == "val" else split
     npz_path = Path(data_root) / "dpanel_ready" / f"{file_split}_subsonic_m070.npz"
     if not npz_path.exists():
@@ -548,16 +569,26 @@ def build_mf_vortexnet_specs(
     data_root: Path,
     split: str,
     *,
-    nc: int = 16,
-    ns_half: int = 14,
-    cap_panels: int = 2,
-    tip_clip: float = 0.95,
-    te_beta: float = 0.75,
-    tap_y_clip_frac: float = 0.90,
-    tap_k: int = 3,
+    nc: int | None = None,
+    ns_half: int | None = None,
+    cap_panels: int | None = None,
+    tip_clip: float | None = None,
+    te_beta: float | None = None,
+    tap_y_clip_frac: float | None = None,
+    tap_k: int | None = None,
     max_cases: int = 0,
 ) -> tuple[list[AeroCaseSpec], dict[str, object]]:
     """Build ``AeroCaseSpec`` items for MF-VortexNet delta wings (exact per-geom XBAR + H_tap Cp)."""
+    rcfg = load_rans_mesh_smoothing_config()
+    mcfg = rcfg.mesh_extraction.mf_vortexnet_delta
+    tcfg = rcfg.taps
+    nc = mcfg.nc if nc is None else int(nc)
+    ns_half = mcfg.ns_half if ns_half is None else int(ns_half)
+    cap_panels = mcfg.cap_panels if cap_panels is None else int(cap_panels)
+    tip_clip = mcfg.tip_clip if tip_clip is None else float(tip_clip)
+    te_beta = mcfg.te_beta if te_beta is None else float(te_beta)
+    tap_y_clip_frac = tcfg.mfv_y_clip_frac if tap_y_clip_frac is None else float(tap_y_clip_frac)
+    tap_k = tcfg.k_nearest if tap_k is None else int(tap_k)
     ready_dir = Path(data_root) / "dpanel_ready"
     manifest_path = ready_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -593,7 +624,7 @@ def build_mf_vortexnet_specs(
         xy_pos = np.column_stack([xc[pos], yc[pos]])
         tap_xy = np.vstack([xy_pos, xy_pos])
         tap_side = np.concatenate([np.ones(len(xy_pos), dtype=np.int64), -np.ones(len(xy_pos), dtype=np.int64)])
-        tap_max_dist = 0.08 * float(gm["c_root"])
+        tap_max_dist = float(tcfg.mfv_max_dist_chord_frac) * float(gm["c_root"])
 
         def _make_mesh_loader(s_deg=sw, n_str=naca, cr=gm["c_root"], bh=gm["b_half"]):
             return lambda: _build_delta_wing_mesh(
@@ -883,12 +914,12 @@ def build_double_delta_specs(
     split: str,
     *,
     mesh_cache_dir: Path,
-    nc: int = 16,
-    ns_in: int = 6,
-    ns_out: int = 10,
-    cap_panels: int = 2,
-    tip_clip: float = 0.990,
-    te_beta: float = 0.75,
+    nc: int | None = None,
+    ns_in: int | None = None,
+    ns_out: int | None = None,
+    cap_panels: int | None = None,
+    tip_clip: float | None = None,
+    te_beta: float | None = None,
     max_cases: int = 0,
     max_geoms: int = 0,
 ) -> tuple[list[AeroCaseSpec], dict[str, object]]:
@@ -896,6 +927,13 @@ def build_double_delta_specs(
 
     Maps manifest ``"holdout"`` to canonical split ``"test"`` so official holdout remains locked by default.
     """
+    dcfg = load_rans_mesh_smoothing_config().mesh_extraction.double_delta_vtu
+    nc = dcfg.nc if nc is None else int(nc)
+    ns_in = dcfg.ns_in if ns_in is None else int(ns_in)
+    ns_out = dcfg.ns_out if ns_out is None else int(ns_out)
+    cap_panels = dcfg.cap_panels if cap_panels is None else int(cap_panels)
+    tip_clip = dcfg.tip_clip if tip_clip is None else float(tip_clip)
+    te_beta = dcfg.te_beta if te_beta is None else float(te_beta)
     src_split = "holdout" if split in ("test", "holdout") else split
     manifest_path = Path(data_root) / "dpanel_ready" / "manifest.json"
     extracted_root = Path(data_root) / "extracted"

@@ -22,11 +22,13 @@ import numpy as np
 from panel.neural import (
     build_panel_mesh,
     compute_surface_loads_np,
+    load_rans_mesh_smoothing_config,
     project_surface_rans_to_panel,
 )
 
-MESH_EXPORT_VERSION = "blendednet_vsp_sharp_te_v2"
-PROJECTION_VERSION = "6d_area_weighted_v2"
+_DEFAULT_SMOOTHING = load_rans_mesh_smoothing_config()
+MESH_EXPORT_VERSION = _DEFAULT_SMOOTHING.mesh_extraction.blendednet_vsp.mesh_export_version
+PROJECTION_VERSION = _DEFAULT_SMOOTHING.projection.projection_version
 
 DEFAULT_VSP_ROOT_REMOTE = "/mnt/sda/zyx/Grass/.runtime/openvsp/opt/OpenVSP"
 DEFAULT_VSP_LIB_REMOTE = "/mnt/sda/zyx/Grass/.runtime/openvsp/usr/lib/x86_64-linux-gnu"
@@ -198,8 +200,15 @@ def load_blendednet_cases(root: str | Path, split: str, *, only_existing_vtk: bo
     return cases
 
 
-def _read_and_weld_ascii_stl(stl_path: Path, *, scale: float = 1e-3, weld_tol: float = 1e-7) -> tuple[np.ndarray, np.ndarray]:
+def _read_and_weld_ascii_stl(
+    stl_path: Path, *, scale: float = 1e-3, weld_tol: float | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     """Read an ASCII STL, convert units (mm -> m), weld vertices, and strip degenerate faces."""
+    eff_weld_tol = (
+        load_rans_mesh_smoothing_config().mesh_extraction.blendednet_vsp.weld_tol
+        if weld_tol is None
+        else float(weld_tol)
+    )
     verts: list[list[float]] = []
     for line in stl_path.read_text(encoding="utf-8", errors="ignore").splitlines():
         s = line.strip()
@@ -209,7 +218,7 @@ def _read_and_weld_ascii_stl(stl_path: Path, *, scale: float = 1e-3, weld_tol: f
     if not verts or len(verts) % 3 != 0:
         raise ValueError(f"Invalid ASCII STL vertex count in {stl_path}")
     flat = np.asarray(verts, dtype=np.float64) * float(scale)
-    keys = np.round(flat / float(weld_tol)).astype(np.int64)
+    keys = np.round(flat / eff_weld_tol).astype(np.int64)
     _, uniq_idx, inv = np.unique(keys, axis=0, return_index=True, return_inverse=True)
     xyz = flat[uniq_idx]
     faces = inv.reshape(-1, 3).astype(np.int64)
@@ -309,21 +318,25 @@ def cap_open_wingtips_symmetric(xyz: np.ndarray, faces: np.ndarray) -> tuple[np.
 def mesh_export_fingerprint(
     model_vsp3: str | Path,
     *,
-    tess_w: int,
-    sect_tess_u: tuple[int, ...],
-    out_cluster: float,
+    tess_w: int | None = None,
+    sect_tess_u: tuple[int, ...] | None = None,
+    out_cluster: float | None = None,
 ) -> dict[str, object]:
     """Deterministic fingerprint for sharp-TE OpenVSP BWB mesh caches."""
+    bcfg = load_rans_mesh_smoothing_config().mesh_extraction.blendednet_vsp
+    eff_tw = bcfg.tess_w if tess_w is None else int(tess_w)
+    eff_stu = bcfg.sect_tess_u if sect_tess_u is None else tuple(int(v) for v in sect_tess_u)
+    eff_oc = bcfg.out_cluster if out_cluster is None else float(out_cluster)
     vsp_path = Path(model_vsp3)
     vsp_sha = hashlib.sha256(vsp_path.read_bytes()).hexdigest()[:16] if vsp_path.exists() else "missing"
     payload = {
-        "schema": MESH_EXPORT_VERSION,
+        "schema": bcfg.mesh_export_version,
         "model_vsp3_sha16": vsp_sha,
-        "tess_w": int(tess_w),
-        "sect_tess_u": [int(v) for v in sect_tess_u],
-        "out_cluster": round(float(out_cluster), 6),
-        "te_cluster": 1.0,
-        "cap_mode": "symmetric_camber_strip",
+        "tess_w": eff_tw,
+        "sect_tess_u": [int(v) for v in eff_stu],
+        "out_cluster": round(eff_oc, 6),
+        "te_cluster": float(bcfg.te_cluster),
+        "cap_mode": bcfg.cap_mode,
     }
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     payload["fingerprint"] = digest
@@ -342,9 +355,9 @@ def export_blendednet_vsp_meshes(
     *,
     vsp_root: str = DEFAULT_VSP_ROOT_REMOTE,
     vsp_lib_dir: str = DEFAULT_VSP_LIB_REMOTE,
-    tess_w: int = 25,
-    sect_tess_u: tuple[int, int, int, int] = (1, 6, 2, 10),
-    out_cluster: float = 0.25,
+    tess_w: int | None = None,
+    sect_tess_u: tuple[int, int, int, int] | None = None,
+    out_cluster: float | None = None,
     batch_size: int = 16,
     workers: int = 8,
     overwrite_stale: bool = False,
@@ -358,6 +371,11 @@ def export_blendednet_vsp_meshes(
     ``overwrite_stale=True``.
     """
     from concurrent.futures import ThreadPoolExecutor
+
+    bcfg = load_rans_mesh_smoothing_config().mesh_extraction.blendednet_vsp
+    tess_w = bcfg.tess_w if tess_w is None else int(tess_w)
+    sect_tess_u = bcfg.sect_tess_u if sect_tess_u is None else tuple(int(v) for v in sect_tess_u)  # type: ignore[assignment]
+    out_cluster = bcfg.out_cluster if out_cluster is None else float(out_cluster)
 
     cache_p = Path(cache_dir)
     cache_p.mkdir(parents=True, exist_ok=True)
@@ -537,9 +555,9 @@ def project_blendednet_rans_to_panel(
     panel_xyz: np.ndarray,
     panel_faces: np.ndarray,
     *,
-    normal_weight: float = 0.25,
-    k_nearest: int = 1,
-    preserve_loads: bool = False,
+    normal_weight: float | None = None,
+    k_nearest: int | None = None,
+    preserve_loads: bool | None = None,
     return_diagnostics: bool = False,
 ) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, dict[str, object]]:
     """Thin alias delegating to dataset-agnostic ``panel.neural.project_surface_rans_to_panel``."""

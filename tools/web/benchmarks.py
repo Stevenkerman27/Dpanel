@@ -272,7 +272,9 @@ BENCHMARK_IDS = {item["id"] for item in BENCHMARKS} | {"tier_crm"}
 
 
 def list_benchmarks() -> list[dict[str, str]]:
-    return [dict(item) for item in BENCHMARKS]
+    from tools.web.dataset_cases import list_dataset_benchmarks
+
+    return [dict(item) for item in BENCHMARKS] + list_dataset_benchmarks()
 
 
 def _euler_grid_for_spec(bench_id: str, spec: Any) -> tuple[int, int]:

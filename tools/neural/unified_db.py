@@ -37,14 +37,16 @@ import torch
 from panel.neural import (
     compute_surface_loads_np,
     face_neighbors_k3,
+    load_rans_mesh_smoothing_config,
     project_surface_rans_to_panel,
 )
 from tools.neural.blendednet_io import load_blendednet_cases, read_blendednet_vtk
 from tools.neural.external_adapters import read_su2_surface_vtu
 from tools.neural.precompute_engine import file_sha256, mesh_content_sha16
 
+_DEFAULT_SMOOTHING = load_rans_mesh_smoothing_config()
 UNIFIED_SCHEMA = "dpanel_p3_unified_cv5_v1"
-PROJECTION_VERSION_V3 = "6d_area_weighted_v3"
+PROJECTION_VERSION_V3 = _DEFAULT_SMOOTHING.projection.projection_version
 RANS_DATASETS = ("blendednet", "double_delta", "optiwing3d", "mf_vortexnet")
 VALID_PANEL_STATUSES = {"completed", "fixed", "fixed_completed"}
 GAMMA_AIR = 1.4
@@ -118,10 +120,11 @@ def smooth_patch_roughness_metrics(
     x_span = max(float(centers[:, 0].max() - x_min), 1e-6)
     l_ref = max(float(ref_chord), x_span)
 
+    smooth_cos = load_rans_mesh_smoothing_config().projection.smooth_patch_cos_thresh
     smooth_face = (normals[:, 2] > 0.5) & (centers[:, 0] > x_min + 0.10 * x_span) & (centers[:, 0] < x_min + 0.92 * x_span)
     nbr_n = normals[nbr]  # [N, 3, 3]
     cos_n = (normals[:, None, :] * nbr_n).sum(axis=-1)
-    edge_ok = nmask & (cos_n > 0.85) & smooth_face[:, None] & smooth_face[nbr]
+    edge_ok = nmask & (cos_n > smooth_cos) & smooth_face[:, None] & smooth_face[nbr]
 
     dc = (centers[nbr] - centers[:, None, :]) / l_ref
     d2 = (dc * dc).sum(axis=-1) + 1e-6
@@ -160,9 +163,10 @@ def _te_crease_bleed(
     nbr: np.ndarray,
     nmask: np.ndarray,
 ) -> float:
-    """Mean |Cp_cand - Cp_k1| on faces adjacent to a sharp trailing-edge crease (n_i . n_j < -0.5)."""
+    """Mean |Cp_cand - Cp_k1| on faces adjacent to a sharp trailing-edge crease (n_i . n_j < te_crease_cos_thresh)."""
+    te_cos = load_rans_mesh_smoothing_config().projection.te_crease_cos_thresh
     cos_n = (normals[:, None, :] * normals[nbr]).sum(axis=-1)
-    te_face = np.any(nmask & (cos_n < -0.5), axis=1)
+    te_face = np.any(nmask & (cos_n < te_cos), axis=1)
     if not np.any(te_face):
         return 0.0
     return float(np.mean(np.abs(cp_cand[te_face] - cp_k1[te_face])))
@@ -715,27 +719,48 @@ def build_unified_rans_db(
     seed: int = 42,
     k_nearest_override: int = 0,
     normal_weight_override: float = 0.0,
+    recalibrate_projection: bool = False,
     strict_abort_pct: float = 3.0,
     force_exclude_high_defect: bool = False,
 ) -> dict[str, object]:
-    """Run calibration, full raw-verified audit, de-aliased re-projection, and 5-fold build."""
+    """Run raw-verified audit, schema-locked de-aliased re-projection, and 5-fold build."""
     t_start = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, exist_ok=True)
     raw_lookup = _build_raw_surface_lookup(data_root)
 
-    # 1. Calibrate projection (unless overridden).
+    # 1. Load latest validated schema projection config by default; sweep only when explicitly requested.
+    rcfg = load_rans_mesh_smoothing_config()
     if k_nearest_override > 0 and normal_weight_override > 0.0:
         proj_cfg = {
-            "projection_version": PROJECTION_VERSION_V3,
+            "projection_version": rcfg.projection.projection_version,
+            "rans_smoothing_version": rcfg.config_version,
+            "rans_smoothing_fp": rcfg.fingerprint(),
             "k_nearest": int(k_nearest_override),
             "normal_weight": float(normal_weight_override),
-            "preserve_loads": True,
+            "preserve_loads": bool(rcfg.projection.preserve_loads),
             "n_calibration_samples": 0,
+            "source": "cli_override",
         }
         cal_report: dict[str, object] = {"selected": proj_cfg, "sweep": []}
-    else:
+    elif recalibrate_projection:
         proj_cfg, cal_report = calibrate_surface_projection(data_root, raw_lookup, seed=seed)
+        proj_cfg["rans_smoothing_version"] = rcfg.config_version
+        proj_cfg["rans_smoothing_fp"] = rcfg.fingerprint()
+        proj_cfg["source"] = "recalibrated"
+    else:
+        proj_cfg = {
+            "projection_version": rcfg.projection.projection_version,
+            "rans_smoothing_version": rcfg.config_version,
+            "rans_smoothing_fp": rcfg.fingerprint(),
+            "k_nearest": int(rcfg.projection.k_nearest),
+            "normal_weight": float(rcfg.projection.normal_weight),
+            "idw_power": float(rcfg.projection.idw_power),
+            "preserve_loads": bool(rcfg.projection.preserve_loads),
+            "n_calibration_samples": 0,
+            "source": "schema_default",
+        }
+        cal_report = {"selected": proj_cfg, "sweep": []}
 
     k_star = int(proj_cfg["k_nearest"])
     nw_star = float(proj_cfg["normal_weight"])
@@ -1118,6 +1143,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--k-nearest", type=int, default=0)
     parser.add_argument("--normal-weight", type=float, default=0.0)
+    parser.add_argument("--recalibrate-projection", action="store_true", help="Re-run (k, normal_weight) sweep instead of loading schema default")
     parser.add_argument("--strict-abort-pct", type=float, default=3.0)
     parser.add_argument("--force-exclude-high-defect", action="store_true")
     args = parser.parse_args()
@@ -1130,6 +1156,7 @@ def main() -> None:
         seed=args.seed,
         k_nearest_override=args.k_nearest,
         normal_weight_override=args.normal_weight,
+        recalibrate_projection=args.recalibrate_projection,
         strict_abort_pct=args.strict_abort_pct,
         force_exclude_high_defect=args.force_exclude_high_defect,
     )

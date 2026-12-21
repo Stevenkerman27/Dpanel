@@ -25,7 +25,19 @@
         <option value="convergence" hidden disabled>网格收敛曲线</option>
         <option value="compare" hidden disabled>极曲线</option>
         <option value="polar" hidden disabled>扫角曲线</option>
+        <option value="quad_cp" hidden disabled>四图对照 · 壁面 Cp（压力系数）</option>
+        <option value="quad_cf" hidden disabled>四图对照 · 壁面 |Cf|（摩阻幅值）</option>
+        <option value="quad_cf_stream" hidden disabled>四图对照 · 流向摩阻 Cf_s（分离回流区）</option>
+        <option value="quad_mach" hidden disabled>四图对照 · 局部马赫数 M_loc（跨音速区）</option>
+        <option value="quad_cd_density" hidden disabled>四图对照 · 局部阻力密度 dCD/dA</option>
+        <option value="quad_delta_cp" hidden disabled>四图对照 · 黏性修正 ΔCp</option>
         <option value="cp">壁面 Cp</option>
+        <option value="cp_rans_head" hidden disabled>RANS 头预测 Cp</option>
+        <option value="cp_delta" hidden disabled>RANS 头修正 ΔCp</option>
+        <option value="cp_rans_true" hidden disabled>RANS 真值 Cp</option>
+        <option value="cp_err_head" hidden disabled>RANS 头误差 (预测−真值)</option>
+        <option value="cf_head" hidden disabled>RANS 头壁面 |Cf|</option>
+        <option value="cf_true" hidden disabled>RANS 真值 |Cf|</option>
         <option value="dCL_dn">CL 法向敏感性</option>
         <option value="dCD_dn">CD 法向敏感性</option>
         <option value="lift">升力展向分布</option>
@@ -42,6 +54,11 @@
         <div class="legend-bar"></div>
         <div class="legend-labels"><span id="cpMax">Cp</span><span id="cpMin">Cp</span></div>
         <div class="legend-note">左=吸力峰（低 Cp）</div>
+      </div>
+      <div id="errorLegend" class="legend signed hidden" title="点击切换稳健分位 / 全范围">
+        <div class="legend-bar"></div>
+        <div class="legend-labels"><span id="errMin">-e</span><span id="errMax">+e</span></div>
+        <div class="legend-note">右下误差色阶 (预测 − 真值)</div>
       </div>
       <div id="viewEmpty" class="view-empty">先点「生成几何」</div>
     </div>
@@ -68,6 +85,7 @@
         <button id="loadBenchmark" class="primary" disabled>加载</button>
       </div>
       <div class="row" id="caseActions" hidden>
+        <button id="resampleDataset" type="button" class="primary" hidden>随机再挑一个</button>
         <button id="unlockCase" type="button" hidden>基于此几何新建计算</button>
         <button id="editParts" type="button" hidden>返回几何编辑</button>
       </div>

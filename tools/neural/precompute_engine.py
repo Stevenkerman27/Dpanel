@@ -26,19 +26,21 @@ import numpy as np
 import torch
 
 from panel.neural import (
+    RansMeshSmoothingConfig,
     build_panel_mesh,
     compact_surface_mesh,
     compute_exact_panel_load_gradients,
     compute_surface_loads_np,
     face_connected_components,
     face_neighbors_k3,
+    load_rans_mesh_smoothing_config,
     panel_state_acceptance,
     project_surface_rans_to_panel,
     solve_exact_panel_outlet,
 )
 
 PRECOMPUTE_SCHEMA = "dpanel_p3_precompute_v2"
-PROJECTION_VERSION = "6d_area_weighted_v2"
+PROJECTION_VERSION = load_rans_mesh_smoothing_config().projection.projection_version
 SOLVER_CODE_VERSION = "p1_galerkin_v2"
 
 
@@ -141,15 +143,24 @@ def precompute_config_fingerprint(
     core_radius: float,
     wake_panels: int,
     wake_chords: float,
-    preserve_loads: bool,
+    preserve_loads: bool | None = None,
+    rans_smoothing_config: RansMeshSmoothingConfig | None = None,
 ) -> dict[str, object]:
     """Deterministic fingerprint binding dataset mesh config + DPanel solver & projection versions."""
+    rcfg = rans_smoothing_config if rans_smoothing_config is not None else load_rans_mesh_smoothing_config()
+    p_cfg = rcfg.projection
+    eff_preserve = p_cfg.preserve_loads if preserve_loads is None else bool(preserve_loads)
     payload: dict[str, object] = {
         "schema": PRECOMPUTE_SCHEMA,
         "solver_version": SOLVER_CODE_VERSION,
         "dataset_config": dataset_config,
-        "projection_version": PROJECTION_VERSION,
-        "preserve_loads": bool(preserve_loads),
+        "projection_version": p_cfg.projection_version,
+        "projection_k_nearest": int(p_cfg.k_nearest),
+        "projection_normal_weight": round(float(p_cfg.normal_weight), 6),
+        "projection_idw_power": round(float(p_cfg.idw_power), 6),
+        "rans_smoothing_version": rcfg.config_version,
+        "rans_smoothing_fp": rcfg.fingerprint(),
+        "preserve_loads": bool(eff_preserve),
         "wake_mode": str(wake_mode),
         "iterations": int(iterations),
         "max_nfev": int(max_nfev),
@@ -262,7 +273,8 @@ def precompute_cases(
     wake_panels: int = 4,
     wake_chords: float = 4.0,
     shard_size: int = 64,
-    preserve_loads: bool = True,
+    preserve_loads: bool | None = None,
+    rans_smoothing_config: RansMeshSmoothingConfig | None = None,
     compute_vjp: bool = False,
     vjp_only_converged: bool = True,
     backfill_vjp: bool = False,
@@ -279,6 +291,8 @@ def precompute_cases(
             raise ValueError(f"Duplicate case_name {c.case_name!r} in input cases for split {split!r}")
         seen_input_names.add(c.case_name)
 
+    rcfg = rans_smoothing_config if rans_smoothing_config is not None else load_rans_mesh_smoothing_config()
+    eff_preserve = rcfg.projection.preserve_loads if preserve_loads is None else bool(preserve_loads)
     expected_fp = precompute_config_fingerprint(
         dataset_config,
         wake_mode=wake_mode,
@@ -287,7 +301,8 @@ def precompute_cases(
         core_radius=core_radius,
         wake_panels=wake_panels,
         wake_chords=wake_chords,
-        preserve_loads=preserve_loads,
+        preserve_loads=eff_preserve,
+        rans_smoothing_config=rcfg,
     )
 
     split_dir = Path(out_dir) / "shards" / split
@@ -536,7 +551,8 @@ def precompute_cases(
                     xyz,
                     faces,
                     ref_point=c.ref_point,
-                    preserve_loads=preserve_loads,
+                    preserve_loads=eff_preserve,
+                    config=rcfg.projection,
                     return_diagnostics=True,
                 )
                 proj_cl, proj_cd, proj_cmy = _compute_panel_projected_loads(

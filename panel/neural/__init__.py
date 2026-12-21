@@ -51,6 +51,16 @@ from .guards import (
     risk_feature_dim,
     shock_onset_guard,
 )
+from .rans_config import (
+    RANS_MESH_SMOOTHING_JSON_SCHEMA,
+    RANS_MESH_SMOOTHING_SCHEMA_ID,
+    RansMeshExtractionConfig,
+    RansMeshSmoothingConfig,
+    RansProjectionConfig,
+    RansTapMappingConfig,
+    load_rans_mesh_smoothing_config,
+    validate_rans_mesh_smoothing_dict,
+)
 from .sensors import (
     VirtualSensorSuite,
     compute_surface_loads_np,
@@ -75,6 +85,12 @@ __all__ = [
     "NoTokenPhysicsSlice",
     "PanelOutlet",
     "PanelSurrogateNet",
+    "RANS_MESH_SMOOTHING_JSON_SCHEMA",
+    "RANS_MESH_SMOOTHING_SCHEMA_ID",
+    "RansMeshExtractionConfig",
+    "RansMeshSmoothingConfig",
+    "RansProjectionConfig",
+    "RansTapMappingConfig",
     "SurfaceGeometry",
     "SurfaceOperatorBlock",
     "VirtualSensorSuite",
@@ -96,6 +112,7 @@ __all__ = [
     "feature_mach_index",
     "flat_plate_cf_base",
     "integrate_surface_loads",
+    "load_rans_mesh_smoothing_config",
     "local_isentropic_mach",
     "panel_state_acceptance",
     "pool_direct_trust_summary",
@@ -110,4 +127,5 @@ __all__ = [
     "surface_geometry_from_xyz",
     "surface_gradient_k3",
     "surface_h1_norm",
+    "validate_rans_mesh_smoothing_dict",
 ]

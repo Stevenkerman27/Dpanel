@@ -11,6 +11,7 @@ import torch
 from scipy.spatial import cKDTree
 
 from .features import SurfaceGeometry, _as_batch_1d
+from .rans_config import RansProjectionConfig, load_rans_mesh_smoothing_config
 
 
 def project_tangential(vec: torch.Tensor, normals: torch.Tensor) -> torch.Tensor:
@@ -220,17 +221,26 @@ def project_surface_field_conservative(
     *,
     src_normals: np.ndarray | None = None,
     dst_normals: np.ndarray | None = None,
-    normal_weight: float = 0.25,
-    k_nearest: int = 1,
-    power: float = 2.0,
+    normal_weight: float | None = None,
+    k_nearest: int | None = None,
+    power: float | None = None,
+    area_flux_match_tol: float | None = None,
+    config: RansProjectionConfig | None = None,
     return_diagnostics: bool = False,
 ) -> np.ndarray | tuple[np.ndarray, dict[str, float]]:
     """Area-weighted 6D normal-aware projection of a dense RANS surface field onto a DPanel mesh.
 
     When ``src_normals`` and ``dst_normals`` are provided, matching runs in 6D
     ``[x, y, z, normal_weight * L_ref * n]`` space so thin-wing upper and lower
-    surfaces never mix across the trailing edge or wingtip.
+    surfaces never mix across the trailing edge or wingtip. Unspecified parameters
+    automatically load from the latest validated RANS mesh smoothing schema config.
     """
+    cfg = config if config is not None else load_rans_mesh_smoothing_config().projection
+    eff_nw = cfg.normal_weight if normal_weight is None else float(normal_weight)
+    eff_k = cfg.k_nearest if k_nearest is None else int(k_nearest)
+    eff_power = cfg.idw_power if power is None else float(power)
+    eff_flux_tol = cfg.area_flux_match_tol if area_flux_match_tol is None else float(area_flux_match_tol)
+
     sc = np.asarray(src_centers, dtype=np.float64)
     sa = np.asarray(src_areas, dtype=np.float64)
     sv = np.asarray(src_values, dtype=np.float64)
@@ -244,13 +254,13 @@ def project_surface_field_conservative(
         raise ValueError("Source centers, areas, and values must share length")
     if dc.shape[0] != da.shape[0]:
         raise ValueError("Destination centers and areas must share length")
-    k = max(1, min(int(k_nearest), len(dc)))
+    k = max(1, min(eff_k, len(dc)))
 
-    if src_normals is not None and dst_normals is not None and normal_weight > 0.0:
+    if src_normals is not None and dst_normals is not None and eff_nw > 0.0:
         sn = np.asarray(src_normals, dtype=np.float64)
         dn = np.asarray(dst_normals, dtype=np.float64)
         span_scale = float(np.linalg.norm(dc.max(axis=0) - dc.min(axis=0)))
-        nw = float(normal_weight) * max(span_scale, 1e-6)
+        nw = eff_nw * max(span_scale, 1e-6)
         sc_query = np.concatenate((sc, nw * sn), axis=1)
         dc_query = np.concatenate((dc, nw * dn), axis=1)
     else:
@@ -268,7 +278,7 @@ def project_surface_field_conservative(
         w = np.ones_like(dists)
     else:
         exact = dists[:, 0] <= 1e-14
-        w = 1.0 / np.maximum(dists, 1e-12) ** float(power)
+        w = 1.0 / np.maximum(dists, 1e-12) ** eff_power
         w = w / np.maximum(w.sum(axis=1, keepdims=True), 1e-30)
         if np.any(exact):
             w[exact] = 0.0
@@ -289,7 +299,7 @@ def project_surface_field_conservative(
     out = np.zeros((n_dst, channels), dtype=np.float64)
     if np.all(hit):
         out = flux_accum / area_accum[:, None]
-        if area_rel_diff < 1e-6:
+        if area_rel_diff < eff_flux_tol:
             residual_flux = (sa[:, None] * sv).sum(axis=0) - (da[:, None] * out).sum(axis=0)
             out = out + residual_flux[None, :] / max(float(da.sum()), 1e-30)
     else:
@@ -322,7 +332,7 @@ def enforce_load_conservative_projection(
     target_friction_fx_fz_my: tuple[float, float, float] | None = None,
     *,
     ref_point: tuple[float, float, float] = (0.0, 0.0, 0.0),
-    reg: float = 1e-12,
+    reg: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
     """Minimum area-weighted L^2 adjustment to match exact integrated (Fx, Fz, My).
 
@@ -331,6 +341,7 @@ def enforce_load_conservative_projection(
     ``(-n_x, -n_z, -(r_z n_x - r_x n_z))`` and the skin-friction adjustment ``dCf``
     remains strictly tangential to every destination face (``dCf · n == 0``).
     """
+    eff_reg = load_rans_mesh_smoothing_config().projection.kkt_reg if reg is None else float(reg)
     cp0 = np.asarray(cp, dtype=np.float64)
     cf0 = np.asarray(cf, dtype=np.float64)
     c = np.asarray(dst_centers, dtype=np.float64)
@@ -353,7 +364,7 @@ def enforce_load_conservative_projection(
     gram_p_raw = (bp * a[None, :]) @ bp.T
     sv_p = np.linalg.svd(gram_p_raw, compute_uv=False)
     gram_p_cond = float(sv_p[0] / max(sv_p[-1], 1e-30)) if len(sv_p) else float("inf")
-    gram_p = gram_p_raw + float(reg) * max(float(np.trace(gram_p_raw)) / 3.0, 1.0) * np.eye(3)
+    gram_p = gram_p_raw + eff_reg * max(float(np.trace(gram_p_raw)) / 3.0, 1.0) * np.eye(3)
     lam_p = np.linalg.solve(gram_p, gap_p)
     dcp = lam_p @ bp
     cp_out = cp0 + dcp
@@ -386,7 +397,7 @@ def enforce_load_conservative_projection(
         gram_f_raw = np.einsum("kni,lni,n->kl", bf, bf, a)
         sv_f = np.linalg.svd(gram_f_raw, compute_uv=False)
         gram_f_cond = float(sv_f[0] / max(sv_f[-1], 1e-30)) if len(sv_f) else float("inf")
-        gram_f = gram_f_raw + float(reg) * max(float(np.trace(gram_f_raw)) / 3.0, 1.0) * np.eye(3)
+        gram_f = gram_f_raw + eff_reg * max(float(np.trace(gram_f_raw)) / 3.0, 1.0) * np.eye(3)
         lam_f = np.linalg.solve(gram_f, gap_f)
         dcf = np.einsum("k,kni->ni", lam_f, bf)
         # Re-project numerically to ensure machine-precision tangency.
@@ -490,17 +501,29 @@ def project_surface_rans_to_panel(
     panel_faces: np.ndarray,
     *,
     ref_point: tuple[float, float, float] = (0.0, 0.0, 0.0),
-    normal_weight: float = 0.25,
-    k_nearest: int = 1,
-    preserve_loads: bool = True,
+    normal_weight: float | None = None,
+    k_nearest: int | None = None,
+    power: float | None = None,
+    preserve_loads: bool | None = None,
+    reg: float | None = None,
+    config: RansProjectionConfig | None = None,
     return_diagnostics: bool = False,
 ) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, dict[str, object]]:
     """Dataset-agnostic 6D normal-aware projection of RANS (cp, cf) onto any closed panel mesh.
 
-    When ``preserve_loads=True``, applies area-weighted minimum-L2 KKT adjustment so the
+    Unspecified parameters automatically load from the latest validated RANS mesh
+    smoothing schema config (``rans_mesh_smoothing_latest.json``). When
+    ``preserve_loads=True``, applies area-weighted minimum-L2 KKT adjustment so the
     destination mesh exactly reproduces the source mesh's integrated pressure and tangential
     skin-friction ``(Fx, Fz, My)`` (and hence ``CL, CD_p, CD_f, CMy`` at every angle of attack).
     """
+    cfg = config if config is not None else load_rans_mesh_smoothing_config().projection
+    eff_nw = cfg.normal_weight if normal_weight is None else float(normal_weight)
+    eff_k = cfg.k_nearest if k_nearest is None else int(k_nearest)
+    eff_power = cfg.idw_power if power is None else float(power)
+    eff_preserve = cfg.preserve_loads if preserve_loads is None else bool(preserve_loads)
+    eff_reg = cfg.kkt_reg if reg is None else float(reg)
+
     src_vals = np.concatenate(
         (np.asarray(src_cp, dtype=np.float64)[:, None], np.asarray(src_cf, dtype=np.float64)),
         axis=1,
@@ -520,16 +543,23 @@ def project_surface_rans_to_panel(
         dst_areas,
         src_normals=src_normals,
         dst_normals=dst_normals,
-        normal_weight=normal_weight,
-        k_nearest=k_nearest,
+        normal_weight=eff_nw,
+        k_nearest=eff_k,
+        power=eff_power,
+        area_flux_match_tol=cfg.area_flux_match_tol,
+        config=cfg,
         return_diagnostics=True,
     )
     cp_out = proj[:, 0].astype(np.float64)
     cf_out = proj[:, 1:4].astype(np.float64)
     diag: dict[str, object] = dict(proj_diag)
-    diag["preserve_loads"] = bool(preserve_loads)
+    diag["projection_version"] = cfg.projection_version
+    diag["k_nearest"] = int(eff_k)
+    diag["normal_weight"] = float(eff_nw)
+    diag["idw_power"] = float(eff_power)
+    diag["preserve_loads"] = bool(eff_preserve)
 
-    if preserve_loads:
+    if eff_preserve:
         src_l = compute_surface_loads_np(
             src_centers,
             src_normals,
@@ -548,6 +578,7 @@ def project_surface_rans_to_panel(
             target_pressure_fx_fz_my=(src_l["Fx_p"], src_l["Fz_p"], src_l["My_p"]),
             target_friction_fx_fz_my=(src_l["Fx_f"], src_l["Fz_f"], src_l["My_f"]),
             ref_point=ref_point,
+            reg=eff_reg,
         )
         diag.update(cons_diag)
     else:

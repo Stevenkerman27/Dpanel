@@ -79,6 +79,24 @@ main { flex: 1; display: flex; min-height: 0; }
   padding: 10px 12px; font-size: 13px; color: #b7c4d4;
 }
 .legend.hidden { display: none; }
+.legend.quad-physical {
+  right: calc(50% + 10px);
+  bottom: 10px;
+  min-width: 176px;
+  max-width: 256px;
+  padding: 7px 10px;
+  font-size: 12px;
+  background: rgba(13, 17, 22, 0.88);
+}
+#errorLegend {
+  right: 10px;
+  bottom: 10px;
+  min-width: 176px;
+  max-width: 256px;
+  padding: 7px 10px;
+  font-size: 12px;
+  background: rgba(13, 17, 22, 0.88);
+}
 .legend-bar {
   height: 12px; border-radius: 3px;
   background: linear-gradient(90deg, #2b3fbf, #23a5d8, #39c46b, #e8d23a, #e0452f);
