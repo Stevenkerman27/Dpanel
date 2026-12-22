@@ -96,6 +96,22 @@ def _attach_trefftz_cuts(physical_mesh, group_results: list[dict]) -> list[dict]
     return out
 
 
+def _compute_trefftz_cdi_from_groups(group_results: list[dict], reference_area: float) -> float | None:
+    """Evaluate exact multi-sheet Trefftz induced drag CDi from attached group cuts."""
+    from .trefftz_energy_exact import exact_trefftz_multi_sheet
+
+    if not group_results:
+        return 0.0
+    cuts = [row for row in group_results if "trefftz_p0" in row and row["trefftz_p0"]]
+    if not cuts:
+        return 0.0
+    try:
+        res = exact_trefftz_multi_sheet(cuts, U=1.0, density=1.0, reference_area=float(reference_area))
+        return float(res["CDi_ideal"])
+    except ValueError:
+        return None
+
+
 def apply_gothert_loads(physical_mesh, state: dict, mach: float, alpha_deg: float) -> dict:
     """Map an incompressible Gothert-space solution back to physical compressible loads.
 
@@ -103,6 +119,7 @@ def apply_gothert_loads(physical_mesh, state: dict, mach: float, alpha_deg: floa
     same physical ``(mach, alpha_deg)``.
     """
     m, beta = validate_mach(mach)
+    sref_phys = float(physical_mesh.reference_area)
     if (m > 0.0
             and state.get("compressibility") == "gothert_prandtl_glauert"
             and abs(float(state.get("mach", -1.0)) - m) <= 1e-12
@@ -110,6 +127,10 @@ def apply_gothert_loads(physical_mesh, state: dict, mach: float, alpha_deg: floa
         out_idem = dict(state)
         if out_idem.get("group_results") and not all("trefftz_p0" in g for g in out_idem["group_results"]):
             out_idem["group_results"] = _attach_trefftz_cuts(physical_mesh, out_idem["group_results"])
+        if out_idem.get("CDi") is None or not np.isfinite(float(out_idem.get("CDi", float("nan")))):
+            cdi_val = _compute_trefftz_cdi_from_groups(out_idem.get("group_results", []), sref_phys)
+            if cdi_val is not None:
+                out_idem["CDi"] = cdi_val
         return out_idem
     out = dict(state)
     out["mach"] = m
@@ -118,6 +139,9 @@ def apply_gothert_loads(physical_mesh, state: dict, mach: float, alpha_deg: floa
     if m == 0.0:
         if out.get("group_results"):
             out["group_results"] = _attach_trefftz_cuts(physical_mesh, out["group_results"])
+        cdi_val = _compute_trefftz_cdi_from_groups(out.get("group_results", []), sref_phys)
+        if cdi_val is not None:
+            out["CDi"] = cdi_val
         return out
 
     from .p1_lifting_g2 import _mesh
@@ -158,6 +182,8 @@ def apply_gothert_loads(physical_mesh, state: dict, mach: float, alpha_deg: floa
         new_groups.append(updated)
 
     lift_area = 2.0 * sum(item["Gamma_integral"] for item in new_groups)
+    attached_groups = _attach_trefftz_cuts(physical_mesh, new_groups)
+    cdi_val = _compute_trefftz_cdi_from_groups(attached_groups, sref)
     out.update(
         alpha_deg=float(alpha_deg),
         gothert_alpha_deg=float(state["alpha_deg"]),
@@ -169,8 +195,10 @@ def apply_gothert_loads(physical_mesh, state: dict, mach: float, alpha_deg: floa
         force=net.tolist(),
         cp=cp_phys,
         gamma=gamma_phys,
-        group_results=_attach_trefftz_cuts(physical_mesh, new_groups),
+        group_results=attached_groups,
     )
+    if cdi_val is not None:
+        out["CDi"] = cdi_val
     return out
 
 

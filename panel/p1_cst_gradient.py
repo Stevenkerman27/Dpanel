@@ -486,27 +486,35 @@ class _FixedWakeImplicit(torch.autograd.Function):
                 meta, xyz_w, wake_w, disk_w, work_dev,
                 save_weak=saved_weak if recompute is None else None)
             J = torch.as_tensor(base["J"], dtype=xyz_w.dtype, device=work_dev)
-            start = _linear_kutta_start(base, mesh, wing, B, rhs, J, W.shape[1], work_dev)
-            result = solve_pressure_kutta_torch(
-                wall_operator=B, wall_rhs=rhs, kutta_operator=J,
-                x0=start, weight=5., max_nfev=max_nfev,
-                device=work_dev, pressure_model=pressure)
-            reduction = result.reduction
-            z = result.reduced
-            BN = B @ reduction
+            reduction = None
+            start = None
+            init_state_raw = meta.get("initial_state")
+            if init_state_raw is not None:
+                L_ref_init = _length_scale(wing)
+                x0_cand = torch.as_tensor(init_state_raw, dtype=xyz_w.dtype, device=work_dev).reshape(-1) / L_ref_init
+                if x0_cand.shape == (B.shape[1],) and bool(torch.isfinite(x0_cand).all()):
+                    reduction = null_space(J, rcond=1e-11, device=work_dev, dtype=xyz_w.dtype)
+                    x0_proj = reduction @ (reduction.mT @ x0_cand)
+                    p_res0 = pressure(x0_proj)
+                    p_rms0 = float(torch.linalg.vector_norm(p_res0)) / (max(int(p_res0.numel()), 1) ** 0.5)
+                    if np.isfinite(p_rms0) and p_rms0 <= 1e-2:
+                        start = x0_proj
+            used_warm_start = start is not None
+            if not used_warm_start:
+                start = _linear_kutta_start(base, mesh, wing, B, rhs, J, W.shape[1], work_dev)
 
-            def _eval_full_newton(z_cur):
-                st_cur = reduction @ z_cur
+            def _eval_full_newton(z_cur, red_cur, BN_cur):
+                st_cur = red_cur @ z_cur
                 wall_r = B @ st_cur - rhs
                 p_r = pressure(st_cur)
                 cost_cur = 0.5 * float(wall_r @ wall_r + 25. * (p_r @ p_r))
                 p_jac = pressure.jacobian(st_cur)
-                stat_cur = reduction.t() @ (B.t() @ wall_r + 25. * (p_jac.t() @ p_r))
-                jac_cur = p_jac @ reduction
+                stat_cur = red_cur.t() @ (B.t() @ wall_r + 25. * (p_jac.t() @ p_r))
+                jac_cur = p_jac @ red_cur
                 # z = R^-1 y turns the full Gauss-Newton term into the identity.
                 # Compute the residual curvature separately in those coordinates.
-                Q_cur, R_cur = torch.linalg.qr(torch.cat((BN, 5. * jac_cur)), mode="reduced")
-                ab_cur = torch.linalg.solve_triangular(R_cur.T, reduction.T, upper=False).T
+                Q_cur, R_cur = torch.linalg.qr(torch.cat((BN_cur, 5. * jac_cur)), mode="reduced")
+                ab_cur = torch.linalg.solve_triangular(R_cur.T, red_cur.T, upper=False).T
                 H_cur = (torch.eye(len(z_cur), dtype=z_cur.dtype, device=z_cur.device)
                          + 25. * pressure.reduced_curvature(p_r, ab_cur))
                 stat_inf_cur = float(torch.linalg.vector_norm(stat_cur, ord=float("inf")))
@@ -524,44 +532,68 @@ class _FixedWakeImplicit(torch.autograd.Function):
                 return (st_cur, stat_cur, stat_inf_cur, cost_cur, Q_cur, R_cur,
                         ab_cur, H_cur, fac_cur, hstat_i, step_cur, rel_cur)
 
-            (state, stationarity, stationarity_inf, cost_val, Q, R,
-             adjoint_basis, hessian, factor, hessian_status,
-             step, relative_step) = _eval_full_newton(z)
-            # When Gauss-Newton stops linearly just above 1e-8 (nonzero residual curvature),
-            # run a few exact full-Newton polish steps with backtracking to achieve true
-            # quadratic stationarity rather than relaxing the implicit-gradient gate.
-            newton_polish_steps = 0
-            for _ in range(8):
-                if (hessian_status != 0 or step is None or relative_step <= 1e-8
-                        or not bool(torch.isfinite(step).all())):
-                    break
-                accepted = False
-                for alpha_ls in (1.0, 0.5, 0.25, 0.125, 0.0625):
-                    z_try = z - alpha_ls * step
-                    st_try = reduction @ z_try
-                    wall_try = B @ st_try - rhs
-                    p_try = pressure(st_try)
-                    cost_try = 0.5 * float(wall_try @ wall_try + 25. * (p_try @ p_try))
-                    stat_try = reduction.t() @ (B.t() @ wall_try + 25. * (pressure.jacobian(st_try).t() @ p_try))
-                    stat_try_inf = float(torch.linalg.vector_norm(stat_try, ord=float("inf")))
-                    if (bool(torch.isfinite(stat_try).all())
-                            and cost_try <= cost_val * (1.0 + 1e-12) + 1e-24
-                            and (stat_try_inf < stationarity_inf or cost_try < cost_val)):
-                        z = z_try
-                        (state, stationarity, stationarity_inf, cost_val, Q, R,
-                         adjoint_basis, hessian, factor, hessian_status,
-                         step, relative_step) = _eval_full_newton(z)
-                        newton_polish_steps += 1
-                        accepted = True
+            def _run_and_polish(x0_vec, nfev_cap, red_in):
+                res_loc = solve_pressure_kutta_torch(
+                    wall_operator=B, wall_rhs=rhs, kutta_operator=J,
+                    x0=x0_vec, weight=5., max_nfev=nfev_cap,
+                    device=work_dev, pressure_model=pressure, reduction=red_in)
+                red_loc = res_loc.reduction
+                z_loc = res_loc.reduced
+                BN_loc = B @ red_loc
+                packed = _eval_full_newton(z_loc, red_loc, BN_loc)
+                (st_l, stat_l, stat_inf_l, cost_l, Q_l, R_l,
+                 ab_l, H_l, fac_l, hstat_l, step_l, rel_l) = packed
+                # When Gauss-Newton stops linearly just above 1e-8 (nonzero residual curvature),
+                # run a few exact full-Newton polish steps with backtracking to achieve true
+                # quadratic stationarity rather than relaxing the implicit-gradient gate.
+                for _ in range(8):
+                    if (hstat_l != 0 or step_l is None or rel_l <= 1e-8
+                            or not bool(torch.isfinite(step_l).all())):
                         break
-                if not accepted or relative_step <= 1e-10:
-                    break
+                    accepted = False
+                    for alpha_ls in (1.0, 0.5, 0.25, 0.125, 0.0625):
+                        z_try = z_loc - alpha_ls * step_l
+                        st_try = red_loc @ z_try
+                        wall_try = B @ st_try - rhs
+                        p_try = pressure(st_try)
+                        cost_try = 0.5 * float(wall_try @ wall_try + 25. * (p_try @ p_try))
+                        stat_try = red_loc.t() @ (B.t() @ wall_try + 25. * (pressure.jacobian(st_try).t() @ p_try))
+                        stat_try_inf = float(torch.linalg.vector_norm(stat_try, ord=float("inf")))
+                        if (bool(torch.isfinite(stat_try).all())
+                                and cost_try <= cost_l * (1.0 + 1e-12) + 1e-24
+                                and (stat_try_inf < stat_inf_l or cost_try < cost_l)):
+                            z_loc = z_try
+                            (st_l, stat_l, stat_inf_l, cost_l, Q_l, R_l,
+                             ab_l, H_l, fac_l, hstat_l, step_l, rel_l) = _eval_full_newton(z_loc, red_loc, BN_loc)
+                            accepted = True
+                            break
+                    if not accepted or rel_l <= 1e-10:
+                        break
+                ok_l = (
+                    bool(torch.isfinite(stat_l).all())
+                    and bool(torch.isfinite(H_l).all())
+                    and rel_l <= 1e-8
+                    and hstat_l == 0
+                )
+                return ok_l, res_loc, st_l, stat_l, stat_inf_l, Q_l, ab_l, fac_l, hstat_l, rel_l
+
+            # Under symmetry=True, half-domain warm start differs from full-domain wall weight by 2x;
+            # cap Gauss-Newton at 8 evals so it immediately hands off to exact quadratic Newton polish.
+            first_cap = min(max_nfev, 8) if used_warm_start else max_nfev
+            (ok_stat, result, state, stationarity, stationarity_inf,
+             Q, adjoint_basis, factor, hessian_status, relative_step) = _run_and_polish(
+                start, first_cap, reduction
+            )
+            if used_warm_start and not ok_stat:
+                start_cold = _linear_kutta_start(base, mesh, wing, B, rhs, J, W.shape[1], work_dev)
+                (ok_stat, result, state, stationarity, stationarity_inf,
+                 Q, adjoint_basis, factor, hessian_status, relative_step) = _run_and_polish(
+                    start_cold, max_nfev, result.reduction
+                )
             # Scale-free gate.  |F| alone says nothing about convergence: the reduced
             # Hessian grows like O(faces^2) (8.9e3 at 132 faces, 4.6e7 at 6640), so the
             # same residual implies wildly different Newton steps.  Compare the step.
-            if (not bool(torch.isfinite(stationarity).all())
-                    or not bool(torch.isfinite(hessian).all())
-                    or relative_step > 1e-8 or hessian_status != 0):
+            if not ok_stat:
                 raise RuntimeError("pressure Kutta is not stationary; implicit gradient is not valid "
                                    "(status=%s, stationarity_inf=%.3g, relative_step=%.3g, "
                                    "hessian_status=%d)"
@@ -759,7 +791,8 @@ def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
                         ideal_drag="quadrature", recompute=None, kutta=None,
                         pressure_recovery="area", assembly_device=None, capture_cp=False,
                         include_state=False, solve_device=None,
-                        disks=(), disk_params=None, disk_inflows=None):
+                        disks=(), disk_params=None, disk_inflows=None,
+                        initial_state=None):
     """Kutta-closed coefficients and the implicit gradient, at the cost of one assembly.
 
     kutta=None takes the production closure (PRODUCTION_KUTTA); pass
@@ -821,7 +854,7 @@ def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
                 solve_device=solve_device,
                 capture_cp=bool(capture_cp), include_state=include_state,
                 disks=disk_tuple, disk_param_keys=tuple(disk_param_keys),
-                disk_inflows=inflows_t)
+                disk_inflows=inflows_t, initial_state=initial_state)
     if kutta == "potential_jump":
         coefficients = _PotentialJumpImplicit.apply(
             xyz, wake, reference_area, meta, *flat_disk_tensors)

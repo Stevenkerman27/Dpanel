@@ -57,6 +57,9 @@ class MultiLiftingMesh:
     reference_point: np.ndarray
     symmetry: bool = False
     wake_operator_mode: str | None = None
+    half_model: bool = False
+    n_half_vertices: int | None = None
+    n_half_faces: int | None = None
 
 
 def from_grouped_half_surface(data, reference=None):
@@ -319,16 +322,27 @@ def assemble_te_constraints(mesh, centers):
                 slices=slices,te_face_pairs=TEface,group_info=groups_receipt)
 
 
-def _assemble_multi_geometry(mesh: MultiLiftingMesh):
+def _assemble_multi_geometry(mesh: MultiLiftingMesh, *, include_dense_grad: bool = True):
     """Assemble geometry, Kutta topology, and face-gradient data shared by wall forms."""
-    ms=_mesh(mesh);nm=mesh.ndof_mu
-    grad=_gradient_map(mesh,ms)
-    te=assemble_te_constraints(mesh,ms.centers)
-    signed=[np.mean(grad[top,0,:],axis=0)-np.mean(grad[bot,0,:],axis=0)
-            for group in te["te_face_pairs"] for top,bot in group]
-    ng=sum(int(group.gamma_hat.shape[1]) for group in mesh.groups)
-    K=np.column_stack((np.asarray(signed).reshape(len(signed),nm),np.zeros((len(signed),ng))))
-    return dict(K=K,grad=grad,mesh=ms,**te)
+    ms = _mesh(mesh)
+    nm = mesh.ndof_mu
+    te = assemble_te_constraints(mesh, ms.centers)
+    n_signed = sum(len(group) for group in te["te_face_pairs"])
+    signed_mat = np.zeros((n_signed, nm), dtype=float)
+    row_s = 0
+    for group in te["te_face_pairs"]:
+        for top, bot in group:
+            top_a = np.asarray(top, dtype=int)
+            bot_a = np.asarray(bot, dtype=int)
+            if len(top_a):
+                np.add.at(signed_mat[row_s], mesh.dof_face[top_a], ms.basis_gradients[top_a, :, 0] / float(len(top_a)))
+            if len(bot_a):
+                np.add.at(signed_mat[row_s], mesh.dof_face[bot_a], -ms.basis_gradients[bot_a, :, 0] / float(len(bot_a)))
+            row_s += 1
+    ng = sum(int(group.gamma_hat.shape[1]) for group in mesh.groups)
+    K = np.column_stack((signed_mat, np.zeros((n_signed, ng), dtype=float)))
+    grad = _gradient_map(mesh, ms) if include_dense_grad else None
+    return dict(K=K, grad=grad, mesh=ms, **te)
 
 
 def assemble_multi(mesh: MultiLiftingMesh, *, backend='numpy'):

@@ -1,0 +1,47 @@
+{
+  "schema": "dpanel.solver.v1",
+  "config_version": "dpanel_solver_v3",
+  "solver_code_version": "p1_galerkin_v3",
+  "wake_mesh": {
+    "wake_panels": 4,
+    "wake_chords": 4.0,
+    "max_wedge_deg": 86.0,
+    "min_downstream": 0.02
+  },
+  "free_wake": {
+    "wake_mode": "free_filament",
+    "kutta": "pressure",
+    "galerkin_order": 3,
+    "iterations": 25,
+    "max_nfev": 320,
+    "relaxation": 0.5,
+    "anderson_m": 4,
+    "intersection_guard": true,
+    "stop_at_engineering": true,
+    "allow_inter_wake_crossing": true,
+    "wall_clearance": 0.04,
+    "geometry_tol": 0.002,
+    "direction_tol": 0.01,
+    "slip_tol": 0.01,
+    "cp_jump_tol": 0.01,
+    "load_cl_tol": 0.001,
+    "load_cd_tol": 0.0001,
+    "load_cm_tol": 0.0005,
+    "load_window": 4,
+    "min_backtrack_factor": 0.125
+  },
+  "vortex_core": {
+    "core_mode": "local_chord_te_floor",
+    "core_radius": 0.035,
+    "ribbon_spacing_floor_scale": 0.85,
+    "min_core_ref_ratio": 0.024,
+    "max_core_ref_ratio": 0.12,
+    "subdivisions": 6,
+    "diffusion": 0.04,
+    "inter_group_core_scale": 1.5
+  },
+  "adjoint": {
+    "max_nfev": 320,
+    "warm_start_from_forward": true
+  }
+}

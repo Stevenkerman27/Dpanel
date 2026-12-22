@@ -255,13 +255,14 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
         raise ValueError("inter_group_core_scale must be >= 1.0")
     theta=np.deg2rad(state["alpha_deg"])
     direction=[np.cos(theta),0.,np.sin(theta)]
+    diffusion_phys = float(diffusion) * float(mesh.reference_chord)
     segments=[]
     index=0
     for group in mesh.groups:
         count=group.gamma_hat.shape[1]
         chord = mesh.reference_chord if local_chords is None else np.asarray(local_chords[group.name])
         a,b,gamma,radii,nrays=wake_ring_segments(group,state["gamma"][index:index+count],subdivisions,
-                                           core=core_radius*chord, diffusion=diffusion,
+                                           core=core_radius*chord, diffusion=diffusion_phys,
                                            direction=direction)
         segments.append((group.name, a, b, gamma, radii, nrays))
         index+=count
@@ -525,14 +526,23 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
             if len(sq):
                 span_mid = 0.5 * (out[k + 1, sq] + out[k + 1, sq + 1])
                 quad_ctr = 0.25 * (out[k, sq] + out[k, sq + 1] + out[k + 1, sq] + out[k + 1, sq + 1])
+                diag1_mid = 0.5 * (out[k, sq] + out[k + 1, sq + 1])
+                diag2_mid = 0.5 * (out[k, sq + 1] + out[k + 1, sq])
                 pushed = np.zeros(out.shape[1], dtype=bool)
-                both = np.concatenate((span_mid, quad_ctr), axis=0)
+                both = np.concatenate((span_mid, quad_ctr, diag1_mid, diag2_mid), axis=0)
                 act_b, sd_b, n_b, _ = _query_wall_distance(
                     both, wall_data, clearance,
                     excluded_mask=excluded_mask, gpu_wall=gpu_wall, mask_key=mask_key,
                 )
                 n_sq = len(sq)
-                for sl_idx, scale in ((slice(0, n_sq), 1.0), (slice(n_sq, 2 * n_sq), 1.5)):
+                v_push = np.zeros_like(out[k + 1])
+                v_cnt = np.zeros(out.shape[1], dtype=float)
+                for sl_idx, scale in (
+                    (slice(0, n_sq), 1.0),
+                    (slice(n_sq, 2 * n_sq), 1.25),
+                    (slice(2 * n_sq, 3 * n_sq), 1.35),
+                    (slice(3 * n_sq, 4 * n_sq), 1.35),
+                ):
                     active = act_b[sl_idx]
                     sd = sd_b[sl_idx]
                     n_out = n_b[sl_idx]
@@ -540,12 +550,15 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
                     if np.any(need):
                         js = sq[need]
                         lift = (scale * (clearance - sd[need]))[:, None] * n_out[need]
-                        np.add.at(out[k + 1], js, lift)
-                        np.add.at(out[k + 1], js + 1, lift)
+                        np.add.at(v_push, js, lift)
+                        np.add.at(v_push, js + 1, lift)
+                        np.add.at(v_cnt, js, 1.0)
+                        np.add.at(v_cnt, js + 1, 1.0)
                         pushed[js] = True
                         pushed[js + 1] = True
                         hits += int(np.count_nonzero(need))
                 if np.any(pushed):
+                    out[k + 1, pushed] += v_push[pushed] / np.maximum(v_cnt[pushed, None], 1.0)
                     seg = out[k + 1, pushed] - out[k, pushed]
                     seg_len = np.linalg.norm(seg, axis=1)
                     good = seg_len > 1e-12
@@ -620,14 +633,14 @@ def audit_nonadjacent_intersections(xyz, faces, tol=1e-9):
     return pairs
 
 
-def _deflect_wall_violations(current, candidate, violations, grids, lengths, wall_unit, clearance_len):
+def _deflect_wall_violations(current, candidate, violations, grids, lengths, wall_unit, clearance_len, mirror=None):
     """Push only the vertices of wake faces that penetrated a wall along that wall's outward normal."""
     if not violations:
         return False
     group_map = {g.name: g for g in current.groups}
     pushes = {}
     counts = {}
-    base_push = max(0.25 * clearance_len, 1e-3 * current.reference_chord)
+    base_push = max(0.65 * clearance_len, 2.5e-3 * current.reference_chord)
     for v in violations:
         gname = v.get("group")
         wface = v.get("wake_face")
@@ -639,7 +652,7 @@ def _deflect_wall_violations(current, candidate, violations, grids, lengths, wal
         n_out = wall_unit[int(wall_f)]
         depth = max(float(v.get("depth", 0.0)), 0.0)
         # Cap single deflection to avoid jumping across an airfoil; iterate gently instead.
-        mag = min(max(depth + 0.15 * clearance_len, base_push), max(1.5 * clearance_len, 0.08 * current.reference_chord))
+        mag = min(max(depth + 0.25 * clearance_len, base_push), max(2.0 * clearance_len, 0.10 * current.reference_chord))
         delta = mag * n_out
         for node in group.wake_faces[int(wface)]:
             node = int(node)
@@ -658,6 +671,15 @@ def _deflect_wall_violations(current, candidate, violations, grids, lengths, wal
     for (gname, node), vec in pushes.items():
         candidate[gname][node] = candidate[gname][node] + vec / counts[(gname, node)]
         touched.add(gname)
+    if mirror is not None and current.groups:
+        g_order = [g.name for g in current.groups]
+        splits = np.cumsum([len(candidate[nm]) for nm in g_order])[:-1]
+        stacked = np.vstack([candidate[nm] for nm in g_order])
+        if len(stacked) == len(mirror):
+            stacked = 0.5 * (stacked + stacked[mirror] * np.array([1.0, -1.0, 1.0]))
+            for nm, chunk in zip(g_order, np.split(stacked, splits)):
+                candidate[nm] = chunk
+            touched = set(g_order)
     # Restore exact segment arclengths downstream of any deflected node.
     for gname in touched:
         group = group_map[gname]
@@ -674,9 +696,371 @@ def _deflect_wall_violations(current, candidate, violations, grids, lengths, wal
     return True
 
 
+def _untwist_ribbon_folds(current, candidate, audit_res, grids, lengths, mirror=None):
+    """Locally untwist sub-grid tip/junction filament folds on affected downstream rows while preserving arclengths."""
+    reason = audit_res.get("reason")
+    if reason not in ("intersection", "fold", "geometry"):
+        return False
+    group_map = {g.name: g for g in current.groups}
+    hit_cols_by_g: dict[str, set[int]] = {}
+    min_row_by_g: dict[str, int] = {}
+
+    if reason == "intersection":
+        ip = (audit_res.get("detail", {}).get("contacts", {}) or {}).get("intersection_pair")
+        if not ip or len(ip) < 2:
+            return False
+        for gname, wface in ip:
+            if gname not in group_map:
+                continue
+            g = group_map[gname]
+            grid = grids[gname]
+            n_rows, n_cols = grid.shape
+            v2rc = {int(grid[r, c]): (r, c) for c in range(n_cols) for r in range(n_rows)}
+            wf = int(wface)
+            if 0 <= wf < len(g.wake_faces):
+                for nid in g.wake_faces[wf]:
+                    rc = v2rc.get(int(nid))
+                    if rc is not None:
+                        r0, c0 = rc
+                        if r0 > 0:
+                            min_row_by_g[gname] = min(min_row_by_g.get(gname, n_rows - 1), r0)
+                        for cc in range(max(0, c0 - 2), min(n_cols, c0 + 3)):
+                            hit_cols_by_g.setdefault(gname, set()).add(cc)
+    else:
+        for gname, ginfo in (audit_res.get("detail", {}).get("groups", {}) or {}).items():
+            if gname not in group_map or "fold_cos_min" not in ginfo:
+                continue
+            g = group_map[gname]
+            grid = grids[gname]
+            n_rows, n_cols = grid.shape
+            v2rc = {int(grid[r, c]): (r, c) for c in range(n_cols) for r in range(n_rows)}
+            old_t = g.wake_xyz[g.wake_faces]
+            new_t = candidate[gname][g.wake_faces]
+            n0 = np.cross(old_t[:, 1] - old_t[:, 0], old_t[:, 2] - old_t[:, 0])
+            n1 = np.cross(new_t[:, 1] - new_t[:, 0], new_t[:, 2] - new_t[:, 0])
+            a1 = np.linalg.norm(n1, axis=1)
+            n0 /= np.maximum(np.linalg.norm(n0, axis=1, keepdims=True), 1e-30)
+            n1 /= np.maximum(a1[:, None], 1e-30)
+            bad_f = np.flatnonzero((np.einsum("fi,fi->f", n0, n1) < 0.30) | (a1 <= 1e-12 * current.reference_chord**2))
+            for wf in bad_f:
+                for nid in g.wake_faces[int(wf)]:
+                    rc = v2rc.get(int(nid))
+                    if rc is not None:
+                        r0, c0 = rc
+                        if r0 > 0:
+                            min_row_by_g[gname] = min(min_row_by_g.get(gname, n_rows - 1), r0)
+                        for cc in range(max(0, c0 - 2), min(n_cols, c0 + 3)):
+                            hit_cols_by_g.setdefault(gname, set()).add(cc)
+
+    if not hit_cols_by_g:
+        return False
+
+    for gname, cols in hit_cols_by_g.items():
+        group = group_map[gname]
+        grid = grids[gname]
+        n_rows, n_cols = grid.shape
+        if n_cols < 2:
+            continue
+        r_start = max(1, min_row_by_g.get(gname, 1) - 1)
+        c_lo = max(0, min(cols) - 4)
+        c_hi = min(n_cols - 1, max(cols) + 4)
+        gxyz = candidate[gname][grid].copy()
+        seg_lens = lengths[gname]
+        ax_sp = 2 if float(np.ptp(gxyz[0, :, 2])) > 2.0 * max(float(np.ptp(gxyz[0, :, 1])), 1e-12) else 1
+        s_te = gxyz[0, :, ax_sp]
+        asc = float(s_te[-1] - s_te[0]) >= 0.0
+        d_te = np.abs(np.diff(s_te))
+
+        nxt = gxyz.copy()
+        for r in range(r_start, n_rows):
+            w_r = 0.35 * min(1.0, 0.5 * (r - r_start + 1))
+            for cc in range(max(1, c_lo), min(n_cols - 1, c_hi + 1)):
+                avg_nb = 0.5 * (gxyz[r, cc - 1] + gxyz[r, cc + 1])
+                nxt[r, cc] = (1.0 - w_r) * gxyz[r, cc] + w_r * avg_nb
+            if c_lo == 0 and n_cols >= 2:
+                par_0 = nxt[r, 1] + (gxyz[0, 0] - gxyz[0, 1])
+                nxt[r, 0] = (1.0 - w_r) * gxyz[r, 0] + w_r * par_0
+            if c_hi == n_cols - 1 and n_cols >= 2:
+                par_e = nxt[r, -2] + (gxyz[0, -1] - gxyz[0, -2])
+                nxt[r, -1] = (1.0 - w_r) * gxyz[r, -1] + w_r * par_e
+
+            # Symmetrized monotone spanwise uncrossing across [c_lo..c_hi] (fixes steep-swept junction crossings)
+            if c_hi > c_lo:
+                vals = nxt[r, c_lo : c_hi + 1, ax_sp].copy()
+                gaps = 0.25 * np.maximum(d_te[c_lo:c_hi], 1e-6 * current.reference_chord)
+                if not asc:
+                    vals = -vals
+                fwd = vals.copy()
+                for k_c in range(1, len(fwd)):
+                    if fwd[k_c] < fwd[k_c - 1] + gaps[k_c - 1]:
+                        fwd[k_c] = fwd[k_c - 1] + gaps[k_c - 1]
+                bwd = vals.copy()
+                for k_c in range(len(bwd) - 2, -1, -1):
+                    if bwd[k_c] > bwd[k_c + 1] - gaps[k_c]:
+                        bwd[k_c] = bwd[k_c + 1] - gaps[k_c]
+                fixed_v = 0.5 * (fwd + bwd)
+                if not asc:
+                    fixed_v = -fixed_v
+                nxt[r, c_lo : c_hi + 1, ax_sp] = fixed_v
+        gxyz = nxt
+        for k in range(max(0, r_start - 1), n_rows - 1):
+            seg = gxyz[k + 1] - gxyz[k]
+            nrm = np.linalg.norm(seg, axis=1)
+            good = nrm > 1e-12
+            gxyz[k + 1, good] = gxyz[k, good] + (seg_lens[k, good] / nrm[good])[:, None] * seg[good]
+        candidate[gname][grid] = gxyz
+        candidate[gname][group.wake_attachment_nodes] = group.wake_xyz[group.wake_attachment_nodes]
+
+    if mirror is not None:
+        g_names = [g.name for g in current.groups]
+        splits = np.cumsum([len(candidate[nm]) for nm in g_names])[:-1]
+        stacked = np.vstack([candidate[nm] for nm in g_names])
+        stacked = 0.5 * (stacked + stacked[mirror] * np.array([1.0, -1.0, 1.0]))
+        for nm, chunk in zip(g_names, np.split(stacked, splits)):
+            g_obj = group_map[nm]
+            chunk[g_obj.wake_attachment_nodes] = g_obj.wake_xyz[g_obj.wake_attachment_nodes]
+            candidate[nm] = chunk
+    return True
+
+
+def compute_adaptive_wake_chords(
+    physical_mesh,
+    working_mesh=None,
+    *,
+    core_radius: float = 0.035,
+    subdivisions: int = 6,
+    ribbon_spacing_floor_scale: float = 0.55,
+    min_core_ref_ratio: float = 0.012,
+    max_core_ref_ratio: float = 0.12,
+) -> dict[str, np.ndarray]:
+    """Compute per-station effective chord scaling for adaptive vortex-core radii.
+
+    For each lifting group TE station j:
+      1. Extracts the connected airfoil cross-section ring lying on the local
+         spanwise-normal plane through TE vertex j (restricted to that group's
+         own wall faces so overlapping wings/tails/fuselages never pollute c_local).
+      2. Linearly interpolates across fuselage smooth-wall-contact bridge stations
+         between adjacent wing-root TE chords.
+      3. Applies the filament ribbon-spacing floor:
+         r_c0[j] = clip(max(core_radius * c_local[j], floor_scale * ds_ribbon[j]),
+                        min_core_ref_ratio * c_ref, max_core_ref_ratio * c_ref).
+      4. Enforces exact bilateral y <-> -y symmetry when ``physical_mesh.symmetry``.
+
+    Returns ``{group.name: r_c0 / core_radius}`` so ``core_radius * local_chords[name]``
+    equals the physical initial core radius at every TE station.
+    """
+    from collections import deque
+
+    if core_radius <= 0.0:
+        raise ValueError("core_radius must be strictly positive")
+    if not isinstance(subdivisions, int) or subdivisions < 1:
+        raise ValueError("subdivisions must be a positive integer")
+    if ribbon_spacing_floor_scale < 0.0 or min_core_ref_ratio <= 0.0 or min_core_ref_ratio > max_core_ref_ratio:
+        raise ValueError("invalid adaptive vortex core bounds")
+
+    w_mesh = physical_mesh if working_mesh is None else working_mesh
+    c_ref_phys = float(physical_mesh.reference_chord)
+    c_ref_work = float(w_mesh.reference_chord)
+    eps_p = 1e-6 * c_ref_phys
+    wall_xyz = np.asarray(physical_mesh.xyz, dtype=np.float64)
+    all_faces = np.asarray(physical_mesh.faces, dtype=np.int64)
+
+    w_group_map = {g.name: g for g in w_mesh.groups}
+    rc0_by_group: dict[str, np.ndarray] = {}
+    te_by_group: dict[str, np.ndarray] = {}
+
+    for group in physical_mesh.groups:
+        grid = structured_wake(group)
+        te_nodes = grid[0]
+        m_st = len(te_nodes)
+        te_xyz = np.asarray(group.wake_xyz, dtype=np.float64)[te_nodes]
+        te_by_group[group.name] = te_xyz
+
+        g_face_ids = np.asarray(group.face_ids, dtype=np.int64) if len(group.face_ids) else np.arange(len(all_faces))
+        g_faces = all_faces[g_face_ids]
+        n_gf = len(g_faces)
+
+        # Build vertex -> local face adjacency once per group.
+        v2f: dict[int, list[int]] = {}
+        for lf in range(n_gf):
+            a, b, c = int(g_faces[lf, 0]), int(g_faces[lf, 1]), int(g_faces[lf, 2])
+            v2f.setdefault(a, []).append(lf)
+            v2f.setdefault(b, []).append(lf)
+            v2f.setdefault(c, []).append(lf)
+
+        # Resolve global wall vertex index for each TE station.
+        wwi = getattr(group, "wake_wall_indices", None)
+        if wwi is not None:
+            wall_v = np.asarray(wwi, dtype=np.int64)[te_nodes]
+        else:
+            cand_v = np.array(sorted(v2f.keys()), dtype=np.int64)
+            cand_xyz = wall_xyz[cand_v]
+            wall_v = np.empty(m_st, dtype=np.int64)
+            for j in range(m_st):
+                wall_v[j] = cand_v[int(np.argmin(np.sum((cand_xyz - te_xyz[j]) ** 2, axis=1)))]
+
+        has_bridge = group.contact_pairs is not None and len(group.contact_pairs) > 0
+        bridge_mask = (
+            (np.count_nonzero(group.gamma_hat[te_nodes], axis=1) > 1)
+            if has_bridge
+            else np.zeros(m_st, dtype=bool)
+        )
+        c_local = np.full(m_st, float(group.chord), dtype=np.float64)
+        used_v_arr = np.fromiter(v2f.keys(), dtype=np.int64, count=len(v2f))
+        used_xyz = wall_xyz[used_v_arr]
+
+        for j in range(m_st):
+            if bridge_mask[j]:
+                continue
+            j0 = max(0, j - 1)
+            j1 = min(m_st - 1, j + 1)
+            t_vec = te_xyz[j1] - te_xyz[j0]
+            t_norm = float(np.linalg.norm(t_vec))
+            t_hat = (t_vec / t_norm) if t_norm > 1e-12 * c_ref_phys else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+
+            p0 = te_xyz[j]
+            u_all = np.zeros(len(wall_xyz), dtype=np.float64)
+            u_all[used_v_arr] = (used_xyz - p0) @ t_hat
+            u_tri = u_all[g_faces]
+            crossing = (u_tri.min(axis=1) <= eps_p) & (u_tri.max(axis=1) >= -eps_p)
+
+            seed_v = int(wall_v[j])
+            seed_faces = [lf for lf in v2f.get(seed_v, ()) if crossing[lf]]
+            if not seed_faces:
+                continue
+
+            visited = set(seed_faces)
+            queue = deque(seed_faces)
+            while queue:
+                lf = queue.popleft()
+                for v in (int(g_faces[lf, 0]), int(g_faces[lf, 1]), int(g_faces[lf, 2])):
+                    for nf in v2f.get(v, ()):
+                        if crossing[nf] and nf not in visited:
+                            visited.add(nf)
+                            queue.append(nf)
+
+            x_lim = float(p0[0]) + 1e-5 * c_ref_phys
+            x_min_ring = float("inf")
+            for lf in visited:
+                vs = (int(g_faces[lf, 0]), int(g_faces[lf, 1]), int(g_faces[lf, 2]))
+                for a, b in ((vs[0], vs[1]), (vs[1], vs[2]), (vs[2], vs[0])):
+                    ua, ub = float(u_all[a]), float(u_all[b])
+                    if abs(ua) <= eps_p:
+                        xa = float(wall_xyz[a, 0])
+                        if xa <= x_lim and xa < x_min_ring:
+                            x_min_ring = xa
+                    if abs(ub) <= eps_p:
+                        xb = float(wall_xyz[b, 0])
+                        if xb <= x_lim and xb < x_min_ring:
+                            x_min_ring = xb
+                    if (ua < -eps_p and ub > eps_p) or (ua > eps_p and ub < -eps_p):
+                        t_frac = ua / (ua - ub)
+                        xp = float(wall_xyz[a, 0] + t_frac * (wall_xyz[b, 0] - wall_xyz[a, 0]))
+                        if xp <= x_lim and xp < x_min_ring:
+                            x_min_ring = xp
+            if np.isfinite(x_min_ring):
+                c_val = float(p0[0]) - x_min_ring
+                if c_val > 1e-6 * c_ref_phys:
+                    c_local[j] = c_val
+
+        # Prevent tip-cap grazing planes from shrinking tip-end cores below adjacent strip chord.
+        if m_st >= 3:
+            if not bridge_mask[0] and not bridge_mask[1]:
+                c_local[0] = max(c_local[0], c_local[1])
+            if not bridge_mask[-1] and not bridge_mask[-2]:
+                c_local[-1] = max(c_local[-1], c_local[-2])
+
+        # Interpolate across fuselage smooth-wall-contact bridge stations from wing roots.
+        if np.any(bridge_mask):
+            b_idx = np.flatnonzero(bridge_mask)
+            s_start = 0
+            while s_start < len(b_idx):
+                s_end = s_start
+                while s_end + 1 < len(b_idx) and b_idx[s_end + 1] == b_idx[s_end] + 1:
+                    s_end += 1
+                left = int(b_idx[s_start]) - 1
+                right = int(b_idx[s_end]) + 1
+                if left >= 0 and right < m_st:
+                    c_l, c_r = float(c_local[left]), float(c_local[right])
+                    for k in range(left + 1, right):
+                        frac = (k - left) / float(right - left)
+                        c_local[k] = (1.0 - frac) * c_l + frac * c_r
+                elif left >= 0:
+                    c_local[b_idx[s_start] : b_idx[s_end] + 1] = float(c_local[left])
+                elif right < m_st:
+                    c_local[b_idx[s_start] : b_idx[s_end] + 1] = float(c_local[right])
+                s_start = s_end + 1
+
+        # Ribbon-spacing floor evaluated on working mesh (Göthert-scaled when M > 0).
+        wg = w_group_map[group.name]
+        te_w = np.asarray(wg.wake_xyz, dtype=np.float64)[grid[0]]
+        if m_st >= 2:
+            seg_d = np.linalg.norm(np.diff(te_w, axis=0), axis=1)
+            ds_te = np.empty(m_st, dtype=np.float64)
+            ds_te[0] = seg_d[0]
+            ds_te[-1] = seg_d[-1]
+            if m_st > 2:
+                ds_te[1:-1] = 0.5 * (seg_d[:-1] + seg_d[1:])
+        else:
+            ds_te = np.zeros(m_st, dtype=np.float64)
+        ds_ribbon = ds_te / float(max(int(subdivisions), 1))
+
+        hi_rc0 = np.maximum(float(max_core_ref_ratio) * c_ref_work, float(core_radius) * c_local)
+        rc0 = np.clip(
+            np.maximum(float(core_radius) * c_local, float(ribbon_spacing_floor_scale) * ds_ribbon),
+            float(min_core_ref_ratio) * c_ref_work,
+            hi_rc0,
+        )
+        rc0_by_group[group.name] = rc0
+
+    # Enforce exact bilateral y <-> -y symmetry across single self-symmetric or mirrored twin groups.
+    if physical_mesh.symmetry:
+        tol_sym = 1e-5 * c_ref_phys
+        gnames = list(rc0_by_group.keys())
+        paired: set[str] = set()
+        for gn in gnames:
+            if gn in paired:
+                continue
+            te_a = te_by_group[gn]
+            if len(te_a) >= 2 and abs(te_a[0, 1] + te_a[-1, 1]) <= tol_sym and abs(te_a[0, 1] - te_a[-1, 1]) > tol_sym:
+                if np.allclose(te_a * np.array([1.0, -1.0, 1.0]), te_a[::-1], atol=tol_sym, rtol=0.0):
+                    r_a = rc0_by_group[gn]
+                    rc0_by_group[gn] = 0.5 * (r_a + r_a[::-1])
+                    paired.add(gn)
+                    continue
+            te_a_mir = te_a * np.array([1.0, -1.0, 1.0])
+            for gm in gnames:
+                if gm == gn or gm in paired:
+                    continue
+                te_b = te_by_group[gm]
+                if len(te_b) != len(te_a):
+                    continue
+                if np.allclose(te_a_mir, te_b, atol=tol_sym, rtol=0.0):
+                    r_avg = 0.5 * (rc0_by_group[gn] + rc0_by_group[gm])
+                    rc0_by_group[gn] = r_avg
+                    rc0_by_group[gm] = r_avg.copy()
+                    paired.add(gn)
+                    paired.add(gm)
+                    break
+                if np.allclose(te_a_mir, te_b[::-1], atol=tol_sym, rtol=0.0):
+                    r_avg = 0.5 * (rc0_by_group[gn] + rc0_by_group[gm][::-1])
+                    rc0_by_group[gn] = r_avg
+                    rc0_by_group[gm] = r_avg[::-1].copy()
+                    paired.add(gn)
+                    paired.add(gm)
+                    break
+
+    return {name: rc0 / float(core_radius) for name, rc0 in rc0_by_group.items()}
+
+
 def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.25,
                              core_radius=.035, subdivisions=6, galerkin_order=3,
                              diffusion=.04, local_chords=None, continue_steps=0,
+                             core_mode="local_chord_te_floor",
+                             ribbon_spacing_floor_scale=0.55,
+                             min_core_ref_ratio=0.012,
+                             max_core_ref_ratio=0.12,
+                             compute_l2_diagnostics=True,
                              bridge_width=None, initial_alpha=None, warm_start=False,
                              geometry_tol=.002, direction_tol=.01, slip_tol=.01,
                              cp_jump_tol=.01, max_nfev=80, save_callback=None,
@@ -695,6 +1079,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             or not 0<min_backtrack_factor<=1 or inter_group_core_scale < 1.0
             or wall_clearance < 0.0):
         raise ValueError("invalid iteration count, relaxation, or convergence tolerances")
+    if core_mode not in ("reference_chord", "local_chord_te_floor"):
+        raise ValueError(f"unsupported core_mode {core_mode!r}; expected 'reference_chord' or 'local_chord_te_floor'")
     from .compressibility import (
         apply_gothert_loads,
         gothert_alpha_deg,
@@ -711,17 +1097,27 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     from .p1_symmetry import mirror_indices
     physical_mesh = mesh
     physical_alpha = float(alpha_deg)
+    if static_operators is not None and abs(float(static_operators.get("_mach", 0.0)) - mach_val) > 1e-12:
+        raise ValueError("static_operators compressibility does not match requested mach")
     if mach_val > 0.0:
         if warm_start:
             raise ValueError("warm_start is not supported with mach > 0; pass physical mesh cold-started")
-        if static_operators is not None and abs(float(static_operators.get("_mach", 0.0)) - mach_val) > 1e-12:
-            raise ValueError("static_operators compressibility does not match requested mach")
         mesh = gothert_transform_mesh(physical_mesh, mach_val)
         alpha_deg = gothert_alpha_deg(physical_alpha, mach_val)
         if initial_alpha is not None:
             initial_alpha = gothert_alpha_deg(initial_alpha, mach_val)
     if not warm_start:
         mesh = freestream_wake(mesh, alpha_deg if initial_alpha is None else initial_alpha)
+    if local_chords is None and core_mode == "local_chord_te_floor":
+        local_chords = compute_adaptive_wake_chords(
+            physical_mesh,
+            mesh,
+            core_radius=core_radius,
+            subdivisions=subdivisions,
+            ribbon_spacing_floor_scale=ribbon_spacing_floor_scale,
+            min_core_ref_ratio=min_core_ref_ratio,
+            max_core_ref_ratio=max_core_ref_ratio,
+        )
     effective_symmetry = bool(mesh.symmetry)
     if effective_symmetry and disks:
         from .actuator_disk import disks_symmetry_error
@@ -736,12 +1132,29 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     grids={g.name:structured_wake(g) for g in mesh.groups}
     lengths={g.name:np.linalg.norm(np.diff(g.wake_xyz[grids[g.name]],axis=0),axis=2)
              for g in mesh.groups}
-    release = {g.name: bridge_release(g, grids[g.name], lengths[g.name], bridge_width*mesh.reference_chord)
-               for g in mesh.groups if bridge_width and g.contact_pairs is not None}
+    eff_bridge_width = 0.35 if (bridge_width is None and float(wall_clearance) > 0.0) else bridge_width
+    release = {
+        g.name: bridge_release(g, grids[g.name], lengths[g.name], float(eff_bridge_width) * mesh.reference_chord)
+        for g in mesh.groups
+        if eff_bridge_width
+        and g.contact_pairs is not None
+        and np.any(np.count_nonzero(g.gamma_hat[grids[g.name][0]], axis=1) > 1)
+    }
     base_clearance = float(wall_clearance) * float(mesh.reference_chord)
-    wall_data = outward_wall_normals(mesh.xyz, mesh.faces) if base_clearance > 0.0 else None
-    gpu_wall = (prepare_wall_surface_torch(wall_data, device=assembly_device)
-                if (wall_data is not None and str(assembly_device).startswith("cuda")) else None)
+    asm_dev_key = str(assembly_device)
+    wall_data = None
+    gpu_wall = None
+    if base_clearance > 0.0:
+        if static_operators is not None and static_operators.get("_wall_data") is not None:
+            wall_data = static_operators["_wall_data"]
+        else:
+            wall_data = outward_wall_normals(mesh.xyz, mesh.faces)
+        if str(assembly_device).startswith("cuda"):
+            gw_cache = static_operators.get("_gpu_wall_cache") if static_operators is not None else None
+            if gw_cache is not None and asm_dev_key in gw_cache:
+                gpu_wall = gw_cache[asm_dev_key]
+            else:
+                gpu_wall = prepare_wall_surface_torch(wall_data, device=assembly_device)
     group_clearance = {}
     attached_wall_masks = {}
     if base_clearance > 0.0:
@@ -804,13 +1217,24 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         galerkin_order=galerkin_order, assembly_device=assembly_device,
         symmetry=effective_symmetry,
     )
-    if mach_val > 0.0:
-        static["_mach"] = mach_val
+    static["_mach"] = mach_val
+    if wall_data is not None:
+        static["_wall_data"] = wall_data
+    ws_cache = dict(static_operators.get("_wall_source_cache", {})) if static_operators is not None else {}
+    gw_cache = dict(static_operators.get("_gpu_wall_cache", {})) if static_operators is not None else {}
+    if gpu_wall is not None:
+        gw_cache[asm_dev_key] = gpu_wall
     cached_wall = static["mesh"]
     cached_wall_source = None
     if str(assembly_device).startswith("cuda"):
-        from .p1_batched_influence import source_invariants
-        cached_wall_source = source_invariants(cached_wall.triangles, device=assembly_device)
+        if asm_dev_key in ws_cache:
+            cached_wall_source = ws_cache[asm_dev_key]
+        else:
+            from .p1_batched_influence import source_invariants
+            cached_wall_source = source_invariants(cached_wall.triangles, device=assembly_device)
+            ws_cache[asm_dev_key] = cached_wall_source
+    static["_wall_source_cache"] = ws_cache
+    static["_gpu_wall_cache"] = gw_cache
     inv_scale = np.array([1.0, 1.0 / beta_val, 1.0 / beta_val], dtype=float) if mach_val > 0.0 else None
 
     def _to_physical_mesh(mesh_state):
@@ -955,7 +1379,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         if iteration==iterations or iteration == stop:
             break
         factor=1.
-        if wall_avoidance_hits > 0 and map_rms > 0.02:
+        if wall_avoidance_hits > 0 and map_rms > 0.085:
             # While the wake is still sliding past a downstream wall with large updates,
             # use damped fixed-point steps; re-enable Anderson once settled near the wall.
             aa.history.clear()
@@ -979,37 +1403,91 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                               and np.all(np.einsum("fi,fi->f",old_n,new_n)>0))
                 candidate[group.name]=xyz
             reason="geometry"
+            if not valid:
+                geom_stub = {"reason": "geometry", "detail": {"groups": {g.name: {"fold_cos_min": -1.0} for g in current.groups}}}
+                trial_c = {k: v.copy() for k, v in candidate.items()}
+                for _ in range(3):
+                    if not _untwist_ribbon_folds(current, trial_c, geom_stub, grids, lengths, mirror=mirror):
+                        break
+                    revalid = True
+                    for group in current.groups:
+                        old = group.wake_xyz[group.wake_faces]
+                        new = trial_c[group.name][group.wake_faces]
+                        old_n = np.cross(old[:, 1] - old[:, 0], old[:, 2] - old[:, 0])
+                        new_n = np.cross(new[:, 1] - new[:, 0], new[:, 2] - new[:, 0])
+                        revalid &= bool(np.all(np.linalg.norm(new_n, axis=1) > 1e-12 * mesh.reference_chord**2)
+                                        and np.all(np.einsum("fi,fi->f", old_n, new_n) > 0))
+                    if revalid:
+                        candidate = trial_c
+                        valid = True
+                        break
             if valid and intersection_guard:
                 audit = geometry_audit(current, candidate, materials, gates, declared=declared,
                                        allow_inter_group_crossing=allow_inter_wake_crossing)
                 # Layer 2 fallback: when a coarse triangle grazes a downstream wall, locally
                 # deflect only the violating wake-face vertices along that wall's outward normal.
-                if audit['reason'] == 'wall' and wall_data is not None:
-                    for _ in range(3):
-                        viols = audit['detail']['contacts'].get('violations') or []
-                        if not _deflect_wall_violations(current, candidate, viols, grids, lengths,
-                                                        wall_data[1], base_clearance):
+                if attempt < 5 and audit['reason'] == 'wall' and wall_data is not None:
+                    trial_c = {k: v.copy() for k, v in candidate.items()}
+                    trial_aud = audit
+                    for _ in range(4):
+                        viols = trial_aud['detail']['contacts'].get('violations') or []
+                        prev_vc = int(trial_aud['detail']['contacts'].get('violations_count', len(viols)))
+                        prev_wd = float(trial_aud['detail']['contacts'].get('worst_depth', float('inf')))
+                        if not _deflect_wall_violations(current, trial_c, viols, grids, lengths,
+                                                        wall_data[1], base_clearance, mirror=mirror):
                             break
                         revalid = True
                         for group in current.groups:
                             old = group.wake_xyz[group.wake_faces]
-                            new = candidate[group.name][group.wake_faces]
+                            new = trial_c[group.name][group.wake_faces]
                             old_n = np.cross(old[:, 1] - old[:, 0], old[:, 2] - old[:, 0])
                             new_n = np.cross(new[:, 1] - new[:, 0], new[:, 2] - new[:, 0])
                             revalid &= bool(np.all(np.linalg.norm(new_n, axis=1) > 1e-12 * mesh.reference_chord**2)
                                             and np.all(np.einsum("fi,fi->f", old_n, new_n) > 0))
                         if not revalid:
-                            valid = False
                             break
-                        audit = geometry_audit(current, candidate, materials, gates, declared=declared,
-                                               allow_inter_group_crossing=allow_inter_wake_crossing)
+                        nxt_aud = geometry_audit(current, trial_c, materials, gates, declared=declared,
+                                                 allow_inter_group_crossing=allow_inter_wake_crossing)
+                        nxt_vc = int(nxt_aud['detail']['contacts'].get('violations_count', 0))
+                        nxt_wd = float(nxt_aud['detail']['contacts'].get('worst_depth', float('inf')))
+                        if nxt_aud['reason'] is None or (
+                            nxt_aud['reason'] == 'wall'
+                            and (nxt_vc < prev_vc or (nxt_vc == prev_vc and nxt_wd < prev_wd - 1e-9))
+                        ):
+                            candidate = {k: v.copy() for k, v in trial_c.items()}
+                            audit = nxt_aud
+                            trial_aud = nxt_aud
+                        else:
+                            break
                         if audit['reason'] != 'wall':
                             break
-                if valid:
-                    reason = audit['reason']
-                    record['geometry_contacts'] = audit['detail']['contacts']
-                    record['geometry_reason'] = reason
-                    valid = reason is None
+                if attempt < 6 and valid and audit['reason'] in ('intersection', 'fold'):
+                    trial_c = {k: v.copy() for k, v in candidate.items()}
+                    trial_aud = audit
+                    for _ in range(5):
+                        if not _untwist_ribbon_folds(current, trial_c, trial_aud, grids, lengths, mirror=mirror):
+                            break
+                        revalid = True
+                        for group in current.groups:
+                            old = group.wake_xyz[group.wake_faces]
+                            new = trial_c[group.name][group.wake_faces]
+                            old_n = np.cross(old[:, 1] - old[:, 0], old[:, 2] - old[:, 0])
+                            new_n = np.cross(new[:, 1] - new[:, 0], new[:, 2] - new[:, 0])
+                            revalid &= bool(np.all(np.linalg.norm(new_n, axis=1) > 1e-12 * mesh.reference_chord**2)
+                                            and np.all(np.einsum("fi,fi->f", old_n, new_n) > 0))
+                        if not revalid:
+                            break
+                        nxt_aud = geometry_audit(current, trial_c, materials, gates, declared=declared,
+                                                 allow_inter_group_crossing=allow_inter_wake_crossing)
+                        if nxt_aud['reason'] is None:
+                            candidate = trial_c
+                            audit = nxt_aud
+                            break
+                        trial_aud = nxt_aud
+                reason = audit['reason']
+                record['geometry_contacts'] = audit['detail']['contacts']
+                record['geometry_reason'] = reason
+                valid = reason is None
             if valid:
                 break
             if targets is mixed:
@@ -1043,36 +1521,47 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         record["final_geometry_reason"] = final_reason
         record["contact_check_status"] = c_status
         record["engineering_checks"] = dict(record["engineering_checks"], contacts=c_ok)
-    from .p1_steady_free_wake import mean_wake_velocity
-    _, wakes = mean_wake_velocity(current,state,device=assembly_device,
-        core_radius=core_radius, diffusion=diffusion,
-        disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
-        symmetry=effective_symmetry)
-    balance = aggregate_balance_diagnostics(wakes, physical_state["CL"])
-    balance.update(filament_direction_residual=direction_error,
-                   filament_normal_slip_rms=slip_rms)
     eng_checks = dict(record["engineering_checks"], geometry=(status == "completed"))
     engineering_converged = bool(status == "completed" and all(eng_checks.values()))
     line_ok = bool(status == "completed" and len(history) > 1 and map_error < geometry_tol
                    and eng_checks["contacts"]
                    and direction_error < direction_tol and slip_rms < slip_tol)
-    slip_ok = balance["max_group_normal_slip_rms"] < slip_tol
-    pressure_ok = balance["max_group_cp_jump_rms"] < cp_jump_tol
-    balance_checks = dict(
-        line=line_ok,
-        direction=direction_error < direction_tol,
-        filament_slip=slip_rms < slip_tol,
-        slip=slip_ok,
-        pressure=pressure_ok,
-        area_slip=balance["area_normal_slip_rms"] < slip_tol,
-        area_pressure=balance["area_cp_jump_rms"] < cp_jump_tol,
-    )
-    checks = dict(line=line_ok, map=eng_checks["map"],
-                  step=eng_checks["step"],
-                  inner=eng_checks["inner"],
-                  slip=slip_ok,
-                  pressure=pressure_ok)
-    physical_equilibrium = bool(status == "completed" and all(checks.values()))
+    if compute_l2_diagnostics:
+        from .p1_steady_free_wake import mean_wake_velocity
+        _, wakes = mean_wake_velocity(current,state,device=assembly_device,
+            core_radius=core_radius, diffusion=diffusion,
+            disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
+            symmetry=effective_symmetry)
+        balance = aggregate_balance_diagnostics(wakes, physical_state["CL"])
+        balance.update(filament_direction_residual=direction_error,
+                       filament_normal_slip_rms=slip_rms)
+        slip_ok = balance["max_group_normal_slip_rms"] < slip_tol
+        pressure_ok = balance["max_group_cp_jump_rms"] < cp_jump_tol
+        balance_checks = dict(
+            line=line_ok,
+            direction=direction_error < direction_tol,
+            filament_slip=slip_rms < slip_tol,
+            slip=slip_ok,
+            pressure=pressure_ok,
+            area_slip=balance["area_normal_slip_rms"] < slip_tol,
+            area_pressure=balance["area_cp_jump_rms"] < cp_jump_tol,
+        )
+        checks = dict(line=line_ok, map=eng_checks["map"],
+                      step=eng_checks["step"],
+                      inner=eng_checks["inner"],
+                      slip=slip_ok,
+                      pressure=pressure_ok)
+        physical_equilibrium = bool(status == "completed" and all(checks.values()))
+    else:
+        wakes = {}
+        balance = dict(
+            l2_skipped=True,
+            filament_direction_residual=float(direction_error),
+            filament_normal_slip_rms=float(slip_rms),
+        )
+        balance_checks = None
+        checks = None
+        physical_equilibrium = False
     record.update(wakes=wakes, engineering_checks=eng_checks,
                   balance_diagnostics=balance, balance_checks=balance_checks,
                   equilibrium_checks=checks)
@@ -1092,5 +1581,5 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                     load_cd_tol=load_cd_tol, load_cm_tol=load_cm_tol,
                     load_window=load_window, min_backtrack_factor=min_backtrack_factor),
                 seconds=time.perf_counter()-start,
-                core_radius=core_radius,subdivisions=subdivisions,
+                core_radius=core_radius, core_mode=core_mode, subdivisions=subdivisions,
                 static_operators=static)

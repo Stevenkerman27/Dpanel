@@ -192,3 +192,34 @@ def test_unlabeled_canard_incidence_gradient(kutta):
           for sign in (-1, 1)]
     assert float((grad * torch.tensor(direction)).sum()) == pytest.approx(
         (cl[1]-cl[0]) / (2*delta), rel=3e-4, abs=2e-5)
+
+
+def test_bwb_steep_fillet_step_merges_into_single_full_span_ridge():
+    from panel.loft_mesh import le_fractions, loft_sections_symmetric, section_to_ring
+    from panel.p1_lifting_g1 import _airfoil
+
+    y_st = np.array([0.0, 0.08, 0.14, 0.18, 0.19, 0.20, 0.28, 0.40, 0.56, 0.72])
+    x_le = np.array([0.0, 0.06, 0.12, 0.17, 0.18, 0.19, 0.25, 0.34, 0.45, 0.54])
+    x_te = np.array([0.74, 0.74, 0.74, 0.74, 0.65, 0.56, 0.57, 0.59, 0.61, 0.63])
+    tc = np.array([0.18, 0.18, 0.17, 0.16, 0.12, 0.08, 0.08, 0.08, 0.08, 0.08])
+    u = le_fractions(12, 0.60)
+    rings = []
+    for yj, xl, xt, t_val in zip(y_st, x_le, x_te, tc):
+        ch = xt - xl
+        prof, _ = _airfoil(u, thickness=float(t_val), camber=0.0)
+        rings.append(section_to_ring(xl + ch * u, float(yj), ch * prof, -ch * prof))
+    xyz, faces = loft_sections_symmetric(rings, cap=True)
+    mesh = candidate_mesh(
+        xyz,
+        faces,
+        reference_area=1.0,
+        reference_chord=1.0,
+        max_wedge_deg=86.0,
+        min_downstream=0.02,
+        wake_chords=4.0,
+        wake_panels=2,
+        symmetry=True,
+    )
+    assert len(mesh.groups) == 1
+    assert mesh.groups[0].contact_pairs is None
+    assert len(mesh.groups[0].te_pairs) == 2 * (len(y_st) - 1) - 1

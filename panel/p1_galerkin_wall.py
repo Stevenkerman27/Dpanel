@@ -159,7 +159,7 @@ def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64,
     if not isinstance(block,int) or block<1 or not isinstance(target_face_batch,int) or target_face_batch<1:
         raise ValueError("block and target_face_batch must be positive integers")
     bary,qweights=_duffy_rule(order)
-    base=_assemble_multi_geometry(mesh) if static is None else static
+    base=_assemble_multi_geometry(mesh, include_dense_grad=False) if static is None else static
     ms=base["mesh"]; tris=ms.triangles; nm=int(mesh.ndof_mu)
     ng=sum(int(g.gamma_hat.shape[1]) for g in mesh.groups)
     H=np.zeros((sum(len(g.wake_xyz) for g in mesh.groups),ng))

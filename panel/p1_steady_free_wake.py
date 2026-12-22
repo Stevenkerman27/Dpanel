@@ -485,7 +485,7 @@ def mean_wake_velocity(mesh: MultiLiftingMesh, state, *,
             parts.append((group.wake_xyz, group.wake_faces, values))
             start = stop
         theta = np.radians(state["alpha_deg"])
-        field = TorchRegularizedP1SheetField(parts, diffusion=diffusion,
+        field = TorchRegularizedP1SheetField(parts, diffusion=float(diffusion)*float(mesh.reference_chord),
             stations=[None]+[stations(g) for g in mesh.groups], core_radius=core_radius*mesh.reference_chord,
             freestream=(np.cos(theta), 0., np.sin(theta)), quadrature_order=6, device=device)
         all_centers = np.concatenate([wm.centers for wm in wake_meshes]) if wake_meshes else np.empty((0, 3))

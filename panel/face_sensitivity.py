@@ -10,15 +10,30 @@ from .p1_symmetry import mirror_indices
 
 def wall_coordinates(mesh, xyz):
     """Hold material offsets fixed. Non-extruded meshes move attachment nodes only."""
-    delta = xyz - torch.as_tensor(mesh.xyz)
+    dev = xyz.device
+    dt = xyz.dtype
+    delta = xyz - torch.as_tensor(mesh.xyz, dtype=dt, device=dev)
+    tree = None
     wakes = []
+    tol = mesh.reference_chord * 1e-8
     for g in mesh.groups:
-        w = torch.as_tensor(g.wake_xyz)
-        nodes = np.asarray(g.wake_attachment_nodes)
-        dist, idx = cKDTree(mesh.xyz).query(g.wake_xyz[nodes])
-        if dist.max() > mesh.reference_chord*1e-8:
-            raise ValueError("Wake anchors do not coincide with the wall")
-        wakes.append(w.index_add(0, torch.as_tensor(nodes), delta[idx]))
+        w = torch.as_tensor(g.wake_xyz, dtype=dt, device=dev)
+        nodes = np.asarray(g.wake_attachment_nodes, dtype=np.int64)
+        wwi = getattr(g, "wake_wall_indices", None)
+        idx_np = None
+        if wwi is not None:
+            cand = np.asarray(wwi, dtype=np.int64)[nodes]
+            if len(cand) == 0 or float(np.max(np.linalg.norm(mesh.xyz[cand] - g.wake_xyz[nodes], axis=1))) <= tol:
+                idx_np = cand
+        if idx_np is None:
+            if tree is None:
+                tree = cKDTree(mesh.xyz)
+            dist, idx_np = tree.query(g.wake_xyz[nodes])
+            if dist.max() > tol:
+                raise ValueError("Wake anchors do not coincide with the wall")
+        nodes_t = torch.as_tensor(nodes, dtype=torch.long, device=dev)
+        idx_t = torch.as_tensor(idx_np, dtype=torch.long, device=dev)
+        wakes.append(w.index_add(0, nodes_t, delta[idx_t]))
     return torch.cat(wakes)
 
 

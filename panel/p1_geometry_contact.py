@@ -1025,15 +1025,118 @@ def convex_overlap(p, q, tol):
     return True
 
 
-def synchronous_overlap(p, q, tol, depth=18):
-    """Bisect a common time interval; unresolved grazing is conservative."""
+def _bernstein_sat_separated(p, q, tol):
+    """Exact 32-axis quadratic-Bernstein SAT certificate that p(t) and q(t) stay > tol apart for all t in [0, 1]."""
+    p0, p1 = p[:3], p[3:]
+    q0, q1 = q[:3], q[3:]
+    ep0 = np.vstack((p0[1] - p0[0], p0[2] - p0[1], p0[0] - p0[2]))
+    ep1 = np.vstack((p1[1] - p1[0], p1[2] - p1[1], p1[0] - p1[2]))
+    eq0 = np.vstack((q0[1] - q0[0], q0[2] - q0[1], q0[0] - q0[2]))
+    eq1 = np.vstack((q1[1] - q1[0], q1[2] - q1[1], q1[0] - q1[2]))
+    np0 = _fast_cross(ep0[0], ep0[1])[None, :]
+    np1 = _fast_cross(ep1[0], ep1[1])[None, :]
+    nq0 = _fast_cross(eq0[0], eq0[1])[None, :]
+    nq1 = _fast_cross(eq1[0], eq1[1])[None, :]
+    inp0 = _fast_cross(ep0, np0)
+    inp1 = _fast_cross(ep1, np1)
+    inq0 = _fast_cross(eq0, nq0)
+    inq1 = _fast_cross(eq1, nq1)
+    xnp0 = _fast_cross(eq0, np0)
+    xnp1 = _fast_cross(eq1, np1)
+    xnq0 = _fast_cross(ep0, nq0)
+    xnq1 = _fast_cross(ep1, nq1)
+    ee0 = _fast_cross(ep0[:, None, :], eq0[None, :, :]).reshape(9, 3)
+    ee1 = _fast_cross(ep1[:, None, :], eq1[None, :, :]).reshape(9, 3)
+    vv0 = (p0[:, None, :] - q0[None, :, :]).reshape(9, 3)
+    vv1 = (p1[:, None, :] - q1[None, :, :]).reshape(9, 3)
+    dpq0 = p0[:, None, :] - q0[None, :, :]
+    dpq1 = p1[:, None, :] - q1[None, :, :]
+    ve_pq0 = _fast_cross(eq0[None, :, :], _fast_cross(dpq0, eq0[None, :, :])).reshape(9, 3)
+    ve_pq1 = _fast_cross(eq1[None, :, :], _fast_cross(dpq1, eq1[None, :, :])).reshape(9, 3)
+    dqp0 = q0[:, None, :] - p0[None, :, :]
+    dqp1 = q1[:, None, :] - p1[None, :, :]
+    ve_qp0 = _fast_cross(ep0[None, :, :], _fast_cross(dqp0, ep0[None, :, :])).reshape(9, 3)
+    ve_qp1 = _fast_cross(ep1[None, :, :], _fast_cross(dqp1, ep1[None, :, :])).reshape(9, 3)
+    raw0 = np.concatenate((np0, nq0, inp0, inq0, xnp0, xnq0, ee0, vv0, ve_pq0, ve_qp0), axis=0)
+    raw1 = np.concatenate((np1, nq1, inp1, inq1, xnp1, xnq1, ee1, vv1, ve_pq1, ve_qp1), axis=0)
+    n0 = np.sqrt(np.einsum("ij,ij->i", raw0, raw0))
+    n1 = np.sqrt(np.einsum("ij,ij->i", raw1, raw1))
+    keep = (n0 > 1e-30) & (n1 > 1e-30)
+    if not np.any(keep):
+        return False
+    a0 = raw0[keep] / n0[keep, None]
+    a1 = raw1[keep] / n1[keep, None]
+    a1 = np.where(np.einsum("ij,ij->i", a0, a1)[:, None] < 0.0, -a1, a1)
+    dp0, dp1 = p0 - q0[0], p1 - q1[0]
+    dq0, dq1 = q0 - q0[0], q1 - q1[0]
+    p_b0 = dp0 @ a0.T
+    q_b0 = dq0 @ a0.T
+    p_b2 = dp1 @ a1.T
+    q_b2 = dq1 @ a1.T
+    pos02 = (p_b0.min(axis=0) - q_b0.max(axis=0) > tol) & (p_b2.min(axis=0) - q_b2.max(axis=0) > tol)
+    neg02 = (q_b0.min(axis=0) - p_b0.max(axis=0) > tol) & (q_b2.min(axis=0) - p_b2.max(axis=0) > tol)
+    cand = pos02 | neg02
+    if not np.any(cand):
+        return False
+    a0_c, a1_c = a0[cand], a1[cand]
+    p_b1 = 0.5 * (dp0 @ a1_c.T + dp1 @ a0_c.T)
+    q_b1 = 0.5 * (dq0 @ a1_c.T + dq1 @ a0_c.T)
+    ok_pos = pos02[cand] & (p_b1.min(axis=0) - q_b1.max(axis=0) > tol)
+    ok_neg = neg02[cand] & (q_b1.min(axis=0) - p_b1.max(axis=0) > tol)
+    return bool(np.any(ok_pos | ok_neg))
+
+
+def _synchronous_overlap_rec(p, q, tol, depth):
+    if not _bounds_overlap(p, q, tol):
+        return False
+    if _bernstein_sat_separated(p, q, tol):
+        return False
     if not convex_overlap(p, q, tol):
         return False
-    if depth == 0 or convex_overlap(p[3:], q[3:], tol):
+    if depth == 0:
         return True
-    a, b = (p[:3]+p[3:])/2, (q[:3]+q[3:])/2
-    return (synchronous_overlap(np.vstack((p[:3], a)), np.vstack((q[:3], b)), tol, depth-1)
-            or synchronous_overlap(np.vstack((a, p[3:])), np.vstack((b, q[3:])), tol, depth-1))
+    a, b = 0.5 * (p[:3] + p[3:]), 0.5 * (q[:3] + q[3:])
+    if convex_overlap(a, b, tol):
+        return True
+    return (
+        _synchronous_overlap_rec(np.vstack((p[:3], a)), np.vstack((q[:3], b)), tol, depth - 1)
+        or _synchronous_overlap_rec(np.vstack((a, p[3:])), np.vstack((b, q[3:])), tol, depth - 1)
+    )
+
+
+def synchronous_overlap(p, q, tol, depth=18):
+    """Bisect a common time interval in the co-moving frame; unresolved grazing is conservative."""
+    p = np.asarray(p, float)
+    q = np.asarray(q, float)
+    if len(p) == 6 and len(q) == 6:
+        # Hold the less-deforming triangle's centroid stationary (Euclidean distance is translation-invariant at every t).
+        vp = p[3:] - p[:3]
+        vq = q[3:] - q[:3]
+        mp = vp.mean(axis=0)
+        mq = vq.mean(axis=0)
+        v_ref = mq if float(np.sum((vq - mq) ** 2)) <= float(np.sum((vp - mp) ** 2)) else mp
+        if float(np.dot(v_ref, v_ref)) > 0.0:
+            p = p.copy()
+            q = q.copy()
+            p[3:] -= v_ref
+            q[3:] -= v_ref
+    if not _bounds_overlap(p, q, tol):
+        return False
+    if _bernstein_sat_separated(p, q, tol):
+        return False
+    if not convex_overlap(p, q, tol):
+        return False
+    if convex_overlap(p[3:], q[3:], tol) or convex_overlap(p[:3], q[:3], tol):
+        return True
+    if depth == 0:
+        return True
+    a, b = 0.5 * (p[:3] + p[3:]), 0.5 * (q[:3] + q[3:])
+    if convex_overlap(a, b, tol):
+        return True
+    return (
+        _synchronous_overlap_rec(np.vstack((p[:3], a)), np.vstack((q[:3], b)), tol, depth - 1)
+        or _synchronous_overlap_rec(np.vstack((a, p[3:])), np.vstack((b, q[3:])), tol, depth - 1)
+    )
 
 
 def _controlling_nodes(detail, ledgers=None):
@@ -1184,75 +1287,129 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
     wall_valid_n = wall_norm > 1e-30
     pairs = 0
     hulls = np.asarray(swept, float)
+    if not len(hulls):
+        return dict(reason=None, detail=detail)
     hull_min, hull_max = hulls.min(axis=1), hulls.max(axis=1)
     wall_min, wall_max = wall.min(axis=1), wall.max(axis=1)
     near_wall = _bounds_candidates(hull_min, hull_max, wall_min, wall_max, tol)
     near_self = _bounds_candidates(hull_min, hull_max, hull_min, hull_max, tol)
-    for i, hull in enumerate(swept):
-        label, face_id = owners[i]
-        js = np.nonzero(near_wall[i])[0]
-        if not len(js):
-            continue
-        d_mat = np.einsum("jk,pk->jp", wall_unit[js], hull) - np.einsum("jk,jk->j", wall_unit[js], wall[js, 0])[:, None]
-        trivially_disjoint = wall_valid_n[js] & np.all(d_mat > tol, axis=1)
-        for idx_j, j in enumerate(js):
-            j = int(j)
-            pairs += 1
-            if pairs > gates.max_collision_pairs:
-                detail['contacts']['pairs_tested'] = pairs
-                return dict(reason='intersection_budget', detail=detail)
-            entry = None if declared is None else declared.get((label, face_id, j))
-            declared_kind = None if entry is None else entry[0]
-            detail['contacts']['declared' if declared_kind is not None else 'undeclared'] += 1
-            detail['contacts']['tested'] += 1
-            if trivially_disjoint[idx_j]:
+
+    # Exploit y=0 mirror symmetry when both old and candidate wake clouds are symmetric:
+    # test only y >= -tol prisms against walls/wakes, falling back to full scan only if a
+    # violation is detected so both mirror pairs appear in detail['contacts']['violations'].
+    sym_half_only = bool(getattr(mesh, "symmetry", False)) and len(hulls) >= 8
+    if sym_half_only:
+        sym_chk_tol = max(10.0 * tol, 1e-7 * float(mesh.reference_chord))
+        for g in mesh.groups:
+            for arr_chk in (np.asarray(g.wake_xyz, float), np.asarray(candidates[g.name], float)):
+                ys_c = arr_chk[:, 1]
+                pos_y = np.sort(ys_c[ys_c > sym_chk_tol])
+                neg_y = np.sort(-ys_c[ys_c < -sym_chk_tol])
+                if len(pos_y) != len(neg_y) or (len(pos_y) > 0 and float(np.max(np.abs(pos_y - neg_y))) > sym_chk_tol):
+                    sym_half_only = False
+                    break
+            if not sym_half_only:
+                break
+
+    def _scan_wall_indices(idx_iter):
+        nonlocal pairs
+        for i in idx_iter:
+            hull = swept[i]
+            label, face_id = owners[i]
+            js = np.nonzero(near_wall[i])[0]
+            if not len(js):
                 continue
-            tri = wall[j]
-            region = None
-            if declared_kind is not None:
-                region = entry[2] if len(entry) == 3 else mesh.xyz[list(entry[1])]
-            graze = max(20.*tol, 0.02*float(wall_edge_min[j]))
-            cls = classify_swept_wall(hull, tri, tol=tol, declared=declared_kind,
-                                      declared_region=region, graze_tol=graze if region is not None else 0.)
-            if cls.violation and not convex_overlap(hull, tri, tol):
-                continue
-            if cls.kind != 'disjoint':
-                kinds = detail['contacts']['kinds']
-                kinds[cls.kind] = kinds.get(cls.kind, 0)+1
-                detail['contacts']['worst_depth'] = max(detail['contacts']['worst_depth'],
-                                                        float(cls.depth))
-            if cls.violation:
-                key = (label, int(face_id), int(j))
-                old_cls = static_cache.get(key)
-                if old_cls is None:
-                    old_cls = classify_new_triangle(
-                        old_coords[label][group_faces[label][face_id]], tri, tol=tol,
-                        declared=declared_kind, declared_region=region,
-                        graze_tol=graze if region is not None else 0.)
-                    static_cache[key] = old_cls
-                if (old_cls.violation and old_cls.kind == cls.kind
-                        and (cls.kind != 'contact' or convex_overlap(
-                            old_coords[label][group_faces[label][face_id]], tri, tol))
-                        and cls.depth <= old_cls.depth + 10.*tol):
-                    detail['contacts']['pre_existing'] += 1
-                    if len(detail['contacts']['pre_existing_pairs']) < 200:
-                        detail['contacts']['pre_existing_pairs'].append(dict(
-                            group=label, wake_face=int(face_id), wall_face=int(j),
-                            kind=cls.kind, depth=float(cls.depth)))
+            d_mat = np.einsum("jk,pk->jp", wall_unit[js], hull) - np.einsum("jk,jk->j", wall_unit[js], wall[js, 0])[:, None]
+            if declared is None:
+                undecl_mask = True
+            else:
+                undecl_mask = np.fromiter(
+                    ((label, face_id, int(jw)) not in declared for jw in js),
+                    dtype=bool,
+                    count=len(js),
+                )
+            trivially_disjoint = wall_valid_n[js] & (
+                np.all(d_mat > tol, axis=1) | (undecl_mask & np.all(d_mat < -tol, axis=1))
+            )
+            for idx_j, j in enumerate(js):
+                j = int(j)
+                pairs += 1
+                if pairs > gates.max_collision_pairs:
+                    detail['contacts']['pairs_tested'] = pairs
+                    return True
+                entry = None if declared is None else declared.get((label, face_id, j))
+                declared_kind = None if entry is None else entry[0]
+                detail['contacts']['declared' if declared_kind is not None else 'undeclared'] += 1
+                detail['contacts']['tested'] += 1
+                if trivially_disjoint[idx_j]:
                     continue
-                detail['contacts']['violations_count'] += 1
-                if len(detail['contacts']['violations']) < 200:
-                    detail['contacts']['violations'].append(dict(
-                        group=label, wake_face=int(face_id), wall_face=int(j),
-                        kind=cls.kind, depth=float(cls.depth), area=float(cls.area),
-                        declared=cls.declared, old_kind=old_cls.kind,
-                        old_depth=float(old_cls.depth), old_violation=bool(old_cls.violation)))
+                tri = wall[j]
+                region = None
+                if declared_kind is not None:
+                    region = entry[2] if len(entry) == 3 else mesh.xyz[list(entry[1])]
+                graze = max(20.*tol, 0.02*float(wall_edge_min[j]))
+                cls = classify_swept_wall(hull, tri, tol=tol, declared=declared_kind,
+                                          declared_region=region, graze_tol=graze if region is not None else 0.)
+                if cls.violation and not convex_overlap(hull, tri, tol):
+                    continue
+                if cls.kind != 'disjoint':
+                    kinds = detail['contacts']['kinds']
+                    kinds[cls.kind] = kinds.get(cls.kind, 0)+1
+                    detail['contacts']['worst_depth'] = max(detail['contacts']['worst_depth'],
+                                                            float(cls.depth))
+                if cls.violation:
+                    key = (label, int(face_id), int(j))
+                    old_cls = static_cache.get(key)
+                    if old_cls is None:
+                        old_cls = classify_new_triangle(
+                            old_coords[label][group_faces[label][face_id]], tri, tol=tol,
+                            declared=declared_kind, declared_region=region,
+                            graze_tol=graze if region is not None else 0.)
+                        static_cache[key] = old_cls
+                    if (old_cls.violation and old_cls.kind == cls.kind
+                            and (cls.kind != 'contact' or convex_overlap(
+                                old_coords[label][group_faces[label][face_id]], tri, tol))
+                            and cls.depth <= old_cls.depth + 10.*tol):
+                        detail['contacts']['pre_existing'] += 1
+                        if len(detail['contacts']['pre_existing_pairs']) < 200:
+                            detail['contacts']['pre_existing_pairs'].append(dict(
+                                group=label, wake_face=int(face_id), wall_face=int(j),
+                                kind=cls.kind, depth=float(cls.depth)))
+                        continue
+                    detail['contacts']['violations_count'] += 1
+                    if len(detail['contacts']['violations']) < 200:
+                        detail['contacts']['violations'].append(dict(
+                            group=label, wake_face=int(face_id), wall_face=int(j),
+                            kind=cls.kind, depth=float(cls.depth), area=float(cls.area),
+                            declared=cls.declared, old_kind=old_cls.kind,
+                            old_depth=float(old_cls.depth), old_violation=bool(old_cls.violation)))
+        return False
+
+    if sym_half_only:
+        pos_mask = hull_max[:, 1] >= -tol
+        if _scan_wall_indices(np.flatnonzero(pos_mask)):
+            return dict(reason='intersection_budget', detail=detail)
+        if detail['contacts']['violations_count'] or detail['contacts']['pre_existing']:
+            if _scan_wall_indices(np.flatnonzero(~pos_mask)):
+                return dict(reason='intersection_budget', detail=detail)
+    else:
+        if _scan_wall_indices(range(len(swept))):
+            return dict(reason='intersection_budget', detail=detail)
+
     detail['contacts']['pairs_tested'] = pairs
     if detail['contacts']['violations_count']:
         return dict(reason='wall', detail=detail)
     for i, hull in enumerate(swept):
+        if sym_half_only and hull_max[i, 1] < -tol:
+            continue
         for j in np.nonzero(near_self[i])[0]:
-            if j >= i:
+            j = int(j)
+            if sym_half_only:
+                if hull_max[j, 1] >= -tol and j >= i:
+                    continue
+                if j == i:
+                    continue
+            elif j >= i:
                 break
             if vertex_sets[i] & vertex_sets[j]:
                 continue
@@ -1260,8 +1417,9 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
             if pairs > gates.max_collision_pairs:
                 detail['contacts']['pairs_tested'] = pairs
                 return dict(reason='intersection_budget', detail=detail)
-            if synchronous_overlap(hull, swept[j], tol):
-                if allow_inter_group_crossing and owners[i][0] != owners[j][0]:
+            is_allowed_ig = allow_inter_group_crossing and owners[i][0] != owners[j][0]
+            if synchronous_overlap(hull, swept[j], tol, depth=2 if is_allowed_ig else 8):
+                if is_allowed_ig:
                     crossings = detail["contacts"].setdefault("inter_group_crossings", [])
                     detail["contacts"]["inter_group_crossings_count"] = (
                         detail["contacts"].get("inter_group_crossings_count", 0) + 1

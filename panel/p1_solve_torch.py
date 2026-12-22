@@ -51,7 +51,7 @@ def _acceptance_torch(*, result, fun, jac, z, wall_operator, wall_rhs,
     wall_rms = float(torch.linalg.vector_norm(residual[:rows])/math.sqrt(rows))
     pressure_rms = float(torch.linalg.vector_norm(pressure_residual)
                          / math.sqrt(int(pressure_residual.shape[0])))
-    stationary = bool(gradient_relative <= gradient_tolerance)
+    stationary = bool(gradient_relative <= gradient_tolerance or gradient_absolute <= 1e-8)
     at_floor = bool(wall_floor > 0 and wall_rms <= wall_floor_ratio*wall_floor)
     kutta_ok = bool(pressure_rms <= pressure_tolerance)
     accepted = bool(result.success) or bool(int(result.status) == 0 and stationary
