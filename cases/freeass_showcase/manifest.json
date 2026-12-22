@@ -1,0 +1,127 @@
+{
+  "schema": "dpanel.freeass_showcase_manifest.v1",
+  "seed": 20261221,
+  "source_project": "D:/3D/Projects/freeAss",
+  "families": [
+    {
+      "family": "conventional_wing_prop",
+      "file": "conventional_wing_prop.json",
+      "scale_m": 2.1567,
+      "reference_area": 0.6359,
+      "reference_chord": 0.2124,
+      "counts": {
+        "fuselages": 1,
+        "wings": 3,
+        "propulsors": 4
+      }
+    },
+    {
+      "family": "t_tail_layout",
+      "file": "t_tail_layout.json",
+      "scale_m": 7.4222,
+      "reference_area": 6.9848,
+      "reference_chord": 0.7585,
+      "counts": {
+        "fuselages": 2,
+        "wings": 3,
+        "propulsors": 1
+      }
+    },
+    {
+      "family": "v_tail_layout",
+      "file": "v_tail_layout.json",
+      "scale_m": 2.1944,
+      "reference_area": 0.6612,
+      "reference_chord": 0.213,
+      "counts": {
+        "fuselages": 1,
+        "wings": 2,
+        "propulsors": 1
+      }
+    },
+    {
+      "family": "canard_layout",
+      "file": "canard_layout.json",
+      "scale_m": 7.0425,
+      "reference_area": 6.882,
+      "reference_chord": 0.6508,
+      "counts": {
+        "fuselages": 1,
+        "wings": 3,
+        "propulsors": 2
+      }
+    },
+    {
+      "family": "three_surface_layout",
+      "file": "three_surface_layout.json",
+      "scale_m": 4.378,
+      "reference_area": 3.5236,
+      "reference_chord": 0.4709,
+      "counts": {
+        "fuselages": 1,
+        "wings": 4,
+        "propulsors": 2
+      }
+    },
+    {
+      "family": "twin_boom_bridge",
+      "file": "twin_boom_bridge.json",
+      "scale_m": 4.55,
+      "reference_area": 2.6159,
+      "reference_chord": 0.4189,
+      "counts": {
+        "fuselages": 2,
+        "wings": 3,
+        "propulsors": 1
+      }
+    },
+    {
+      "family": "box_joined_wing",
+      "file": "box_joined_wing.json",
+      "scale_m": 9.3299,
+      "reference_area": 11.8432,
+      "reference_chord": 1.0362,
+      "counts": {
+        "fuselages": 1,
+        "wings": 3,
+        "propulsors": 1
+      }
+    },
+    {
+      "family": "strut_braced_multi_prop",
+      "file": "strut_braced_multi_prop.json",
+      "scale_m": 5.7635,
+      "reference_area": 3.7902,
+      "reference_chord": 0.5601,
+      "counts": {
+        "fuselages": 1,
+        "wings": 4,
+        "propulsors": 3
+      }
+    },
+    {
+      "family": "flying_wing_pod",
+      "file": "flying_wing_pod.json",
+      "scale_m": 2.372,
+      "reference_area": 1.3258,
+      "reference_chord": 0.4797,
+      "counts": {
+        "fuselages": 1,
+        "wings": 1,
+        "propulsors": 1
+      }
+    },
+    {
+      "family": "twin_fuselage",
+      "file": "twin_fuselage.json",
+      "scale_m": 7.4246,
+      "reference_area": 10.4163,
+      "reference_chord": 1.0401,
+      "counts": {
+        "fuselages": 1,
+        "wings": 3,
+        "propulsors": 1
+      }
+    }
+  ]
+}

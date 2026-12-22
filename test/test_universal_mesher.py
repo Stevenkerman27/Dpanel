@@ -1,0 +1,400 @@
+"""Unit and integration tests for DPanel v6 universal mesher and Dual-P1 RANS projection."""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from panel.automatic_wake import candidate_mesh, freestream_wake, solve_active_wakes
+from panel.mesh_quality import compute_mesh_quality_metrics
+from panel.neural import (
+    RansProjectionConfig,
+    compute_surface_loads_np,
+    load_rans_mesh_smoothing_config,
+    project_surface_rans_to_panel,
+)
+from panel.p1_geometry_contact import GeometryGates, geometry_audit, wake_wall_attachments
+from panel.p1_steady_free_wake import prepare_wake_material
+from panel.universal_mesher import (
+    _check_manifold_stats,
+    build_dual_hex_cells,
+    mesh_freeass_aircraft,
+    mesh_sections_universal,
+    slice_surface_universal,
+)
+from panel.loft_mesh import MeshConfig, le_fractions, loft_sections_symmetric, oblique_spanwise, section_to_ring, smooth_chord_counts
+
+SHOWCASE_DIR = Path(__file__).resolve().parents[1] / "cases" / "freeass_showcase"
+
+
+def _make_extreme_bwb():
+    ys_p = np.linspace(0.0, 1.0, 161)
+    sig = 1.0 / (1.0 + np.exp((ys_p - 0.23) / 0.022))
+    x_le_p = 0.42 * (1.0 - sig) + 0.18 * np.maximum(ys_p - 0.25, 0.0)
+    c_p = 0.14 + 0.86 * sig - 0.04 * np.maximum(ys_p - 0.25, 0.0)
+    x_te_p = x_le_p + c_p
+    tc_p = 0.09 + 0.09 * sig
+
+    def eval_zu_zl(xq: np.ndarray, yq: np.ndarray):
+        c = np.interp(yq, ys_p, c_p)
+        x0 = np.interp(yq, ys_p, x_le_p)
+        tc = np.interp(yq, ys_p, tc_p)
+        u = np.clip((xq - x0) / np.maximum(c, 1e-6), 0.0, 1.0)
+        yt = 5.0 * tc * (0.2969 * np.sqrt(u) - 0.1260 * u - 0.3516 * u**2 + 0.2843 * u**3 - 0.1036 * u**4)
+        yt[(u <= 1e-12) | (u >= 1.0 - 1e-12)] = 0.0
+        yc = 0.015 * np.sin(math.pi * u) * (1.0 - 0.4 * sig[np.clip(np.searchsorted(ys_p, yq), 0, len(ys_p) - 1)])
+        return c * (yc + yt), c * (yc - yt)
+
+    def eval_cp_cf(pts: np.ndarray, nrms: np.ndarray):
+        x, y = pts[:, 0], np.abs(pts[:, 1])
+        c = np.interp(y, ys_p, c_p)
+        x0 = np.interp(y, ys_p, x_le_p)
+        u = np.clip((x - x0) / np.maximum(c, 1e-6), 0.0, 1.0)
+        is_up = nrms[:, 2] >= 0.0
+        le_peak = -2.4 * np.exp(-((u - 0.035) / 0.065) ** 2) * (0.55 + 0.45 * np.clip(y / 0.35, 0.0, 1.0))
+        vortex = -0.95 * np.exp(-((y - 0.28) / 0.07) ** 2 - ((u - 0.22) / 0.18) ** 2)
+        cp_u = -0.25 * (1.0 - u) + 0.15 * u + le_peak + vortex
+        cp_l = 0.45 * np.exp(-5.0 * u) + 0.12 * (1.0 - u) - 0.05
+        cp = np.where(is_up, cp_u, cp_l)
+        cf_s = 0.0032 * (1.0 + 1.2 * np.exp(-8.0 * u))
+        cf = np.column_stack((cf_s, np.zeros_like(cf_s), np.zeros_like(cf_s)))
+        cf = cf - (cf * nrms).sum(axis=1, keepdims=True) * nrms
+        return cp, cf
+
+    def build_ref(chord: int = 38, span: int = 72):
+        y_st = oblique_spanwise(
+            ys_p, x_le_p, x_te_p, span_count=span, reference_chord=float(x_te_p[0] - x_le_p[0]),
+            taper_bias=0.42, oblique_weight=1.0,
+        )
+        x0_s = np.interp(y_st, ys_p, x_le_p)
+        x1_s = np.interp(y_st, ys_p, x_te_p)
+        ch_s = np.maximum(x1_s - x0_s, 1e-4)
+        cfg = MeshConfig(chord=chord, span=span, half_body=10, clustering=0.68, taper_bias=0.42, reference_chord=float(ch_s[0]), variable_chord=True)
+        counts = smooth_chord_counts(cfg.counts(ch_s), max_step=2, min_count=6)
+        rings = []
+        for yj, x0, cj, nj in zip(y_st, x0_s, ch_s, counts):
+            u = le_fractions(int(nj), 0.68)
+            xj = x0 + cj * u
+            zu, zl = eval_zu_zl(xj, np.full_like(xj, yj))
+            rings.append(section_to_ring(xj, float(yj), zu, zl))
+        return loft_sections_symmetric(rings, cap=True)
+
+    return build_ref, eval_cp_cf
+
+
+def test_single_body_bwb_paradigms_and_dual_p1_projection():
+    build_ref, eval_cp_cf = _make_extreme_bwb()
+    ref_x, ref_f = build_ref(chord=38, span=72)
+    ref_tris = ref_x[ref_f]
+    ref_c = ref_tris.mean(axis=1)
+    ref_cr = np.cross(ref_tris[:, 1] - ref_tris[:, 0], ref_tris[:, 2] - ref_tris[:, 0])
+    ref_nl = np.linalg.norm(ref_cr, axis=1)
+    ref_a = 0.5 * ref_nl
+    ref_n = ref_cr / np.maximum(ref_nl[:, None], 1e-30)
+    v_nrm = np.zeros_like(ref_x)
+    for k in range(3):
+        np.add.at(v_nrm, ref_f[:, k], ref_cr)
+    v_nrm /= np.maximum(np.linalg.norm(v_nrm, axis=1, keepdims=True), 1e-30)
+    ref_pt_cp, ref_pt_cf = eval_cp_cf(ref_x, v_nrm)
+    ref_face_cp, ref_face_cf = eval_cp_cf(ref_c, ref_n)
+    ref_loads = compute_surface_loads_np(ref_c, ref_n, ref_a, ref_face_cp, ref_face_cf, alpha_deg=0.0, ref_area=1.0, ref_chord=1.0)
+
+    meshes = {}
+    for method in ("gmsh5_collar_frontal", "planform_collar_cvt", "planform_collar_quad", "dp_streamline_loft", "adaptive_collar_isotri"):
+        xm, fm = slice_surface_universal(ref_x, ref_f, method=method, chord=22, span=36, remesh_iters=1)
+        assert float(xm[:, 1].min()) >= -1e-6, f"{method} returned negative-y vertices on default half_model=True"
+        stats = _check_manifold_stats(xm, fm, allow_y0_boundary=True)
+        assert stats["watertight"], f"{method} half-model not watertight: {stats}"
+        q = compute_mesh_quality_metrics(xm, fm)
+        if method == "gmsh5_collar_frontal":
+            assert q["p95_ar"] < 4.5, f"Expected gmsh5_collar_frontal p95_ar < 4.5, got {q['p95_ar']}"
+            assert q["p99_area_jump"] < 2.2, f"Expected gmsh5_collar_frontal p99_area_jump < 2.2, got {q['p99_area_jump']}"
+        if method == "planform_collar_cvt":
+            assert q["p95_ar"] < 4.5, f"Expected planform_collar_cvt p95_ar < 4.5, got {q['p95_ar']}"
+            dual_cells = build_dual_hex_cells(xm, fm)
+            assert len(dual_cells) > 40
+        cm = candidate_mesh(xm, fm, reference_area=1.0, reference_chord=1.0, max_wedge_deg=86.0, wake_panels=1, wake_chords=2.0, min_downstream=0.02)
+        assert cm.half_model is True and cm.n_half_faces == len(fm)
+        assert len(cm.groups) >= 1
+        meshes[method] = (xm, fm)
+
+    xm, fm = meshes["gmsh5_collar_frontal"]
+    tris = xm[fm]
+    dc = tris.mean(axis=1)
+    cr = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    nl = np.linalg.norm(cr, axis=1)
+    da = 0.5 * nl
+    dn = cr / np.maximum(nl[:, None], 1e-30)
+    cp_exact, _ = eval_cp_cf(dc, dn)
+    w_a = da / float(da.sum())
+
+    cfg_v8 = load_rans_mesh_smoothing_config().projection
+    assert cfg_v8.projection_version == "dual_p1_conservative_v8"
+    cfg_v5 = RansProjectionConfig(
+        projection_version="7pt_quadrature_hemisphere_v5",
+        k_nearest=16,
+        normal_weight=0.15,
+        idw_power=2.0,
+        preserve_loads=True,
+        kkt_reg=cfg_v8.kkt_reg,
+        area_flux_match_tol=cfg_v8.area_flux_match_tol,
+        te_crease_cos_thresh=cfg_v8.te_crease_cos_thresh,
+        smooth_patch_cos_thresh=cfg_v8.smooth_patch_cos_thresh,
+    )
+    cp_v5, _, _ = project_surface_rans_to_panel(
+        ref_c, ref_n, ref_a, ref_face_cp, ref_face_cf, xm, fm,
+        ref_point=(0.0, 0.0, 0.0), config=cfg_v5, return_diagnostics=True,
+    )
+    cp_v8, cf_v8, diag_v8 = project_surface_rans_to_panel(
+        ref_c, ref_n, ref_a, ref_face_cp, ref_face_cf, xm, fm,
+        src_points=ref_x, src_faces=ref_f, src_point_cp=ref_pt_cp, src_point_cf=ref_pt_cf,
+        ref_point=(0.0, 0.0, 0.0), config=cfg_v8, return_diagnostics=True,
+    )
+    rmse_v5 = float(np.sqrt(np.sum(w_a * (cp_v5 - cp_exact) ** 2)))
+    rmse_v8 = float(np.sqrt(np.sum(w_a * (cp_v8 - cp_exact) ** 2)))
+    assert rmse_v8 < rmse_v5, f"Expected Dual-P1 RMSE ({rmse_v8:.4f}) < v5 IDW RMSE ({rmse_v5:.4f})"
+    assert diag_v8.get("loads_conserved") is True
+    dst_l = compute_surface_loads_np(dc, dn, da, cp_v8, cf_v8, alpha_deg=0.0, ref_area=1.0, ref_chord=1.0, symmetry_factor=2.0)
+    assert max(abs(dst_l["CL"] - ref_loads["CL"]), abs(dst_l["CD"] - ref_loads["CD"]), abs(dst_l["CMy"] - ref_loads["CMy"])) < 1e-10
+
+    # Verify mesh_sections_universal + Göthert Trefftz CDi attachment
+    ys_s = np.array([0.0, 1.5], dtype=np.float64)
+    u_s = np.linspace(0.0, 1.0, 65)
+    yt_s = 0.60 * (0.2969 * np.sqrt(u_s) - 0.1260 * u_s - 0.3516 * u_s**2 + 0.2843 * u_s**3 - 0.1036 * u_s**4)
+    yt_s[0] = yt_s[-1] = 0.0
+    xs, fs = mesh_sections_universal(
+        ys_s, np.vstack([u_s, u_s]), np.vstack([yt_s, yt_s]), np.vstack([u_s, u_s]), np.vstack([-yt_s, -yt_s]), target_faces=480
+    )
+    cm_s = candidate_mesh(xs, fs, reference_area=3.0, reference_chord=1.0, wake_panels=2, wake_chords=4.0)
+    _, res_g, _ = solve_active_wakes(cm_s, 4.0, mach=0.35)
+    assert "CDi" in res_g and float(res_g["CDi"]) > 0.0
+
+
+@pytest.mark.parametrize(
+    "family",
+    [
+        "box_joined_wing",
+        "t_tail_layout",
+        "canard_layout",
+        "twin_boom_bridge",
+        "strut_braced_multi_prop",
+        "conventional_wing_prop",
+    ],
+)
+def test_freeass_aircraft_watertight_and_wake_valid(family: str):
+    pytest.importorskip("gmsh")
+    spec_path = SHOWCASE_DIR / f"{family}.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    xyz, faces, meta = mesh_freeass_aircraft(spec, return_meta=True)
+    assert meta["half_model"] is True
+    assert float(xyz[:, 1].min()) >= -1e-6
+    assert meta["half_stats"]["watertight"], f"{family} half-model not watertight: {meta['half_stats']}"
+    cm = candidate_mesh(
+        xyz,
+        faces,
+        reference_area=float(spec["reference_area"]),
+        reference_chord=float(spec["reference_chord"]),
+        reference_point=tuple(float(v) for v in spec.get("reference_point", [0.0, 0.0, 0.0])),
+        max_wedge_deg=80.0,
+        wake_panels=3,
+        wake_chords=6.0,
+        symmetry=True,
+        min_downstream=0.05,
+        declared_te_polylines=meta["declared_te_polylines"],
+    )
+    assert cm.half_model is True and cm.n_half_faces == len(faces)
+    assert len(cm.groups) >= 1
+    # Initial tilted freestream wake at alpha=8 deg must be clear of downstream fuselage/tail walls
+    fw = freestream_wake(cm, 8.0)
+    gates = GeometryGates(max_step_fraction=float("inf"), max_area_ratio=float("inf"))
+    aud = geometry_audit(
+        fw,
+        {g.name: g.wake_xyz for g in fw.groups},
+        {g.name: prepare_wake_material(g) for g in fw.groups},
+        gates,
+        declared=wake_wall_attachments(fw, gates.tolerance_fraction * float(fw.reference_chord)),
+        allow_inter_group_crossing=True,
+    )
+    assert not aud["reason"] and not aud["detail"]["contacts"]["pre_existing"], f"{family} freestream_wake(8 deg) hit downstream wall: {aud['reason']}"
+
+
+def test_half_model_neural_bridge_invariance_and_random_freeass_sampling():
+    import torch
+    from panel.neural import (
+        build_derived_features,
+        build_geometry_features,
+        build_panel_mesh,
+        compute_exact_panel_load_gradients,
+        integrate_surface_loads,
+        solve_exact_panel_outlet,
+    )
+    from panel.universal_mesher import build_planform_collar_gmsh5_mesh
+    from tools.neural.freeass_sampler import sample_freeass_aircraft_spec
+    from tools.web.dataset_cases import load_dataset_case_record
+
+    ys_s = np.array([0.0, 0.6, 1.4], dtype=np.float64)
+    u_s = np.linspace(0.0, 1.0, 65)
+    yt_s = 0.55 * (0.2969 * np.sqrt(u_s) - 0.1260 * u_s - 0.3516 * u_s**2 + 0.2843 * u_s**3 - 0.1036 * u_s**4)
+    yt_s[0] = yt_s[-1] = 0.0
+    yc_s = 0.02 * np.sin(math.pi * u_s)
+    xu_stack = np.vstack([0.25 * y + u_s * (1.0 - 0.2 * y) for y in ys_s])
+    zu_stack = np.vstack([(yc_s + yt_s) * (1.0 - 0.2 * y) for y in ys_s])
+    zl_stack = np.vstack([(yc_s - yt_s) * (1.0 - 0.2 * y) for y in ys_s])
+
+    # 1. Flat-zone curvature coarsening reduces face count when flat_coarsen_factor > 1
+    y_p = np.linspace(0.0, 1.4, 81)
+    xl_p = 0.25 * y_p
+    xt_p = xl_p + (1.0 - 0.2 * y_p)
+
+    def _eval_wing_z(xq: np.ndarray, yq: np.ndarray):
+        ch_q = np.maximum(1.0 - 0.2 * yq, 1e-5)
+        uq = np.clip((xq - 0.25 * yq) / ch_q, 0.0, 1.0)
+        yt_q = 0.55 * (0.2969 * np.sqrt(uq) - 0.1260 * uq - 0.3516 * uq**2 + 0.2843 * uq**3 - 0.1036 * uq**4)
+        yt_q[(uq <= 1e-12) | (uq >= 1.0 - 1e-12)] = 0.0
+        yc_q = 0.02 * np.sin(math.pi * uq)
+        return ch_q * (yc_q + yt_q), ch_q * (yc_q - yt_q)
+
+    _, f_unif = build_planform_collar_gmsh5_mesh(
+        y_p, xl_p, xt_p, _eval_wing_z,
+        target_faces=1100, flat_coarsen_factor=1.0, half_model=True,
+    )
+    xh, fh = build_planform_collar_gmsh5_mesh(
+        y_p, xl_p, xt_p, _eval_wing_z,
+        target_faces=1100, flat_coarsen_factor=1.65, half_model=True,
+    )
+    assert len(fh) < len(f_unif), f"Expected curvature coarsening ({len(fh)}) < uniform ({len(f_unif)})"
+
+    # 2. Exact half-model vs full-mirrored equivalence in DPanel outlet, features, loads, and VJP
+    xh_m, fh_m = mesh_sections_universal(
+        ys_s, xu_stack, zu_stack, xu_stack, zl_stack, target_faces=420, half_model=True
+    )
+    xf_m, ff_m = mesh_sections_universal(
+        ys_s, xu_stack, zu_stack, xu_stack, zl_stack, target_faces=840, half_model=False
+    )
+    assert float(xh_m[:, 1].min()) >= -1e-6
+    assert len(ff_m) == 2 * len(fh_m)
+
+    pm_h = build_panel_mesh(xh_m, fh_m, ref_area=2.5, ref_chord=0.9, ref_point=(0.25, 0.0, 0.0), symmetry=True)
+    pm_f = build_panel_mesh(xf_m, ff_m, ref_area=2.5, ref_chord=0.9, ref_point=(0.25, 0.0, 0.0), symmetry=True)
+    _, _, geom_h, out_h = solve_exact_panel_outlet(pm_h, alpha_deg=5.0, mach=0.25, wake_mode="fixed")
+    _, _, geom_f, out_f = solve_exact_panel_outlet(pm_f, alpha_deg=5.0, mach=0.25, wake_mode="fixed")
+    assert geom_h.centers.shape[1] == len(fh_m)
+    assert float(geom_h.symmetry_factor.item()) == pytest.approx(2.0)
+
+    loads_h = integrate_surface_loads(out_h.cp, torch.zeros_like(geom_h.normals), geom_h, alpha_deg=5.0)
+    loads_f = integrate_surface_loads(out_f.cp, torch.zeros_like(geom_f.normals), geom_f, alpha_deg=5.0)
+    assert torch.allclose(loads_h["CL"], loads_f["CL"], atol=1e-10)
+    assert torch.allclose(loads_h["CD"], loads_f["CD"], atol=1e-10)
+    assert torch.allclose(loads_h["CM_y"], loads_f["CM_y"], atol=1e-10)
+
+    gf_h, gc_h, _, _ = build_geometry_features(geom_h, alpha_deg=5.0, mach=0.25, reynolds=2.0e6, feature_version="v3")
+    gf_f, gc_f, _, _ = build_geometry_features(geom_f, alpha_deg=5.0, mach=0.25, reynolds=2.0e6, feature_version="v3")
+    df_h = build_derived_features(geom_h, out_h, alpha_deg=5.0, mach=0.25, reynolds=2.0e6, feature_version="v3")
+    df_f = build_derived_features(geom_f, out_f, alpha_deg=5.0, mach=0.25, reynolds=2.0e6, feature_version="v3")
+    assert torch.allclose(gc_h, gc_f, atol=1e-12)
+    assert torch.allclose(gf_h, gf_f[:, : len(fh_m)], atol=1e-6)
+    assert torch.allclose(df_h.phys_features, df_f.phys_features[:, : len(fh_m)], atol=1e-6)
+
+    _, vjp_h, _ = compute_exact_panel_load_gradients(pm_h, alpha_deg=5.0, mach=0.25, wake_mode="fixed")
+    assert vjp_h.shape == (3, len(xh_m), 3)
+    assert np.all(np.isfinite(vjp_h.detach().cpu().numpy()))
+
+    # 3. Random freeAss sampling per family produces distinct collision-free geometries & half-model Web UI payloads
+    s1 = sample_freeass_aircraft_spec("canard_layout", seed=101)
+    s2 = sample_freeass_aircraft_spec("canard_layout", seed=202)
+    assert s1["geom_id"] != s2["geom_id"]
+    assert s1["reference_area"] != pytest.approx(s2["reference_area"])
+
+    m1, meta1, surf1, res1, _ = load_dataset_case_record("freeass:canard_layout", seed=101)
+    m2, meta2, surf2, res2, _ = load_dataset_case_record("freeass:canard_layout", seed=202)
+    assert meta1["geom_name"] != meta2["geom_name"]
+    assert m1["coordinates"] != m2["coordinates"]
+    for m_rec, s_rec, r_rec in ((m1, surf1, res1), (m2, surf2, res2)):
+        assert m_rec["half_model"] is True and m_rec["mirror"] is False
+        assert s_rec["half_model"] is True and s_rec["mirror"] is False
+        assert r_rec["field"]["half_model"] is True and r_rec["field"]["mirror"] is False
+        coords_arr = np.asarray(m_rec["coordinates"], dtype=float)
+        assert float(coords_arr[:, 1].min()) >= -1e-4
+        assert len(r_rec["field"]["cp"]) == len(m_rec["faces"]) > 500
+
+
+def test_exact_outer_envelope_and_gmsh_session_preservation():
+    """Half-model meshing must match exact outer envelope (span & projected area), preserve caller Gmsh models, and emit freeAss component_id."""
+    import gmsh
+    from panel.universal_mesher import mesh_analytical_planform_universal
+    from tools.neural.external_adapters import naca4_section
+
+    for shape in ("rect", "delta65"):
+        span = 1.0 if shape == "rect" else 1.0 / math.tan(math.radians(65.0))
+        y = np.linspace(0.0, span, 201)
+        le = y * 0.0 if shape == "rect" else y / span
+        x, f, meta = mesh_analytical_planform_universal(
+            y, le, np.ones_like(y), lambda u: naca4_section("0010", u),
+            target_faces=1050, half_model=True, return_meta=True,
+        )
+        t = x[f]
+        nz = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])[:, 2]
+        s_half = span if shape == "rect" else 0.5 * span
+        span_ratio = float(x[:, 1].max() / span)
+        area_ratio = float(nz.clip(min=0.0).sum() / (2.0 * s_half))
+        assert abs(span_ratio - 1.0) < 1e-4, f"{shape} span_ratio={span_ratio}"
+        assert abs(area_ratio - 1.0) < 5e-3, f"{shape} area_ratio={area_ratio}"
+        assert meta["half_stats"]["watertight"] is True
+        assert meta["half_stats"]["non_manifold_edges"] == 0
+        assert meta["half_stats"]["bad_winding_edges"] == 0
+        assert meta["half_stats"]["degenerate_faces"] == 0
+
+    # Caller-owned Gmsh session must survive meshing untouched.
+    started_here = not gmsh.isInitialized()
+    if started_here:
+        gmsh.initialize([], readConfigFiles=False, interruptible=False)
+    try:
+        probe_name = "dpanel_caller_session_probe"
+        gmsh.model.add(probe_name)
+        y = np.linspace(0.0, 1.0, 61)
+        mesh_analytical_planform_universal(
+            y, np.zeros_like(y), np.ones_like(y), lambda u: naca4_section("0010", u),
+            target_faces=400, half_model=True,
+        )
+        assert probe_name in gmsh.model.list()
+    finally:
+        if started_here:
+            gmsh.finalize()
+
+    # freeAss half-model emits instance-level face_component_id and preserves outer wingtip spans.
+    spec = json.loads((SHOWCASE_DIR / "t_tail_layout.json").read_text(encoding="utf-8"))
+    x_fa, f_fa, meta_fa = mesh_freeass_aircraft(spec, half_model=True, return_meta=True)
+    comp_id = np.asarray(meta_fa.get("face_component_id"), dtype=np.int64)
+    assert comp_id.shape == (len(f_fa),)
+    assert len(np.unique(comp_id)) >= 2
+    expected_y_max = max(
+        float(p[1])
+        for comp in spec.get("components", [])
+        if int(comp.get("type", -1)) == 1
+        for p in comp.get("geometry", {}).get("le_world", [])
+    )
+    assert expected_y_max > 1e-3
+    assert abs(float(x_fa[:, 1].max()) / expected_y_max - 1.0) < 5e-3
+
+    # Narrow fuselage cone y=0 interior pinch edges (twin_boom_bridge seed=232) must flip cleanly before mirroring.
+    from tools.neural.freeass_sampler import sample_freeass_aircraft_spec
+    sp_pinch = sample_freeass_aircraft_spec("twin_boom_bridge", seed=232)
+    x_tb, f_tb, meta_tb = mesh_freeass_aircraft(sp_pinch, half_model=True, return_meta=True)
+    assert meta_tb["half_stats"]["y0_pinch_edges"] == 0
+    assert meta_tb["half_stats"]["watertight"] is True
+    cm_tb = candidate_mesh(
+        x_tb, f_tb,
+        reference_area=float(sp_pinch["reference_area"]),
+        reference_chord=float(sp_pinch["reference_chord"]),
+        reference_point=tuple(float(v) for v in sp_pinch.get("reference_point", [0.0, 0.0, 0.0])),
+        max_wedge_deg=80.0,
+        wake_panels=3,
+        wake_chords=6.0,
+        symmetry=True,
+        min_downstream=0.05,
+        declared_te_polylines=meta_tb["declared_te_polylines"],
+    )
+    assert cm_tb.half_model is True and len(cm_tb.groups) >= 1
