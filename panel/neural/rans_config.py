@@ -18,7 +18,7 @@ from typing import Any
 RANS_MESH_SMOOTHING_SCHEMA_ID = "dpanel.rans_mesh_smoothing.v1"
 DEFAULT_RANS_CONFIG_PATH = Path(__file__).resolve().parent / "configs" / "rans_mesh_smoothing_latest.json"
 
-_VALID_SURFACE_ENGINES = ("gmsh5_collar_frontal",)
+_VALID_SURFACE_ENGINES = ("gmsh5_unified_geom", "gmsh5_collar_frontal")
 
 RANS_MESH_SMOOTHING_JSON_SCHEMA: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -83,9 +83,10 @@ RANS_MESH_SMOOTHING_JSON_SCHEMA: dict[str, Any] = {
                 "mesher_version",
                 "engine",
                 "half_model",
-                "target_faces_single",
-                "target_faces_multi",
+                "base_target_faces",
                 "min_panels_per_chord",
+                "span_anisotropy_max",
+                "tip_refine_factor",
                 "collar_le_rows",
                 "collar_te_rows",
                 "collar_depth_h_ratio",
@@ -101,9 +102,10 @@ RANS_MESH_SMOOTHING_JSON_SCHEMA: dict[str, Any] = {
                 "mesher_version": {"type": "string", "minLength": 1},
                 "engine": {"type": "string", "enum": list(_VALID_SURFACE_ENGINES)},
                 "half_model": {"type": "boolean"},
-                "target_faces_single": {"type": "integer", "minimum": 200, "maximum": 20000},
-                "target_faces_multi": {"type": "integer", "minimum": 500, "maximum": 40000},
+                "base_target_faces": {"type": "integer", "minimum": 200, "maximum": 40000},
                 "min_panels_per_chord": {"type": "integer", "minimum": 4, "maximum": 64},
+                "span_anisotropy_max": {"type": "number", "minimum": 1.0, "maximum": 4.0},
+                "tip_refine_factor": {"type": "number", "minimum": 0.25, "maximum": 1.0},
                 "collar_le_rows": {"type": "integer", "minimum": 1, "maximum": 8},
                 "collar_te_rows": {"type": "integer", "minimum": 1, "maximum": 6},
                 "collar_depth_h_ratio": {"type": "number", "exclusiveMinimum": 0.2, "maximum": 3.0},
@@ -246,9 +248,10 @@ def validate_rans_mesh_smoothing_dict(raw: dict[str, Any]) -> None:
             "mesher_version",
             "engine",
             "half_model",
-            "target_faces_single",
-            "target_faces_multi",
+            "base_target_faces",
             "min_panels_per_chord",
+            "span_anisotropy_max",
+            "tip_refine_factor",
             "collar_le_rows",
             "collar_te_rows",
             "collar_depth_h_ratio",
@@ -265,9 +268,10 @@ def validate_rans_mesh_smoothing_dict(raw: dict[str, Any]) -> None:
     _check_str(sm["mesher_version"], "surface_meshing.mesher_version")
     _check_str(sm["engine"], "surface_meshing.engine", enum=_VALID_SURFACE_ENGINES)
     _check_bool(sm["half_model"], "surface_meshing.half_model")
-    _check_int(sm["target_faces_single"], "surface_meshing.target_faces_single", minimum=200, maximum=20000)
-    _check_int(sm["target_faces_multi"], "surface_meshing.target_faces_multi", minimum=500, maximum=40000)
+    _check_int(sm["base_target_faces"], "surface_meshing.base_target_faces", minimum=200, maximum=40000)
     _check_int(sm["min_panels_per_chord"], "surface_meshing.min_panels_per_chord", minimum=4, maximum=64)
+    _check_num(sm["span_anisotropy_max"], "surface_meshing.span_anisotropy_max", minimum=1.0, maximum=4.0)
+    _check_num(sm["tip_refine_factor"], "surface_meshing.tip_refine_factor", minimum=0.25, maximum=1.0)
     _check_int(sm["collar_le_rows"], "surface_meshing.collar_le_rows", minimum=1, maximum=8)
     _check_int(sm["collar_te_rows"], "surface_meshing.collar_te_rows", minimum=1, maximum=6)
     _check_num(sm["collar_depth_h_ratio"], "surface_meshing.collar_depth_h_ratio", exclusive_min=0.2, maximum=3.0)
@@ -313,9 +317,10 @@ class RansSurfaceMeshingConfig:
     mesher_version: str
     engine: str
     half_model: bool
-    target_faces_single: int
-    target_faces_multi: int
+    base_target_faces: int
     min_panels_per_chord: int
+    span_anisotropy_max: float
+    tip_refine_factor: float
     collar_le_rows: int
     collar_te_rows: int
     collar_depth_h_ratio: float
@@ -326,6 +331,14 @@ class RansSurfaceMeshingConfig:
     grow_ratio: float
     flat_coarsen_factor: float
     curvature_turn_deg: float
+
+    @property
+    def target_faces_single(self) -> int:
+        return self.base_target_faces
+
+    @property
+    def target_faces_multi(self) -> int:
+        return self.base_target_faces
 
 
 # Alias retained so external type imports of RansMeshExtractionConfig do not break.
@@ -372,9 +385,10 @@ class RansMeshSmoothingConfig:
                 mesher_version=str(s["mesher_version"]),
                 engine=str(s["engine"]),
                 half_model=bool(s["half_model"]),
-                target_faces_single=int(s["target_faces_single"]),
-                target_faces_multi=int(s["target_faces_multi"]),
+                base_target_faces=int(s["base_target_faces"]),
                 min_panels_per_chord=int(s["min_panels_per_chord"]),
+                span_anisotropy_max=float(s["span_anisotropy_max"]),
+                tip_refine_factor=float(s["tip_refine_factor"]),
                 collar_le_rows=int(s["collar_le_rows"]),
                 collar_te_rows=int(s["collar_te_rows"]),
                 collar_depth_h_ratio=float(s["collar_depth_h_ratio"]),

@@ -398,3 +398,67 @@ def test_exact_outer_envelope_and_gmsh_session_preservation():
         declared_te_polylines=meta_tb["declared_te_polylines"],
     )
     assert cm_tb.half_model is True and len(cm_tb.groups) >= 1
+
+
+def test_unified_geometry_only_entrypoint_invariance():
+    """Verify zero non-geometric tag leakage, constant wake-group count across refinement, and auto kink detection."""
+    import copy
+    from panel.neural import build_panel_mesh
+    from panel.universal_mesher import detect_planform_kinks, freeass_spec_to_geometry3d, mesh_geometry_universal
+    from tools.neural.freeass_sampler import sample_freeass_aircraft_spec
+
+    for fam, sd in (("canard_layout", 101), ("strut_braced_multi_prop", 107)):
+        sp_orig = sample_freeass_aircraft_spec(fam, seed=sd)
+        sp_scr = copy.deepcopy(sp_orig)
+        sp_scr["family"] = "UNKNOWN_DATASET_XYZ"
+        sp_scr["geom_id"] = "scrambled_999"
+        sp_scr["scale_m"] = 999.0
+        sp_scr["reference_area"] = 1234.5
+        sp_scr["reference_chord"] = 67.8
+        sp_scr["reference_point"] = [-99.0, 42.0, 17.0]
+        for ci, comp in enumerate(sp_scr["components"]):
+            comp["role"] = f"bogus_{ci}"
+            comp["parent"] = 99
+            comp["tip_parent"] = 88
+            comp["sym"] = 1 - int(comp.get("sym", 0))
+            comp["type"] = 7
+
+        xa, fa, ma = mesh_geometry_universal(freeass_spec_to_geometry3d(sp_orig), half_model=True, return_meta=True)
+        xb, fb, mb = mesh_geometry_universal(freeass_spec_to_geometry3d(sp_scr), half_model=True, return_meta=True)
+        assert ma["half_stats"]["watertight"] is True
+        assert mb["half_stats"]["watertight"] is True
+        assert np.array_equal(xa, xb)
+        assert np.array_equal(fa, fb)
+        assert np.array_equal(ma["face_component_id"], mb["face_component_id"])
+
+    # Wake group count must remain constant on canard_layout (seed=101) across mesh refinement with pure auto-TE.
+    sp_can = sample_freeass_aircraft_spec("canard_layout", seed=101)
+    g_can = freeass_spec_to_geometry3d(sp_can)
+    grp_counts = []
+    for sc in (1.25, 1.00, 0.80):
+        xh, fh, meta = mesh_geometry_universal(g_can, mesh_scale=sc, half_model=True, return_meta=True)
+        assert meta["half_stats"]["watertight"] is True
+        pm = build_panel_mesh(
+            xh,
+            fh,
+            ref_area=float(sp_can["reference_area"]),
+            ref_chord=float(sp_can["reference_chord"]),
+            ref_point=tuple(float(v) for v in sp_can["reference_point"]),
+            symmetry=True,
+            component_id=meta["face_component_id"],
+        )
+        grp_counts.append(len(pm.groups))
+    assert len(set(grp_counts)) == 1 and grp_counts[0] >= 2, f"canard wake groups varied across refinement: {grp_counts}"
+
+    # Pure-geometry double-delta kink detection recovers 65 deg / 45 deg break within 2% of semi-span (zero kink_y hint).
+    y_max = 1.0
+    true_ky = 0.42
+    ys = np.linspace(0.0, y_max, 241)
+    s_in = math.tan(math.radians(65.0))
+    s_out = math.tan(math.radians(45.0))
+    x_le = np.where(ys <= true_ky, ys * s_in, true_ky * s_in + (ys - true_ky) * s_out)
+    x_te = np.full_like(ys, float(x_le[-1]) + 0.25)
+    det = detect_planform_kinks(ys, x_le, x_te)
+    assert len(det) >= 1, f"Expected detected kink near {true_ky}, got none"
+    min_err_frac = min(abs(float(k) - true_ky) for k in det) / y_max
+    assert min_err_frac < 0.02, f"Expected kink error < 2% span, got {min_err_frac:.4f} (detected={det})"

@@ -85,6 +85,147 @@ from .loft_mesh import (
 )
 
 # ---------------------------------------------------------------------------
+# 0. Pure-Geometry Representations (ZERO dataset tags / roles / DAG metadata)
+# ---------------------------------------------------------------------------
+
+
+def _ensure_closed_ring_3d(pts: np.ndarray, tol: float = 1e-10) -> np.ndarray:
+    arr = np.asarray(pts, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] != 3 or len(arr) < 4:
+        raise ValueError(f"Expected closed 3D section ring [M>=4, 3], got shape {arr.shape}")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("Section ring contains non-finite coordinates")
+    if float(np.linalg.norm(arr[0] - arr[-1])) <= tol:
+        return arr[:-1].copy() if len(arr) > 4 else arr.copy()
+    return arr.copy()
+
+
+@dataclass(frozen=True)
+class LoftedSolid3D:
+    """Pure 3D solid defined solely by ordered closed cross-section rings ``[M_s, 3]``."""
+
+    sections: tuple[np.ndarray, ...]
+
+    def __post_init__(self) -> None:
+        if len(self.sections) < 2:
+            raise ValueError("LoftedSolid3D requires at least 2 cross-section rings")
+        cleaned = tuple(_ensure_closed_ring_3d(s) for s in self.sections)
+        object.__setattr__(self, "sections", cleaned)
+
+    def all_points(self) -> np.ndarray:
+        return np.vstack(self.sections)
+
+
+@dataclass(frozen=True)
+class TriSurface3D:
+    """Pure 3D boundary surface defined solely by vertex coordinates and triangle indices."""
+
+    points: np.ndarray
+    faces: np.ndarray
+
+    def __post_init__(self) -> None:
+        p = np.asarray(self.points, dtype=np.float64).copy()
+        f = np.asarray(self.faces, dtype=np.int64).copy()
+        if p.ndim != 2 or p.shape[1] != 3 or len(p) < 4:
+            raise ValueError(f"Invalid TriSurface3D points shape {p.shape}")
+        if f.ndim != 2 or f.shape[1] != 3 or len(f) < 4:
+            raise ValueError(f"Invalid TriSurface3D faces shape {f.shape}")
+        object.__setattr__(self, "points", p)
+        object.__setattr__(self, "faces", f)
+
+    def all_points(self) -> np.ndarray:
+        return self.points
+
+
+@dataclass(frozen=True)
+class Geometry3D:
+    """Dataset-agnostic container of pure 3D geometric bodies (zero labels or DAG tags)."""
+
+    bodies: tuple[LoftedSolid3D | TriSurface3D, ...]
+
+    def __post_init__(self) -> None:
+        if not self.bodies:
+            raise ValueError("Geometry3D requires at least one solid or surface body")
+        object.__setattr__(self, "bodies", tuple(self.bodies))
+
+    @classmethod
+    def from_surface(cls, points: np.ndarray, faces: np.ndarray) -> "Geometry3D":
+        return cls((TriSurface3D(points=points, faces=faces),))
+
+    @classmethod
+    def from_solids(cls, solids: list[LoftedSolid3D] | tuple[LoftedSolid3D, ...]) -> "Geometry3D":
+        return cls(tuple(solids))
+
+    @classmethod
+    def from_sections(
+        cls,
+        y_stations: np.ndarray,
+        x_u: np.ndarray,
+        z_u: np.ndarray,
+        x_l: np.ndarray,
+        z_l: np.ndarray,
+    ) -> "Geometry3D":
+        """Build a single ``LoftedSolid3D`` from ordered ``(y, x_u, z_u, x_l, z_l)`` airfoil curves."""
+        ys = np.asarray(y_stations, dtype=np.float64)
+        xu = np.asarray(x_u, dtype=np.float64)
+        zu = np.asarray(z_u, dtype=np.float64)
+        xl = np.asarray(x_l, dtype=np.float64)
+        zl = np.asarray(z_l, dtype=np.float64)
+        ns = len(ys)
+        rings: list[np.ndarray] = []
+        for j in range(ns):
+            yj = float(ys[j])
+            x_le_j = 0.5 * (float(xu[j, 0]) + float(xl[j, 0]))
+            z_le_j = 0.5 * (float(zu[j, 0]) + float(zl[j, 0]))
+            x_te_j = 0.5 * (float(xu[j, -1]) + float(xl[j, -1]))
+            z_te_j = 0.5 * (float(zu[j, -1]) + float(zl[j, -1]))
+            xuj = xu[j].copy(); zuj = zu[j].copy()
+            xlj = xl[j].copy(); zlj = zl[j].copy()
+            xuj[0] = xlj[0] = x_le_j
+            zuj[0] = zlj[0] = z_le_j
+            xuj[-1] = xlj[-1] = x_te_j
+            zuj[-1] = zlj[-1] = z_te_j
+            up = np.column_stack((xuj, np.full_like(xuj, yj), zuj))
+            lo = np.column_stack((xlj, np.full_like(xlj, yj), zlj))
+            # Open closed-loop order: TE -> upper -> LE -> lower (no duplicate closing node)
+            rings.append(np.vstack((up[::-1], lo[1:-1])))
+        return cls((LoftedSolid3D(tuple(rings)),))
+
+    @classmethod
+    def from_planform(
+        cls,
+        y_probe: np.ndarray,
+        x_le_probe: np.ndarray,
+        x_te_probe: np.ndarray,
+        section_fn,
+        *,
+        n_sections: int = 41,
+        n_chord_pts: int = 81,
+    ) -> "Geometry3D":
+        """Build a pure ``LoftedSolid3D`` from analytical planform curves and section callback."""
+        ys_p = np.asarray(y_probe, dtype=np.float64)
+        xl_p = np.asarray(x_le_probe, dtype=np.float64)
+        xt_p = np.asarray(x_te_probe, dtype=np.float64)
+        ch_p = np.maximum(xt_p - xl_p, 1e-6)
+        kinks = detect_planform_kinks(ys_p, xl_p, xt_p)
+        ys_u = np.linspace(float(ys_p[0]), float(ys_p[-1]), max(9, int(n_sections)))
+        ys_all = np.unique(np.r_[ys_u, kinks])
+        u = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, max(17, int(n_chord_pts)))))
+        zu_u, zl_u = section_fn(u)
+        zu_u = np.asarray(zu_u, dtype=np.float64)
+        zl_u = np.asarray(zl_u, dtype=np.float64)
+        z_le_u = 0.5 * (zu_u[0] + zl_u[0])
+        z_te_u = 0.5 * (zu_u[-1] + zl_u[-1])
+        zu_u[0] = zl_u[0] = z_le_u
+        zu_u[-1] = zl_u[-1] = z_te_u
+        x_le_s = np.interp(ys_all, ys_p, xl_p)
+        ch_s = np.maximum(np.interp(ys_all, ys_p, ch_p), 0.0)
+        x_all = x_le_s[:, None] + ch_s[:, None] * u[None, :]
+        zu_all = ch_s[:, None] * zu_u[None, :]
+        zl_all = ch_s[:, None] * zl_u[None, :]
+        return cls.from_sections(ys_all, x_all, zu_all, x_all, zl_all)
+
+# ---------------------------------------------------------------------------
 # 1. Standalone 18D Kulfan CST evaluator (matches freeAss cst_airfoil_codec.py)
 # ---------------------------------------------------------------------------
 
@@ -434,29 +575,37 @@ def detect_planform_kinks(
     x_le: np.ndarray,
     x_te: np.ndarray,
     *,
-    angle_thresh_deg: float = 12.0,
+    angle_thresh_deg: float = 9.5,
     min_sep_frac: float = 0.08,
+    window_frac: float = 0.038,
 ) -> np.ndarray:
-    """Detect spanwise planform break/kink stations from LE/TE slope turning angles."""
+    """Detect spanwise planform break/kink stations using windowed secant slope turning angles."""
     y = np.asarray(y_knots, dtype=np.float64)
     le = np.asarray(x_le, dtype=np.float64)
     te = np.asarray(x_te, dtype=np.float64)
-    if len(y) < 5:
+    n = len(y)
+    if n < 7:
         return np.zeros(0, dtype=np.float64)
-    dy = np.maximum(np.diff(y), 1e-12)
-    t_le = np.arctan2(np.diff(le), dy)
-    t_te = np.arctan2(np.diff(te), dy)
-    turn = np.maximum(np.abs(np.diff(t_le)), np.abs(np.diff(t_te)))
-    thresh = math.radians(float(angle_thresh_deg))
     y_span = max(float(y[-1] - y[0]), 1e-9)
+    w = max(2, min(int(round(float(window_frac) * n)), max(2, (n - 3) // 6)))
+    turn = np.zeros(n, dtype=np.float64)
+    for i in range(w, n - w):
+        dy0 = max(float(y[i] - y[i - w]), 1e-12)
+        dy1 = max(float(y[i + w] - y[i]), 1e-12)
+        tle0 = math.atan2(float(le[i] - le[i - w]), dy0)
+        tle1 = math.atan2(float(le[i + w] - le[i]), dy1)
+        tte0 = math.atan2(float(te[i] - te[i - w]), dy0)
+        tte1 = math.atan2(float(te[i + w] - te[i]), dy1)
+        turn[i] = max(abs(tle1 - tle0), abs(tte1 - tte0))
+    thresh = math.radians(float(angle_thresh_deg))
     min_sep = float(min_sep_frac) * y_span
     order = np.argsort(-turn)
     picked: list[float] = []
     for idx in order:
         if turn[idx] < thresh:
             break
-        yk = float(y[idx + 1])
-        if yk - y[0] < 0.06 * y_span or y[-1] - yk < 0.06 * y_span:
+        yk = float(y[idx])
+        if yk - float(y[0]) < 0.06 * y_span or float(y[-1]) - yk < 0.06 * y_span:
             continue
         if all(abs(yk - p) >= min_sep for p in picked):
             picked.append(yk)
@@ -2172,23 +2321,24 @@ def _build_exact_apex_extension(
     out_faces: list[list[int]] = []
 
     n_mid_rings = m_rings - 1 if is_point_apex else m_rings
+    min_n_apex = 4 if nc_0 >= 6 else 2
     for r in range(1, n_mid_rings + 1):
         frac = r / float(m_rings)
         y_r = float(y_shoulder + frac * dy_rem)
         x0_r = float(np.interp(y_r, ys_raw, xl_raw))
         x1_r = float(np.interp(y_r, ys_raw, xt_raw))
-        if is_point_apex and (x1_r - x0_r) < 0.45 * h_step:
+        if is_point_apex and (x1_r - x0_r) < 0.65 * h_step:
             break
         ch_r = max(x1_r - x0_r, 1e-7)
         nc_prev = len(prev_up) - 1
         if is_point_apex:
             if r == n_mid_rings:
-                n_r = 2
+                n_r = min(nc_prev, min_n_apex)
             else:
                 rem_steps = max(n_mid_rings - r + 1, 1)
-                n_prop = max(2, int(round(nc_0 * (ch_r / ch_sh))))
-                max_drop = max(2, (nc_prev - 2 + rem_steps - 1) // rem_steps)
-                n_r = max(2, min(nc_prev, max(n_prop, nc_prev - max_drop)))
+                n_prop = max(min_n_apex, int(round(nc_0 * (ch_r / ch_sh))))
+                max_drop = max(2, (nc_prev - min_n_apex + rem_steps - 1) // rem_steps)
+                n_r = max(min_n_apex, min(nc_prev, max(n_prop, nc_prev - max_drop)))
         else:
             n_r = max(2, min(nc_prev, int(round(nc_0 * (ch_r / ch_sh)))))
         if r == n_mid_rings and not is_point_apex:
@@ -2255,6 +2405,8 @@ def build_planform_collar_gmsh5_mesh(
     target_faces: int | None = None,
     half_model: bool | None = None,
     min_panels_per_chord: int | None = None,
+    span_anisotropy_max: float | None = None,
+    tip_refine_factor: float | None = None,
     n_le: int | None = None,
     n_te: int | None = None,
     collar_depth_h_ratio: float | None = None,
@@ -2273,20 +2425,21 @@ def build_planform_collar_gmsh5_mesh(
     y_max_target: float | None = None,
     return_meta: bool = False,
 ):
-    """Pure-geometry Gmsh 5.0.0 half-model surface mesher with tight LE/TE collars & curvature coarsening.
+    """Pure-geometry Gmsh 5.0.0 anisotropic half-model surface mesher with tight LE/TE collars.
 
     Eliminates dataset-specific ``span``/``chord``/``meshing_method`` hardcoding:
-      1. Extracts planform, 3D surface area stretch ``sqrt(1 + |grad z|^2)``, and smoothed
-         2nd-derivative surface curvature ``||grad_s n||`` on a 48x48 grid, coarsening flat
-         mid-chord / straight-centerbody zones by ``flat_coarsen_factor`` while keeping high
-         curvature zones, kinks, and collars crisp at the target face budget.
-      2. Spaces LE stations by true LE curve arc-length and TE stations independently by
-         true TE curve arc-length (so 75-deg delta wings never starve the swept LE or crush the TE).
-      3. Offsets tight wedge-safe edge-normal 3-row LE and 2-row TE structured collars
-         (depth ``<= 1.12 * h``, ``~3%`` of long BWB nose chord instead of ``34%``!) with
-         optimal 3D curvature-aligned diagonals.
-      4. Triangulates the interior Jordan polygon via C++ **Gmsh 5.0.0 Frontal-Delaunay**
-         (``Mesh.Algorithm = 6``) and returns the ``y >= 0`` half-model by default.
+      1. Builds a smooth monotone spanwise anisotropy metric ``y_m(y)`` that compresses
+         unswept interior high-AR wing spans up to ``span_anisotropy_max`` (releasing back
+         to isotropic near free wingtips, kinks, symmetry root, and swept delta leading edges).
+      2. Extracts planform, 3D surface area stretch ``sqrt(1 + |grad z|^2)``, wingtip
+         refinement (``tip_refine_factor``), and smoothed 2nd-derivative surface curvature
+         ``||grad_s n||`` on a 48x48 grid.
+      3. Spaces LE stations by LE curve arc-length and TE stations independently by TE curve
+         arc-length in ``(x, y_m)`` metric space, builds orthogonal wedge-safe 3-row LE and
+         2-row TE structured collars, and triangulates the interior Jordan polygon via C++
+         **Gmsh 5.0.0 Frontal-Delaunay** (``Mesh.Algorithm = 6``).
+      4. Maps ``(x, y_m) -> (x, y)`` back to exact physical coordinates before 3D skin lifting
+         and exact outer-envelope tip closure.
     """
     import gmsh
     from .neural.rans_config import load_rans_mesh_smoothing_config
@@ -2294,16 +2447,17 @@ def build_planform_collar_gmsh5_mesh(
     sm_cfg = load_rans_mesh_smoothing_config().surface_meshing
     eff_half = bool(sm_cfg.half_model if half_model is None else half_model)
     eff_flat = max(1.0, float(sm_cfg.flat_coarsen_factor if flat_coarsen_factor is None else flat_coarsen_factor))
+    eff_aniso = max(1.0, float(sm_cfg.span_anisotropy_max if span_anisotropy_max is None else span_anisotropy_max))
+    eff_tip_ref = min(1.0, max(0.25, float(sm_cfg.tip_refine_factor if tip_refine_factor is None else tip_refine_factor)))
     eff_turn_rad = math.radians(
         max(4.0, float(sm_cfg.curvature_turn_deg if curvature_turn_deg is None else curvature_turn_deg))
     )
     if target_faces is None:
-        f_half_target = float(sm_cfg.target_faces_single) if sm_cfg.half_model else 0.5 * float(sm_cfg.target_faces_single)
+        f_half_target = float(sm_cfg.base_target_faces) if sm_cfg.half_model else 0.5 * float(sm_cfg.base_target_faces)
     else:
         f_half_target = float(target_faces) if eff_half else 0.5 * float(target_faces)
     f_half_target = max(60.0, f_half_target)
-    # Calibrate baseline curved/LE/TE density slightly finer so flat-zone relaxation lands at f_half_target with area_jump < 2.1!
-    f_fine_equiv = f_half_target * (1.0 + 0.22 * (eff_flat - 1.0))
+    f_fine_equiv = f_half_target * (1.0 + 0.18 * (eff_flat - 1.0))
     scale_n = math.sqrt(max(f_fine_equiv, 60.0) / 1500.0)
     m_ppc_raw = int(sm_cfg.min_panels_per_chord if min_panels_per_chord is None else min_panels_per_chord)
     m_ppc = max(4, min(m_ppc_raw, int(round(m_ppc_raw * min(1.0, scale_n * 1.15)))))
@@ -2346,15 +2500,67 @@ def build_planform_collar_gmsh5_mesh(
     if kink_y is not None and 0.06 * y_tip < float(kink_y) < 0.92 * y_tip:
         kinks = np.sort(np.r_[kinks, float(kink_y)])
 
+    # 0. Smooth monotone anisotropic spanwise metric coordinate y_m(y)
+    #    Compresses unswept interior high-AR wings so chordwise resolution doubles with zero face waste.
+    n_met = 513
+    y_met_grid = np.linspace(0.0, y_tip, n_met)
+    xl_mg = np.interp(y_met_grid, ys_p, xl_p)
+    xt_mg = np.interp(y_met_grid, ys_p, xt_p)
+    ch_mg = np.maximum(xt_mg - xl_mg, 1e-5)
+    eta_mg = y_met_grid / max(y_tip, 1e-12)
+    finite_tip_flag = float(ch_p[-1]) > 0.08 * c_root
+
+    w_win = max(4, n_met // 40)
+    slope_sw = np.zeros(n_met, dtype=np.float64)
+    for ii in range(n_met):
+        i0 = max(0, ii - w_win)
+        i1 = min(n_met - 1, ii + w_win)
+        dy_w = max(float(y_met_grid[i1] - y_met_grid[i0]), 1e-12)
+        slope_sw[ii] = max(abs(float(xl_mg[i1] - xl_mg[i0])) / dy_w, abs(float(xt_mg[i1] - xt_mg[i0])) / dy_w)
+    w_unswept = 1.0 / np.sqrt(1.0 + (0.65 * slope_sw) ** 2)
+
+    w_span = np.ones(n_met, dtype=np.float64)
+    # Root transition [0, 0.07] -> [0.25, 1.0]
+    tr_r = np.clip(eta_mg / 0.07, 0.0, 1.0)
+    w_span = np.minimum(w_span, 0.25 + 0.75 * tr_r * tr_r * (3.0 - 2.0 * tr_r))
+    # Free-tip transition [0.85, 1.0] -> [1.0, 0.0]
+    tr_t = np.clip((1.0 - eta_mg) / 0.15, 0.0, 1.0)
+    w_span = np.minimum(w_span, tr_t * tr_t * (3.0 - 2.0 * tr_t))
+    # Kink protection |y - y_k| < 0.12 * y_tip -> 0.15
+    for ky in kinks:
+        tk = np.clip(np.abs(y_met_grid - float(ky)) / max(0.12 * y_tip, 1e-9), 0.0, 1.0)
+        w_span = np.minimum(w_span, 0.15 + 0.85 * tk * tk * (3.0 - 2.0 * tk))
+
+    slender_fac = np.clip((y_tip / ch_mg - 0.90) / 2.0, 0.0, 1.0)
+    alpha_mg = 1.0 + (eff_aniso - 1.0) * w_unswept * w_span * slender_fac
+    if eff_aniso > 1.0 + 1e-6:
+        inv_a = 1.0 / alpha_mg
+        ym_grid = np.r_[0.0, np.cumsum(0.5 * (inv_a[:-1] + inv_a[1:]) * np.diff(y_met_grid))]
+    else:
+        ym_grid = y_met_grid.copy()
+    ym_tip = float(ym_grid[-1])
+
+    def _y_to_ym(y_val):
+        return np.interp(np.clip(y_val, 0.0, y_tip), y_met_grid, ym_grid)
+
+    def _ym_to_y(ym_val):
+        return np.interp(np.clip(ym_val, 0.0, ym_tip), ym_grid, y_met_grid)
+
+    def _alpha_at_y(y_val):
+        return np.interp(np.clip(y_val, 0.0, y_tip), y_met_grid, alpha_mg)
+
     # 1. Build 48x48 (xi, eta) 3D-metric-weighted Lipschitz continuous sizing grid
     ng = 48
     xi_g = np.linspace(0.0, 1.0, ng)
     eta_g = np.linspace(0.0, 1.0, ng)
     yg_1d = eta_g * y_tip
+    ymg_1d = _y_to_ym(yg_1d)
+    alpha_g = _alpha_at_y(yg_1d)
     x0_g = np.interp(yg_1d, ys_p, xl_p)
     ch_g = np.maximum(np.interp(yg_1d, ys_p, ch_p), 1e-5)
     xg_2d = x0_g[None, :] + xi_g[:, None] * ch_g[None, :]
     yg_2d = np.broadcast_to(yg_1d[None, :], (ng, ng)).copy()
+    ymg_2d = np.broadcast_to(ymg_1d[None, :], (ng, ng)).copy()
 
     eps_fd = max(1.5e-3 * min(c_root, y_tip), 1e-5)
     fq_x = xg_2d.ravel()
@@ -2370,22 +2576,29 @@ def build_planform_collar_gmsh5_mesh(
     )
     m3d_grid = np.clip(np.sqrt(1.0 + gz2), 1.0, 2.05).reshape(ng, ng)
 
-    # Integrate half-wing single-skin 3D surface area
+    # Integrate half-wing single-skin area in anisotropic metric space (x, y_m)
     dxi = 1.0 / (ng - 1)
     deta = y_tip / (ng - 1)
     w_xi = np.ones(ng); w_xi[0] = w_xi[-1] = 0.5
     w_eta = np.ones(ng); w_eta[0] = w_eta[-1] = 0.5
     da_grid = (w_xi[:, None] * w_eta[None, :]) * m3d_grid * ch_g[None, :] * dxi * deta
-    area_skin = float(np.sum(da_grid))
-    area_2d = float(np.trapezoid(ch_p, ys_p))
+    da_met = da_grid / np.maximum(alpha_g[None, :], 1.0)
+    area_skin_met = float(np.sum(da_met))
+    area_2d_met = float(np.trapezoid(ch_p / np.maximum(_alpha_at_y(ys_p), 1.0), ys_p))
 
     # Target faces on ONE half-skin (upper + lower = 2 half-skins + small tip cap)
     f_one_skin_fine = max(50.0, 0.484 * f_fine_equiv)
     f_one_skin_budget = max(40.0, 0.484 * f_half_target)
-    h_nom = math.sqrt((4.0 / math.sqrt(3.0)) * max(area_skin, area_2d, 1e-8) / f_one_skin_fine)
-    h_floor_abs = 0.34 * h_nom
+    h_nom = math.sqrt((4.0 / math.sqrt(3.0)) * max(area_skin_met, area_2d_met, 1e-8) / f_one_skin_fine)
+    h_floor_abs = 0.30 * h_nom
     h_chord_1d = np.maximum(ch_g / float(max(m_ppc, 4)), h_floor_abs)
     h_grid = np.minimum(h_nom, h_chord_1d[None, :]) / np.sqrt(m3d_grid)
+
+    # Smooth wingtip vortex-rollup refinement on finite-chord free tips (outer 15% span)
+    if finite_tip_flag and eff_tip_ref < 0.999:
+        tt_tip = np.clip((1.0 - eta_g) / 0.15, 0.0, 1.0)
+        w_tip = eff_tip_ref + (1.0 - eff_tip_ref) * (tt_tip * tt_tip * (3.0 - 2.0 * tt_tip))
+        h_grid = h_grid * w_tip[None, :]
 
     # Mild refinement near detected planform kinks
     kink_protect = np.zeros((ng, ng), dtype=np.float64)
@@ -2429,35 +2642,34 @@ def build_planform_collar_gmsh5_mesh(
 
         kappa_surf = np.maximum(_skin_curvature_2d(zu0), _skin_curvature_2d(zl0))
         h_base = h_grid.copy()
-        # Zero inside LE (xi<=0.17) and TE (xi>=0.83) collar+buffer zones so collar-seam area jumps stay < 1.9!
         u_xi_in = np.clip((xi_g - 0.17) / 0.66, 0.0, 1.0)
         w_xi_in = np.sin(math.pi * u_xi_in)[:, None] ** 2
         turn_loc = kappa_surf * h_base
         w_flat = w_xi_in * np.exp(-((turn_loc / max(0.78 * eff_turn_rad, 0.08)) ** 2)) * (1.0 - kink_protect)
         h_relaxed = h_base * (1.0 + (eff_flat - 1.0) * w_flat)
-        # Curvature guard strictly prevents flat-coarsening in curved interior zones (never shrinks below h_base,
-        # since LE/TE nose/tail ridges are already resolved by the structured 3-row LE / 2-row TE collars).
         in_band = (xi_g >= 0.17) & (xi_g <= 0.83)
         h_curv = np.where(
             in_band[:, None],
             np.maximum(eff_turn_rad / np.maximum(kappa_surf, 1e-6), h_base),
             1e9,
         )
-        # Allow flat mid-chord panels to expand up to flat_coarsen_factor * c_loc / min_ppc (capped at 0.34 * c_loc)
-        h_chord_flat_cap = np.minimum(0.34 * ch_g[None, :], eff_flat * h_chord_1d[None, :])
+        # Tighter mid-chord cap on slender/moderate wings vs wide BWB centerbodies
+        slender_cap = np.clip((y_tip / ch_g - 1.0) / 0.5, 0.0, 1.0)
+        cap_frac_1d = 0.28 * (1.0 - slender_cap) + 0.16 * slender_cap
+        h_chord_flat_cap = np.minimum(cap_frac_1d[None, :] * ch_g[None, :], eff_flat * h_chord_1d[None, :])
         h_grid = np.minimum(h_relaxed, np.minimum(h_curv, np.maximum(h_base, h_chord_flat_cap)))
     else:
         w_xi_in = np.sin(math.pi * np.clip((xi_g - 0.17) / 0.66, 0.0, 1.0))[:, None] ** 2
 
-    # Interior-weighted area-integral budget guard (keeps LE/TE collar boundary unscaled so area_jump stays < 2.0)
-    pred_one_skin = float(np.sum((4.0 / math.sqrt(3.0)) * da_grid / np.maximum(h_grid * h_grid, 1e-16)))
-    if pred_one_skin > 1.18 * f_one_skin_budget:
-        sc_b = min(math.sqrt(pred_one_skin / (1.10 * f_one_skin_budget)), 1.40)
+    # Interior-weighted area-integral budget guard in metric space (x, y_m)
+    pred_one_skin = float(np.sum((4.0 / math.sqrt(3.0)) * da_met / np.maximum(h_grid * h_grid, 1e-16)))
+    if pred_one_skin > 1.16 * f_one_skin_budget:
+        sc_b = min(math.sqrt(pred_one_skin / (1.08 * f_one_skin_budget)), 1.48)
         h_grid = h_grid * (1.0 + (sc_b - 1.0) * w_xi_in)
 
-    # Smooth Lipschitz gradation across physical 2D distances on the (xi, eta) grid
-    dx_xi = np.hypot(np.diff(xg_2d, axis=0), np.diff(yg_2d, axis=0))
-    dx_eta = np.hypot(np.diff(xg_2d, axis=1), np.diff(yg_2d, axis=1))
+    # Smooth Lipschitz gradation across metric-space distances on the (xi, eta) grid
+    dx_xi = np.hypot(np.diff(xg_2d, axis=0), np.diff(ymg_2d, axis=0))
+    dx_eta = np.hypot(np.diff(xg_2d, axis=1), np.diff(ymg_2d, axis=1))
     for _ in range(8):
         for i in range(ng - 1):
             h_grid[i + 1, :] = np.minimum(h_grid[i + 1, :], h_grid[i, :] + lip_slope * dx_xi[i, :])
@@ -2468,8 +2680,8 @@ def build_planform_collar_gmsh5_mesh(
         for j in range(ng - 2, -1, -1):
             h_grid[:, j] = np.minimum(h_grid[:, j], h_grid[:, j + 1] + lip_slope * dx_eta[:, j])
 
-    def _eval_h_xy(xq: np.ndarray, yq: np.ndarray) -> np.ndarray:
-        yc = np.clip(yq, 0.0, y_tip)
+    def _eval_h_xym(xq: np.ndarray, ymq: np.ndarray) -> np.ndarray:
+        yc = _ym_to_y(ymq)
         x0q = np.interp(yc, ys_p, xl_p)
         chq = np.maximum(np.interp(yc, ys_p, ch_p), 1e-6)
         xiq = np.clip((xq - x0q) / chq, 0.0, 1.0) * (ng - 1)
@@ -2484,34 +2696,38 @@ def build_planform_collar_gmsh5_mesh(
         v11 = h_grid[i0 + 1, j0 + 1]
         return (1.0 - tx) * ((1.0 - ty) * v00 + ty * v01) + tx * ((1.0 - ty) * v10 + ty * v11)
 
-    # 2. Independent Arc-Length Stationing along True LE and True TE Curves
-    def _sample_edge_curve(x_edge_p: np.ndarray, scale_spacing: float, n_min: int, n_max: int) -> np.ndarray:
-        ds = np.hypot(np.diff(x_edge_p), np.diff(ys_p))
-        ym = 0.5 * (ys_p[:-1] + ys_p[1:])
+    # 2. Independent Arc-Length Stationing along True LE and True TE Curves in (x, y_m) space
+    ym_p = _y_to_ym(ys_p)
+    kinks_ym = _y_to_ym(kinks) if len(kinks) else np.zeros(0, dtype=np.float64)
+
+    def _sample_edge_curve_m(x_edge_p: np.ndarray, scale_spacing: float, n_min: int, n_max: int) -> np.ndarray:
+        ds = np.hypot(np.diff(x_edge_p), np.diff(ym_p))
+        ymm = 0.5 * (ym_p[:-1] + ym_p[1:])
         xm = 0.5 * (x_edge_p[:-1] + x_edge_p[1:])
-        hm = np.maximum(_eval_h_xy(xm, ym) * float(scale_spacing), 1e-6)
+        hm = np.maximum(_eval_h_xym(xm, ymm) * float(scale_spacing), 1e-6)
         dens = ds / hm
         tot = float(np.sum(dens))
         n_seg = int(np.clip(round(tot), n_min, n_max))
         cum = np.r_[0.0, np.cumsum(dens)]
-        y_s = np.interp(np.linspace(0.0, float(cum[-1]), n_seg + 1), cum, ys_p)
-        y_s[0] = 0.0
-        y_s[-1] = y_tip
-        mean_dy = y_tip / max(n_seg, 1)
-        for ky in kinks:
-            if len(y_s) > 3:
-                idx_n = int(np.argmin(np.abs(y_s[1:-1] - ky))) + 1
-                if (ky - y_s[idx_n - 1] >= 0.38 * mean_dy) and (y_s[idx_n + 1] - ky >= 0.38 * mean_dy):
-                    y_s[idx_n] = float(ky)
-        return y_s
+        ym_s = np.interp(np.linspace(0.0, float(cum[-1]), n_seg + 1), cum, ym_p)
+        ym_s[0] = 0.0
+        ym_s[-1] = ym_tip
+        mean_dy = ym_tip / max(n_seg, 1)
+        for ky_m in kinks_ym:
+            if len(ym_s) > 3:
+                idx_n = int(np.argmin(np.abs(ym_s[1:-1] - ky_m))) + 1
+                if (ky_m - ym_s[idx_n - 1] >= 0.38 * mean_dy) and (ym_s[idx_n + 1] - ky_m >= 0.38 * mean_dy):
+                    ym_s[idx_n] = float(ky_m)
+        return ym_s
 
-    y_le = _sample_edge_curve(xl_p, 0.90, max(5, int(round(14 * scale_n))), max(12, int(round(58 * scale_n))))
-    y_te = _sample_edge_curve(xt_p, 0.96, max(4, int(round(10 * scale_n))), max(10, int(round(48 * scale_n))))
-    x_le = np.interp(y_le, ys_p, xl_p)
-    x_te = np.interp(y_te, ys_p, xt_p)
+    ym_le = _sample_edge_curve_m(xl_p, 0.92, max(5, int(round(12 * scale_n))), max(12, int(round(58 * scale_n))))
+    ym_te = _sample_edge_curve_m(xt_p, 0.96, max(4, int(round(9 * scale_n))), max(10, int(round(48 * scale_n))))
+    y_le_phys = _ym_to_y(ym_le)
+    y_te_phys = _ym_to_y(ym_te)
+    x_le = np.interp(y_le_phys, ys_p, xl_p)
+    x_te = np.interp(y_te_phys, ys_p, xt_p)
 
-    # Synchronize interior h_grid floor with actual boundary segment lengths on y_le / y_te
-    # so Gmsh Frontal-Delaunay never shrinks interior triangles below locked collar boundary edges.
+    # Synchronize interior h_grid floor with metric boundary segment lengths on (x_le, ym_le) / (x_te, ym_te)
     def _node_arc_spacing(xe_arr: np.ndarray, ye_arr: np.ndarray) -> np.ndarray:
         sl = np.maximum(np.hypot(np.diff(xe_arr), np.diff(ye_arr)), 1e-8)
         dn = np.empty(len(ye_arr), dtype=np.float64)
@@ -2520,8 +2736,8 @@ def build_planform_collar_gmsh5_mesh(
             dn[1:-1] = 0.5 * (sl[:-1] + sl[1:])
         return dn
 
-    ds_le_g = np.interp(yg_1d, y_le, _node_arc_spacing(x_le, y_le))
-    ds_te_g = np.interp(yg_1d, y_te, _node_arc_spacing(x_te, y_te))
+    ds_le_g = np.interp(ymg_1d, ym_le, _node_arc_spacing(x_le, ym_le))
+    ds_te_g = np.interp(ymg_1d, ym_te, _node_arc_spacing(x_te, ym_te))
     h_bnd_floor = (1.0 - xi_g)[:, None] * (0.86 * ds_le_g[None, :]) + xi_g[:, None] * (0.86 * ds_te_g[None, :])
     h_grid = np.maximum(h_grid, h_bnd_floor)
     for _ in range(4):
@@ -2534,19 +2750,19 @@ def build_planform_collar_gmsh5_mesh(
         for j in range(ng - 2, -1, -1):
             h_grid[:, j] = np.minimum(h_grid[:, j], h_grid[:, j + 1] + lip_slope * dx_eta[:, j])
 
-    # 3. Wedge-Safe Non-Folding Edge-Normal Tight LE & TE Structured Collars
+    # 3. Wedge-Safe Non-Folding Edge-Normal Tight LE & TE Structured Collars in (x, y_m) space
     def _build_orthogonal_collar(
         xe: np.ndarray,
-        ye: np.ndarray,
+        yme: np.ndarray,
         sign_in_x: float,
         n_rows: int,
         fracs: np.ndarray,
         depth_scale: float,
         max_c_fraction: float,
     ) -> np.ndarray:
-        """Return ``rows_xy [n_rows + 1, M + 1, 2]`` guaranteed strictly non-folding inside [0, y_tip]."""
-        m_pts = len(ye)
-        pts_e = np.column_stack([xe, ye])
+        """Return ``rows_xym [n_rows + 1, M + 1, 2]`` guaranteed strictly non-folding inside [0, ym_tip]."""
+        m_pts = len(yme)
+        pts_e = np.column_stack([xe, yme])
         seg_v = np.diff(pts_e, axis=0)
         seg_l = np.maximum(np.linalg.norm(seg_v, axis=1), 1e-8)
         seg_t = seg_v / seg_l[:, None]
@@ -2556,7 +2772,6 @@ def build_planform_collar_gmsh5_mesh(
         tan_v[1:-1] = seg_t[:-1] + seg_t[1:]
         tan_v /= np.maximum(np.linalg.norm(tan_v, axis=1, keepdims=True), 1e-12)
 
-        # Inward normal into planform: (+ty, -tx) for LE (sign_in_x > 0), (-ty, +tx) for TE (sign_in_x < 0)
         nrm = np.column_stack([sign_in_x * tan_v[:, 1], -sign_in_x * tan_v[:, 0]])
         nrm[0] = [sign_in_x, 0.0]
         nrm[-1] = [sign_in_x, 0.0]
@@ -2574,8 +2789,9 @@ def build_planform_collar_gmsh5_mesh(
         ds_node[-1] = seg_l[-1]
         ds_node[1:-1] = 0.5 * (seg_l[:-1] + seg_l[1:])
 
-        h_at = _eval_h_xy(xe, ye)
-        ch_at = np.maximum(np.interp(ye, ys_p, ch_p), 1e-5)
+        h_at = _eval_h_xym(xe, yme)
+        ye_phys = _ym_to_y(yme)
+        ch_at = np.maximum(np.interp(ye_phys, ys_p, ch_p), 1e-5)
         d_perp = np.minimum(
             float(depth_scale) * np.minimum(ds_node, 1.15 * h_at),
             float(max_c_fraction) * ch_at,
@@ -2583,11 +2799,10 @@ def build_planform_collar_gmsh5_mesh(
         for _ in range(3):
             d_perp[1:-1] = 0.25 * d_perp[:-2] + 0.50 * d_perp[1:-1] + 0.25 * d_perp[2:]
 
-        # Wedge-safe boundary ramp on dy so apex/tip offsets never cross y=0 or y=y_tip
         dy_raw = d_perp * nrm[:, 1]
         abs_dy = np.abs(dy_raw)
-        lim_root = 0.44 * ye
-        lim_tip = 0.44 * (y_tip - ye)
+        lim_root = 0.44 * yme
+        lim_tip = 0.44 * (ym_tip - yme)
         wy = np.ones(m_pts, dtype=np.float64)
         m_neg = dy_raw < -1e-12
         m_pos = dy_raw > 1e-12
@@ -2597,7 +2812,6 @@ def build_planform_collar_gmsh5_mesh(
         wy[-1] = 0.0
 
         dy_off = wy * dy_raw
-        # Preserve perpendicular collar thickness n_perp · offset = d_perp where possible, capped cleanly at apex
         nx_true = np.maximum(sign_in_x * tan_v[:, 1], 0.18)
         ny_true = -sign_in_x * tan_v[:, 0]
         dx_need = (d_perp - dy_off * ny_true) / nx_true
@@ -2605,13 +2819,12 @@ def build_planform_collar_gmsh5_mesh(
         dx_off = sign_in_x * np.clip(dx_need, 0.35 * d_perp, np.maximum(dx_cap, 0.36 * d_perp))
         off_vec = np.column_stack([dx_off, dy_off])
 
-        # Iterative non-folding & y-monotonicity relaxation at steep concave corners
         for _ in range(14):
             p_in = pts_e + off_vec
             e_in = np.diff(p_in, axis=0)
             proj = np.einsum("ij,ij->i", e_in, seg_v) / (seg_l * seg_l)
             dy_in = np.diff(p_in[:, 1])
-            bad = (proj < 0.42) | (dy_in <= 0.15 * np.diff(ye))
+            bad = (proj < 0.42) | (dy_in <= 0.15 * np.diff(yme))
             if not np.any(bad):
                 break
             scale = np.ones(m_pts, dtype=np.float64)
@@ -2623,7 +2836,6 @@ def build_planform_collar_gmsh5_mesh(
             off_vec[0, 1] = 0.0
             off_vec[-1, 1] = 0.0
 
-        # Blend row fractions toward uniform when collar depth is chord-clamped on narrow outer wings
         unif_fracs = np.linspace(0.0, 1.0, n_rows + 1, dtype=np.float64)
         off_len = np.maximum(np.linalg.norm(off_vec, axis=1), 1e-12)
         iso_ratio = np.clip(off_len / np.maximum(0.92 * ds_node, 1e-9), 0.0, 1.0)
@@ -2634,21 +2846,23 @@ def build_planform_collar_gmsh5_mesh(
     te_fracs = np.array([0.0, 0.45, 1.0], dtype=np.float64) if n_te_i == 2 else (np.linspace(0.0, 1.0, n_te_i + 1) ** 1.08)
 
     eff_max_c = max(max_c_frac, 0.16)
-    le_rows_xy = _build_orthogonal_collar(x_le, y_le, +1.0, n_le_i, le_fracs, d_h_ratio, eff_max_c)
-    te_rows_xy = _build_orthogonal_collar(x_te, y_te, -1.0, n_te_i, te_fracs, 0.82 * d_h_ratio, 0.88 * eff_max_c)
+    le_rows_xym = _build_orthogonal_collar(x_le, ym_le, +1.0, n_le_i, le_fracs, d_h_ratio, eff_max_c)
+    te_rows_xym = _build_orthogonal_collar(x_te, ym_te, -1.0, n_te_i, te_fracs, 0.82 * d_h_ratio, 0.88 * eff_max_c)
 
     # Guarantee clean interior chordwise clearance between inner LE collar and inner TE collar everywhere
-    b_front = le_rows_xy[-1].copy()
-    b_back_asc = te_rows_xy[-1].copy()
-    y_chk = np.unique(np.r_[b_front[:, 1], b_back_asc[:, 1]])
-    xf_chk = np.interp(y_chk, b_front[:, 1], b_front[:, 0])
-    xb_chk = np.interp(y_chk, b_back_asc[:, 1], b_back_asc[:, 0])
+    b_front = le_rows_xym[-1].copy()
+    b_back_asc = te_rows_xym[-1].copy()
+    ym_chk = np.unique(np.r_[b_front[:, 1], b_back_asc[:, 1]])
+    y_chk = _ym_to_y(ym_chk)
+    xf_chk = np.interp(ym_chk, b_front[:, 1], b_front[:, 0])
+    xb_chk = np.interp(ym_chk, b_back_asc[:, 1], b_back_asc[:, 0])
     ch_chk = np.maximum(np.interp(y_chk, ys_p, ch_p), 1e-5)
     min_gap = 0.20 * ch_chk
     if np.any((xb_chk - xf_chk) < min_gap):
         for j in range(len(b_front)):
-            yj = float(b_front[j, 1])
-            xb_at = float(np.interp(yj, b_back_asc[:, 1], b_back_asc[:, 0]))
+            ymj = float(b_front[j, 1])
+            yj = float(_ym_to_y(ymj))
+            xb_at = float(np.interp(ymj, b_back_asc[:, 1], b_back_asc[:, 0]))
             x0_at = float(np.interp(yj, ys_p, xl_p))
             x1_at = float(np.interp(yj, ys_p, xt_p))
             ch_at = max(x1_at - x0_at, 1e-5)
@@ -2656,28 +2870,28 @@ def build_planform_collar_gmsh5_mesh(
             if xb_at - lim_f < 0.20 * ch_at:
                 lim_f = x0_at + 0.32 * ch_at
             if lim_f < b_front[j, 0]:
-                ratio = max(0.1, (lim_f - le_rows_xy[0, j, 0]) / max(b_front[j, 0] - le_rows_xy[0, j, 0], 1e-9))
-                le_rows_xy[1:, j, :] = le_rows_xy[0, j, :] + ratio * (le_rows_xy[1:, j, :] - le_rows_xy[0, j, :])
-        b_front = le_rows_xy[-1].copy()
+                ratio = max(0.1, (lim_f - le_rows_xym[0, j, 0]) / max(b_front[j, 0] - le_rows_xym[0, j, 0], 1e-9))
+                le_rows_xym[1:, j, :] = le_rows_xym[0, j, :] + ratio * (le_rows_xym[1:, j, :] - le_rows_xym[0, j, :])
+        b_front = le_rows_xym[-1].copy()
         for k in range(len(b_back_asc)):
-            yk = float(b_back_asc[k, 1])
-            xf_at = float(np.interp(yk, b_front[:, 1], b_front[:, 0]))
+            ymk = float(b_back_asc[k, 1])
+            yk = float(_ym_to_y(ymk))
+            xf_at = float(np.interp(ymk, b_front[:, 1], b_front[:, 0]))
             x0_at = float(np.interp(yk, ys_p, xl_p))
             x1_at = float(np.interp(yk, ys_p, xt_p))
             ch_at = max(x1_at - x0_at, 1e-5)
             lim_b = max(b_back_asc[k, 0], xf_at + 0.20 * ch_at)
             if lim_b > b_back_asc[k, 0]:
-                ratio = max(0.1, (te_rows_xy[0, k, 0] - lim_b) / max(te_rows_xy[0, k, 0] - b_back_asc[k, 0], 1e-9))
-                te_rows_xy[1:, k, :] = te_rows_xy[0, k, :] + ratio * (te_rows_xy[1:, k, :] - te_rows_xy[0, k, :])
-        b_back_asc = te_rows_xy[-1].copy()
+                ratio = max(0.1, (te_rows_xym[0, k, 0] - lim_b) / max(te_rows_xym[0, k, 0] - b_back_asc[k, 0], 1e-9))
+                te_rows_xym[1:, k, :] = te_rows_xym[0, k, :] + ratio * (te_rows_xym[1:, k, :] - te_rows_xym[0, k, :])
+        b_back_asc = te_rows_xym[-1].copy()
 
-    # Subdivide y=0 root seam and y=y_tip cap seam strictly by local sizing field h(x, y)
-    def _subdivide_1d_by_h(xa: float, xb: float, y_const: float, min_segs: int) -> np.ndarray:
+    def _subdivide_1d_by_h(xa: float, xb: float, ym_const: float, min_segs: int) -> np.ndarray:
         span_x = abs(xb - xa)
         if span_x <= 1e-8:
             return np.array([xa, xb], dtype=np.float64)
         xp = np.linspace(xa, xb, 65)
-        hp = np.maximum(_eval_h_xy(xp, np.full_like(xp, y_const)), 1e-6)
+        hp = np.maximum(_eval_h_xym(xp, np.full_like(xp, ym_const)), 1e-6)
         ds = np.abs(np.diff(xp))
         dens = ds / (0.5 * (hp[:-1] + hp[1:]))
         n_s = max(min_segs, int(round(float(np.sum(dens)))))
@@ -2686,7 +2900,7 @@ def build_planform_collar_gmsh5_mesh(
         xs[0], xs[-1] = xa, xb
         return xs
 
-    x_tip_in = _subdivide_1d_by_h(float(b_front[-1, 0]), float(b_back_asc[-1, 0]), y_tip, 2)
+    x_tip_in = _subdivide_1d_by_h(float(b_front[-1, 0]), float(b_back_asc[-1, 0]), ym_tip, 2)
     x_root_in = _subdivide_1d_by_h(float(b_back_asc[0, 0]), float(b_front[0, 0]), 0.0, 3)
 
     n_le_pts = len(b_front)
@@ -2694,17 +2908,17 @@ def build_planform_collar_gmsh5_mesh(
     n_te_pts = len(b_back_asc)
     n_root_in = len(x_root_in) - 1
 
-    b_tip = np.column_stack([x_tip_in[1:-1], np.full(max(0, n_tip_in - 1), y_tip)])
+    b_tip = np.column_stack([x_tip_in[1:-1], np.full(max(0, n_tip_in - 1), ym_tip)])
     b_back = b_back_asc[::-1]
     b_root = np.column_stack([x_root_in[1:-1], np.zeros(max(0, n_root_in - 1))])
     b_poly = np.vstack([b_front, b_tip, b_back, b_root])
     n_b = len(b_poly)
 
-    # 4. Triangulate Interior Jordan Polygon with Gmsh 5.0.0 Frontal-Delaunay (Algorithm = 6)
+    # 4. Triangulate Interior Jordan Polygon in (x, y_m) space with Gmsh 5.0.0 Frontal-Delaunay
     with _gmsh_isolated_model(gmsh, "dpanel_planform_interior_gmsh5"):
         geo = gmsh.model.geo
 
-        b_h_init = _eval_h_xy(b_poly[:, 0], b_poly[:, 1])
+        b_h_init = _eval_h_xym(b_poly[:, 0], b_poly[:, 1])
         p_tags = [geo.addPoint(float(b_poly[i, 0]), float(b_poly[i, 1]), 0.0, float(b_h_init[i])) for i in range(n_b)]
         l_tags = [geo.addLine(p_tags[i], p_tags[(i + 1) % n_b]) for i in range(n_b)]
         for lt in l_tags:
@@ -2722,7 +2936,7 @@ def build_planform_collar_gmsh5_mesh(
 
         def _size_cb(dim, tag, x, y, z, lc):
             del dim, tag, z, lc
-            yc = min(max(float(y), 0.0), y_tip)
+            yc = float(np.interp(min(max(float(y), 0.0), ym_tip), ym_grid, y_met_grid))
             et_f = (yc / max(y_tip, 1e-12)) * (ng - 1)
             j0 = min(max(int(et_f), 0), ng - 2)
             ty = et_f - j0
@@ -2747,7 +2961,6 @@ def build_planform_collar_gmsh5_mesh(
         pts_gmsh = np.asarray(ncoords, dtype=np.float64).reshape(-1, 3)[:, :2]
         tag_to_raw = {int(t): idx for idx, t in enumerate(ntags)}
 
-        # Map tags 1..n_b (exact boundary geo points!) to 0..n_b-1 and interior points to n_b..V-1
         b_node_tags = []
         for pt_tag in p_tags:
             nt_p, _, _ = gmsh.model.mesh.getNodes(0, pt_tag)
@@ -2765,16 +2978,25 @@ def build_planform_collar_gmsh5_mesh(
                 in_xy_list.append(pts_gmsh[tag_to_raw[ti]])
         if in_xy_list:
             ordered_xy.append(np.asarray(in_xy_list, dtype=np.float64))
-        all2d = np.vstack(ordered_xy)
+        all2d_m = np.vstack(ordered_xy)
         simp = np.fromiter((remap_tag[int(v)] for v in enodes), dtype=np.int64, count=len(enodes)).reshape(-1, 3)
-        # Ensure positive 2D CCW orientation for upper skin (+z outward)
-        t2d = all2d[simp]
-        sa = (t2d[:, 1, 0] - t2d[:, 0, 0]) * (t2d[:, 2, 1] - t2d[:, 0, 1]) - (t2d[:, 1, 1] - t2d[:, 0, 1]) * (
-            t2d[:, 2, 0] - t2d[:, 0, 0]
-        )
-        neg_m = sa < 0.0
-        if np.any(neg_m):
-            simp[neg_m] = simp[neg_m][:, [0, 2, 1]]
+
+    # Map (x, y_m) back to exact physical (x, y) coordinates!
+    all2d = all2d_m.copy()
+    all2d[:, 1] = _ym_to_y(all2d_m[:, 1])
+    le_rows_xy = le_rows_xym.copy()
+    le_rows_xy[:, :, 1] = _ym_to_y(le_rows_xym[:, :, 1])
+    te_rows_xy = te_rows_xym.copy()
+    te_rows_xy[:, :, 1] = _ym_to_y(te_rows_xym[:, :, 1])
+
+    # Ensure positive 2D CCW orientation for upper skin (+z outward)
+    t2d = all2d[simp]
+    sa = (t2d[:, 1, 0] - t2d[:, 0, 0]) * (t2d[:, 2, 1] - t2d[:, 0, 1]) - (t2d[:, 1, 1] - t2d[:, 0, 1]) * (
+        t2d[:, 2, 0] - t2d[:, 0, 0]
+    )
+    neg_m = sa < 0.0
+    if np.any(neg_m):
+        simp[neg_m] = simp[neg_m][:, [0, 2, 1]]
 
     # Optional 3D area-weighted tangential smoothing of interior vertices on curved skins
     def _lift_and_smooth_3d(xy_pts: np.ndarray, tri_idx: np.ndarray, bank_sign: float) -> tuple[np.ndarray, np.ndarray]:
@@ -2998,16 +3220,20 @@ def build_planform_collar_gmsh5_mesh(
         half_stats = _check_manifold_stats(xh, fh, allow_y0_boundary=True, tol=1e-6 * max(y_max_design, 1.0))
         if return_meta:
             return xh, fh, {
-                "method": "gmsh5_collar_frontal",
+                "method": "gmsh5_unified_geom",
                 "gmsh_version": gmsh.__version__,
                 "half_model": True,
                 "flat_coarsen_factor": float(eff_flat),
+                "span_anisotropy_max": float(eff_aniso),
+                "tip_refine_factor": float(eff_tip_ref),
                 "y_collar_ratio": float(y_tip / max(y_max_design, 1e-12)),
                 "y_tip_ratio": float(float(xh[:, 1].max()) / max(y_max_design, 1e-12)),
                 "tip_closure_mode": tip_closure_mode,
                 "n_le_stations": int(n_le_pts),
                 "n_te_stations": int(n_te_pts),
                 "n_kinks": int(len(kinks)),
+                "face_component_id": np.zeros(len(fh), dtype=np.int64),
+                "declared_te_polylines": None,
                 "n_faces_half": int(len(fh)),
                 "n_faces_full": int(2 * len(fh)),
                 "half_stats": half_stats,
@@ -3018,16 +3244,20 @@ def build_planform_collar_gmsh5_mesh(
     xyz_full, faces_full = _compact_mesh(xyz_full, faces_full)
     if return_meta:
         return xyz_full, faces_full, {
-            "method": "gmsh5_collar_frontal",
+            "method": "gmsh5_unified_geom",
             "gmsh_version": gmsh.__version__,
             "half_model": False,
             "flat_coarsen_factor": float(eff_flat),
+            "span_anisotropy_max": float(eff_aniso),
+            "tip_refine_factor": float(eff_tip_ref),
             "y_collar_ratio": float(y_tip / max(y_max_design, 1e-12)),
             "y_tip_ratio": float(float(xh[:, 1].max()) / max(y_max_design, 1e-12)),
             "tip_closure_mode": tip_closure_mode,
             "n_le_stations": int(n_le_pts),
             "n_te_stations": int(n_te_pts),
             "n_kinks": int(len(kinks)),
+            "face_component_id": np.zeros(len(faces_full), dtype=np.int64),
+            "declared_te_polylines": None,
             "n_faces_half": int(len(fh)),
             "n_faces_full": int(len(faces_full)),
         }
@@ -3046,59 +3276,13 @@ def mesh_sections_universal(
     min_half_thickness_ratio: float | None = None,
     return_meta: bool = False,
 ):
-    """Geometry-driven Gmsh 5.0.0 mesher for section-defined wings (OptiWing3D, PROWIM, etc.)."""
-    ys = np.asarray(y_stations, dtype=np.float64)
-    xu = np.asarray(x_u, dtype=np.float64)
-    zu = np.asarray(z_u, dtype=np.float64)
-    xl = np.asarray(x_l, dtype=np.float64)
-    zl = np.asarray(z_l, dtype=np.float64)
-    ns, nc1 = xu.shape
-    x_le_s = 0.5 * (xu[:, 0] + xl[:, 0])
-    x_te_s = 0.5 * (xu[:, -1] + xl[:, -1])
-    ch_s = np.maximum(x_te_s - x_le_s, 1e-6)
-
-    # Pre-normalize each section onto uniform u_tab in [0, 1] for fast vectorized bilinear lookup
-    u_tab = np.linspace(0.0, 1.0, max(129, nc1))
-    zu_tab = np.empty((ns, len(u_tab)), dtype=np.float64)
-    zl_tab = np.empty((ns, len(u_tab)), dtype=np.float64)
-    for j in range(ns):
-        uu = np.clip((xu[j] - x_le_s[j]) / ch_s[j], 0.0, 1.0)
-        ul = np.clip((xl[j] - x_le_s[j]) / ch_s[j], 0.0, 1.0)
-        ou = np.argsort(uu)
-        ol = np.argsort(ul)
-        zu_tab[j] = np.interp(u_tab, uu[ou], zu[j, ou])
-        zl_tab[j] = np.interp(u_tab, ul[ol], zl[j, ol])
-        z_le_j = 0.5 * (zu_tab[j, 0] + zl_tab[j, 0])
-        z_te_j = 0.5 * (zu_tab[j, -1] + zl_tab[j, -1])
-        zu_tab[j, 0] = zl_tab[j, 0] = z_le_j
-        zu_tab[j, -1] = zl_tab[j, -1] = z_te_j
-
-    def _eval_zu_zl(xq: np.ndarray, yq: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        yc = np.clip(yq, float(ys[0]), float(ys[-1]))
-        x0q = np.interp(yc, ys, x_le_s)
-        chq = np.maximum(np.interp(yc, ys, ch_s), 1e-6)
-        uq = np.clip((xq - x0q) / chq, 0.0, 1.0) * (len(u_tab) - 1)
-        k0 = np.clip(np.floor(uq).astype(np.int64), 0, len(u_tab) - 2)
-        tu = uq - k0
-        idx_y = np.clip(np.searchsorted(ys, yc, side="right") - 1, 0, ns - 2)
-        dy_seg = np.maximum(ys[idx_y + 1] - ys[idx_y], 1e-12)
-        ty = np.clip((yc - ys[idx_y]) / dy_seg, 0.0, 1.0)
-        zu0 = (1.0 - tu) * zu_tab[idx_y, k0] + tu * zu_tab[idx_y, k0 + 1]
-        zu1 = (1.0 - tu) * zu_tab[idx_y + 1, k0] + tu * zu_tab[idx_y + 1, k0 + 1]
-        zl0 = (1.0 - tu) * zl_tab[idx_y, k0] + tu * zl_tab[idx_y, k0 + 1]
-        zl1 = (1.0 - tu) * zl_tab[idx_y + 1, k0] + tu * zl_tab[idx_y + 1, k0 + 1]
-        return (1.0 - ty) * zu0 + ty * zu1, (1.0 - ty) * zl0 + ty * zl1
-
-    y_probe = np.linspace(float(ys[0]), float(ys[-1]), 201)
-    return build_planform_collar_gmsh5_mesh(
-        y_probe,
-        np.interp(y_probe, ys, x_le_s),
-        np.interp(y_probe, ys, x_te_s),
-        _eval_zu_zl,
+    """Unified geometry-driven Gmsh 5.0.0 mesher for section-defined wings (OptiWing3D, PROWIM, etc.)."""
+    geom = Geometry3D.from_sections(y_stations, x_u, z_u, x_l, z_l)
+    return mesh_geometry_universal(
+        geom,
         target_faces=target_faces,
         half_model=half_model,
         min_half_thickness_ratio=min_half_thickness_ratio,
-        auto_trim_tip=True,
         return_meta=return_meta,
     )
 
@@ -3109,7 +3293,7 @@ def mesh_analytical_planform_universal(
     x_te_probe: np.ndarray,
     section_fn,
     *,
-    method: str = "gmsh5_collar_frontal",
+    method: str = "gmsh5_unified_geom",
     target_faces: int | None = None,
     half_model: bool | None = None,
     chord: int = 22,
@@ -3121,6 +3305,15 @@ def mesh_analytical_planform_universal(
     return_meta: bool = False,
 ):
     """Universal geometry-driven mesher for analytical planforms (deltas, tapered wings, etc.)."""
+    if method in ("gmsh5_unified_geom", "gmsh5_collar_frontal"):
+        geom = Geometry3D.from_planform(y_probe, x_le_probe, x_te_probe, section_fn)
+        return mesh_geometry_universal(
+            geom,
+            target_faces=target_faces,
+            half_model=half_model,
+            return_meta=return_meta,
+        )
+
     ys_p = np.asarray(y_probe, dtype=np.float64)
     xl_p = np.asarray(x_le_probe, dtype=np.float64)
     xt_p = np.asarray(x_te_probe, dtype=np.float64)
@@ -3132,19 +3325,6 @@ def mesh_analytical_planform_universal(
         u = np.clip((xq - x0) / np.maximum(c, 1e-6), 0.0, 1.0)
         zu_u, zl_u = section_fn(u)
         return c * zu_u, c * zl_u
-
-    if method == "gmsh5_collar_frontal":
-        return build_planform_collar_gmsh5_mesh(
-            ys_p,
-            xl_p,
-            xt_p,
-            _eval_zu_zl,
-            target_faces=target_faces,
-            half_model=half_model,
-            kink_y=kink_y,
-            auto_trim_tip=True,
-            return_meta=return_meta,
-        )
 
     from .neural.rans_config import load_rans_mesh_smoothing_config
     eff_half = bool(load_rans_mesh_smoothing_config().surface_meshing.half_model if half_model is None else half_model)
@@ -3209,7 +3389,7 @@ def slice_surface_universal(
     pts: np.ndarray,
     faces: np.ndarray,
     *,
-    method: str = "gmsh5_collar_frontal",
+    method: str = "gmsh5_unified_geom",
     target_faces: int | None = None,
     half_model: bool | None = None,
     chord: int = 22,
@@ -3229,11 +3409,19 @@ def slice_surface_universal(
 ):
     """Slice a watertight ``+y`` CFD surface into a universal variable-geometry DPanel mesh.
 
-    Default ``gmsh5_collar_frontal`` is 100% geometry-driven (zero dataset-specific
-    ``span``/``chord``/``tip_clip`` needed): automatically trims sharp/rounded CFD tip caps,
-    builds tight orthogonal edge-normal LE/TE collars, and runs Gmsh 5.0.0 Frontal-Delaunay
-    in the 3D surface metric. Historical ablation paradigms remain selectable via ``method``.
+    Default ``gmsh5_unified_geom`` (and alias ``gmsh5_collar_frontal``) routes strictly
+    through ``mesh_geometry_universal(Geometry3D.from_surface(pts, faces))`` with zero
+    dataset-specific ``span``/``chord``/``kink_y`` hints.
     """
+    if method in ("gmsh5_unified_geom", "gmsh5_collar_frontal") and tip_clip is None:
+        return mesh_geometry_universal(
+            Geometry3D.from_surface(pts, faces),
+            target_faces=target_faces,
+            half_model=half_model,
+            min_half_thickness_ratio=min_half_thickness_ratio,
+            return_meta=return_meta,
+        )
+
     from .neural.rans_config import load_rans_mesh_smoothing_config
 
     sm_cfg = load_rans_mesh_smoothing_config().surface_meshing
@@ -3273,7 +3461,7 @@ def slice_surface_universal(
     up_tris = p_tris[p_nrm[:, 2] > 0.05]
     lo_tris = p_tris[p_nrm[:, 2] < -0.05]
 
-    if method == "gmsh5_collar_frontal":
+    if method in ("gmsh5_unified_geom", "gmsh5_collar_frontal"):
         y_raw_cap = y_max_raw if tip_clip is None else y_max_raw * float(tip_clip)
         cap_nrm_mask = (ty0_a >= 0.95 * y_max_raw) & (p_nrm[:, 1] > 0.45) & (np.abs(p_nrm[:, 2]) < 0.85)
         y_max_target_override = None
@@ -4755,72 +4943,27 @@ def _point_to_polyline_3d(pt: np.ndarray, seg_a: np.ndarray, seg_ab: np.ndarray,
     return float(math.sqrt(max(float(d2[idx]), 0.0))), idx, float(t[idx])
 
 
-def mesh_freeass_aircraft(
-    spec: dict[str, Any],
-    *,
-    chord_panels: int = 12,
-    span_panels: int = 12,
-    fus_x: int = 16,
-    fus_theta: int = 16,
-    method: str = "gmsh5_occ_geometric",
-    mesh_size_factor: float = 1.0,
-    target_faces: int | None = None,
-    half_model: bool | None = None,
-    flat_coarsen_factor: float | None = None,
-    curvature_turn_deg: float | None = None,
-    remesh_iters: int = 2,
-    return_meta: bool = False,
-):
-    """Build a watertight ``y >= 0`` half-model (or mirrored full) mesh for any ``freeAss`` aircraft.
+def _ring_is_symmetric_plane_fin(le_arr: np.ndarray) -> bool:
+    """Detect a centerline vertical lifting spine purely from 3D leading-edge coordinates."""
+    if len(le_arr) < 2:
+        return False
+    z_span = float(np.ptp(le_arr[:, 2]))
+    y_span = float(np.ptp(le_arr[:, 1]))
+    max_abs_y = float(np.max(np.abs(le_arr[:, 1])))
+    return z_span > 1e-6 and max_abs_y <= 1e-4 * max(z_span, 1.0) and z_span > 5.0 * y_span
 
-    Uses **Gmsh 5.0.0 OCC** (``addThruSections(..., makeRuled=True)`` + ``occ.fuse`` + ``y>=0``
-    half-cut) driven by a **100% geometry-derived component- & curvature-aware sizing field**:
-      - Fuselages: circumferential ``n_circ >= 18`` near nose/tail/junctions + bounded axial-curvature
-        coarsening along straight cylindrical mid-barrels away from junctions;
-      - Wings/tails/fins/struts: smooth C1 Hermite LE & TE distance bands + Kulfan CST curvature-driven
-        flat mid-chord coarsening (preserving curved airfoils and wing-body/wing-wing junctions);
-      - Uniform ``setTransfiniteCurve`` discretization along every sharp trailing edge so
-        DPanel free-wake filaments never tangle across micro-segments.
+
+def freeass_spec_to_geometry3d(spec: dict[str, Any]) -> Geometry3D:
+    """Convert a ``dpanel.freeass_aircraft.v1`` dict into pure-coordinate ``Geometry3D``.
+
+    Strictly strips ALL non-geometric metadata (``family``, ``role``, ``type``, ``parent``,
+    ``tip_parent``, ``sym``, ``geom_id``, ``scale_m``, ``reference_area``, ``reference_chord``,
+    ``reference_point``). Evaluates closed sharp-TE section rings (zero artificial ``te_bevel``).
     """
-    del chord_panels, span_panels, fus_x, fus_theta, remesh_iters
-    import gmsh
-    from .half_surface_mesh import _orient_open_half_wall
-    from .neural.rans_config import load_rans_mesh_smoothing_config
-
-    sm_cfg = load_rans_mesh_smoothing_config().surface_meshing
-    eff_half = bool(sm_cfg.half_model if half_model is None else half_model)
-    eff_flat = max(1.0, float(sm_cfg.flat_coarsen_factor if flat_coarsen_factor is None else flat_coarsen_factor))
-    eff_turn_rad = math.radians(
-        max(4.0, float(sm_cfg.curvature_turn_deg if curvature_turn_deg is None else curvature_turn_deg))
-    )
-    if target_faces is None:
-        f_half_raw = float(sm_cfg.target_faces_multi) if sm_cfg.half_model else 0.5 * float(sm_cfg.target_faces_multi)
-    else:
-        f_half_raw = float(target_faces) if eff_half else 0.5 * float(target_faces)
-    n_circ_fus = max(12, int(sm_cfg.n_circ_fuselage))
-    mesh_size_factor = float(mesh_size_factor)
-
-    c_ref = float(spec["reference_chord"])
-    scale_m = float(spec.get("scale_m", max(c_ref * 5.0, 1.0)))
-    tol = 1e-4 * scale_m
-
-    declared_polylines, wing_te_pairs, actuator_disks = _extract_declared_te_and_disks(spec)
-
-    # Precompute pure-geometry & 2nd-derivative curvature descriptors + junction anchors
-    fus_rules = []
-    wing_rules = []
-    junction_pts_l: list[np.ndarray] = []
-    half_wet_area = 0.0
-    min_comp_chord = c_ref
-    xi_cst_probe = np.linspace(0.0, 1.0, 33)
-    dxi_cst = 1.0 / 32.0
-    u_fus_probe = np.linspace(0.0, 1.0, 41)
-    du_fus = 1.0 / 40.0
-
+    solids: list[LoftedSolid3D] = []
     for comp in spec["components"]:
-        ct = int(comp["type"])
-        if ct == 0:
-            g = comp["geometry"]
+        g = comp.get("geometry", {})
+        if "half_width" in g and "origin_xyz" in g:
             orig = np.asarray(g["origin_xyz"], dtype=np.float64)
             L = float(g["length"])
             xf = np.asarray(g["x_frac"], dtype=np.float64)
@@ -4828,264 +4971,1043 @@ def mesh_freeass_aircraft(
             hu = np.asarray(g["half_height_up"], dtype=np.float64)
             hd = np.asarray(g["half_height_down"], dtype=np.float64)
             cz = np.asarray(g["center_z"], dtype=np.float64)
-            r_eff = np.maximum(0.5 * (hw + 0.5 * (hu + hd)), 2e-3 * L)
-            r_max = float(np.max(np.maximum(hw, np.maximum(hu, hd))))
-            sym_mult = 1.0 if int(comp["sym"]) == 1 else 0.5
-            half_wet_area += sym_mult * float(np.trapezoid(2.0 * math.pi * r_eff, xf * L))
-            r_tab = np.interp(u_fus_probe, xf, r_eff)
-            z_tab = np.interp(u_fus_probe, xf, cz)
-            d2r = np.zeros_like(u_fus_probe)
-            d2z = np.zeros_like(u_fus_probe)
-            d2r[1:-1] = np.abs(np.diff(r_tab, 2)) / (du_fus * du_fus)
-            d2r[0], d2r[-1] = d2r[1], d2r[-2]
-            d2z[1:-1] = np.abs(np.diff(z_tab, 2)) / (du_fus * du_fus)
-            d2z[0], d2z[-1] = d2z[1], d2z[-2]
-            k_ax_tab = np.hypot(d2r, d2z) / max(L * L, 1e-8)
-            if int(comp.get("parent", -1)) >= 0:
-                yc_j = abs(float(orig[1]))
-                junction_pts_l.append(np.array([float(orig[0]) + 0.25 * L, yc_j, float(orig[2]) + float(np.mean(cz))]))
-                junction_pts_l.append(np.array([float(orig[0]) + 0.65 * L, yc_j, float(orig[2]) + float(np.mean(cz))]))
-            fus_rules.append({
-                "orig": orig,
-                "L": L,
-                "xf": xf,
-                "r_eff": r_eff,
-                "r_max": r_max,
-                "cz": cz,
-                "k_ax_tab": k_ax_tab,
-                "is_twin": int(comp["sym"]) == 1,
-            })
-        elif ct == 1:
-            g = comp["geometry"]
+            sm = np.clip(np.asarray(g["super_m"], dtype=np.float64), 1.2, 8.0)
+            sn = np.clip(np.asarray(g["super_n"], dtype=np.float64), 1.2, 8.0)
+            th = np.linspace(0.0, 2.0 * math.pi, 29)[:-1]
+            ct_a, st_a = np.cos(th), np.sin(th)
+            rings_f: list[np.ndarray] = []
+            for j in range(len(xf)):
+                r_hw = max(float(hw[j]), 2e-3 * L)
+                r_hu = max(float(hu[j]), 2e-3 * L)
+                r_hd = max(float(hd[j]), 2e-3 * L)
+                yr = r_hw * np.sign(ct_a) * np.maximum(np.abs(ct_a), 1e-12) ** (2.0 / float(sm[j]))
+                hh = np.where(st_a >= 0.0, r_hu, r_hd)
+                zr = float(cz[j]) + hh * np.sign(st_a) * np.maximum(np.abs(st_a), 1e-12) ** (2.0 / float(sn[j]))
+                rings_f.append(
+                    np.column_stack((np.full_like(yr, orig[0] + float(xf[j]) * L), orig[1] + yr, orig[2] + zr))
+                )
+            solids.append(LoftedSolid3D(tuple(rings_f)))
+        elif "cst" in g and "le_world" in g:
             le_arr = np.asarray(g["le_world"], dtype=np.float64)
             ch_arr = np.asarray(g["chord"], dtype=np.float64)
             tw_arr = np.asarray(g["twist_radians"], dtype=np.float64)
             fr_arr = np.asarray(g["frame_world"], dtype=np.float64)
             cst_arr = np.asarray(g["cst"], dtype=np.float64)
+            is_ctr_fin = _ring_is_symmetric_plane_fin(le_arr)
+            n_xi = 21
+            xi = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, n_xi)))
+            rings_w: list[np.ndarray] = []
+            for si in range(len(ch_arr)):
+                le_pt = le_arr[si].copy()
+                ch = float(ch_arr[si])
+                tw = 0.0 if is_ctr_fin else float(tw_arr[si])
+                fr = float(fr_arr[si])
+                if is_ctr_fin:
+                    le_pt[1] = 0.0
+                    cf, sf = 0.0, (1.0 if fr >= 0.0 else -1.0)
+                else:
+                    cf, sf = math.cos(fr), math.sin(fr)
+                ct, st = math.cos(tw), math.sin(tw)
+                zu, zl = eval_kulfan_cst(cst_arr[si], xi, closed_te=True)
+                zm = 0.5 * (zu + zl)
+                ht = 0.5 * (zu - zl)
+                if is_ctr_fin:
+                    # Exact y=0 mirror symmetry on centerline vertical fins
+                    zm = np.zeros_like(zm)
+                ht_in = np.maximum(ht[1:-1], 2.5e-4)
+                ht_clean = ht.copy()
+                ht_clean[1:-1] = ht_in
+                ht_clean[0] = 0.0
+                ht_clean[-1] = 0.0
+                zu_c, zl_c = zm + ht_clean, zm - ht_clean
+
+                def _to_w(xl_v: np.ndarray, zn_v: np.ndarray) -> np.ndarray:
+                    lx = ct * xl_v + st * zn_v
+                    ln = -st * xl_v + ct * zn_v
+                    return np.column_stack((lx, -sf * ln, cf * ln)) + le_pt
+
+                up = _to_w(ch * xi, ch * zu_c)[::-1]
+                lo = _to_w(ch * xi, ch * zl_c)
+                rings_w.append(np.vstack((up, lo[1:-1])))
+            solids.append(LoftedSolid3D(tuple(rings_w)))
+    if not solids:
+        raise ValueError("No valid solid bodies extracted from freeAss spec")
+    return Geometry3D.from_solids(solids)
+
+
+def _classify_lofted_ring_geom(sections: tuple[np.ndarray, ...]) -> dict[str, Any]:
+    """Pure-geometry classification of a lofted solid into ``lifting_foil`` vs ``smooth_tube``."""
+    n_s = len(sections)
+    turn_degs = []
+    chords = []
+    le_pts = []
+    te_pts = []
+    thks = []
+    up_curves = []
+    lo_curves = []
+    for ring in sections:
+        x_vals = ring[:, 0]
+        i_le = int(np.argmin(x_vals))
+        i_te = int(np.argmax(x_vals))
+        p_le = ring[i_le]
+        p_te = ring[i_te]
+        ch = max(float(np.linalg.norm(p_te - p_le)), 1e-8)
+        m = len(ring)
+        p_prev = ring[(i_te - 1) % m]
+        p_next = ring[(i_te + 1) % m]
+        v1 = p_prev - p_te
+        v2 = p_next - p_te
+        l1, l2 = float(np.linalg.norm(v1)), float(np.linalg.norm(v2))
+        if l1 > 1e-12 and l2 > 1e-12:
+            cos_int = float(np.clip(np.dot(v1, v2) / (l1 * l2), -1.0, 1.0))
+            turn_deg = 180.0 - math.degrees(math.acos(cos_int))
+        else:
+            turn_deg = 0.0
+        turn_degs.append(turn_deg)
+        chords.append(ch)
+        le_pts.append(p_le)
+        te_pts.append(p_te)
+        # Reorder ring starting at i_te -> chain_a -> i_le -> chain_b -> i_te
+        n_a = (i_le - i_te) % m
+        chain_a = np.asarray([ring[(i_te + k) % m] for k in range(n_a + 1)], dtype=np.float64)[::-1]
+        n_b = (i_te - i_le) % m
+        chain_b = np.asarray([ring[(i_le + k) % m] for k in range(n_b + 1)], dtype=np.float64)
+        # Approximate section thickness as max distance between corresponding normalized stations
+        u_q = np.linspace(0.0, 1.0, 17)
+        def _interp_c(ch_pts: np.ndarray) -> np.ndarray:
+            d = np.linalg.norm(ch_pts - ch_pts[0], axis=1)
+            s_c = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(ch_pts, axis=0), axis=1))]
+            s_c /= max(float(s_c[-1]), 1e-12)
+            return np.column_stack([np.interp(u_q, s_c, ch_pts[:, ax]) for ax in range(3)])
+        ca_u = _interp_c(chain_a)
+        cb_u = _interp_c(chain_b)
+        thk = float(np.max(np.linalg.norm(ca_u - cb_u, axis=1)))
+        thks.append(thk)
+        up_curves.append(chain_a)
+        lo_curves.append(chain_b)
+
+    med_turn = float(np.median(turn_degs))
+    ch_arr = np.asarray(chords, dtype=np.float64)
+    thk_arr = np.asarray(thks, dtype=np.float64)
+    tc_med = float(np.median(thk_arr / np.maximum(ch_arr, 1e-8)))
+    is_foil = (med_turn > 110.0) and (tc_med < 0.45)
+
+    le_arr = np.asarray(le_pts, dtype=np.float64)
+    te_arr = np.asarray(te_pts, dtype=np.float64)
+    pts_all = np.vstack(sections)
+    y_cent = float(np.mean(pts_all[:, 1]))
+    bb_min = pts_all.min(axis=0)
+    bb_max = pts_all.max(axis=0)
+
+    if is_foil:
+        # Estimate chordwise dimensionless curvature profile |d2(half_t)/dxi2| + |d2(camber)/dxi2|
+        xi_p = np.linspace(0.0, 1.0, 33)
+        dxi = 1.0 / 32.0
+        k_prof = np.zeros(33, dtype=np.float64)
+        for j in range(n_s):
+            ca, cb = up_curves[j], lo_curves[j]
+            sc_a = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(ca, axis=0), axis=1))]
+            sc_b = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(cb, axis=0), axis=1))]
+            sc_a /= max(float(sc_a[-1]), 1e-12)
+            sc_b /= max(float(sc_b[-1]), 1e-12)
+            pa = np.column_stack([np.interp(xi_p, sc_a, ca[:, ax]) for ax in range(3)])
+            pb = np.column_stack([np.interp(xi_p, sc_b, cb[:, ax]) for ax in range(3)])
+            d2a = np.linalg.norm(np.diff(pa, 2, axis=0), axis=1) / (dxi * dxi * max(float(ch_arr[j]), 1e-6))
+            d2b = np.linalg.norm(np.diff(pb, 2, axis=0), axis=1) / (dxi * dxi * max(float(ch_arr[j]), 1e-6))
+            k_j = np.zeros(33, dtype=np.float64)
+            k_j[1:-1] = np.maximum(d2a, d2b)
+            k_j[0], k_j[-1] = k_j[1], k_j[-2]
+            k_prof += k_j / max(n_s, 1)
+        is_ctr = _ring_is_symmetric_plane_fin(le_arr)
+        is_vert = is_ctr or (float(np.ptp(te_arr[:, 2])) > 2.2 * max(float(np.ptp(te_arr[:, 1])), 1e-9))
+        return {
+            "is_foil": True,
+            "is_ctr_fin": is_ctr,
+            "is_vert": is_vert,
+            "sections": sections,
+            "up_curves": up_curves,
+            "lo_curves": lo_curves,
+            "le_arr": le_arr,
+            "te_arr": te_arr,
+            "ch_arr": ch_arr,
+            "thk_arr": thk_arr,
+            "k_xi_tab": k_prof,
+            "xi_probe": xi_p,
+            "y_cent": y_cent,
+            "bb_min": bb_min,
+            "bb_max": bb_max,
+        }
+
+    # Smooth tube (fuselage / pod / boom) axial summary
+    ctrs = np.asarray([s.mean(axis=0) for s in sections], dtype=np.float64)
+    xs_c = ctrs[:, 0]
+    order_x = np.argsort(xs_c)
+    xs_c = xs_c[order_x]
+    ctrs = ctrs[order_x]
+    x0_t = float(xs_c[0])
+    L_t = max(float(xs_c[-1] - x0_t), 1e-6)
+    xf_t = np.clip((xs_c - x0_t) / L_t, 0.0, 1.0)
+    r_list = []
+    for idx_s in order_x:
+        ring = sections[int(idx_s)]
+        rel = ring[:, 1:3] - ring[:, 1:3].mean(axis=0)
+        r_list.append(float(np.mean(np.hypot(rel[:, 0], rel[:, 1]))))
+    r_arr = np.maximum(np.asarray(r_list, dtype=np.float64), 2e-3 * L_t)
+    # Deduplicate non-increasing xf_t for np.interp
+    xf_u, uniq_idx = np.unique(xf_t, return_index=True)
+    r_u = r_arr[uniq_idx]
+    yc_u = ctrs[uniq_idx, 1]
+    zc_u = ctrs[uniq_idx, 2]
+    if len(xf_u) < 2:
+        xf_u = np.array([0.0, 1.0], dtype=np.float64)
+        r_u = np.array([float(r_arr[0]), float(r_arr[-1])], dtype=np.float64)
+        yc_u = np.array([float(ctrs[0, 1]), float(ctrs[-1, 1])], dtype=np.float64)
+        zc_u = np.array([float(ctrs[0, 2]), float(ctrs[-1, 2])], dtype=np.float64)
+    u_probe = np.linspace(0.0, 1.0, 41)
+    du = 1.0 / 40.0
+    rt = np.interp(u_probe, xf_u, r_u)
+    zt = np.interp(u_probe, xf_u, zc_u)
+    d2r = np.zeros_like(u_probe)
+    d2z = np.zeros_like(u_probe)
+    d2r[1:-1] = np.abs(np.diff(rt, 2)) / (du * du)
+    d2r[0], d2r[-1] = d2r[1], d2r[-2]
+    d2z[1:-1] = np.abs(np.diff(zt, 2)) / (du * du)
+    d2z[0], d2z[-1] = d2z[1], d2z[-2]
+    k_ax_tab = np.hypot(d2r, d2z) / max(L_t * L_t, 1e-8)
+    return {
+        "is_foil": False,
+        "sections": sections,
+        "x0": x0_t,
+        "L": L_t,
+        "xf": xf_u,
+        "r_eff": r_u,
+        "r_max": float(np.max(r_u)),
+        "yc": yc_u,
+        "zc": zc_u,
+        "k_ax_tab": k_ax_tab,
+        "u_probe": u_probe,
+        "y_cent": y_cent,
+        "bb_min": bb_min,
+        "bb_max": bb_max,
+    }
+
+
+def _close_loft_solid_poly(sections: tuple[np.ndarray, ...], n_resamp: int = 16) -> tuple[np.ndarray, np.ndarray]:
+    """Build a fast watertight closed polyhedron from lofted rings for winding-number plug tests."""
+    res_rings: list[np.ndarray] = []
+    for ring in sections:
+        s_c = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(np.vstack([ring, ring[:1]]), axis=0), axis=1))]
+        tot = float(s_c[-1])
+        if tot <= 1e-12:
+            res_rings.append(np.repeat(ring[:1], n_resamp, axis=0))
+            continue
+        t_q = np.linspace(0.0, tot, n_resamp + 1)[:-1]
+        closed = np.vstack([ring, ring[:1]])
+        res_rings.append(np.column_stack([np.interp(t_q, s_c, closed[:, ax]) for ax in range(3)]))
+    n_s = len(res_rings)
+    verts = np.vstack(res_rings)
+    c0 = res_rings[0].mean(axis=0, keepdims=True)
+    c1 = res_rings[-1].mean(axis=0, keepdims=True)
+    id_c0 = len(verts)
+    id_c1 = id_c0 + 1
+    verts = np.vstack([verts, c0, c1])
+    faces_l: list[tuple[int, int, int]] = []
+    for s in range(n_s - 1):
+        b0 = s * n_resamp
+        b1 = (s + 1) * n_resamp
+        for k in range(n_resamp):
+            kn = (k + 1) % n_resamp
+            faces_l.append((b0 + k, b1 + k, b1 + kn))
+            faces_l.append((b0 + k, b1 + kn, b0 + kn))
+    for k in range(n_resamp):
+        kn = (k + 1) % n_resamp
+        faces_l.append((id_c0, kn, k))
+        b_last = (n_s - 1) * n_resamp
+        faces_l.append((id_c1, b_last + k, b_last + kn))
+    faces = np.asarray(faces_l, dtype=np.int64)
+    tri = verts[faces]
+    vol = float(np.sum(np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2])))) / 6.0
+    if vol < 0.0:
+        faces = faces[:, [0, 2, 1]]
+    return verts, faces
+
+
+def _is_single_horizontal_lifting_body(geom: Geometry3D) -> bool:
+    """Pure-geometry check: True iff ``geom`` is a single horizontal lifting sheet (zero tags)."""
+    if len(geom.bodies) != 1:
+        return False
+    b = geom.bodies[0]
+    pts = b.all_points()
+    ptp = np.ptp(pts, axis=0)
+    dx, dy, dz = float(ptp[0]), float(ptp[1]), float(ptp[2])
+    y_max = float(pts[:, 1].max())
+    if dx <= 1e-8 or y_max <= 0.05 * dx:
+        return False
+    if dz > 0.65 * max(y_max, 1e-6) or dz > 0.45 * dx:
+        return False
+    if isinstance(b, LoftedSolid3D):
+        info = _classify_lofted_ring_geom(b.sections)
+        if not info["is_foil"] or info["is_vert"]:
+            return False
+        # Require monotonic y span starting at y=0 (or symmetric across y=0)
+        ys_le = np.asarray([float(p[1]) for p in info["le_arr"]], dtype=np.float64)
+        if float(ys_le.min()) > 0.02 * y_max:
+            return False
+        if float(np.ptp(info["le_arr"][:, 2])) > 0.35 * max(y_max, 1e-6):
+            return False
+    else:
+        # TriSurface3D: verify thin horizontal profile along y=0 (reject fuselage+fin single connected meshes)
+        y0m = np.abs(pts[:, 1]) <= 0.015 * max(y_max, 1e-6)
+        if np.any(y0m):
+            dz_root = float(np.ptp(pts[y0m, 2]))
+            dx_root = max(float(np.ptp(pts[y0m, 0])), 1e-6)
+            if dz_root > 0.42 * dx_root:
+                return False
+    return True
+
+
+def _extract_single_sheet_from_lofted_solid(
+    solid: LoftedSolid3D,
+    min_half_thickness_ratio: float,
+):
+    """Extract ``(y_probe, x_le, x_te, eval_zu_zl_xy, None, y_max)`` from a single ``LoftedSolid3D``."""
+    info = _classify_lofted_ring_geom(solid.sections)
+    le_arr = info["le_arr"]
+    te_arr = info["te_arr"]
+    ys_raw = np.asarray([float(0.5 * (le_arr[j, 1] + te_arr[j, 1])) for j in range(len(le_arr))], dtype=np.float64)
+    if float(ys_raw.min()) < -1e-6 * max(float(ys_raw.max()), 1.0):
+        # Keep y >= 0 half sections
+        keep = ys_raw >= -1e-6 * max(float(ys_raw.max()), 1.0)
+        ys_raw = np.maximum(ys_raw[keep], 0.0)
+        up_list = [info["up_curves"][j] for j in np.flatnonzero(keep)]
+        lo_list = [info["lo_curves"][j] for j in np.flatnonzero(keep)]
+    else:
+        up_list = info["up_curves"]
+        lo_list = info["lo_curves"]
+    ord_y = np.argsort(ys_raw)
+    ys_raw = ys_raw[ord_y]
+    up_list = [up_list[int(i)] for i in ord_y]
+    lo_list = [lo_list[int(i)] for i in ord_y]
+    # Deduplicate any identical y stations
+    ys_u, u_idx = np.unique(ys_raw, return_index=True)
+    up_list = [up_list[int(i)] for i in u_idx]
+    lo_list = [lo_list[int(i)] for i in u_idx]
+    ys_u[0] = 0.0
+    ns = len(ys_u)
+
+    x_le_s = np.asarray([0.5 * (float(up_list[j][0, 0]) + float(lo_list[j][0, 0])) for j in range(ns)], dtype=np.float64)
+    x_te_s = np.asarray([0.5 * (float(up_list[j][-1, 0]) + float(lo_list[j][-1, 0])) for j in range(ns)], dtype=np.float64)
+    ch_s = np.maximum(x_te_s - x_le_s, 1e-6)
+    c_root = max(float(ch_s[0]), 1e-6)
+    min_ht = float(min_half_thickness_ratio) * c_root
+
+    u_tab = np.linspace(0.0, 1.0, 129)
+    zu_tab = np.empty((ns, len(u_tab)), dtype=np.float64)
+    zl_tab = np.empty((ns, len(u_tab)), dtype=np.float64)
+    for j in range(ns):
+        up_c, lo_c = up_list[j], lo_list[j]
+        # Ensure upper bank really has higher mean z than lower bank
+        uu = np.clip((up_c[:, 0] - x_le_s[j]) / ch_s[j], 0.0, 1.0)
+        ul = np.clip((lo_c[:, 0] - x_le_s[j]) / ch_s[j], 0.0, 1.0)
+        ou = np.argsort(uu)
+        ol = np.argsort(ul)
+        za = np.interp(u_tab, uu[ou], up_c[ou, 2])
+        zb = np.interp(u_tab, ul[ol], lo_c[ol, 2])
+        if float(np.mean(za)) >= float(np.mean(zb)):
+            zu_tab[j], zl_tab[j] = za, zb
+        else:
+            zu_tab[j], zl_tab[j] = zb, za
+        z_le_j = 0.5 * (zu_tab[j, 0] + zl_tab[j, 0])
+        z_te_j = 0.5 * (zu_tab[j, -1] + zl_tab[j, -1])
+        zu_tab[j, 0] = zl_tab[j, 0] = z_le_j
+        zu_tab[j, -1] = zl_tab[j, -1] = z_te_j
+
+    def _eval_zu_zl(xq: np.ndarray, yq: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        yc = np.clip(yq, float(ys_u[0]), float(ys_u[-1]))
+        x0q = np.interp(yc, ys_u, x_le_s)
+        chq = np.maximum(np.interp(yc, ys_u, ch_s), 1e-6)
+        uq = np.clip((xq - x0q) / chq, 0.0, 1.0) * (len(u_tab) - 1)
+        k0 = np.clip(np.floor(uq).astype(np.int64), 0, len(u_tab) - 2)
+        tu = uq - k0
+        idx_y = np.clip(np.searchsorted(ys_u, yc, side="right") - 1, 0, ns - 2)
+        dy_seg = np.maximum(ys_u[idx_y + 1] - ys_u[idx_y], 1e-12)
+        ty = np.clip((yc - ys_u[idx_y]) / dy_seg, 0.0, 1.0)
+        zu0 = (1.0 - tu) * zu_tab[idx_y, k0] + tu * zu_tab[idx_y, k0 + 1]
+        zu1 = (1.0 - tu) * zu_tab[idx_y + 1, k0] + tu * zu_tab[idx_y + 1, k0 + 1]
+        zl0 = (1.0 - tu) * zl_tab[idx_y, k0] + tu * zl_tab[idx_y, k0 + 1]
+        zl1 = (1.0 - tu) * zl_tab[idx_y + 1, k0] + tu * zl_tab[idx_y + 1, k0 + 1]
+        zu_v = (1.0 - ty) * zu0 + ty * zu1
+        zl_v = (1.0 - ty) * zl0 + ty * zl1
+        zm_v = 0.5 * (zu_v + zl_v)
+        ht_v = np.maximum(0.5 * (zu_v - zl_v), min_ht)
+        return zm_v + ht_v, zm_v - ht_v
+
+    y_probe = np.linspace(float(ys_u[0]), float(ys_u[-1]), 221)
+    return (
+        y_probe,
+        np.interp(y_probe, ys_u, x_le_s),
+        np.interp(y_probe, ys_u, x_te_s),
+        _eval_zu_zl,
+        None,
+        float(ys_u[-1]),
+        True,
+    )
+
+
+def _extract_single_sheet_from_trisurface(
+    surf: TriSurface3D,
+    min_half_thickness_ratio: float,
+    sharp_tip_min_chord_ratio: float,
+):
+    """Extract ``(y_probe, x_le, x_te, eval_zu_zl_xy, tip_tris, y_max, auto_trim)`` from a ``TriSurface3D``."""
+    pts_arr = surf.points
+    f_arr = surf.faces
+    tris = pts_arr[f_arr]
+    y_max_raw = float(pts_arr[:, 1].max())
+    p_tris = tris[tris.mean(axis=1)[:, 1] >= -0.02 * max(y_max_raw, 1.0)]
+    ty0_a = p_tris[:, :, 1].min(axis=1)
+    ty1_a = p_tris[:, :, 1].max(axis=1)
+
+    def _planform_at(yj: float) -> tuple[float, float]:
+        sub = p_tris[(ty0_a <= yj + 1e-5) & (ty1_a >= yj - 1e-5)]
+        if len(sub) == 0:
+            sub = p_tris[np.abs(0.5 * (ty0_a + ty1_a) - yj) <= max(0.012 * y_max_raw, 1e-4)]
+        xs = []
+        for e0, e1 in ((0, 1), (1, 2), (2, 0)):
+            y0, y1 = sub[:, e0, 1], sub[:, e1, 1]
+            ce = ((y0 <= yj) & (y1 >= yj)) | ((y1 <= yj) & (y0 >= yj))
+            if np.any(ce):
+                dy = y1[ce] - y0[ce]
+                safe_dy = np.where(np.abs(dy) > 1e-12, dy, 1.0)
+                t = np.clip(np.where(np.abs(dy) > 1e-12, (yj - y0[ce]) / safe_dy, 0.5), 0.0, 1.0)
+                xs.append(sub[ce, e0, 0] + t * (sub[ce, e1, 0] - sub[ce, e0, 0]))
+        xa = np.concatenate(xs) if xs else sub[:, :, 0].ravel()
+        return float(xa.min()), float(xa.max())
+
+    cross = np.cross(p_tris[:, 1] - p_tris[:, 0], p_tris[:, 2] - p_tris[:, 0])
+    p_nrm = cross / np.maximum(np.linalg.norm(cross, axis=1, keepdims=True), 1e-30)
+    up_tris = p_tris[p_nrm[:, 2] > 0.05]
+    lo_tris = p_tris[p_nrm[:, 2] < -0.05]
+
+    cap_nrm_mask = (ty0_a >= 0.95 * y_max_raw) & (p_nrm[:, 1] > 0.45) & (np.abs(p_nrm[:, 2]) < 0.85)
+    y_max_target_override = y_max_raw
+    tip_tris_cfd = None
+    auto_trim_flag = True
+    if int(cap_nrm_mask.sum()) >= 6:
+        y_sh_cfd = float(p_tris[cap_nrm_mask, :, 1].min())
+        if 0.95 * y_max_raw <= y_sh_cfd < y_max_raw - 1e-6 * max(y_max_raw, 1.0):
+            skin_tris = p_tris[~cap_nrm_mask]
+            sy0 = skin_tris[:, :, 1].min(axis=1)
+            sy1 = skin_tris[:, :, 1].max(axis=1)
+            y_eps_sh = 1e-6 * max(y_max_raw, 1.0)
+            band_sh = max(0.012 * y_max_raw, 1e-4)
+            y_probe_raw = np.linspace(0.0, y_sh_cfd, 221)
+            pf_list = []
+            for yv in y_probe_raw:
+                yq = min(float(yv), y_sh_cfd - y_eps_sh)
+                sub_s = skin_tris[(sy0 <= yq + 1e-5) & (sy1 >= yq - 1e-5)]
+                if len(sub_s) == 0:
+                    sub_s = skin_tris[np.abs(0.5 * (sy0 + sy1) - yq) <= band_sh]
+                xs_s = []
+                for e0, e1 in ((0, 1), (1, 2), (2, 0)):
+                    y0_s, y1_s = sub_s[:, e0, 1], sub_s[:, e1, 1]
+                    ce = ((y0_s <= yq) & (y1_s >= yq)) | ((y1_s <= yq) & (y0_s >= yq))
+                    if np.any(ce):
+                        dy_s = y1_s[ce] - y0_s[ce]
+                        sd = np.where(np.abs(dy_s) > 1e-12, dy_s, 1.0)
+                        tt = np.clip(np.where(np.abs(dy_s) > 1e-12, (yq - y0_s[ce]) / sd, 0.5), 0.0, 1.0)
+                        xs_s.append(sub_s[ce, e0, 0] + tt * (sub_s[ce, e1, 0] - sub_s[ce, e0, 0]))
+                xa_s = np.concatenate(xs_s) if xs_s else sub_s[:, :, 0].ravel()
+                pf_list.append((float(xa_s.min()), float(xa_s.max())))
+            pf_raw = np.asarray(pf_list, dtype=np.float64)
+            tip_tris_cfd = p_tris[cap_nrm_mask]
+            auto_trim_flag = False
+        else:
+            y_probe_raw = np.linspace(0.0, y_max_raw, 221)
+            pf_raw = np.asarray(
+                [_planform_at(float(yv) if idx_yp < len(y_probe_raw) - 1 else (y_max_raw - 1e-6 * max(y_max_raw, 1.0))) for idx_yp, yv in enumerate(y_probe_raw)],
+                dtype=np.float64,
+            )
+    else:
+        y_probe_raw = np.linspace(0.0, y_max_raw, 221)
+        pf_list = []
+        for idx_yp, yv in enumerate(y_probe_raw):
+            yq_use = float(yv)
+            if idx_yp == len(y_probe_raw) - 1:
+                yq_chk = y_max_raw - 1e-6 * max(y_max_raw, 1.0)
+                if np.any((ty0_a <= yq_chk + 1e-5) & (ty1_a >= yq_chk - 1e-5)):
+                    yq_use = yq_chk
+            pf_list.append(_planform_at(yq_use))
+        pf_raw = np.asarray(pf_list, dtype=np.float64)
+
+    c_root_raw = max(float(pf_raw[0, 1] - pf_raw[0, 0]), 1e-4)
+    eval_zu_zl = _make_fast_xy_skin_evaluator(up_tris, lo_tris, c_root_raw, min_half_thickness_ratio)
+    if tip_tris_cfd is None:
+        _, _, _, y_sh_chk = _auto_trim_planform_tip(
+            y_probe_raw, pf_raw[:, 0], pf_raw[:, 1], sharp_tip_min_chord_ratio=sharp_tip_min_chord_ratio
+        )
+        if y_sh_chk < y_max_raw - 1e-6 * max(y_max_raw, 1.0) and float(pf_raw[-1, 1] - pf_raw[-1, 0]) > 1e-5 * c_root_raw:
+            band_tip = max(0.015 * y_max_raw, 1e-4)
+            tip_cand = p_tris[ty1_a >= y_sh_chk - band_tip]
+            if len(tip_cand) > 0:
+                tip_tris_cfd = tip_cand
+    return y_probe_raw, pf_raw[:, 0], pf_raw[:, 1], eval_zu_zl, tip_tris_cfd, y_max_target_override, auto_trim_flag
+
+
+def _build_local_sizing_grid_3d(
+    bb_min: np.ndarray,
+    bb_max: np.ndarray,
+    pad: float,
+    eval_fn,
+    *,
+    nx: int = 34,
+    ny: int = 26,
+    nz: int = 22,
+    h_min: float,
+    h_max: float,
+    lip_3d: float,
+) -> tuple[float, float, float, float, float, float, float, float, float, int, int, int, list[float]]:
+    """Precompute a tight padded local 3D Lipschitz sizing grid for fast O(1) Gmsh callbacks."""
+    x0 = float(bb_min[0]) - pad
+    x1 = max(float(bb_max[0]) + pad, x0 + 1e-3)
+    y0 = max(0.0, float(bb_min[1]) - pad)
+    y1 = max(float(bb_max[1]) + pad, y0 + 1e-3)
+    z0 = float(bb_min[2]) - pad
+    z1 = max(float(bb_max[2]) + pad, z0 + 1e-3)
+    xs = np.linspace(x0, x1, nx)
+    ys = np.linspace(y0, y1, ny)
+    zs = np.linspace(z0, z1, nz)
+    xg, yg, zg = np.meshgrid(xs, ys, zs, indexing="ij")
+    pts = np.column_stack((xg.ravel(), yg.ravel(), zg.ravel()))
+    h_flat = np.clip(eval_fn(pts), h_min, h_max)
+    h3 = h_flat.reshape(nx, ny, nz)
+    dx_s = float(xs[1] - xs[0]) * lip_3d
+    dy_s = float(ys[1] - ys[0]) * lip_3d
+    dz_s = float(zs[1] - zs[0]) * lip_3d
+    for _ in range(3):
+        for i in range(nx - 1):
+            h3[i + 1, :, :] = np.minimum(h3[i + 1, :, :], h3[i, :, :] + dx_s)
+        for i in range(nx - 2, -1, -1):
+            h3[i, :, :] = np.minimum(h3[i, :, :], h3[i + 1, :, :] + dx_s)
+        for j in range(ny - 1):
+            h3[:, j + 1, :] = np.minimum(h3[:, j + 1, :], h3[:, j, :] + dy_s)
+        for j in range(ny - 2, -1, -1):
+            h3[:, j, :] = np.minimum(h3[:, j, :], h3[:, j + 1, :] + dy_s)
+        for k in range(nz - 1):
+            h3[:, :, k + 1] = np.minimum(h3[:, :, k + 1], h3[:, :, k] + dz_s)
+        for k in range(nz - 2, -1, -1):
+            h3[:, :, k] = np.minimum(h3[:, :, k], h3[:, :, k + 1] + dz_s)
+    return (
+        x0, x1, y0, y1, z0, z1,
+        (nx - 1) / (x1 - x0),
+        (ny - 1) / (y1 - y0),
+        (nz - 1) / (z1 - z0),
+        nx, ny, nz,
+        h3.ravel().tolist(),
+    )
+
+
+def _mesh_multibody_occ_gmsh5(
+    bodies: tuple[LoftedSolid3D | TriSurface3D, ...],
+    *,
+    mesh_scale: float = 1.0,
+    target_faces: int | None = None,
+    half_model: bool | None = None,
+    flat_coarsen_factor: float | None = None,
+    curvature_turn_deg: float | None = None,
+    return_meta: bool = False,
+):
+    """100% pure-geometry Gmsh 5.0.0 OCC multi-body mesher with per-solid fine sizing grids.
+
+    Zero dataset tags, zero ``role``/``parent``/``tip_parent``/``sym``/``scale_m`` inputs,
+    and zero artificial ``te_bevel`` on vertical fins. End-socketing at inter-solid junctions
+    is solved strictly via 3D winding numbers + skin-clearance checks so thin host wings are
+    never pierced.
+    """
+    import gmsh
+    from .half_surface_mesh import _orient_open_half_wall
+    from .neural.rans_config import load_rans_mesh_smoothing_config
+
+    sm_cfg = load_rans_mesh_smoothing_config().surface_meshing
+    eff_half = bool(sm_cfg.half_model if half_model is None else half_model)
+    eff_flat = max(1.0, float(sm_cfg.flat_coarsen_factor if flat_coarsen_factor is None else flat_coarsen_factor))
+    eff_tip_ref = min(1.0, max(0.25, float(sm_cfg.tip_refine_factor)))
+    eff_turn_rad = math.radians(
+        max(4.0, float(sm_cfg.curvature_turn_deg if curvature_turn_deg is None else curvature_turn_deg))
+    )
+    n_circ_fus = max(10, int(sm_cfg.n_circ_fuselage))
+    base_tf = float(sm_cfg.base_target_faces)
+    if target_faces is not None:
+        eff_tf = float(target_faces) if eff_half else 0.5 * float(target_faces)
+        sf_mult = float(mesh_scale) * math.sqrt(base_tf / max(eff_tf, 200.0))
+    else:
+        sf_mult = float(mesh_scale)
+
+    lofted_bodies = [b for b in bodies if isinstance(b, LoftedSolid3D)]
+    if not lofted_bodies:
+        raise ValueError("Multi-body OCC mesher requires LoftedSolid3D bodies")
+
+    all_pts_raw = np.vstack([b.all_points() for b in lofted_bodies])
+    bb_raw_min = all_pts_raw.min(axis=0)
+    bb_raw_max = all_pts_raw.max(axis=0)
+    scale_m = max(float(np.max(bb_raw_max - bb_raw_min)), 1e-3)
+    tol = 1e-4 * scale_m
+
+    # 1. Pure-geometry classification + automatic y=0 mirror twin detection
+    raw_infos = [_classify_lofted_ring_geom(b.sections) for b in lofted_bodies]
+    mirror_twin_needed: list[bool] = []
+    for i, info_i in enumerate(raw_infos):
+        if info_i["y_cent"] > 1e-3 * scale_m:
+            # Check if an explicit -y mirror twin already exists in bodies
+            has_twin = False
+            for j, info_j in enumerate(raw_infos):
+                if j == i:
+                    continue
+                if (
+                    abs(info_j["y_cent"] + info_i["y_cent"]) <= 0.03 * scale_m
+                    and float(np.linalg.norm(info_j["bb_min"][[0, 2]] - info_i["bb_min"][[0, 2]])) <= 0.05 * scale_m
+                    and float(np.linalg.norm(info_j["bb_max"][[0, 2]] - info_i["bb_max"][[0, 2]])) <= 0.05 * scale_m
+                ):
+                    has_twin = True
+                    break
+            mirror_twin_needed.append(not has_twin)
+        else:
+            mirror_twin_needed.append(False)
+
+    # 2. Build fast closed polyhedra for every solid (+ auto-mirrored -y twins) for winding-number socketing
+    polys: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = []
+    poly_trees: list[cKDTree] = []
+    for idx, info in enumerate(raw_infos):
+        vx, vf = _close_loft_solid_poly(info["sections"], n_resamp=16)
+        polys.append((vx, vf, vx.min(axis=0), vx.max(axis=0), idx))
+        poly_trees.append(cKDTree(vx))
+        if mirror_twin_needed[idx]:
+            vx_m = vx * np.array([1.0, -1.0, 1.0])
+            vf_m = vf[:, [0, 2, 1]]
+            polys.append((vx_m, vf_m, vx_m.min(axis=0), vx_m.max(axis=0), idx))
+            poly_trees.append(cKDTree(vx_m))
+
+    def _query_host_clearance(pts_q: np.ndarray, owner_idx: int) -> tuple[bool, float, int]:
+        """Return ``(all_inside_one_host, best_min_skin_clearance, host_owner_idx)``."""
+        best_cl = -1e9
+        best_host = -1
+        for p_i, (vx, vf, bmin, bmax, own_i) in enumerate(polys):
+            if own_i == owner_idx:
+                continue
+            if np.any(pts_q.min(axis=0) < bmin - 2.0 * tol) or np.any(pts_q.max(axis=0) > bmax + 2.0 * tol):
+                continue
+            wn = _solid_angle_winding_number(pts_q, vx, vf)
+            if np.all(wn > 0.5):
+                d_surf, _ = poly_trees[p_i].query(pts_q, k=1)
+                cl = float(np.min(d_surf))
+                if cl > best_cl:
+                    best_cl = cl
+                    best_host = own_i
+        return (best_host >= 0), best_cl, best_host
+
+    # 3. Pure-geometry lifting end-socketing (FREE tip -> ZERO extension! TOUCHING host -> verified interior plug!)
+    junction_pts_l: list[np.ndarray] = []
+    foil_end_plugs: dict[tuple[int, int], tuple[np.ndarray, float, float] | None] = {}
+    foil_free_tips: dict[tuple[int, int], bool] = {}
+
+    for idx, info in enumerate(raw_infos):
+        if not info["is_foil"]:
+            continue
+        secs = info["sections"]
+        n_s = len(secs)
+        le_arr = info["le_arr"]
+        te_arr = info["te_arr"]
+        ch_arr = info["ch_arr"]
+        for end_side in (0, 1):
+            si = 0 if end_side == 0 else (n_s - 1)
+            si_in = 1 if end_side == 0 else (n_s - 2)
+            ring_end = secs[si]
+            ch_end = max(float(ch_arr[si]), 1e-5)
+            v_out = le_arr[si] - le_arr[si_in]
+            l_seg = max(float(np.linalg.norm(v_out)), 1e-8)
+            t_out = v_out / l_seg
+            foil_end_plugs[(idx, end_side)] = None
+            foil_free_tips[(idx, end_side)] = False
+
+            # Case A: right-half solid ending at symmetry plane y=0
+            if info["y_cent"] > 1e-3 * scale_m and float(np.min(ring_end[:, 1])) <= 0.025 * max(ch_end, scale_m * 0.1) and float(t_out[1]) < -0.15:
+                sh = np.array([0.0, -0.025 * ch_end, 0.0], dtype=np.float64)
+                foil_end_plugs[(idx, end_side)] = (sh, 1.0, 1.0)
+                continue
+
+            # Compute min distance from end ring to all sibling solids
+            d_min_sib = 1e9
+            best_host_pi = -1
+            for p_i, (vx, vf, bmin, bmax, own_i) in enumerate(polys):
+                if own_i == idx:
+                    continue
+                if np.any(ring_end.min(axis=0) > bmax + 0.08 * ch_end) or np.any(ring_end.max(axis=0) < bmin - 0.08 * ch_end):
+                    continue
+                dd, _ = poly_trees[p_i].query(ring_end, k=1)
+                dm = float(np.min(dd))
+                if dm < d_min_sib:
+                    d_min_sib = dm
+                    best_host_pi = p_i
+
+            if d_min_sib > 0.055 * ch_end or best_host_pi < 0:
+                foil_free_tips[(idx, end_side)] = True
+                continue
+
+            # Touches a host solid: record junction anchors
+            p_le_j = le_arr[si].copy(); p_le_j[1] = abs(p_le_j[1])
+            p_te_j = te_arr[si].copy(); p_te_j[1] = abs(p_te_j[1])
+            junction_pts_l.extend([p_le_j, 0.5 * (p_le_j + p_te_j), p_te_j])
+
+            # Compute centroid of ring_end and test tapered plug extensions strictly buried inside host solid
+            c_end = ring_end.mean(axis=0)
+            sample_ring = ring_end[:: max(1, len(ring_end) // 12)]
+            base_wn = 0
+            host_vx, host_vf = polys[best_host_pi][0], polys[best_host_pi][1]
+            base_wn = int(np.sum(_solid_angle_winding_number(sample_ring, host_vx, host_vf) > 0.5))
+
+            best_plug = None
+            best_score = -1e9
+            base_step = min(l_seg, ch_end)
+            for frac_d in (0.015, 0.032, 0.055, 0.085, 0.12):
+                sh = frac_d * base_step * t_out
+                if abs(float(c_end[1])) <= 0.02 * scale_m and sh[2] > 0.0:
+                    sh = sh.copy()
+                    sh[2] = 0.0
+                # Taper plug ring slightly inward around centroid so thin wings never poke out opposite skin
+                plug_pts = c_end[None, :] + 0.85 * (sample_ring - c_end[None, :]) + sh[None, :]
+                ok_in, min_cl, _ = _query_host_clearance(plug_pts, idx)
+                if ok_in and min_cl >= 2.0 * tol:
+                    # Ensure intermediate midpoint along plug is also strictly inside (never pierces thin airfoil)
+                    mid_pts = c_end[None, :] + 0.90 * (sample_ring - c_end[None, :]) + 0.5 * sh[None, :]
+                    ok_mid, mid_cl, _ = _query_host_clearance(mid_pts, idx)
+                    if ok_mid and mid_cl >= 1.5 * tol:
+                        score = min(min_cl, mid_cl)
+                        if score > best_score:
+                            best_score = score
+                            best_plug = (sh, 0.85, 0.85)
+            if best_plug is None and base_wn < len(sample_ring):
+                # Fallback: shift along vector toward nearest host interior centroid if touching tangentially
+                h_c = host_vx.mean(axis=0)
+                v_in = h_c - c_end
+                ln_v = float(np.linalg.norm(v_in))
+                if ln_v > 1e-8:
+                    u_in = v_in / ln_v
+                    for frac_d in (0.012, 0.028):
+                        sh = frac_d * base_step * u_in
+                        if abs(float(c_end[1])) <= 0.02 * scale_m and sh[2] > 0.0:
+                            sh[2] = 0.0
+                        plug_pts = c_end[None, :] + 0.78 * (sample_ring - c_end[None, :]) + sh[None, :]
+                        ok_in, min_cl, _ = _query_host_clearance(plug_pts, idx)
+                        if ok_in and min_cl >= 2.0 * tol:
+                            best_plug = (sh, 0.78, 0.78)
+                            break
+            foil_end_plugs[(idx, end_side)] = best_plug
+
+    junction_pts = np.asarray(junction_pts_l, dtype=np.float64) if junction_pts_l else np.zeros((0, 3), dtype=np.float64)
+
+    # 4. Precompute pure-geometry local-chord & curvature sizing descriptors
+    min_comp_chord = scale_m
+    wing_rules: list[dict[str, Any]] = []
+    fus_rules: list[dict[str, Any]] = []
+    for idx, info in enumerate(raw_infos):
+        if info["is_foil"]:
+            le_arr = info["le_arr"]
+            te_arr = info["te_arr"]
+            ch_arr = info["ch_arr"]
             min_comp_chord = min(min_comp_chord, float(np.min(ch_arr)))
             seg_le = np.diff(le_arr, axis=0)
             seg_len = np.maximum(np.linalg.norm(seg_le, axis=1), 1e-8)
-            span_tot = float(np.sum(seg_len))
-            sym_mult = 1.0 if int(comp["sym"]) == 1 else 0.5
-            ch_mid = 0.5 * (ch_arr[:-1] + ch_arr[1:])
-            half_wet_area += sym_mult * 2.08 * float(np.sum(ch_mid * seg_len))
-
-            te_pts = []
-            for si in range(len(ch_arr)):
-                zu, zl = eval_kulfan_cst(cst_arr[si], np.array([1.0], dtype=np.float64), closed_te=True)
-                zn = 0.5 * float(zu[0] + zl[0]) * float(ch_arr[si])
-                xl = float(ch_arr[si])
-                ctw, stw = math.cos(float(tw_arr[si])), math.sin(float(tw_arr[si]))
-                cfr = 0.0 if int(comp["sym"]) == 0 else math.cos(float(fr_arr[si]))
-                sfr = (1.0 if float(fr_arr[si]) >= 0.0 else -1.0) if int(comp["sym"]) == 0 else math.sin(float(fr_arr[si]))
-                lx = ctw * xl + stw * zn
-                ln = -stw * xl + ctw * zn
-                te_pts.append(le_arr[si] + np.array([lx, -sfr * ln, cfr * ln], dtype=np.float64))
-            te_arr = np.asarray(te_pts, dtype=np.float64)
+            span_tot = max(float(np.sum(seg_len)), 1e-4)
             te_seg = np.diff(te_arr, axis=0)
             te_l2 = np.maximum(np.einsum("ij,ij->i", te_seg, te_seg), 1e-16)
             le_l2 = np.maximum(np.einsum("ij,ij->i", seg_le, seg_le), 1e-16)
             mid_pts = 0.5 * (le_arr + te_arr)
             mid_seg = np.diff(mid_pts, axis=0)
             mid_l2 = np.maximum(np.einsum("ij,ij->i", mid_seg, mid_seg), 1e-16)
-
-            # Dimensionless chordwise CST 2nd-derivative curvature profile c * |d2z/dx2|
-            cst_mean = np.mean(cst_arr, axis=0)
-            zu_c, zl_c = eval_kulfan_cst(cst_mean, xi_cst_probe, closed_te=True)
-            k_xi_tab = np.zeros_like(xi_cst_probe)
-            k_xi_tab[1:-1] = np.maximum(np.abs(np.diff(zu_c, 2)), np.abs(np.diff(zl_c, 2))) / (dxi_cst * dxi_cst)
-            k_xi_tab[0], k_xi_tab[-1] = k_xi_tab[1], k_xi_tab[-2]
-
-            # Record root (and dual-anchored tip) junction stations to protect junction refinement
-            if int(comp.get("parent", -1)) >= 0:
-                p0_le = le_arr[0].copy(); p0_le[1] = abs(p0_le[1])
-                p0_te = te_arr[0].copy(); p0_te[1] = abs(p0_te[1])
-                junction_pts_l.extend([p0_le, 0.5 * (p0_le + p0_te), p0_te])
-            if int(comp.get("tip_parent", -1)) >= 0 or int(comp.get("tip_parent", -1)) == -2:
-                p1_le = le_arr[-1].copy(); p1_le[1] = abs(p1_le[1])
-                p1_te = te_arr[-1].copy(); p1_te[1] = abs(p1_te[1])
-                junction_pts_l.extend([p1_le, 0.5 * (p1_le + p1_te), p1_te])
-
+            s_cum = np.r_[0.0, np.cumsum(seg_len)]
+            s_cum /= span_tot
             wing_rules.append({
+                "owner_idx": idx,
                 "le_a": le_arr[:-1], "le_ab": seg_le, "le_l2": le_l2,
+                "te_arr": te_arr,
                 "te_a": te_arr[:-1], "te_ab": te_seg, "te_l2": te_l2,
                 "mid_a": mid_pts[:-1], "mid_ab": mid_seg, "mid_l2": mid_l2,
+                "s_cum": s_cum,
                 "ch": ch_arr,
-                "k_xi_tab": k_xi_tab,
-                "span_tot": max(span_tot, 1e-4),
-                "is_fin": _is_vertical_fin(comp),
+                "k_xi_tab": info["k_xi_tab"],
+                "xi_probe": info["xi_probe"],
+                "span_tot": span_tot,
+                "is_vert": info["is_vert"],
+                "is_ctr_fin": info["is_ctr_fin"],
+                "free_root": foil_free_tips.get((idx, 0), False),
+                "free_tip": foil_free_tips.get((idx, 1), False),
+                "bb_min": info["bb_min"],
+                "bb_max": info["bb_max"],
+                "is_twin": mirror_twin_needed[idx],
+            })
+        else:
+            fus_rules.append({
+                "owner_idx": idx,
+                "x0": info["x0"], "L": info["L"], "xf": info["xf"],
+                "r_eff": info["r_eff"], "r_max": info["r_max"],
+                "yc": info["yc"], "zc": info["zc"],
+                "k_ax_tab": info["k_ax_tab"], "u_probe": info["u_probe"],
+                "bb_min": info["bb_min"], "bb_max": info["bb_max"],
+                "is_twin": mirror_twin_needed[idx],
             })
 
-    junction_pts = np.asarray(junction_pts_l, dtype=np.float64) if junction_pts_l else np.zeros((0, 3), dtype=np.float64)
+    # Pure-geometry area-budget guard when target_faces is unset
+    eff_tip_ref_w = max(eff_tip_ref, 0.76)
+    if target_faces is None:
+        tri_fac = 4.0 / math.sqrt(3.0)
+        pred_hf = 0.0
+        for wr in wing_rules:
+            ds_half = float(0.5 * wr["span_tot"]) if wr["is_ctr_fin"] else float(wr["span_tot"])
+            c_avg = max(float(np.mean(wr["ch"])), 1e-4)
+            h_avg_w = 0.185 * c_avg * sf_mult
+            pred_hf += (2.0 * c_avg * ds_half) * tri_fac / max(h_avg_w * h_avg_w, 1e-12)
+        for fr in fus_rules:
+            L_f = max(float(fr["L"]), 1e-4)
+            r_avg = max(float(np.mean(fr["r_eff"])), 0.48 * float(fr["r_max"]), 1e-4)
+            h_fus_avg = min((2.0 * math.pi * r_avg / float(n_circ_fus)) * sf_mult, 0.075 * L_f * sf_mult)
+            factor_half = 0.5 if (abs(float(np.mean(fr["yc"]))) <= 0.03 * scale_m and not fr["is_twin"]) else 1.0
+            pred_hf += (factor_half * 2.0 * math.pi * r_avg * L_f) * tri_fac / max(h_fus_avg * h_fus_avg, 1e-12)
+        cap_hf = 2.40 * base_tf / max(float(mesh_scale) ** 2, 0.09)
+        if pred_hf > cap_hf:
+            sf_mult = sf_mult * min(math.sqrt(pred_hf / max(cap_hf, 1.0)), 1.35)
 
-    # Calibrate baseline h_budget so curved/LE/TE/junction zones keep crisp resolution
-    # while flat mid-chord & straight fuselage barrels coarsen by eff_flat to land near f_half_raw!
-    f_fine_half = max(350.0, f_half_raw)
-    h_budget = math.sqrt((4.0 / math.sqrt(3.0)) * max(half_wet_area, 1e-4) / f_fine_half)
-    h_max_global = max(2.15 * eff_flat * h_budget, 0.34 * c_ref) * float(mesh_size_factor)
-    h_min_global = max(min(0.20 * h_budget, 0.028 * min_comp_chord) * float(mesh_size_factor), 1.5e-4 * scale_m)
+    # Tight global sizing bounds governed purely by local component geometry (NO fuselage floor on wings!)
+    h_min_global = max(0.015 * min_comp_chord * sf_mult, 1.5e-4 * scale_m)
+    h_max_global = max(0.18 * scale_m * sf_mult, 4.0 * h_min_global)
+    lip_3d = max(0.14, min(float(sm_cfg.grow_ratio) - 1.0, 0.35))
 
-    with _gmsh_isolated_model(gmsh, str(spec.get("family", "freeass_aircraft_gmsh5"))):
+    # Build per-solid tight padded 3D Lipschitz sizing grids (eliminates coarse voxel blur on small wings/tails!)
+    j_tree = cKDTree(junction_pts) if len(junction_pts) > 0 else None
+    solid_grids = []
+    for wr in wing_rules:
+        c_max_w = float(np.max(wr["ch"]))
+        pad_w = max(0.32 * c_max_w, 0.04 * scale_m)
+        bmin_w = wr["bb_min"].copy()
+        bmax_w = wr["bb_max"].copy()
+        bmin_w[1] = max(0.0, float(bmin_w[1]))
+
+        def _make_wing_eval(w_rec):
+            def _eval(pts_q: np.ndarray) -> np.ndarray:
+                rows_q = np.arange(len(pts_q))
+                rel_m = pts_q[:, None, :] - w_rec["mid_a"][None, :, :]
+                t_m = np.clip(np.einsum("nsj,sj->ns", rel_m, w_rec["mid_ab"]) / w_rec["mid_l2"][None, :], 0.0, 1.0)
+                df_m = rel_m - t_m[:, :, None] * w_rec["mid_ab"][None, :, :]
+                d2_m = np.einsum("nsj,nsj->ns", df_m, df_m)
+                i_m = np.argmin(d2_m, axis=1)
+                d_mid = np.sqrt(np.maximum(d2_m[rows_q, i_m], 0.0))
+                t_best = t_m[rows_q, i_m]
+                c_loc = np.maximum((1.0 - t_best) * w_rec["ch"][i_m] + t_best * w_rec["ch"][i_m + 1], 1e-4)
+                s_loc = (1.0 - t_best) * w_rec["s_cum"][i_m] + t_best * w_rec["s_cum"][i_m + 1]
+
+                rel_le = pts_q[:, None, :] - w_rec["le_a"][None, :, :]
+                t_le = np.clip(np.einsum("nsj,sj->ns", rel_le, w_rec["le_ab"]) / w_rec["le_l2"][None, :], 0.0, 1.0)
+                df_le = rel_le - t_le[:, :, None] * w_rec["le_ab"][None, :, :]
+                d2_le = np.einsum("nsj,nsj->ns", df_le, df_le)
+                d_le = np.sqrt(np.maximum(d2_le[rows_q, np.argmin(d2_le, axis=1)], 0.0))
+
+                rel_te = pts_q[:, None, :] - w_rec["te_a"][None, :, :]
+                t_te = np.clip(np.einsum("nsj,sj->ns", rel_te, w_rec["te_ab"]) / w_rec["te_l2"][None, :], 0.0, 1.0)
+                df_te = rel_te - t_te[:, :, None] * w_rec["te_ab"][None, :, :]
+                d2_te = np.einsum("nsj,nsj->ns", df_te, df_te)
+                d_te = np.sqrt(np.maximum(d2_te[rows_q, np.argmin(d2_te, axis=1)], 0.0))
+
+                if j_tree is not None:
+                    d_junc, _ = j_tree.query(pts_q, k=1)
+                else:
+                    d_junc = np.full(len(pts_q), 1e6, dtype=np.float64)
+
+                # Local-chord-governed sizing (ZERO global fuselage floor!)
+                h_mid_base = 0.225 * c_loc * sf_mult
+                if eff_flat > 1.0 + 1e-6:
+                    xi_q = np.clip(d_le / np.maximum(d_le + d_te, 1e-8), 0.0, 1.0)
+                    k_dim = np.interp(xi_q, w_rec["xi_probe"], w_rec["k_xi_tab"])
+                    w_mid = np.sin(math.pi * xi_q) ** 2
+                    w_k = np.exp(-((k_dim * 0.225 / max(eff_turn_rad, 0.05)) ** 2))
+                    s_jn = np.clip(1.0 - d_junc / np.maximum(0.45 * c_loc, 1e-6), 0.0, 1.0)
+                    w_jfar = 1.0 - s_jn * s_jn * (3.0 - 2.0 * s_jn)
+                    h_curv = np.maximum(eff_turn_rad / np.maximum(k_dim / c_loc, 1e-6), h_mid_base)
+                    h_cc = np.minimum(
+                        h_mid_base * (1.0 + (min(eff_flat, 1.55) - 1.0) * w_mid * w_k * w_jfar),
+                        np.minimum(h_curv, 0.320 * c_loc * sf_mult),
+                    )
+                else:
+                    h_cc = h_mid_base
+
+                r_le = 0.15 * c_loc
+                s_le = np.clip(1.0 - d_le / np.maximum(r_le, 1e-8), 0.0, 1.0)
+                w_le = s_le * s_le * (3.0 - 2.0 * s_le)
+                h_le = 0.102 * c_loc * sf_mult
+                h_surf = h_cc - (h_cc - h_le) * w_le
+
+                r_te = 0.15 * c_loc
+                s_te = np.clip(1.0 - d_te / np.maximum(r_te, 1e-8), 0.0, 1.0)
+                w_te = s_te * s_te * (3.0 - 2.0 * s_te)
+                h_te = np.minimum(0.125 * c_loc, w_rec["span_tot"] / 10.0) * sf_mult
+                h_surf = np.minimum(h_surf, h_cc - (h_cc - h_te) * w_te)
+
+                # Smooth free-tip vortex-rollup refinement (outer 15% span)
+                w_tip_m = np.ones(len(pts_q), dtype=np.float64)
+                if w_rec["free_tip"]:
+                    tt = np.clip((1.0 - s_loc) / 0.15, 0.0, 1.0)
+                    w_tip_m = np.minimum(w_tip_m, eff_tip_ref_w + (1.0 - eff_tip_ref_w) * tt * tt * (3.0 - 2.0 * tt))
+                if w_rec["free_root"]:
+                    tr = np.clip(s_loc / 0.15, 0.0, 1.0)
+                    w_tip_m = np.minimum(w_tip_m, eff_tip_ref_w + (1.0 - eff_tip_ref_w) * tr * tr * (3.0 - 2.0 * tr))
+                h_surf = h_surf * w_tip_m
+
+                # Grow smoothly away from wing envelope
+                d_out = np.maximum(d_mid - 0.50 * c_loc, 0.0)
+                return h_surf + lip_3d * d_out
+            return _eval
+
+        solid_grids.append(
+            _build_local_sizing_grid_3d(
+                bmin_w, bmax_w, pad_w, _make_wing_eval(wr),
+                nx=36, ny=28, nz=22, h_min=h_min_global, h_max=h_max_global, lip_3d=lip_3d,
+            )
+        )
+
+    for fr in fus_rules:
+        pad_f = max(0.85 * fr["r_max"], 0.05 * scale_m)
+        bmin_f = fr["bb_min"].copy()
+        bmax_f = fr["bb_max"].copy()
+        bmin_f[1] = max(0.0, float(bmin_f[1]))
+
+        def _make_fus_eval(f_rec):
+            def _eval(pts_q: np.ndarray) -> np.ndarray:
+                L_f = f_rec["L"]
+                u_x = (pts_q[:, 0] - f_rec["x0"]) / max(L_f, 1e-6)
+                uc = np.clip(u_x, 0.0, 1.0)
+                yc_x = np.abs(np.interp(uc, f_rec["xf"], f_rec["yc"])) if f_rec["is_twin"] else np.interp(uc, f_rec["xf"], f_rec["yc"])
+                zc_x = np.interp(uc, f_rec["xf"], f_rec["zc"])
+                r_loc = np.interp(uc, f_rec["xf"], f_rec["r_eff"])
+                d_rad = np.hypot(pts_q[:, 1] - yc_x, pts_q[:, 2] - zc_x)
+                dx_out = np.where(u_x < 0.0, -u_x * L_f, np.where(u_x > 1.0, (u_x - 1.0) * L_f, 0.0))
+                d_surf = np.hypot(dx_out, np.maximum(d_rad - r_loc, 0.0))
+                h_circ = (2.0 * math.pi * np.maximum(r_loc, 0.48 * f_rec["r_max"])) / float(n_circ_fus)
+                h_base = np.minimum(h_circ * sf_mult, 0.075 * L_f * sf_mult)
+                if eff_flat > 1.0 + 1e-6:
+                    k_ax = np.interp(uc, f_rec["u_probe"], f_rec["k_ax_tab"])
+                    w_bar = np.sin(math.pi * uc) ** 1.6
+                    w_kf = np.exp(-((k_ax * h_base / 0.065) ** 2))
+                    if j_tree is not None:
+                        dj, _ = j_tree.query(pts_q, k=1)
+                    else:
+                        dj = np.full(len(pts_q), 1e6, dtype=np.float64)
+                    s_jf = np.clip(1.0 - dj / max(2.2 * f_rec["r_max"], 0.08 * scale_m), 0.0, 1.0)
+                    w_jf_far = 1.0 - s_jf * s_jf * (3.0 - 2.0 * s_jf)
+                    h_cap = np.minimum(
+                        (2.0 * math.pi * np.maximum(r_loc, 0.48 * f_rec["r_max"])) / 9.5 * sf_mult,
+                        0.115 * L_f * sf_mult,
+                    )
+                    h_f = np.minimum(h_base * (1.0 + (eff_flat - 1.0) * w_bar * w_kf * w_jf_far), np.maximum(h_base, h_cap))
+                else:
+                    h_f = h_base
+                d_end = np.minimum(uc, 1.0 - uc)
+                s_e = np.clip(1.0 - d_end / 0.09, 0.0, 1.0)
+                h_f = h_f * (1.0 - 0.22 * s_e * s_e * (3.0 - 2.0 * s_e))
+                return h_f + lip_3d * d_surf
+            return _eval
+
+        solid_grids.append(
+            _build_local_sizing_grid_3d(
+                bmin_f, bmax_f, pad_f, _make_fus_eval(fr),
+                nx=30, ny=22, nz=22, h_min=h_min_global, h_max=h_max_global, lip_3d=lip_3d,
+            )
+        )
+
+    def _query_h_xyz(x: float, y: float, z: float) -> float:
+        ya = abs(y)
+        best = h_max_global
+        for (x0, x1, y0, y1, z0, z1, idx_s, idy_s, idz_s, nx, ny, nz, hl) in solid_grids:
+            if x < x0 or x > x1 or ya < y0 or ya > y1 or z < z0 or z > z1:
+                continue
+            fx = (x - x0) * idx_s
+            fy = (ya - y0) * idy_s
+            fz = (z - z0) * idz_s
+            ix = min(max(int(fx), 0), nx - 2); tx = fx - ix
+            iy = min(max(int(fy), 0), ny - 2); ty = fy - iy
+            iz = min(max(int(fz), 0), nz - 2); tz = fz - iz
+            sy = nz
+            sx = ny * nz
+            b00 = ix * sx + iy * sy + iz
+            b01 = b00 + sy
+            b10 = b00 + sx
+            b11 = b10 + sy
+            c00 = (1.0 - tz) * hl[b00] + tz * hl[b00 + 1]
+            c01 = (1.0 - tz) * hl[b01] + tz * hl[b01 + 1]
+            c10 = (1.0 - tz) * hl[b10] + tz * hl[b10 + 1]
+            c11 = (1.0 - tz) * hl[b11] + tz * hl[b11 + 1]
+            val = (1.0 - tx) * ((1.0 - ty) * c00 + ty * c01) + tx * ((1.0 - ty) * c10 + ty * c11)
+            if val < best:
+                best = val
+        return best
+
+    # 5. Build Gmsh 5.0.0 OCC solids (ZERO te_bevel — sharp closed TE everywhere!)
+    with _gmsh_isolated_model(gmsh, "dpanel_unified_occ_gmsh5"):
         occ = gmsh.model.occ
 
-        def _wing_wire(comp: dict[str, Any], si: int, n_xi: int = 21, shift_le=None, te_bevel: bool = False, scale_t: float = 1.0, scale_c: float = 1.0):
-            g = comp["geometry"]
-            le = np.asarray(g["le_world"][si], dtype=np.float64).copy()
-            if shift_le is not None:
-                le = le + shift_le
-            ch = float(g["chord"][si]) * scale_c
-            tw = float(g["twist_radians"][si])
-            fr = float(g["frame_world"][si])
-            cst = np.asarray(g["cst"][si], dtype=np.float64)
-            is_ctr = (int(comp["sym"]) == 0)
-            ct, st = math.cos(tw), math.sin(tw)
-            cf = 0.0 if is_ctr else math.cos(fr)
-            sf = (1.0 if fr >= 0.0 else -1.0) if is_ctr else math.sin(fr)
-            xi = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, n_xi)))
-            zu, zl = eval_kulfan_cst(cst, xi, closed_te=(not te_bevel))
-            zm = 0.5 * (zu + zl)
-            ht = 0.5 * (zu - zl) * scale_t
-            if te_bevel:
-                # Localized trailing-edge bevel floor only on the final 10% chord so CST airfoil shape is preserved;
-                # floor stays >= 2.6 * tol so centerline vertical-fin +y TE never collapses onto y=0.
-                ht_floor_ratio = max(0.0025, (2.6 * tol) / max(ch, 1e-6))
-                ht_floor = ht_floor_ratio * np.clip((xi - 0.90) / 0.10, 0.0, 1.0)
-                ht = np.maximum(ht, ht_floor)
-                ht[0] = 0.0
-            zu, zl = zm + ht, zm - ht
-
-            def _to_w(xl: np.ndarray, zn: np.ndarray) -> np.ndarray:
-                lx = ct * xl + st * zn
-                ln = -st * xl + ct * zn
-                return np.column_stack((lx, -sf * ln, cf * ln)) + le
-
-            up = _to_w(ch * xi, ch * zu)[::-1]
-            lo = _to_w(ch * xi, ch * zl)
-            pu = [occ.addPoint(*pt) for pt in up]
-            if te_bevel:
-                pl = [pu[-1]] + [occ.addPoint(*pt) for pt in lo[1:]]
-                return occ.addWire([occ.addBSpline(pu), occ.addBSpline(pl), occ.addLine(pl[-1], pu[0])])
-            pl = [pu[-1]] + [occ.addPoint(*pt) for pt in lo[1:-1]] + [pu[0]]
-            return occ.addWire([occ.addBSpline(pu), occ.addBSpline(pl)])
+        def _make_occ_wire_from_ring(ring: np.ndarray, *, sharp_te: bool, shift=None, scale_t: float = 1.0, scale_c: float = 1.0):
+            pts_r = ring.copy()
+            if scale_t != 1.0 or scale_c != 1.0:
+                ctr = pts_r.mean(axis=0)
+                pts_r = ctr[None, :] + float(scale_c) * (pts_r - ctr[None, :])
+            if shift is not None:
+                pts_r = pts_r + shift[None, :]
+            if sharp_te:
+                i_te = int(np.argmax(pts_r[:, 0]))
+                i_le = int(np.argmin(pts_r[:, 0]))
+                m = len(pts_r)
+                n_a = (i_le - i_te) % m
+                n_b = (i_te - i_le) % m
+                if n_a >= 2 and n_b >= 2:
+                    up_r = [pts_r[(i_te + k) % m] for k in range(n_a + 1)]
+                    lo_r = [pts_r[(i_le + k) % m] for k in range(n_b + 1)]
+                    pu = [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in up_r]
+                    pl = [pu[-1]] + [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in lo_r[1:-1]] + [pu[0]]
+                    return occ.addWire([occ.addBSpline(pu), occ.addBSpline(pl)])
+            pt_tags = [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in pts_r]
+            return occ.addWire([occ.addBSpline(pt_tags + [pt_tags[0]])])
 
         solids = []
-        for comp in spec["components"]:
-            ct = int(comp["type"])
-            if ct == 2:
-                continue
-            if ct == 0:
-                g = comp["geometry"]
-                orig = np.asarray(g["origin_xyz"], dtype=np.float64)
-                L = float(g["length"])
-                xf = np.asarray(g["x_frac"], dtype=np.float64)
-                hw = np.asarray(g["half_width"], dtype=np.float64)
-                hu = np.asarray(g["half_height_up"], dtype=np.float64)
-                hd = np.asarray(g["half_height_down"], dtype=np.float64)
-                cz = np.asarray(g["center_z"], dtype=np.float64)
-                sm = np.clip(np.asarray(g["super_m"], dtype=np.float64), 1.2, 8.0)
-                sn = np.clip(np.asarray(g["super_n"], dtype=np.float64), 1.2, 8.0)
-                th = np.linspace(0.0, 2.0 * math.pi, 29)[:-1]
-                wires = []
-                for j in range(len(xf)):
-                    r_hw = max(float(hw[j]), 2e-3 * L)
-                    r_hu = max(float(hu[j]), 2e-3 * L)
-                    r_hd = max(float(hd[j]), 2e-3 * L)
-                    ct_a, st_a = np.cos(th), np.sin(th)
-                    yr = r_hw * np.sign(ct_a) * np.maximum(np.abs(ct_a), 1e-12) ** (2.0 / float(sm[j]))
-                    hh = np.where(st_a >= 0.0, r_hu, r_hd)
-                    zr = float(cz[j]) + hh * np.sign(st_a) * np.maximum(np.abs(st_a), 1e-12) ** (2.0 / float(sn[j]))
-                    pts_j = np.column_stack((np.full_like(yr, orig[0] + float(xf[j]) * L), orig[1] + yr, orig[2] + zr))
-                    pt = [occ.addPoint(*xp) for xp in pts_j]
-                    wires.append(occ.addWire([occ.addBSpline(pt + [pt[0]])]))
-                for s in occ.addThruSections(wires, makeSolid=True, makeRuled=True):
-                    if s[0] == 3:
-                        solids.append(s)
-                        if int(comp["sym"]) == 1:
-                            s_bb = occ.getBoundingBox(s[0], s[1])
-                            if min(float(s_bb[1]), float(s_bb[4])) <= 0.02 * scale_m:
-                                cp_s = occ.copy([s])
-                                occ.mirror(cp_s, 0, 1, 0, 0)
-                                solids.extend(cp_s)
-            elif ct == 1:
-                g = comp["geometry"]
-                le_arr = np.asarray(g["le_world"], dtype=np.float64)
-                nsec = len(g["chord"])
-                sym = int(comp["sym"])
-                par = int(comp["parent"])
-                tp = int(comp["tip_parent"])
-                te_bevel = _is_vertical_fin(comp)
-                scale_c_fin = 1.0
-                fin_tip_ext_len = 0.0
-                if sym == 0 and nsec >= 2:
-                    z_fin = le_arr[:, 2]
-                    z_fin_max = float(np.max(z_fin))
-                    z_span_fin = max(z_fin_max - float(np.min(z_fin)), 1e-6)
-                    for child in spec["components"]:
-                        if int(child["type"]) != 1 or int(child["parent"]) != int(comp["slot"]):
-                            continue
-                        cg = child["geometry"]
-                        cle0 = np.asarray(cg["le_world"][0], dtype=np.float64)
-                        cch0 = float(cg["chord"][0])
-                        z_ch = float(cle0[2])
-                        if z_ch >= z_fin_max - 0.08 * z_span_fin and z_ch <= z_fin_max + 0.1 * c_ref:
-                            # Keep tiny boolean-fuse overlap strictly buried inside attached child root thickness.
-                            ccst0 = np.asarray(cg["cst"][0], dtype=np.float64)
-                            czu0, czl0 = eval_kulfan_cst(ccst0, np.array([0.35]), closed_te=True)
-                            child_root_ht = 0.5 * float(czu0[0] - czl0[0]) * cch0
-                            fin_tip_ext_len = max(fin_tip_ext_len, min(0.35 * child_root_ht, 0.02 * z_span_fin))
-                wires = []
-                if sym == 1 and nsec >= 2:
-                    if par < 0 or tp == -2:
-                        wires.append(_wing_wire(comp, 0, shift_le=np.array([0.0, -0.025 * float(g["chord"][0]), 0.0]), te_bevel=te_bevel))
-                    elif par >= 0:
-                        v0 = le_arr[1] - le_arr[0]
-                        l0 = float(np.linalg.norm(v0))
-                        sh = -0.10 * min(l0, float(g["chord"][0])) * (v0 / max(l0, 1e-9))
-                        if abs(float(le_arr[0, 1])) <= 0.02 * scale_m and sh[2] > 0.0:
-                            sh[2] = 0.0
-                        wires.append(_wing_wire(comp, 0, shift_le=sh, te_bevel=te_bevel))
-                for si in range(nsec):
-                    wires.append(_wing_wire(comp, si, te_bevel=te_bevel, scale_c=scale_c_fin))
-                if fin_tip_ext_len > 1e-6:
-                    v1_f = le_arr[-1] - le_arr[-2]
-                    l1_f = float(np.linalg.norm(v1_f))
-                    wires.append(
-                        _wing_wire(
-                            comp,
-                            nsec - 1,
-                            shift_le=fin_tip_ext_len * (v1_f / max(l1_f, 1e-9)),
-                            te_bevel=True,
-                            scale_c=scale_c_fin,
-                        )
-                    )
-                if sym == 1 and nsec >= 2 and (tp >= 0 or (tp == -2 and par >= 0)):
-                    v1 = le_arr[-1] - le_arr[-2]
-                    l1 = float(np.linalg.norm(v1))
-                    wires.append(_wing_wire(comp, nsec - 1, shift_le=0.12 * min(l1, float(g["chord"][-1])) * (v1 / max(l1, 1e-9)), te_bevel=te_bevel))
-                for s in occ.addThruSections(wires, makeSolid=True, makeRuled=True):
-                    if s[0] == 3:
-                        solids.append(s)
-                        if sym == 1:
-                            s_bb = occ.getBoundingBox(s[0], s[1])
-                            if min(float(s_bb[1]), float(s_bb[4])) <= 0.02 * scale_m:
-                                cp_s = occ.copy([s])
-                                occ.mirror(cp_s, 0, 1, 0, 0)
-                                solids.extend(cp_s)
+        for idx, info in enumerate(raw_infos):
+            secs = info["sections"]
+            wires = []
+            if info["is_foil"]:
+                p0 = foil_end_plugs.get((idx, 0))
+                if p0 is not None:
+                    wires.append(_make_occ_wire_from_ring(secs[0], sharp_te=True, shift=p0[0], scale_t=p0[1], scale_c=p0[2]))
+                for ring in secs:
+                    wires.append(_make_occ_wire_from_ring(ring, sharp_te=True))
+                p1 = foil_end_plugs.get((idx, 1))
+                if p1 is not None:
+                    wires.append(_make_occ_wire_from_ring(secs[-1], sharp_te=True, shift=p1[0], scale_t=p1[1], scale_c=p1[2]))
+            else:
+                for ring in secs:
+                    wires.append(_make_occ_wire_from_ring(ring, sharp_te=False))
+            for s in occ.addThruSections(wires, makeSolid=True, makeRuled=True):
+                if s[0] == 3:
+                    solids.append(s)
+                    if info["y_cent"] < -1e-3 * scale_m and mirror_twin_needed[idx]:
+                        cp_s = occ.copy([s])
+                        occ.mirror(cp_s, 0, 1, 0, 0)
+                        solids.extend(cp_s)
 
         if not solids:
-            raise ValueError("No valid fuselage/wing solids built from freeAss spec")
+            raise ValueError("No valid OCC solids built from Geometry3D")
         occ.synchronize()
         bbs = [occ.getBoundingBox(d_s, t_s) for d_s, t_s in solids]
         bb = (
-            min(b[0] for b in bbs),
-            min(b[1] for b in bbs),
-            min(b[2] for b in bbs),
-            max(b[3] for b in bbs),
-            max(b[4] for b in bbs),
-            max(b[5] for b in bbs),
+            min(b[0] for b in bbs), min(b[1] for b in bbs), min(b[2] for b in bbs),
+            max(b[3] for b in bbs), max(b[4] for b in bbs), max(b[5] for b in bbs),
         )
-        pad = max(scale_m, 1.0)
-        y_span_neg = max(abs(bb[1]), abs(bb[4])) + 2.0 * pad
+        pad_cut = max(scale_m, 1.0)
+        y_span_neg = max(abs(bb[1]), abs(bb[4])) + 2.0 * pad_cut
         half_solids = []
         for s_ent in solids:
             s_bb = occ.getBoundingBox(s_ent[0], s_ent[1])
@@ -5094,8 +6016,8 @@ def mesh_freeass_aircraft(
                 continue
             if float(s_bb[1]) < -tol:
                 nb = occ.addBox(
-                    bb[0] - pad, -y_span_neg, bb[2] - pad,
-                    (bb[3] - bb[0]) + 2.0 * pad, y_span_neg, (bb[5] - bb[2]) + 2.0 * pad,
+                    bb[0] - pad_cut, -y_span_neg, bb[2] - pad_cut,
+                    (bb[3] - bb[0]) + 2.0 * pad_cut, y_span_neg, (bb[5] - bb[2]) + 2.0 * pad_cut,
                 )
                 cs, _ = occ.cut([s_ent], [(3, nb)])
                 half_solids.extend([c for c in cs if c[0] == 3])
@@ -5104,215 +6026,24 @@ def mesh_freeass_aircraft(
         if not half_solids:
             raise ValueError("No y >= 0 solids remained after symmetry-plane cut")
         occ.synchronize()
-        half_vol, _ = occ.fuse(half_solids[:1], half_solids[1:]) if len(half_solids) > 1 else (half_solids, [])
+        half_vol = half_solids[:1]
+        for _nxt_s in half_solids[1:]:
+            half_vol, _ = occ.fuse(half_vol, [_nxt_s])
+            occ.synchronize()
         occ.synchronize()
         occ.removeAllDuplicates()
         occ.synchronize()
 
-        # Component-aware pure-geometry 3D Lipschitz background sizing grid (fast O(1) scalar callback)
-        sf_mult = float(mesh_size_factor)
-        h_wing_base = 1.46 * h_budget * sf_mult
-
-        x0_b = float(bb[0]) - 0.12 * c_ref
-        x1_b = float(bb[3]) + 0.12 * c_ref
-        y0_b = 0.0
-        y1_b = max(abs(float(bb[1])), abs(float(bb[4]))) + 0.12 * c_ref
-        z0_b = float(bb[2]) - 0.12 * c_ref
-        z1_b = float(bb[5]) + 0.12 * c_ref
-        nx_g, ny_g, nz_g = 64, 44, 40
-        xs_g = np.linspace(x0_b, max(x1_b, x0_b + 1e-3), nx_g)
-        ys_g = np.linspace(y0_b, max(y1_b, y0_b + 1e-3), ny_g)
-        zs_g = np.linspace(z0_b, max(z1_b, z0_b + 1e-3), nz_g)
-        xg_m, yg_m, zg_m = np.meshgrid(xs_g, ys_g, zs_g, indexing="ij")
-        pts_g = np.column_stack((xg_m.ravel(), yg_m.ravel(), zg_m.ravel()))
-        h_flat = np.full(len(pts_g), h_max_global, dtype=np.float64)
-        rows_g = np.arange(len(pts_g))
-
-        def _pts_to_poly_vec(seg_a: np.ndarray, seg_ab: np.ndarray, seg_l2: np.ndarray):
-            rel = pts_g[:, None, :] - seg_a[None, :, :]
-            t = np.clip(np.einsum("nsj,sj->ns", rel, seg_ab) / seg_l2[None, :], 0.0, 1.0)
-            diff = rel - t[:, :, None] * seg_ab[None, :, :]
-            d2 = np.einsum("nsj,nsj->ns", diff, diff)
-            idx = np.argmin(d2, axis=1)
-            return np.sqrt(np.maximum(d2[rows_g, idx], 0.0)), idx, t[rows_g, idx]
-
-        if len(junction_pts) > 0:
-            j_tree = cKDTree(junction_pts)
-            d_junc_all, _ = j_tree.query(pts_g, k=1)
-        else:
-            d_junc_all = np.full(len(pts_g), 1e6, dtype=np.float64)
-
-        # 1) Lifting surfaces: smooth C1 LE/TE bands + Kulfan CST curvature-driven flat mid-chord coarsening
-        for wr in wing_rules:
-            d_mid, i_m, t_m = _pts_to_poly_vec(wr["mid_a"], wr["mid_ab"], wr["mid_l2"])
-            ch_vec = wr["ch"]
-            c_loc = np.maximum((1.0 - t_m) * ch_vec[i_m] + t_m * ch_vec[i_m + 1], 1e-4)
-            m_near = d_mid <= 0.55 * c_loc
-            if np.any(m_near):
-                cn = c_loc[m_near]
-                h_cc_base = np.maximum(0.145 * cn * sf_mult, 0.86 * h_wing_base)
-
-                pts_sub = pts_g[m_near]
-                rows_sub = np.arange(len(pts_sub))
-
-                rel_le = pts_sub[:, None, :] - wr["le_a"][None, :, :]
-                t_le = np.clip(np.einsum("nsj,sj->ns", rel_le, wr["le_ab"]) / wr["le_l2"][None, :], 0.0, 1.0)
-                df_le = rel_le - t_le[:, :, None] * wr["le_ab"][None, :, :]
-                d2_le = np.einsum("nsj,nsj->ns", df_le, df_le)
-                d_le = np.sqrt(np.maximum(d2_le[rows_sub, np.argmin(d2_le, axis=1)], 0.0))
-
-                rel_te = pts_sub[:, None, :] - wr["te_a"][None, :, :]
-                t_te = np.clip(np.einsum("nsj,sj->ns", rel_te, wr["te_ab"]) / wr["te_l2"][None, :], 0.0, 1.0)
-                df_te = rel_te - t_te[:, :, None] * wr["te_ab"][None, :, :]
-                d2_te = np.einsum("nsj,nsj->ns", df_te, df_te)
-                d_te = np.sqrt(np.maximum(d2_te[rows_sub, np.argmin(d2_te, axis=1)], 0.0))
-
-                if eff_flat > 1.0 + 1e-6:
-                    xi_sub = np.clip(d_le / np.maximum(d_le + d_te, 1e-8), 0.0, 1.0)
-                    k_dim = np.interp(xi_sub, xi_cst_probe, wr["k_xi_tab"])
-                    w_mid = np.sin(math.pi * xi_sub) ** 2
-                    w_k = np.exp(-((k_dim * 0.145 / max(eff_turn_rad, 0.05)) ** 2))
-                    dj_sub = d_junc_all[m_near]
-                    s_jn = np.clip(1.0 - dj_sub / np.maximum(0.42 * cn, 1e-6), 0.0, 1.0)
-                    w_junc_far = 1.0 - s_jn * s_jn * (3.0 - 2.0 * s_jn)
-                    h_curv_w = np.maximum(eff_turn_rad / np.maximum(k_dim / cn, 1e-6), h_cc_base)
-                    h_cc = np.minimum(
-                        h_cc_base * (1.0 + (eff_flat - 1.0) * w_mid * w_k * w_junc_far),
-                        np.minimum(h_curv_w, 0.36 * cn * sf_mult),
-                    )
-                else:
-                    h_cc = h_cc_base
-                h_w_loc = h_cc.copy()
-
-                r_le = 0.14 * cn
-                s_le = np.clip(1.0 - d_le / np.maximum(r_le, 1e-8), 0.0, 1.0)
-                w_le = s_le * s_le * (3.0 - 2.0 * s_le)
-                h_le = np.maximum(0.056 * cn * sf_mult, 0.46 * h_wing_base)
-                h_w_loc = np.minimum(h_w_loc, h_cc - (h_cc - h_le) * w_le)
-
-                r_te = 0.13 * cn
-                s_te = np.clip(1.0 - d_te / np.maximum(r_te, 1e-8), 0.0, 1.0)
-                w_te = s_te * s_te * (3.0 - 2.0 * s_te)
-                h_te = np.maximum(np.minimum(0.075 * cn, wr["span_tot"] / 15.0) * sf_mult, 0.54 * h_wing_base)
-                h_w_loc = np.minimum(h_w_loc, h_cc - (h_cc - h_te) * w_te)
-
-                h_flat[m_near] = np.minimum(h_flat[m_near], h_w_loc)
-
-        # 2) Fuselages / pods: fine nose/tail/junctions (n_circ >= 18) + axial-curvature straight-barrel coarsening
-        for fr in fus_rules:
-            orig = fr["orig"]
-            L_f = fr["L"]
-            u_x = (pts_g[:, 0] - float(orig[0])) / max(L_f, 1e-6)
-            m_ax = (u_x >= -0.05) & (u_x <= 1.05)
-            if np.any(m_ax):
-                u_c = np.clip(u_x[m_ax], 0.0, 1.0)
-                cz_x = np.interp(u_c, fr["xf"], fr["cz"]) + float(orig[2])
-                y_c = abs(float(orig[1])) if fr["is_twin"] else 0.0
-                d_rad = np.hypot(pts_g[m_ax, 1] - y_c, pts_g[m_ax, 2] - cz_x)
-                m_rad = d_rad <= 1.32 * fr["r_max"]
-                if np.any(m_rad):
-                    idx_f = np.flatnonzero(m_ax)[m_rad]
-                    uc_f = u_c[m_rad]
-                    r_loc = np.interp(uc_f, fr["xf"], fr["r_eff"])
-                    h_circ = (2.0 * math.pi * np.maximum(r_loc, 0.54 * fr["r_max"])) / float(n_circ_fus)
-                    h_fus_base = np.minimum(
-                        np.minimum(np.maximum(h_circ * sf_mult, 0.58 * h_wing_base), 0.062 * L_f * sf_mult),
-                        1.35 * h_wing_base,
-                    )
-                    if eff_flat > 1.0 + 1e-6:
-                        k_ax_loc = np.interp(uc_f, u_fus_probe, fr["k_ax_tab"])
-                        w_barrel = np.sin(math.pi * uc_f) ** 1.6
-                        w_k_f = np.exp(-((k_ax_loc * h_fus_base / 0.065) ** 2))
-                        dj_f = d_junc_all[idx_f]
-                        s_jf = np.clip(1.0 - dj_f / np.maximum(0.65 * c_ref, 2.0 * fr["r_max"]), 0.0, 1.0)
-                        w_jf_far = 1.0 - s_jf * s_jf * (3.0 - 2.0 * s_jf)
-                        n_circ_flat = max(10.0, float(n_circ_fus) / min(eff_flat, 1.75))
-                        h_circ_flat = (2.0 * math.pi * np.maximum(r_loc, 0.52 * fr["r_max"])) / n_circ_flat
-                        h_fus_cap = np.maximum(
-                            h_fus_base,
-                            np.minimum(np.minimum(h_circ_flat * sf_mult, 0.145 * L_f * sf_mult), 2.15 * h_wing_base),
-                        )
-                        h_fus = np.minimum(
-                            h_fus_base * (1.0 + (eff_flat - 1.0) * w_barrel * w_k_f * w_jf_far),
-                            h_fus_cap,
-                        )
-                    else:
-                        h_fus = h_fus_base
-                    d_end = np.minimum(uc_f, 1.0 - uc_f)
-                    s_e = np.clip(1.0 - d_end / 0.09, 0.0, 1.0)
-                    w_e = s_e * s_e * (3.0 - 2.0 * s_e)
-                    h_fus = np.maximum(h_fus * (1.0 - 0.25 * w_e), 0.44 * h_wing_base)
-                    h_flat[idx_f] = np.minimum(h_flat[idx_f], h_fus)
-
-        h_3d = np.clip(h_flat, h_min_global, h_max_global).reshape(nx_g, ny_g, nz_g)
-        lip_3d = max(0.12, min(float(sm_cfg.grow_ratio) - 1.0, 0.35))
-        dx_s = float(xs_g[1] - xs_g[0]) * lip_3d
-        dy_s = float(ys_g[1] - ys_g[0]) * lip_3d
-        dz_s = float(zs_g[1] - zs_g[0]) * lip_3d
-        for _ in range(4):
-            for i in range(nx_g - 1):
-                h_3d[i + 1, :, :] = np.minimum(h_3d[i + 1, :, :], h_3d[i, :, :] + dx_s)
-            for i in range(nx_g - 2, -1, -1):
-                h_3d[i, :, :] = np.minimum(h_3d[i, :, :], h_3d[i + 1, :, :] + dx_s)
-            for j in range(ny_g - 1):
-                h_3d[:, j + 1, :] = np.minimum(h_3d[:, j + 1, :], h_3d[:, j, :] + dy_s)
-            for j in range(ny_g - 2, -1, -1):
-                h_3d[:, j, :] = np.minimum(h_3d[:, j, :], h_3d[:, j + 1, :] + dy_s)
-            for k in range(nz_g - 1):
-                h_3d[:, :, k + 1] = np.minimum(h_3d[:, :, k + 1], h_3d[:, :, k] + dz_s)
-            for k in range(nz_g - 2, -1, -1):
-                h_3d[:, :, k] = np.minimum(h_3d[:, :, k], h_3d[:, :, k + 1] + dz_s)
-
-        h_list = h_3d.ravel().tolist()
-        inv_dx = (nx_g - 1) / max(float(xs_g[-1] - x0_b), 1e-9)
-        inv_dy = (ny_g - 1) / max(float(ys_g[-1] - y0_b), 1e-9)
-        inv_dz = (nz_g - 1) / max(float(zs_g[-1] - z0_b), 1e-9)
-        nx_lim = float(nx_g - 1) - 1e-7
-        ny_lim = float(ny_g - 1) - 1e-7
-        nz_lim = float(nz_g - 1) - 1e-7
-        stride_x = ny_g * nz_g
-        stride_y = nz_g
-
-        def _freeass_size_cb(dim, tag, x, y, z, lc):
+        def _occ_size_cb(dim, tag, x, y, z, lc):
             del dim, tag, lc
-            fx = (float(x) - x0_b) * inv_dx
-            if fx < 0.0:
-                fx = 0.0
-            elif fx > nx_lim:
-                fx = nx_lim
-            fy = (abs(float(y)) - y0_b) * inv_dy
-            if fy < 0.0:
-                fy = 0.0
-            elif fy > ny_lim:
-                fy = ny_lim
-            fz = (float(z) - z0_b) * inv_dz
-            if fz < 0.0:
-                fz = 0.0
-            elif fz > nz_lim:
-                fz = nz_lim
-            ix = int(fx); tx = fx - ix
-            iy = int(fy); ty = fy - iy
-            iz = int(fz); tz = fz - iz
-            b00 = ix * stride_x + iy * stride_y + iz
-            b01 = b00 + stride_y
-            b10 = b00 + stride_x
-            b11 = b10 + stride_y
-            c00 = (1.0 - tz) * h_list[b00] + tz * h_list[b00 + 1]
-            c01 = (1.0 - tz) * h_list[b01] + tz * h_list[b01 + 1]
-            c10 = (1.0 - tz) * h_list[b10] + tz * h_list[b10 + 1]
-            c11 = (1.0 - tz) * h_list[b11] + tz * h_list[b11 + 1]
-            return (1.0 - tx) * ((1.0 - ty) * c00 + ty * c01) + tx * ((1.0 - ty) * c10 + ty * c11)
+            return _query_h_xyz(float(x), float(y), float(z))
 
-        # Uniform Transfinite discretization along every sharp lifting trailing-edge OCC curve
-        pos_te_polys = [tp for tp in declared_polylines if float(np.max(tp[:, 1])) > tol]
-        te_seg_list = []
-        for tp in pos_te_polys:
-            if len(tp) >= 2:
-                sa = tp[:-1]
-                sab = np.diff(tp, axis=0)
-                sl2 = np.maximum(np.einsum("ij,ij->i", sab, sab), 1e-16)
-                te_seg_list.append((sa, sab, sl2))
-
+        # Arc-length-integrated transfinite discretization along every sharp non-vertical lifting TE curve
+        te_seg_list = [
+            (wr["te_a"], wr["te_ab"], wr["te_l2"], wr["free_root"], wr["free_tip"])
+            for wr in wing_rules
+            if not wr["is_ctr_fin"] and float(np.max(wr["te_a"][:, 1])) > tol
+        ]
         if te_seg_list:
             te_tol_match = max(3.5e-3 * scale_m, 0.025 * min_comp_chord)
             seen_curves: set[int] = set()
@@ -5326,21 +6057,23 @@ def mesh_freeass_aircraft(
                         continue
                     seen_curves.add(ci)
                     p_lo, p_hi = gmsh.model.getParametrizationBounds(1, ci)
-                    ts_probe = np.linspace(float(p_lo[0]), float(p_hi[0]), 7)
+                    ts_probe = np.linspace(float(p_lo[0]), float(p_hi[0]), 9)
                     c_pts = np.asarray(gmsh.model.getValue(1, ci, ts_probe), dtype=np.float64).reshape(-1, 3)
                     if np.all(np.abs(c_pts[:, 1]) <= tol):
                         continue
                     max_d_te = 0.0
                     for qpt in c_pts:
-                        d_best = min(_point_to_polyline_3d(qpt, sa, sab, sl2)[0] for sa, sab, sl2 in te_seg_list)
+                        d_best = min(_point_to_polyline_3d(qpt, sa, sab, sl2)[0] for sa, sab, sl2, _, _ in te_seg_list)
                         if d_best > max_d_te:
                             max_d_te = d_best
                     if max_d_te <= te_tol_match:
-                        L_c = float(occ.getMass(1, ci))
+                        seg_ds = np.linalg.norm(np.diff(c_pts, axis=0), axis=1)
+                        L_c = float(np.sum(seg_ds))
                         if L_c > 2.0 * h_min_global:
-                            mid_pt = c_pts[len(c_pts) // 2]
-                            h_te_c = max(_freeass_size_cb(1, ci, mid_pt[0], mid_pt[1], mid_pt[2], h_wing_base), 1.2 * h_min_global)
-                            n_te_nodes = max(3, int(round(L_c / h_te_c)) + 1)
+                            mid_pts_c = 0.5 * (c_pts[:-1] + c_pts[1:])
+                            h_seg = np.array([max(_query_h_xyz(float(p[0]), float(p[1]), float(p[2])), 1.1 * h_min_global) for p in mid_pts_c])
+                            n_te_nodes = max(4, int(round(float(np.sum(seg_ds / h_seg)))) + 1)
+                            # Slight progression toward free wingtip when detected
                             gmsh.model.mesh.setTransfiniteCurve(ci, n_te_nodes)
 
         gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
@@ -5348,7 +6081,7 @@ def mesh_freeass_aircraft(
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
         gmsh.option.setNumber("Mesh.MeshSizeMin", h_min_global)
         gmsh.option.setNumber("Mesh.MeshSizeMax", h_max_global)
-        gmsh.model.mesh.setSizeCallback(_freeass_size_cb)
+        gmsh.model.mesh.setSizeCallback(_occ_size_cb)
         gmsh.option.setNumber("Mesh.Algorithm", 6)
         gmsh.option.setNumber("Mesh.Optimize", 1)
         gmsh.model.mesh.generate(2)
@@ -5357,6 +6090,7 @@ def mesh_freeass_aircraft(
         n_map = {int(t): i for i, t in enumerate(ntags)}
         pts = np.asarray(ncoords, dtype=np.float64).reshape(-1, 3)
         tris_l = []
+        tri_occ_tags_l = []
         for dim, tag in gmsh.model.getBoundary(half_vol, combined=True, oriented=False):
             if dim != 2:
                 continue
@@ -5367,8 +6101,54 @@ def mesh_freeass_aircraft(
             if np.all(np.abs(pts[arr, 1]) <= tol):
                 continue
             tris_l.append(arr)
+            tri_occ_tags_l.append(np.full(len(arr), abs(int(tag)), dtype=np.int64))
 
-    fh = np.vstack(tris_l)
+    fh_raw = np.vstack(tris_l)
+    occ_tag_raw = np.concatenate(tri_occ_tags_l)
+    # Compute OCC-surface-level component ID assignment BEFORE edge cleanup so wing-body seams stay sharp!
+    n_parts = len(fus_rules) + len(wing_rules)
+    surf_comp_map: dict[int, int] = {}
+    if n_parts > 1:
+        part_trees = []
+        part_normals = []
+        part_scales = []
+        for fr in fus_rules:
+            vx, vf = _close_loft_solid_poly(raw_infos[fr["owner_idx"]]["sections"], n_resamp=18)
+            tr = vx[vf]
+            cr = np.cross(tr[:, 1] - tr[:, 0], tr[:, 2] - tr[:, 0])
+            nr = cr / np.maximum(np.linalg.norm(cr, axis=1, keepdims=True), 1e-30)
+            part_trees.append(cKDTree(tr.mean(axis=1)))
+            part_normals.append(nr)
+            part_scales.append(max(fr["r_max"], 0.05 * scale_m))
+        for wr in wing_rules:
+            vx, vf = _close_loft_solid_poly(raw_infos[wr["owner_idx"]]["sections"], n_resamp=18)
+            tr = vx[vf]
+            cr = np.cross(tr[:, 1] - tr[:, 0], tr[:, 2] - tr[:, 0])
+            nr = cr / np.maximum(np.linalg.norm(cr, axis=1, keepdims=True), 1e-30)
+            part_trees.append(cKDTree(tr.mean(axis=1)))
+            part_normals.append(nr)
+            part_scales.append(max(float(np.mean(wr["ch"])), 0.05 * scale_m))
+        for st in np.unique(occ_tag_raw):
+            m_st = occ_tag_raw == st
+            tr_st = pts[fh_raw[m_st]]
+            ctrs_st = tr_st.mean(axis=1)
+            cr_st = np.cross(tr_st[:, 1] - tr_st[:, 0], tr_st[:, 2] - tr_st[:, 0])
+            nrm_st = cr_st / np.maximum(np.linalg.norm(cr_st, axis=1, keepdims=True), 1e-30)
+            scores = np.empty(n_parts, dtype=np.float64)
+            for pi in range(n_parts):
+                d_p, nn_p = part_trees[pi].query(ctrs_st, k=1)
+                align = np.abs(np.sum(nrm_st * part_normals[pi][nn_p], axis=1))
+                scores[pi] = float(np.median(d_p + 0.14 * part_scales[pi] * (1.0 - align)))
+            surf_comp_map[int(st)] = int(np.argmin(scores))
+    else:
+        for st in np.unique(occ_tag_raw):
+            surf_comp_map[int(st)] = 0
+
+    raw_part_ctrs = pts[fh_raw].mean(axis=1)
+    raw_part_ids = np.fromiter((surf_comp_map[int(t)] for t in occ_tag_raw), dtype=np.int64, count=len(occ_tag_raw))
+    raw_part_tree = cKDTree(raw_part_ctrs)
+
+    fh = fh_raw
     xh, fh = _compact_mesh(pts, fh)
     xh[np.abs(xh[:, 1]) <= tol, 1] = 0.0
     fh = fh[~(np.all(np.abs(xh[fh, 1]) <= 1e-12, axis=1) | (xh[fh, 1].min(axis=1) < -2.0 * tol))]
@@ -5415,72 +6195,49 @@ def mesh_freeass_aircraft(
             xh, fh = _compact_mesh(xh, fh[keep_f])
 
     fh, _, _ = _orient_open_half_wall(xh, fh, tol)
-
-    xh, fh = _collapse_half_slivers_safe(xh, fh, h_min_collapse=0.42 * h_min_global, y0_tol=tol, h_base=h_wing_base)
+    h_ref_cleanup = 0.08 * float(np.median([float(np.mean(wr["ch"])) for wr in wing_rules])) if wing_rules else 0.05 * scale_m
+    xh, fh = _collapse_half_slivers_safe(xh, fh, h_min_collapse=0.40 * h_min_global, y0_tol=tol, h_base=h_ref_cleanup)
     xh, fh = _eliminate_obtuse_half_slivers(
-        xh, fh, ar_thresh=10.5, obtuse_deg=125.0, y0_tol=tol, h_min_collapse=0.42 * h_min_global, h_base=h_wing_base, smooth_iters=2
+        xh, fh, ar_thresh=10.5, obtuse_deg=125.0, y0_tol=tol, h_min_collapse=0.40 * h_min_global, h_base=h_ref_cleanup, smooth_iters=2
     )
     xh[np.abs(xh[:, 1]) <= tol, 1] = 0.0
     fh = fh[~(np.all(np.abs(xh[fh, 1]) <= 1e-12, axis=1) | (xh[fh, 1].min(axis=1) < -2.0 * tol))]
     fh = _flip_y0_interior_pinch_edges(xh, fh, tol)
-
     xh, fh = _compact_mesh(xh, fh)
     half_stats = _check_manifold_stats(xh, fh, allow_y0_boundary=True, tol=tol * 2.0)
 
-    # Instance-level face component partition IDs (used solely to isolate spanwise/BL features,
-    # never passed as semantic one-hot inputs to neural networks).
-    face_ctrs_h = xh[fh].mean(axis=1)
-    n_parts = len(fus_rules) + len(wing_rules)
-    if n_parts <= 1:
-        comp_id_half = np.zeros(len(fh), dtype=np.int64)
-    else:
-        dists_part = np.full((len(fh), n_parts), np.inf, dtype=np.float64)
-        for p_idx, fr in enumerate(fus_rules):
-            orig = fr["orig"]
-            L_f = max(fr["L"], 1e-6)
-            u_x = (face_ctrs_h[:, 0] - float(orig[0])) / L_f
-            uc = np.clip(u_x, 0.0, 1.0)
-            y_c = abs(float(orig[1])) if fr["is_twin"] else 0.0
-            cz_x = np.interp(uc, fr["xf"], fr["cz"]) + float(orig[2])
-            r_loc = np.interp(uc, fr["xf"], fr["r_eff"])
-            dx_out = np.where(u_x < 0.0, -u_x * L_f, np.where(u_x > 1.0, (u_x - 1.0) * L_f, 0.0))
-            d_rad = np.hypot(face_ctrs_h[:, 1] - y_c, face_ctrs_h[:, 2] - cz_x)
-            dists_part[:, p_idx] = np.hypot(dx_out, np.abs(d_rad - r_loc))
-        for w_idx, wr in enumerate(wing_rules):
-            p_idx = len(fus_rules) + w_idx
-            rel = face_ctrs_h[:, None, :] - wr["mid_a"][None, :, :]
-            t_s = np.clip(np.einsum("nsj,sj->ns", rel, wr["mid_ab"]) / wr["mid_l2"][None, :], 0.0, 1.0)
-            df_s = rel - t_s[:, :, None] * wr["mid_ab"][None, :, :]
-            d2_s = np.einsum("nsj,nsj->ns", df_s, df_s)
-            i_best = np.argmin(d2_s, axis=1)
-            d_mid = np.sqrt(np.maximum(d2_s[np.arange(len(fh)), i_best], 0.0))
-            t_best = t_s[np.arange(len(fh)), i_best]
-            c_loc = np.maximum((1.0 - t_best) * wr["ch"][i_best] + t_best * wr["ch"][i_best + 1], 1e-4)
-            # Distance from the wing surface envelope (half-chord band along camber line)
-            dists_part[:, p_idx] = np.maximum(d_mid - 0.50 * c_loc, 0.0) + 0.05 * d_mid
-        comp_id_half = np.argmin(dists_part, axis=1).astype(np.int64)
-        uniq_c = np.unique(comp_id_half)
-        remap_c = {int(old): new for new, old in enumerate(uniq_c)}
-        comp_id_half = np.fromiter((remap_c[int(v)] for v in comp_id_half), dtype=np.int64, count=len(comp_id_half))
+    # Map cleaned faces back to exact OCC-surface component IDs
+    _, nn_cid = raw_part_tree.query(xh[fh].mean(axis=1), k=1)
+    comp_id_half = raw_part_ids[nn_cid]
+    uniq_c = np.unique(comp_id_half)
+    remap_c = {int(old): new for new, old in enumerate(uniq_c)}
+    comp_id_half = np.fromiter((remap_c[int(v)] for v in comp_id_half), dtype=np.int64, count=len(comp_id_half))
+
+    declared_te_polys: list[np.ndarray] = []
+    for wr in wing_rules:
+        if not wr["is_ctr_fin"] and not wr["is_vert"]:
+            te_p = wr["te_arr"]
+            declared_te_polys.append(te_p)
+            declared_te_polys.append((te_p * np.array([1.0, -1.0, 1.0]))[::-1])
 
     if eff_half:
         if return_meta:
             return xh, fh, {
-                "method": method,
+                "method": "gmsh5_unified_geom",
                 "gmsh_version": gmsh.__version__,
                 "half_model": True,
                 "flat_coarsen_factor": float(eff_flat),
-                "n_components": len(spec["components"]),
+                "n_components": len(lofted_bodies),
                 "face_component_id": comp_id_half,
                 "quad_count": 0,
-                "h_base": float(h_wing_base),
+                "h_base": float(h_ref_cleanup),
                 "h_min": float(h_min_global),
-                "declared_te_polylines": declared_polylines,
-                "wing_te_pairs": wing_te_pairs,
-                "actuator_disks": actuator_disks,
+                "declared_te_polylines": declared_te_polys,
                 "half_stats": half_stats,
                 "full_stats": half_stats,
                 "watertight": bool(half_stats["watertight"]),
+                "n_faces_half": int(len(fh)),
+                "n_faces_full": int(2 * len(fh)),
             }
         return xh, fh
 
@@ -5488,23 +6245,126 @@ def mesh_freeass_aircraft(
     xyz_full, faces_full = _compact_mesh(xyz_full, faces_full)
     comp_id_full = np.concatenate([comp_id_half, comp_id_half])
     full_stats = _check_manifold_stats(xyz_full, faces_full, allow_y0_boundary=False)
-
     if return_meta:
         return xyz_full, faces_full, {
-            "method": method,
+            "method": "gmsh5_unified_geom",
             "gmsh_version": gmsh.__version__,
             "half_model": False,
             "flat_coarsen_factor": float(eff_flat),
-            "n_components": len(spec["components"]),
+            "n_components": len(lofted_bodies),
             "face_component_id": comp_id_full,
             "quad_count": 0,
-            "h_base": float(h_wing_base),
+            "h_base": float(h_ref_cleanup),
             "h_min": float(h_min_global),
-            "declared_te_polylines": declared_polylines,
-            "wing_te_pairs": wing_te_pairs,
-            "actuator_disks": actuator_disks,
+            "declared_te_polylines": declared_te_polys,
             "half_stats": half_stats,
             "full_stats": full_stats,
             "watertight": bool(full_stats["watertight"]),
+            "n_faces_half": int(len(fh)),
+            "n_faces_full": int(len(faces_full)),
         }
     return xyz_full, faces_full
+
+
+def mesh_geometry_universal(
+    geometry: Geometry3D,
+    *,
+    mesh_scale: float = 1.0,
+    target_faces: int | None = None,
+    half_model: bool | None = None,
+    flat_coarsen_factor: float | None = None,
+    curvature_turn_deg: float | None = None,
+    min_half_thickness_ratio: float | None = None,
+    return_meta: bool = False,
+):
+    """SINGLE unified pure-geometry meshing entrypoint for ALL datasets and ``freeAss`` aircraft.
+
+    Dispatches strictly from 3D geometric coordinates (zero dataset labels, zero ``role``,
+    zero ``parent``/``tip_parent``, zero ``kink_y`` hints, zero ``sym`` metadata).
+    """
+    from .neural.rans_config import load_rans_mesh_smoothing_config
+
+    if not isinstance(geometry, Geometry3D):
+        raise TypeError(f"Expected Geometry3D, got {type(geometry).__name__}")
+    sm_cfg = load_rans_mesh_smoothing_config().surface_meshing
+    eff_mht = float(sm_cfg.min_half_thickness_ratio if min_half_thickness_ratio is None else min_half_thickness_ratio)
+
+    if _is_single_horizontal_lifting_body(geometry):
+        body = geometry.bodies[0]
+        if target_faces is not None:
+            eff_tf: int | None = int(target_faces)
+        else:
+            eff_tf = int(round(float(sm_cfg.base_target_faces) / max(float(mesh_scale) ** 2, 0.09)))
+        if isinstance(body, LoftedSolid3D):
+            y_p, xl_p, xt_p, eval_z, tip_tris, y_max_t, auto_trim = _extract_single_sheet_from_lofted_solid(
+                body, eff_mht
+            )
+        else:
+            y_p, xl_p, xt_p, eval_z, tip_tris, y_max_t, auto_trim = _extract_single_sheet_from_trisurface(
+                body, eff_mht, float(sm_cfg.sharp_tip_min_chord_ratio)
+            )
+        return build_planform_collar_gmsh5_mesh(
+            y_p,
+            xl_p,
+            xt_p,
+            eval_z,
+            target_faces=eff_tf,
+            half_model=half_model,
+            min_half_thickness_ratio=eff_mht,
+            flat_coarsen_factor=flat_coarsen_factor,
+            curvature_turn_deg=curvature_turn_deg,
+            cap_bulge=0.0,
+            auto_trim_tip=auto_trim,
+            exact_envelope=True,
+            tip_surface_tris=tip_tris,
+            y_max_target=y_max_t,
+            return_meta=return_meta,
+        )
+
+    return _mesh_multibody_occ_gmsh5(
+        geometry.bodies,
+        mesh_scale=mesh_scale,
+        target_faces=target_faces,
+        half_model=half_model,
+        flat_coarsen_factor=flat_coarsen_factor,
+        curvature_turn_deg=curvature_turn_deg,
+        return_meta=return_meta,
+    )
+
+
+def mesh_freeass_aircraft(
+    spec: dict[str, Any],
+    *,
+    chord_panels: int = 12,
+    span_panels: int = 12,
+    fus_x: int = 16,
+    fus_theta: int = 16,
+    method: str = "gmsh5_unified_geom",
+    mesh_size_factor: float = 1.0,
+    target_faces: int | None = None,
+    half_model: bool | None = None,
+    flat_coarsen_factor: float | None = None,
+    curvature_turn_deg: float | None = None,
+    remesh_iters: int = 2,
+    return_meta: bool = False,
+):
+    """Thin pure-geometry wrapper converting ``freeAss`` spec to ``Geometry3D`` and calling ``mesh_geometry_universal``."""
+    del chord_panels, span_panels, fus_x, fus_theta, method, remesh_iters
+    geom = freeass_spec_to_geometry3d(spec)
+    res = mesh_geometry_universal(
+        geom,
+        mesh_scale=float(mesh_size_factor),
+        target_faces=target_faces,
+        half_model=half_model,
+        flat_coarsen_factor=flat_coarsen_factor,
+        curvature_turn_deg=curvature_turn_deg,
+        return_meta=return_meta,
+    )
+    if return_meta:
+        x_out, f_out, meta = res
+        _, wing_te_pairs, actuator_disks = _extract_declared_te_and_disks(spec)
+        meta = dict(meta)
+        meta["wing_te_pairs"] = wing_te_pairs
+        meta["actuator_disks"] = actuator_disks
+        return x_out, f_out, meta
+    return res

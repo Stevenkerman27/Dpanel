@@ -76,7 +76,7 @@ def _load_freeass_cache_payload(
 
     deterministic = seed is not None
     used_seed = int(seed) if deterministic else random.SystemRandom().randint(1, 2_147_483_646)
-    cache_path = FREEASS_CACHE_DIR / f"{family}_s{used_seed}_gmsh5_half_curv_v8.json"
+    cache_path = FREEASS_CACHE_DIR / f"{family}_s{used_seed}_gmsh5_unified_geom_v9.json"
     if deterministic and cache_path.is_file():
         return json.loads(cache_path.read_text(encoding="utf-8")), "local-seed-cache"
 
@@ -85,9 +85,8 @@ def _load_freeass_cache_payload(
     script = (
         "import sys; sys.dont_write_bytecode = True\n"
         "import json, time, numpy as np, torch\n"
-        "from panel.universal_mesher import mesh_freeass_aircraft\n"
-        "from panel.automatic_wake import candidate_mesh, solve_active_wakes\n"
-        "from panel.neural import load_dpanel_solver_config, panel_state_acceptance, preferred_solve_device, solve_exact_panel_outlet\n"
+        "from panel.universal_mesher import freeass_spec_to_geometry3d, mesh_geometry_universal\n"
+        "from panel.neural import build_panel_mesh, load_dpanel_solver_config, panel_state_acceptance, preferred_solve_device, solve_exact_panel_outlet\n"
         "from panel.mesh_quality import compute_mesh_quality_metrics\n"
         "from tools.neural.freeass_sampler import sample_freeass_aircraft_spec\n"
         "t0 = time.perf_counter()\n"
@@ -95,17 +94,16 @@ def _load_freeass_cache_payload(
         f"used_seed = {int(used_seed)}\n"
         "scfg = load_dpanel_solver_config()\n"
         "spec = sample_freeass_aircraft_spec(fam, seed=used_seed)\n"
-        "xyz, faces, meta = mesh_freeass_aircraft(spec, half_model=True, return_meta=True)\n"
+        "xyz, faces, meta = mesh_geometry_universal(freeass_spec_to_geometry3d(spec), half_model=True, return_meta=True)\n"
         "q = compute_mesh_quality_metrics(xyz, faces)\n"
         "dev = 'cuda' if torch.cuda.is_available() else 'cpu'\n"
         "solve_dev = preferred_solve_device(dev)\n"
-        "cm = candidate_mesh(xyz, faces, reference_area=float(spec['reference_area']), "
-        "reference_chord=float(spec['reference_chord']), "
-        "reference_point=tuple(float(v) for v in spec.get('reference_point', [0.0, 0.0, 0.0])), "
-        "max_wedge_deg=80.0, wake_panels=scfg.wake_mesh.wake_panels, wake_chords=scfg.wake_mesh.wake_chords, "
-        "symmetry=True, min_downstream=0.05, declared_te_polylines=meta['declared_te_polylines'])\n"
-        "active_cm, res_fix, _ = solve_active_wakes(cm, 4.0, kutta=scfg.free_wake.kutta, assembly_device=dev, solve_device=solve_dev)\n"
-        "res = res_fix\n"
+        "active_cm = build_panel_mesh(xyz, faces, ref_area=float(spec['reference_area']), "
+        "ref_chord=float(spec['reference_chord']), "
+        "ref_point=tuple(float(v) for v in spec.get('reference_point', [0.0, 0.0, 0.0])), "
+        "symmetry=True, solver_config=scfg, component_id=meta.get('face_component_id'))\n"
+        "_, res_fix, _, out_fix = solve_exact_panel_outlet(active_cm, 4.0, wake_mode='fixed', assembly_device=dev, solve_device=solve_dev, solver_config=scfg)\n"
+        "res = dict(res_fix, cp=out_fix.cp[0].detach().cpu().numpy())\n"
         "wake_mode_used = 'fixed'\n"
         "fw_conv = True\n"
         "fw_iters = 0\n"

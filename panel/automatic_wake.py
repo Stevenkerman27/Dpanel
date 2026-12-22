@@ -596,7 +596,8 @@ def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_cro
 def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                    reference_point=(0., 0., 0.), max_wedge_deg=55., wake_chords=12.,
                    wake_panels=1, continuous_root=None, symmetry=True, frozen_groups=None,
-                   min_downstream=0.1, declared_te_polylines=None):
+                   min_downstream=0.1, declared_te_polylines=None, unstructured_auto_te=False,
+                   _excluded_bridge_ids=None):
     if not isinstance(wake_panels, (int, np.integer)) or wake_panels < 1:
         raise ValueError("wake_panels must be a positive integer")
     x = np.asarray(vertices, dtype=float)
@@ -661,13 +662,31 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
         if np.sum((centers[mask] - origin) * av[mask]) <= 0:
             raise ValueError("Each wall must have outward winding")
     seg_data = _build_declared_te_segments(declared_te_polylines) if declared_te_polylines is not None else None
+    auto_mode = bool(seg_data is not None or unstructured_auto_te)
     te_tol = 0.10 * float(reference_chord)
+    y0_te_tol = max(tol, 1e-6 * float(reference_chord), 1e-7 * max(float(np.ptp(x, axis=0).max()), 1.0))
     for (a, b), pair in _edge_table(f).items():
         if len(pair) != 2 or pair[0][1:] != pair[1][1:][::-1]:
             raise ValueError("Expected a closed, consistently wound full wall")
         i, j = pair[0][0], pair[1][0]
         if normals[i] @ normals[j] > -np.cos(np.deg2rad(max_wedge_deg)):
             continue
+        if auto_mode and symmetry:
+            if abs(float(x[a, 1])) <= y0_te_tol and abs(float(x[b, 1])) <= y0_te_tol:
+                continue
+            if seg_data is None:
+                m_ab = 0.5 * (x[a] + x[b])
+                if float((centers[j] - m_ab) @ normals[i]) >= -tol or float((centers[i] - m_ab) @ normals[j]) >= -tol:
+                    continue
+                t_yz = x[b] - x[a]
+                if (
+                    max(abs(float(normals[i, 2])), abs(float(normals[j, 2]))) < 0.36
+                    and min(abs(float(normals[i, 1])), abs(float(normals[j, 1]))) > 0.80
+                ) or (
+                    abs(float(t_yz[2])) > 2.2 * abs(float(t_yz[1]))
+                    and float(normals[i, 2] * normals[j, 2]) >= -0.08
+                ):
+                    continue
         tangent = x[b] - x[a]
         downstream = np.array([1., 0., 0.]) - tangent * tangent[0] / (tangent @ tangent)
         upstream = (centers[[i, j]] - x[a]) @ downstream
@@ -678,7 +697,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
         adjacent[a].add(b)
         adjacent[b].add(a)
 
-    if seg_data is not None and adjacent:
+    if auto_mode and adjacent:
         changed_prune = True
         while changed_prune:
             changed_prune = False
@@ -713,7 +732,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                             del adjacent[v]
 
     partner_sym = None
-    if symmetry and seg_data is not None:
+    if symmetry and auto_mode:
         from .p1_symmetry import mirror_indices
         try:
             partner_sym = mirror_indices(x, max(tol, 1e-7 * reference_chord))
@@ -785,7 +804,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
         while remaining:
             ends = [v for v in remaining if len(adjacent[v] & remaining) <= 1]
             if not ends:
-                if seg_data is not None:
+                if auto_mode:
                     ends = [min(remaining, key=lambda v: (x[v, 1], x[v, 2], x[v, 0]))]
                 else:
                     raise ValueError("Closed or branched candidate ridge requires an explicit cut")
@@ -794,7 +813,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             remaining.remove(first)
             while children := adjacent[chain[-1]] & remaining:
                 if len(children) != 1:
-                    if seg_data is not None:
+                    if auto_mode:
                         dv_prev = x[chain[-1]] - x[chain[-2]] if len(chain) >= 2 else np.array([0., 1., 0.])
                         dv_prev = dv_prev / max(float(np.linalg.norm(dv_prev)), 1e-18)
                         child = max(
@@ -808,20 +827,20 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 chain.append(child)
                 remaining.remove(child)
             if len(chain) < 3:
-                if seg_data is not None:
+                if auto_mode:
                     short_chains_seen += 1
                     continue
                 raise ValueError("Candidate ridge needs at least three stations")
             chains.append(np.asarray(chain))
-    if seg_data is not None and not chains and short_chains_seen > 0:
+    if auto_mode and not chains and short_chains_seen > 0:
         raise ValueError("Candidate ridge needs at least three stations")
-    if seg_data is not None and len(chains) >= 2:
+    if auto_mode and len(chains) >= 2:
         decl_lens = [
             float(np.sum(np.linalg.norm(np.diff(np.asarray(p, dtype=float), axis=0), axis=1)))
             for p in (declared_te_polylines or ())
             if len(p) >= 2
         ]
-        min_chain_len = min(0.10 * float(reference_chord), 0.25 * min(decl_lens)) if decl_lens else 0.10 * float(reference_chord)
+        min_chain_len = min(0.10 * float(reference_chord), 0.25 * min(decl_lens)) if decl_lens else 0.08 * float(reference_chord)
         kept_chains = [
             ch_c for ch_c in chains
             if float(np.sum(np.linalg.norm(np.diff(x[ch_c], axis=0), axis=1))) >= min_chain_len
@@ -910,53 +929,93 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                         adjacent[int(u)].add(int(v))
                         adjacent[int(v)].add(int(u))
 
-        match_tol = max(tol, 2e-3 * float(reference_chord)) if seg_data is not None else tol
-        if seg_data is not None and len(chains) >= 2:
+        excl_bridges = set(_excluded_bridge_ids or ())
+        bridge_pair_key_by_chain: dict[int, tuple] = {}
+        match_tol = max(tol, 2e-3 * float(reference_chord)) if auto_mode else tol
+        if auto_mode and len(chains) >= 2:
             def _chain_wing_pair_id(ch_arr):
-                mid_pts = x[ch_arr]
-                best_wid = -1
-                best_d = np.inf
-                for wid, poly in enumerate(declared_te_polylines):
-                    pa = np.asarray(poly, dtype=float)
-                    if len(pa) < 2:
-                        continue
-                    sd = _build_declared_te_segments([pa])
-                    if sd is None:
-                        continue
-                    ds = [float(_point_to_segments_dist(p, sd)[0].min()) for p in mid_pts]
-                    md = float(np.median(ds))
-                    if md < best_d:
-                        best_d = md
-                        best_wid = wid
-                return best_wid // 2 if best_wid >= 0 else -1
+                if seg_data is not None:
+                    mid_pts = x[ch_arr]
+                    best_wid = -1
+                    best_d = np.inf
+                    for wid, poly in enumerate(declared_te_polylines):
+                        pa = np.asarray(poly, dtype=float)
+                        if len(pa) < 2:
+                            continue
+                        sd = _build_declared_te_segments([pa])
+                        if sd is None:
+                            continue
+                        ds = [float(_point_to_segments_dist(p, sd)[0].min()) for p in mid_pts]
+                        md = float(np.median(ds))
+                        if md < best_d:
+                            best_d = md
+                            best_wid = wid
+                    return best_wid // 2 if best_wid >= 0 else -1
+                # Pure-geometry mirror partnership key: canonicalize +y end coordinates
+                pos_end = ch_arr[-1] if float(x[ch_arr[-1], 1]) >= abs(float(x[ch_arr[0], 1])) else ch_arr[0]
+                return (
+                    int(round(float(x[pos_end, 0]) / max(0.05 * float(reference_chord), 1e-4))),
+                    int(round(float(x[pos_end, 2]) / max(0.05 * float(reference_chord), 1e-4))),
+                    int(round(abs(float(x[pos_end, 1])) / max(0.05 * float(reference_chord), 1e-4))),
+                )
+
+            def _has_downstream_centerline_obstacle(p_start: np.ndarray, p_end: np.ndarray) -> bool:
+                """True if a tall centerline wall (e.g. vertical fin/tail tower) blocks the root bridge wake."""
+                x0_b = 0.5 * (float(p_start[0]) + float(p_end[0]))
+                z0_b = 0.5 * (float(p_start[2]) + float(p_end[2]))
+                y_rt = max(abs(float(p_end[1])), abs(float(p_start[1])), 1e-4)
+                ds_m = (
+                    (centers[:, 0] > x0_b + 0.08 * float(reference_chord))
+                    & (np.abs(centers[:, 1]) < 0.72 * y_rt)
+                )
+                if not np.any(ds_m):
+                    return False
+                z_lo_corr = z0_b - 0.12 * float(reference_chord)
+                z_hi_corr = z0_b + 0.35 * float(reference_chord)
+                in_corr = (centers[ds_m, 2] >= z_lo_corr) & (centers[ds_m, 2] <= z_hi_corr)
+                if not np.any(in_corr):
+                    return False
+                z_top_ds = float(np.max(centers[ds_m, 2]))
+                # Require a genuine tall downstream centerline fin/tail tower well above the bridge plane
+                return z_top_ds > z0_b + 0.45 * float(reference_chord) and float(np.ptp(centers[ds_m, 2])) > 0.55 * float(reference_chord)
 
             grouped_wp = defaultdict(list)
             for idx_c, ch_c in enumerate(chains):
                 if np.ptp(x[ch_c, 1]) > match_tol and np.all(np.diff(x[ch_c, 1]) >= -match_tol):
                     if np.any(np.diff(x[ch_c, 1]) <= tol):
-                        clean_idx = [int(ch_c[0])]
-                        for v in ch_c[1:]:
-                            if x[v, 1] > x[clean_idx[-1], 1] + tol:
-                                clean_idx.append(int(v))
-                        if len(clean_idx) >= 3:
-                            chains[idx_c] = np.asarray(clean_idx, dtype=int)
+                        ok_step = np.diff(x[ch_c, 1]) > tol
+                        best_s = best_e = cur_s = 0
+                        for k_st, ok_v in enumerate(ok_step):
+                            if ok_v:
+                                if k_st + 1 - cur_s > best_e - best_s:
+                                    best_s, best_e = cur_s, k_st + 1
+                            else:
+                                cur_s = k_st + 1
+                        if best_e - best_s + 1 >= 3:
+                            chains[idx_c] = np.asarray(ch_c[best_s : best_e + 1], dtype=int)
                             ch_c = chains[idx_c]
                         else:
                             continue
                     wp_id = _chain_wing_pair_id(ch_c)
-                    if wp_id >= 0:
+                    if wp_id != -1:
                         grouped_wp[(int(labels[ch_c[0]]), wp_id)].append(idx_c)
 
             consumed_wp = set()
             merged_wp = []
             global_reserved_wp = set(adjacent)
-            for (_, _wp_id), idxs in sorted(grouped_wp.items()):
+            for (lbl_k, _wp_id), idxs in sorted(grouped_wp.items()):
                 if len(idxs) < 2:
+                    continue
+                b_key = (lbl_k, _wp_id)
+                if b_key in excl_bridges:
                     continue
                 ordered = sorted(idxs, key=lambda ki: float(x[chains[ki][0], 1]))
                 y_lo = float(x[chains[ordered[0]][0], 1])
                 y_hi = float(x[chains[ordered[-1]][-1], 1])
                 if not (y_lo < -tol and y_hi > tol):
+                    continue
+                # Skip bridge if a tall downstream centerline obstacle (vertical fin / tail tower) intersects corridor
+                if len(ordered) == 2 and _has_downstream_centerline_obstacle(x[chains[ordered[0]][-1]], x[chains[ordered[1]][0]]):
                     continue
                 cur = chains[ordered[0]]
                 cur_bridges = []
@@ -981,8 +1040,10 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     reserved_wp.update(joined)
                     cur = joined
                 if ok_all:
+                    new_idx_m = len(merged_wp)
                     if cur_bridges:
-                        bridges[len(merged_wp)] = cur_bridges
+                        bridges[new_idx_m] = cur_bridges
+                        bridge_pair_key_by_chain[new_idx_m] = b_key
                     merged_wp.append(cur)
                     consumed_wp.update(ordered)
                     global_reserved_wp = reserved_wp
@@ -1051,21 +1112,24 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     try:
         trace = split_wall_trace_fans(extended, f, np.concatenate(wakes), edges, kinds, support)
     except ValueError:
-        if seg_data is not None and continuous_root is None and symmetry and bridges:
-            return candidate_mesh(
-                vertices, faces,
-                reference_area=reference_area,
-                reference_chord=reference_chord,
-                reference_point=reference_point,
-                max_wedge_deg=max_wedge_deg,
-                wake_chords=wake_chords,
-                wake_panels=wake_panels,
-                continuous_root=False,
-                symmetry=symmetry,
-                frozen_groups=frozen_groups,
-                min_downstream=min_downstream,
-                declared_te_polylines=declared_te_polylines,
-            )
+        if auto_mode and continuous_root is None and symmetry and bridges:
+            drop_all = set(bridge_pair_key_by_chain.values()) - excl_bridges
+            if drop_all:
+                return candidate_mesh(
+                    vertices, faces,
+                    reference_area=reference_area,
+                    reference_chord=reference_chord,
+                    reference_point=reference_point,
+                    max_wedge_deg=max_wedge_deg,
+                    wake_chords=wake_chords,
+                    wake_panels=wake_panels,
+                    continuous_root=False,
+                    symmetry=symmetry,
+                    frozen_groups=frozen_groups,
+                    min_downstream=min_downstream,
+                    declared_te_polylines=declared_te_polylines,
+                    unstructured_auto_te=unstructured_auto_te,
+                )
         raise
     # Connected wall faces belong to one body. For multiple ridges on the
     # same body no unique pressure-load partition exists in this interface.
@@ -1132,7 +1196,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     from .p1_geometry_contact import GeometryGates, geometry_audit, wake_wall_attachments
     from .p1_steady_free_wake import prepare_wake_material
     gates = GeometryGates()
-    allow_ig_init = bool(seg_data is not None and len(groups) >= 2)
+    allow_ig_init = bool(auto_mode and len(groups) >= 2)
     audit = geometry_audit(
         mesh,
         {g.name: g.wake_xyz for g in groups},
@@ -1141,11 +1205,38 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
         declared=wake_wall_attachments(mesh, gates.tolerance_fraction * reference_chord),
         allow_inter_group_crossing=allow_ig_init,
     )
-    if (audit["reason"] or audit["detail"]["contacts"]["pre_existing"]) and seg_data is not None:
+    if (audit["reason"] or audit["detail"]["contacts"]["pre_existing"]) and auto_mode:
         mesh, audit = _deflect_wake_clear_of_walls(
             mesh, reference_chord, allow_inter_group_crossing=allow_ig_init
         )
-    if (audit["reason"] or audit["detail"]["contacts"]["pre_existing"]) and seg_data is not None and continuous_root is None and symmetry and bridges:
+    if (audit["reason"] or audit["detail"]["contacts"]["pre_existing"]) and auto_mode and continuous_root is None and symmetry and bridges:
+        c_det = audit["detail"]["contacts"]
+        bad_g_names = {p["group"] for p in list(c_det.get("pre_existing_pairs", [])) + list(c_det.get("violations", []))}
+        ip = c_det.get("intersection_pair")
+        if ip:
+            bad_g_names.update(item[0] for item in ip)
+        new_excl = set(excl_bridges)
+        for ch_idx, b_key in bridge_pair_key_by_chain.items():
+            if f"ridge_{ch_idx}" in bad_g_names:
+                new_excl.add(b_key)
+        # Drop ONLY the offending bridge(s), preserving all clean wing bridges!
+        if len(new_excl) > len(excl_bridges):
+            return candidate_mesh(
+                vertices, faces,
+                reference_area=reference_area,
+                reference_chord=reference_chord,
+                reference_point=reference_point,
+                max_wedge_deg=max_wedge_deg,
+                wake_chords=wake_chords,
+                wake_panels=wake_panels,
+                continuous_root=None,
+                symmetry=symmetry,
+                frozen_groups=frozen_groups,
+                min_downstream=min_downstream,
+                declared_te_polylines=declared_te_polylines,
+                unstructured_auto_te=unstructured_auto_te,
+                _excluded_bridge_ids=new_excl,
+            )
         return candidate_mesh(
             vertices, faces,
             reference_area=reference_area,
@@ -1159,6 +1250,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             frozen_groups=frozen_groups,
             min_downstream=min_downstream,
             declared_te_polylines=declared_te_polylines,
+            unstructured_auto_te=unstructured_auto_te,
         )
     if audit["reason"] or audit["detail"]["contacts"]["pre_existing"]:
         raise ValueError("Automatic extrusion intersects a wall or wake; provide a conforming cut")

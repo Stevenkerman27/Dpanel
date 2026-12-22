@@ -227,7 +227,7 @@ for r in dd_picks:
     bw2 = float(r.get("design_vars", {}).get("BW2", 0.38))
     ymax = float(surf["points"][:, 1].max())
     rp = tuple(float(v) for v in r["ref_point"])
-    ver_out = _build_variants(surf["points"], surf["faces"], rp, surf=surf, kink_y=bw2 * ymax)
+    ver_out = _build_variants(surf["points"], surf["faces"], rp, surf=surf, kink_y=None)
     lr = r["loads_rans"]
     dd_out.append({
         "geom_name": r["geom_name"],
@@ -828,7 +828,7 @@ def main() -> None:
                 ref_area=float(spec["reference_area"]),
                 ref_chord=float(spec["reference_chord"]),
                 ref_point=tuple(float(v) for v in spec.get("reference_point", [0.0, 0.0, 0.0])),
-                declared_te_polylines=meta_fa["declared_te_polylines"],
+                declared_te_polylines=None,
                 device=args.device,
             )
             if idx_s == 0:

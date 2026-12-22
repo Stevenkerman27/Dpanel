@@ -193,6 +193,7 @@ def build_panel_mesh(
         wake_panels=eff_wp,
         symmetry=bool(symmetry),
         min_downstream=eff_md,
+        unstructured_auto_te=True,
     )
     if not allow_unreferenced_vertices:
         if getattr(mesh, "half_model", False) and mesh.n_half_vertices is not None:
@@ -213,7 +214,7 @@ def build_panel_mesh(
         ).reshape(-1)
         if len(comp_arr) != len(f_arr):
             raise ValueError(f"component_id length ({len(comp_arr)}) must match input face count ({len(f_arr)})")
-        setattr(mesh, "face_component_id", comp_arr)
+        object.__setattr__(mesh, "face_component_id", comp_arr)
     return mesh
 
 
@@ -461,7 +462,7 @@ def solve_exact_panel_outlet(
 
     eff_comp_id = component_id if component_id is not None else getattr(model, "face_component_id", None)
     if eff_comp_id is not None:
-        setattr(final_mesh, "face_component_id", np.asarray(eff_comp_id, dtype=np.int64).reshape(-1))
+        object.__setattr__(final_mesh, "face_component_id", np.asarray(eff_comp_id, dtype=np.int64).reshape(-1))
     geom, outlet = extract_panel_outlet_from_state(
         final_mesh, state, alpha_deg=alpha_deg, mach=m_val, component_id=eff_comp_id, dtype=dtype, device=out_device
     )

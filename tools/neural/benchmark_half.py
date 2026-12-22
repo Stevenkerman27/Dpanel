@@ -160,13 +160,13 @@ def profile_adjoint(fn):
 
 
 def aircraft_meshes():
-    from panel.universal_mesher import mesh_freeass_aircraft
+    from panel.universal_mesher import freeass_spec_to_geometry3d, mesh_geometry_universal
     rows = {}
     for name in ("canard_layout", "t_tail_layout", "box_joined_wing"):
         path = ROOT / "cases/freeass_showcase" / (name+".json")
         spec = json.loads(path.read_text(encoding="utf-8"))
         t = perf_counter()
-        x, f, meta = mesh_freeass_aircraft(spec, half_model=True, return_meta=True)
+        x, f, meta = mesh_geometry_universal(freeass_spec_to_geometry3d(spec), half_model=True, return_meta=True)
         rows[name] = dict(ms=1e3*(perf_counter()-t), faces=len(f), vertices=len(x),
                           sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                           watertight=meta["watertight"])

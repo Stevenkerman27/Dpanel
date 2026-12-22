@@ -1,6 +1,6 @@
 {
   "schema": "dpanel.rans_mesh_smoothing.v1",
-  "config_version": "rans_smoothing_v8",
+  "config_version": "rans_smoothing_v9",
   "projection": {
     "projection_version": "dual_p1_conservative_v8",
     "k_nearest": 12,
@@ -21,21 +21,22 @@
     "section_tap_stride": 2
   },
   "surface_meshing": {
-    "mesher_version": "gmsh5_half_curv_v8",
-    "engine": "gmsh5_collar_frontal",
+    "mesher_version": "gmsh5_unified_geom_v9",
+    "engine": "gmsh5_unified_geom",
     "half_model": true,
-    "target_faces_single": 1050,
-    "target_faces_multi": 1700,
-    "min_panels_per_chord": 7,
+    "base_target_faces": 1350,
+    "min_panels_per_chord": 11,
+    "span_anisotropy_max": 1.75,
+    "tip_refine_factor": 0.58,
     "collar_le_rows": 3,
-    "collar_te_rows": 2,
-    "collar_depth_h_ratio": 1.25,
-    "collar_max_chord_frac": 0.20,
-    "sharp_tip_min_chord_ratio": 0.028,
+    "collar_te_rows": 3,
+    "collar_depth_h_ratio": 1.28,
+    "collar_max_chord_frac": 0.19,
+    "sharp_tip_min_chord_ratio": 0.025,
     "min_half_thickness_ratio": 0.00022,
-    "n_circ_fuselage": 18,
-    "grow_ratio": 1.20,
-    "flat_coarsen_factor": 1.75,
-    "curvature_turn_deg": 14.0
+    "n_circ_fuselage": 13,
+    "grow_ratio": 1.22,
+    "flat_coarsen_factor": 1.55,
+    "curvature_turn_deg": 13.0
   }
 }

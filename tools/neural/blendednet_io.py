@@ -17,7 +17,7 @@ import uuid
 
 import numpy as np
 
-from panel.universal_mesher import slice_surface_universal
+from panel.universal_mesher import Geometry3D, mesh_geometry_universal
 from panel.neural import (
     build_panel_mesh,
     compact_surface_mesh,
@@ -285,6 +285,8 @@ def mesh_export_fingerprint(
         "engine": eff_method,
         "target_faces": eff_tf,
         "min_panels_per_chord": int(sm.min_panels_per_chord),
+        "span_anisotropy_max": round(float(sm.span_anisotropy_max), 6),
+        "tip_refine_factor": round(float(sm.tip_refine_factor), 6),
         "collar_le_rows": int(sm.collar_le_rows),
         "collar_te_rows": int(sm.collar_te_rows),
         "collar_depth_h_ratio": round(float(sm.collar_depth_h_ratio), 6),
@@ -339,11 +341,8 @@ def _export_one_blendednet_loft(task: dict[str, object]) -> tuple[str, str]:
     out_path = Path(str(task["out_path"]))
     sha16 = str(task["sha16"])
     surf = read_blendednet_vtk(vtk_path)
-    eff_method = str(task.get("meshing_method", "gmsh5_collar_frontal"))
-    xyz, faces = slice_surface_universal(
-        surf["points"],
-        surf["faces"],
-        method=eff_method,
+    xyz, faces = mesh_geometry_universal(
+        Geometry3D.from_surface(surf["points"], surf["faces"]),
         target_faces=int(task["target_faces"]),
         min_half_thickness_ratio=float(task["min_half_thickness_ratio"]),
     )

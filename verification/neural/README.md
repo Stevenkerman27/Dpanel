@@ -180,3 +180,30 @@ python -m tools.neural.benchmark_half --case profile --out models/rans_head/half
   & 'C:/Users/zyx20/anaconda3/envs/myml/python.exe' -B -m tools.neural.verify_half_curv_v8_freewake --compact --samples-cache models/rans_head/20261222_gmsh5_half_curv_v8/remote_rans_v8_samples.json --out models/rans_head/half_exact_replay
   ```
 - 产物与可视化（`models/rans_head/20261222_half_exact_envelope_v8/`）：`fig1_bwb_half_curv_v8.png`（注：因 `.58` 尚未同步新代码，BWB 与 `Double-Delta` 样片显式回退至修复前缓存）、`fig2_deltas_wings_half_curv_v8.png`、`fig3_freeass_random_families_v8.png`、`fig4_freewake_4metrics_v8.png`、`solver_bench.json`、`v8_freewake_verification_report.json`。受影响回归测试集 **`85/85`** 全过。
+
+---
+
+## 7. 统一纯几何网格入口与跨族鲁棒性复核（2026-12-23，`20261223_unified_geom_mesher_v9`）
+
+在 `v8` 基础上彻底移除 5 处非几何信息依赖，所有 5 大 RANS 数据集与全部 13 族 `freeAss` 均通过单一纯几何入口 **`mesh_geometry_universal(Geometry3D)`**（配置 `rans_smoothing_v9` / `gmsh5_unified_geom_v9`）：
+
+1. **已消除的非几何依赖**：① 拆分式网格入口收拢为单一 `mesh_geometry_universal(Geometry3D)`（旧包装函数仅作坐标转发）；② 移除 `Double-Delta` 上游 `kink_y = bw2_frac * y_max` 提示，改为窗口化割线折角自动检测；③ 移除 `target_faces_single`/`target_faces_multi` 双预算键，统一为单一 `base_target_faces: 1350`（schema 显式拒绝旧双键）；④ `freeass_spec_to_geometry3d` 彻底剥离 `parent`/`tip_parent`/`type`/`sym`/`role`/`family`/`reference_chord`/`scale_m` 与 `declared_te_polylines`；⑤ 移除垂尾人工 `te_bevel`（全构型锐后缘 `closed_te=True`）。
+2. **网格效率与鲁棒性升级**：单翼引入各向异性展向度量（`span_anisotropy_max=1.75`）、`collar_te_rows=3`（`collar_depth_h_ratio=1.28`, `collar_max_chord_frac=0.19`）与外 15% 展长翼尖加密（`tip_refine_factor=0.58`）；多体采用自动 `y=0` 镜像补全（仅对 `y_cent < 0` 镜像以避免右半域重复共面切片）、顺序二元 `occ.fuse`、无全局机身下限的逐实体精细 3D 尺寸场及纯几何面积预算保护；`automatic_wake.py` 新增凸脊+竖向尾翼纯几何自动尾缘过滤、最长连续 `y`-单调壁面边子链裁剪与逐组桥接回退；`exact_bridge.py` 修复冻结 dataclass 上 `object.__setattr__` 赋值。
+
+### 四项实验战役实测结果
+
+| 战役 | 指标 | `v9` 实测结果 |
+|---|---|---|
+| **1. 零标签与跨源不变性** | 5 架 `freeAss` 篡改全部非几何标签（`family/geom_id/scale_m/ref_*/role/parent/tip_parent/sym/type`） | **`5/5` `bitwise_identical=True`、`watertight=True`** |
+| **1. 自动折点检测** | `Double-Delta`（零 `kink_y` 提示） | `200401-6NM` 误差 **`0.002%` span**（`6.618 vs 6.6185`）；`10040101SU` **`0.253%` span**（`6.918 vs 6.880`） |
+| **2. 10 构型 × 5 档网格收敛**（`mesh_scale ∈ [1.32..0.64]`） | 默认档 `CL` 误差 vs 最细 `0.64` 档；尾迹组数稳定性 | `PROWIM` `7.20% →` **`1.30%`**（`p95_AR=3.95`）、`OptiWing3D 1.48%`、`Delta_65 0.00%`、`Delta_75 0.07%`、`Double_Delta 0.20%`、`BWB_geom_033 0.46%`（`p95_AR=2.98`）、`BWB_geom_949 0.09%`、`freeAss_canard` **`grp=[4,4,4,4,4]`**（`5.50%`）、`freeAss_box` **`[3,3,3,3,3]`**（`3.88%`）、`freeAss_ttail` **`[3,3,3,3,3]`**（`1.64%`）。*注：`Delta_65/75` 在 `α=12°` 下 `nonlinear_success=True, kutta_ok=True, pressure_kutta_rms=2e-13`，仅 `opt_ok=False` 记 `fixed_kutta_failed`。* |
+| **3. 39 架 13 族 `freeAss` 压测** | 水密性 / 固定尾迹 / `AR>15` / 次翼弦向分辨率 | **`39/39` 水密**（`y0_pinch_edges=0`, `min_y ≥ 0`）；固定尾迹 **`36/39`**（诚实记录 3 例边界：`twin_fuselage_s211/s312` H 尾封闭框架撞尾迹、`canard_layout_s323` `fixed_nonlinear_failed`）；`AR>15` 中位 **`0.00%`** / 均值 **`0.0417%`**（vs `v8 1.00%`）；次翼 `ppc` 中位 **`6.73`**（vs `v8 2.60`） |
+| **4. 自由尾迹四项工程指标** | ① `-5°..20°` L1；② 核半径 `0.035/0.05/0.075` 极差；③ 耗时；④ 13 族相关性 | ① **`18/36 (50.0%)`**（vs `v8 9/24 = 37.5%`：`Delta_65 6/6, OptiWing3D 5/6, canard 4/6, ttail 2/6, box 1/6, BWB_033 0/6 [iters=25]`）；② `BWB 0.12%`、`Delta_65 0.002%`、`canard 0.46%`；③ 中位 `freeAss` 剖分 `2.523 s` / 固定 `3.154 s` / 自由 `48.648 s`（RTX 5060 单翼 `1508` 半面 `fixed_warm 875.7 ms`, `free_cached 1272.2 ms`, 三载荷伴随 `27.9 s`）；④ 13 族固定 vs 自由 `CL corr =` **`0.8914`**（`free 4/12` 达 L1） |
+
+- **复现命令**：
+  ```powershell
+  & 'C:/Users/zyx20/anaconda3/envs/myml/python.exe' -B -m tools.neural.audit_half_rans --case all --out models/rans_head/v9_replay/audit.json
+  & 'C:/Users/zyx20/anaconda3/envs/myml/python.exe' -B -m tools.neural.benchmark_half --case solver --out models/rans_head/v9_replay/solver_bench.json
+  & 'C:/Users/zyx20/anaconda3/envs/myml/python.exe' -B -u -m tools.neural.study_unified_mesher_robustness --out models/rans_head/v9_replay
+  ```
+- **产物与图表**（`models/rans_head/20261223_unified_geom_mesher_v9/`）：`audit_contracts_and_solve.json`、`solver_bench.json`、`v9_robustness_report.json`、`fig1_unified_single_body_v9.png`、`fig2_unified_freeass_13families_v9.png`、`fig3_grid_convergence_10geoms_v9.png`、`fig4_freewake_4metrics_v9.png`。受影响回归测试集 **`95/95`** 全过（`test_automatic_wake.py` + `invariance` 修复后复测 `14/14` 全过）。**尚未启动任何批量数据集预计算或神经网络训练。**

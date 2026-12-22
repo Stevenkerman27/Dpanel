@@ -222,7 +222,7 @@
 - [x] **P3 半模实现复审**：[Gmsh 几何、DPanel 出口、标签、VJP 选模与回退成本](../verification/neural/README.md)。
 - [x] **P3 验证范围**：按 [AGENTS.md](../AGENTS.md) 的风险与用途原则区分日常迭代和正式验收。
 - [x] **半模效率定位**：[本机 Gmsh、白盒伴随、正式 Fast 权重与展向统计复用对照](../verification/neural/README.md)。
-- [x] **半模批量制标前验收**：已完成 P0/P1 半模 `symmetry_factor`、`Dual-P1` 统一入口与独立 `loads_proj`、`features_v3` 分部件隔离与同前向 `section_stats` 复用、`Gmsh` 会话/线程锁、`y=0` 捏合边翻转及精确外包络本地验证（`audit_half_rans.py` 全过、回归 `85/85` 全过，见[复核](../verification/neural/README.md)）；**等待用户明确指令及远程 `.58` 同步后再启动批量制标**。
+- [x] **半模批量制标前验收**：已完成 P0/P1 半模契约与 **`v9` 统一纯几何网格入口（`mesh_geometry_universal` / `rans_smoothing_v9` / `gmsh5_unified_geom_v9`）** 本地验证（`5/5` 元数据打乱位级一致、自动折点 `0.002%–0.253%` span、10 构型 × 5 档收敛 `PROWIM 7.20%→1.30%`、39/39 13 族 `freeAss` 水密且固定尾迹 `36/39`、`-5°..20°` L1 `18/36=50.0%` 较 `v8` `37.5%` 提升、`audit_half_rans.py` 与 `95/95` pytest 全过，见[复核](../verification/neural/README.md)）；**等待用户明确指令后再启动批量制标或训练**。
 - [x] **P3 全量训练复审**：[冻结模型验证集全分母重放、跨入口反例与协作建议](../verification/neural/README.md)。
 - [ ] **P3 数据与验收修复**：固定尾迹准入、缓存与划分校验、真实测点、部件一致性、约束报告、独立评估及涡线面积门槛变更的四项对照。
 - [ ] **P3 物理+AI 混合增强**：按 [P3 路线图](ROADMAP_P3_NEURAL.md) 分别验收跨几何载荷、壁面场、梯度、吞吐与可信度。

@@ -19,7 +19,7 @@ from panel.mesh_quality import compute_mesh_quality_metrics
 from panel.neural.exact_bridge import build_panel_mesh, panel_state_acceptance, solve_exact_panel_outlet
 from panel.neural.features import build_derived_features, face_neighbors_k3
 from panel.neural.sensors import integrate_surface_loads, project_surface_rans_to_panel
-from panel.universal_mesher import mesh_analytical_planform_universal
+from panel.universal_mesher import Geometry3D, mesh_geometry_universal
 from tools.neural.external_adapters import naca4_section
 from tools.neural.train_surrogate import evaluate_surrogate
 from tools.neural.training_common import (
@@ -40,8 +40,8 @@ def make_mesh(shape, budget):
     y = np.linspace(0, span, 201)
     le = y * 0 if shape == "rect" else y / span
     started = perf_counter()
-    x, f, meta = mesh_analytical_planform_universal(
-        y, le, np.ones_like(y), lambda u: naca4_section("0010", u),
+    x, f, meta = mesh_geometry_universal(
+        Geometry3D.from_planform(y, le, np.ones_like(y), lambda u: naca4_section("0010", u)),
         target_faces=budget, half_model=True, return_meta=True,
     )
     dt = perf_counter() - started

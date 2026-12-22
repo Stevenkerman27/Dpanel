@@ -39,9 +39,8 @@ from panel.loft_mesh import (
     smooth_chord_counts,
 )
 from panel.universal_mesher import (
-    mesh_analytical_planform_universal,
-    mesh_sections_universal,
-    slice_surface_universal,
+    Geometry3D,
+    mesh_geometry_universal,
 )
 from panel.neural import (
     load_rans_mesh_smoothing_config,
@@ -370,12 +369,8 @@ def _build_optiwing3d_mesh(
     zu_all = np.asarray([zu_9[0]] + zu_9 + [zu_9[-1]], dtype=np.float64)
     zl_all = np.asarray([zl_9[0]] + zl_9 + [zl_9[-1]], dtype=np.float64)
     x_all = np.broadcast_to(xi[None, :], zu_all.shape).copy()
-    return mesh_sections_universal(
-        y_grid,
-        x_all,
-        zu_all,
-        x_all,
-        zl_all,
+    return mesh_geometry_universal(
+        Geometry3D.from_sections(y_grid, x_all, zu_all, x_all, zl_all),
         target_faces=eff_tf,
         min_half_thickness_ratio=min_ht,
     )
@@ -569,12 +564,8 @@ def _build_delta_wing_mesh(
     y_probe = np.linspace(0.0, y_end, 201)
     x_le_p = y_probe * tan_sw
     x_te_p = np.full_like(y_probe, cr)
-    return mesh_analytical_planform_universal(
-        y_probe,
-        x_le_p,
-        x_te_p,
-        lambda u: naca4_section(naca, u),
-        method=sm.engine,
+    return mesh_geometry_universal(
+        Geometry3D.from_planform(y_probe, x_le_p, x_te_p, lambda u: naca4_section(naca, u)),
         target_faces=eff_tf,
     )
 
@@ -799,7 +790,7 @@ def extract_double_delta_mesh_from_vtu(
     pts: np.ndarray,
     faces: np.ndarray,
     *,
-    bw2_frac: float = 0.35,
+    bw2_frac: float | None = None,
     target_faces: int | None = None,
     chord: int | None = None,
     span: int | None = None,
@@ -807,24 +798,24 @@ def extract_double_delta_mesh_from_vtu(
     min_half_thickness_ratio: float | None = None,
     **_: object,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Extract a watertight kink-aligned symmetric Double-Delta wing via pure-geometry Gmsh 5."""
+    """Extract a watertight symmetric Double-Delta wing via unified pure-geometry ``mesh_geometry_universal``.
+
+    ``bw2_frac`` and ``tip_clip`` are ignored for default ``v9`` meshing; planform kinks are
+    detected purely from 3D surface coordinates.
+    """
+    del bw2_frac, tip_clip
     sm = load_rans_mesh_smoothing_config().surface_meshing
     if target_faces is not None:
         eff_tf: int | None = int(target_faces)
     elif chord is not None or span is not None:
         eff_tf = max(120, 4 * int(chord or 22) * int(span or 20))
     else:
-        eff_tf = int(sm.target_faces_single)
+        eff_tf = int(sm.base_target_faces)
     eff_mht = sm.min_half_thickness_ratio if min_half_thickness_ratio is None else float(min_half_thickness_ratio)
-    y_max = float(np.asarray(pts, dtype=np.float64)[:, 1].max())
-    return slice_surface_universal(
-        pts,
-        faces,
-        method=sm.engine,
+    return mesh_geometry_universal(
+        Geometry3D.from_surface(pts, faces),
         target_faces=eff_tf,
-        tip_clip=tip_clip,
         min_half_thickness_ratio=eff_mht,
-        kink_y=float(bw2_frac) * y_max,
     )
 
 
@@ -1082,12 +1073,8 @@ def _build_prowim_wing_mesh(
     x_all = np.vstack([xj, xj])
     zu_all = np.vstack([zu, zu])
     zl_all = np.vstack([zl, zl])
-    return mesh_sections_universal(
-        y_st,
-        x_all,
-        zu_all,
-        x_all,
-        zl_all,
+    return mesh_geometry_universal(
+        Geometry3D.from_sections(y_st, x_all, zu_all, x_all, zl_all),
         target_faces=eff_tf,
         min_half_thickness_ratio=sm.min_half_thickness_ratio,
     )

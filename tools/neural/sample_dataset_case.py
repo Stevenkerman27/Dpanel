@@ -566,7 +566,7 @@ def _build_preview_payload(
 
 def _preview_blendednet(data_root: Path, rng: random.Random, *, geom_name: str | None, case_name: str | None, t0: float) -> dict:
     from panel.neural import load_rans_mesh_smoothing_config
-    from panel.universal_mesher import slice_surface_universal
+    from panel.universal_mesher import Geometry3D, mesh_geometry_universal
     from tools.neural.blendednet_io import load_blendednet_cases, read_blendednet_vtk
 
     sm = load_rans_mesh_smoothing_config().surface_meshing
@@ -594,14 +594,12 @@ def _preview_blendednet(data_root: Path, rng: random.Random, *, geom_name: str |
             faces = np.asarray(d["faces"], dtype=np.int64)
             export_mode = str(d["export_mode"].item()) if "export_mode" in d else "gmsh5_universal_v7"
         else:
-            xyz, faces = slice_surface_universal(
-                surf["points"],
-                surf["faces"],
-                method=sm.engine,
-                target_faces=sm.target_faces_single,
+            xyz, faces = mesh_geometry_universal(
+                Geometry3D.from_surface(surf["points"], surf["faces"]),
+                target_faces=sm.base_target_faces,
                 min_half_thickness_ratio=sm.min_half_thickness_ratio,
             )
-            export_mode = "gmsh5_universal_v7_live"
+            export_mode = f"{sm.mesher_version}_live"
         cp_proj, _ = project_surface_rans_to_panel(
             surf["face_centers"], surf["face_normals"], surf["face_areas"],
             surf["face_cp"], surf["face_cf"], xyz, faces,
