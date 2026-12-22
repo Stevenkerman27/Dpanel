@@ -10,6 +10,8 @@ from .features import (
     PanelOutlet,
     SurfaceGeometry,
     _gather_neighbors,
+    _mirror_self_edge_mask,
+    _reflect_y_on_mask,
     build_derived_features,
     build_geometry_features,
     feature_dims,
@@ -56,10 +58,11 @@ def surface_h1_norm(
     l2_term = (l2_face * area_norm).sum(dim=1).mean()
 
     if gamma_smooth > 0.0:
+        is_mir = _mirror_self_edge_mask(geom.neighbors, geom.neighbor_mask)
         p_nbr = _gather_neighbors(p_norm, geom.neighbors)      # [B, N, 3]
-        f_nbr = _gather_neighbors(f_norm, geom.neighbors)      # [B, N, 3, 3]
-        c_nbr = _gather_neighbors(geom.centers, geom.neighbors)
-        n_nbr = _gather_neighbors(geom.normals, geom.neighbors)
+        f_nbr = _reflect_y_on_mask(_gather_neighbors(f_norm, geom.neighbors), is_mir)  # [B, N, 3, 3]
+        c_nbr = _reflect_y_on_mask(_gather_neighbors(geom.centers, geom.neighbors), is_mir)
+        n_nbr = _reflect_y_on_mask(_gather_neighbors(geom.normals, geom.neighbors), is_mir)
         inv_l = (1.0 / geom.ref_length.clamp_min(1e-12))[:, None, None, None]
         d2 = ((c_nbr - geom.centers.unsqueeze(2)) * inv_l).square().sum(dim=-1) + float(eps_h)
 
@@ -254,14 +257,21 @@ class HybridAeroModel(nn.Module):
         reynolds: float | torch.Tensor,
         *,
         panel_outlet: PanelOutlet | None = None,
-        symmetry_factor: float = 1.0,
+        symmetry_factor: float | torch.Tensor | None = None,
         return_balance: bool = False,
     ) -> dict[str, object]:
         surrogate_balance = None
         fv = self.feature_version
-        precomputed_geom = build_geometry_features(
-            geom, alpha_deg, mach, reynolds, feature_version=fv
-        )
+        st_reuse = None
+        if fv == "v3":
+            geom_feat, global_cond, s_tilde, re_x, st_reuse = build_geometry_features(
+                geom, alpha_deg, mach, reynolds, feature_version=fv, return_section_stats=True
+            )
+            precomputed_geom = (geom_feat, global_cond, s_tilde, re_x)
+        else:
+            precomputed_geom = build_geometry_features(
+                geom, alpha_deg, mach, reynolds, feature_version=fv
+            )
         if panel_outlet is None:
             if self.panel_surrogate is None:
                 raise ValueError("Fast Mode requires panel_surrogate, or supply exact panel_outlet")
@@ -282,6 +292,7 @@ class HybridAeroModel(nn.Module):
         derived = build_derived_features(
             geom, panel_outlet, alpha_deg, mach, reynolds,
             precomputed_geom=precomputed_geom,
+            section_stats=st_reuse,
             feature_version=fv,
         )
         if return_balance:

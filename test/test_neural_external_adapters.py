@@ -10,12 +10,22 @@ import pytest
 import torch
 from torch.utils.data import DataLoader
 
+from panel.loft_mesh import (
+    le_fractions,
+    loft_sections_symmetric,
+    oblique_spanwise,
+    section_to_ring,
+    slice_tri_surface_to_loft,
+    smooth_chord_counts,
+)
 from panel.neural import (
     AphynityCorrectionNet,
     HybridAeroModel,
     VirtualSensorSuite,
     build_panel_mesh,
     compact_surface_mesh,
+    compute_le_cp_jump_metrics,
+    compute_mesh_quality_metrics,
 )
 from tools.neural.external_adapters import (
     _build_delta_wing_mesh,
@@ -49,7 +59,7 @@ def test_loft_symmetric_wing_delta_and_optiwing_build_clean_panel_mesh():
         xyz_d, f_d, ref_area=0.246673, ref_chord=0.43576, ref_point=(0.43576, 0.0, 0.0), symmetry=True
     )
     assert len(pm_d.groups) == 1
-    assert len(pm_d.xyz) == len(xyz_d)
+    assert pm_d.half_model is True and pm_d.n_half_vertices == len(xyz_d) and pm_d.n_half_faces == len(f_d)
 
     # 2. Synthetic OptiWing3D 9-station loft
     ys = np.linspace(0.1, 2.2333333, 9)
@@ -66,7 +76,7 @@ def test_loft_symmetric_wing_delta_and_optiwing_build_clean_panel_mesh():
     xyz_o, f_o, _ = compact_surface_mesh(xyz_o, f_o)
     pm_o = build_panel_mesh(xyz_o, f_o, ref_area=5.0, ref_chord=1.0, ref_point=(0.25, 0.0, 0.0), symmetry=True)
     assert len(pm_o.groups) == 1
-    assert len(pm_o.xyz) == len(xyz_o)
+    assert pm_o.half_model is True and pm_o.n_half_vertices == len(xyz_o) and pm_o.n_half_faces == len(f_o)
 
 
 def test_map_taps_to_faces_separates_upper_lower_and_masks_nonfinite():
@@ -270,3 +280,77 @@ def test_split_by_geometry_unifies_identical_mesh_aliases():
         tr_names = {r["geom_name"] for r in tr}
         twins_in_tr = {"g_00", "g_00_twinA", "g_00_twinB"} & tr_names
         assert len(twins_in_tr) in (0, 3)
+
+
+def test_mesh_quality_conditioning_delta_optiwing_and_bwb_helpers():
+    # 1. Swept delta wings (55/65/75 deg) satisfy strict AR bounds via native loft_mesh and build clean wake meshes.
+    for sw, bh in ((55.0, 0.456), (65.0, 0.303), (75.0, 0.174)):
+        xd, fd = _build_delta_wing_mesh(sw, "0010", c_root=0.65, b_half=bh)
+        xd, fd, _ = compact_surface_mesh(xd, fd)
+        q = compute_mesh_quality_metrics(xd, fd)
+        assert q["p95_ar"] < 6.5, f"delta sw={sw}: p95_ar={q['p95_ar']}"
+        assert q["max_ar"] < 15.0, f"delta sw={sw}: max_ar={q['max_ar']}"
+        assert q["pct_ar_gt_15"] == 0.0, f"delta sw={sw}: pct_ar_gt_15={q['pct_ar_gt_15']}"
+        pm = build_panel_mesh(xd, fd, ref_area=0.20, ref_chord=0.43, ref_point=(0.43, 0.0, 0.0), symmetry=True)
+        assert pm.half_model is True and pm.n_half_faces == len(fd)
+        assert len(pm.groups) == 1
+        # Half-model output strictly on y >= 0, internal solver mirror strictly bilateral
+        assert float(xd[:, 1].min()) >= -1e-8
+        assert np.isclose(pm.xyz[pm.faces].mean(axis=1)[:, 1].sum(), 0.0, atol=1e-10)
+
+    # 2. OptiWing3D loft satisfies p95_ar < 6.0, pct_ar_gt_15 < 0.5% and builds clean wake mesh.
+    ys = np.linspace(0.1, 2.2333333, 9)
+    x_u = np.linspace(1.0, 0.0, 96)
+    x_l = np.linspace(0.0, 1.0, 96)
+    zu, zl = naca4_section("2412", x_u[::-1])
+    coords = np.zeros((9, 192, 2), dtype=np.float64)
+    for s in range(9):
+        coords[s, :96, 0] = x_u
+        coords[s, :96, 1] = zu[::-1]
+        coords[s, 96:, 0] = x_l
+        coords[s, 96:, 1] = zl
+    xo, fo = _build_optiwing3d_mesh(coords, ys)
+    xo, fo, _ = compact_surface_mesh(xo, fo)
+    qo = compute_mesh_quality_metrics(xo, fo)
+    assert qo["p95_ar"] < 6.0, f"optiwing3d p95_ar={qo['p95_ar']}"
+    assert qo["pct_ar_gt_15"] < 0.5, f"optiwing3d pct_ar_gt_15={qo['pct_ar_gt_15']}"
+    pm_o = build_panel_mesh(xo, fo, ref_area=5.0, ref_chord=1.0, ref_point=(0.25, 0.0, 0.0), symmetry=True)
+    assert len(pm_o.groups) == 1
+
+    # 3. Native loft_mesh slicing round-trip preserves symmetry, watertightness, and clean wake topology.
+    x_src, f_src = _build_delta_wing_mesh(60.0, "2412", c_root=0.80, b_half=0.45, chord=16, span=14)
+    x_sl, f_sl = slice_tri_surface_to_loft(x_src, f_src, chord=14, span=12, tip_clip=0.96)
+    x_sl, f_sl, _ = compact_surface_mesh(x_sl, f_sl)
+    pm_sl = build_panel_mesh(x_sl, f_sl, ref_area=0.36, ref_chord=0.53, ref_point=(0.4, 0.0, 0.0), symmetry=True)
+    assert len(pm_sl.groups) == 1
+    assert np.isclose(x_sl[f_sl].mean(axis=1)[:, 1].sum(), 0.0, atol=1e-10)
+
+    # 4. smooth_chord_counts & le_fractions & oblique_spanwise invariants
+    u = le_fractions(12, 0.58)
+    assert u[0] == 0.0 and u[-1] == 1.0 and np.all(np.diff(u) > 0.0)
+    sc = smooth_chord_counts([22, 18, 6, 4], max_step=2, min_count=4)
+    assert np.all(np.abs(np.diff(sc)) <= 2) and np.all(sc >= 4)
+    ys_ob = oblique_spanwise(np.linspace(0.0, 1.0, 51), np.linspace(0.0, 1.5, 51), np.linspace(1.0, 1.7, 51), span_count=12, reference_chord=1.0)
+    assert len(ys_ob) == 13 and ys_ob[0] == 0.0 and ys_ob[-1] == 1.0 and np.all(np.diff(ys_ob) > 0.0)
+
+    # 5. compute_le_cp_jump_metrics returns exact zero jump on constant Cp
+    le_j = compute_le_cp_jump_metrics(xo, fo, np.full(len(fo), -0.5))
+    assert le_j["le_edge_count"] > 0 and le_j["max_le_dcp"] == 0.0
+    assert le_j["p90_spanwise_le_dcp"] == 0.0 and le_j["max_spanwise_le_dcp"] == 0.0
+
+    # 6. Drooped/tapered wingtip (dz/dy = -0.25) with beveled tip cap never triggers spurious wake ridge
+    y_dr = np.linspace(0.0, 0.8, 11)
+    u_dr = le_fractions(12, 0.66)
+    zu_u, zl_u = naca4_section("0012", u_dr)
+    rings_dr = []
+    for yj in y_dr:
+        ch = 1.0 - 0.55 * (yj / 0.8)
+        x0 = 0.7 * yj
+        z0 = -0.25 * yj
+        rings_dr.append(section_to_ring(x0 + ch * u_dr, float(yj), z0 + ch * zu_u, z0 + ch * zl_u))
+    x_dr, f_dr = loft_sections_symmetric(rings_dr, cap=True)
+    x_dr, f_dr, _ = compact_surface_mesh(x_dr, f_dr)
+    q_dr = compute_mesh_quality_metrics(x_dr, f_dr)
+    assert q_dr["pct_ar_gt_15"] == 0.0, f"drooped tip pct_ar_gt_15={q_dr['pct_ar_gt_15']}"
+    pm_dr = build_panel_mesh(x_dr, f_dr, ref_area=0.9, ref_chord=0.72, ref_point=(0.5, 0.0, 0.0), symmetry=True)
+    assert len(pm_dr.groups) == 1

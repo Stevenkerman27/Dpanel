@@ -32,16 +32,31 @@ from tools.neural.unified_db import UNIFIED_SCHEMA
 def test_default_rans_config_loads_and_matches_schema():
     cfg = load_rans_mesh_smoothing_config()
     assert cfg.schema == RANS_MESH_SMOOTHING_SCHEMA_ID
-    assert cfg.config_version == "rans_smoothing_v3"
-    assert cfg.projection.projection_version == "6d_area_weighted_v3"
-    assert cfg.projection.k_nearest == 8
-    assert cfg.projection.normal_weight == pytest.approx(0.08)
+    assert cfg.config_version == "rans_smoothing_v8"
+    assert cfg.projection.projection_version == "dual_p1_conservative_v8"
+    assert cfg.projection.k_nearest == 12
+    assert cfg.projection.normal_weight == pytest.approx(0.15)
     assert cfg.projection.preserve_loads is True
     assert cfg.taps.k_nearest == 3
-    assert cfg.mesh_extraction.blendednet_vsp.tess_w == 25
-    assert cfg.mesh_extraction.blendednet_vsp.sect_tess_u == (1, 6, 2, 10)
+    assert cfg.taps.tip_margin_frac == pytest.approx(0.985)
+    assert cfg.taps.max_dist_chord_frac == pytest.approx(0.06)
+    assert cfg.taps.section_tap_stride == 2
+    sm = cfg.surface_meshing
+    assert sm.mesher_version == "gmsh5_half_curv_v8"
+    assert sm.engine == "gmsh5_collar_frontal"
+    assert sm.half_model is True
+    assert sm.target_faces_single == 1050
+    assert sm.target_faces_multi == 1700
+    assert sm.min_panels_per_chord == 7
+    assert sm.collar_le_rows == 3
+    assert sm.collar_te_rows == 2
+    assert sm.n_circ_fuselage == 18
+    assert sm.grow_ratio == pytest.approx(1.20)
+    assert sm.flat_coarsen_factor == pytest.approx(1.75)
+    assert sm.curvature_turn_deg == pytest.approx(14.0)
     assert RANS_MESH_SMOOTHING_JSON_SCHEMA["properties"]["schema"]["const"] == RANS_MESH_SMOOTHING_SCHEMA_ID
     assert len(cfg.fingerprint()) == 16
+    assert len(cfg.meshing_fingerprint()) == 16
 
 
 def test_rans_config_validation_rejects_invalid_inputs():
@@ -52,6 +67,12 @@ def test_rans_config_validation_rejects_invalid_inputs():
     d_extra["projection"]["unknown_knob"] = 123
     with pytest.raises(ValueError, match="unexpected extra keys"):
         validate_rans_mesh_smoothing_dict(d_extra)
+
+    # Dataset-specific legacy block must be rejected
+    d_legacy = copy.deepcopy(base)
+    d_legacy["mesh_extraction"] = {}
+    with pytest.raises(ValueError, match="unexpected extra keys"):
+        validate_rans_mesh_smoothing_dict(d_legacy)
 
     # Boolean passed for integer field
     d_bool = copy.deepcopy(base)
@@ -65,17 +86,17 @@ def test_rans_config_validation_rejects_invalid_inputs():
     with pytest.raises(ValueError, match=">= 0.0"):
         validate_rans_mesh_smoothing_dict(d_nw)
 
-    # Invalid sect_tess_u length
-    d_stu = copy.deepcopy(base)
-    d_stu["mesh_extraction"]["blendednet_vsp"]["sect_tess_u"] = [1, 2, 3]
-    with pytest.raises(ValueError, match="length 4"):
-        validate_rans_mesh_smoothing_dict(d_stu)
+    # Invalid min_panels_per_chord range
+    d_step = copy.deepcopy(base)
+    d_step["surface_meshing"]["min_panels_per_chord"] = 2
+    with pytest.raises(ValueError, match=">= 4"):
+        validate_rans_mesh_smoothing_dict(d_step)
 
-    # Odd cap_panels
-    d_cap = copy.deepcopy(base)
-    d_cap["mesh_extraction"]["mf_vortexnet_delta"]["cap_panels"] = 3
-    with pytest.raises(ValueError, match="even integer"):
-        validate_rans_mesh_smoothing_dict(d_cap)
+    # Invalid tip_margin_frac > 1.0
+    d_tip = copy.deepcopy(base)
+    d_tip["taps"]["tip_margin_frac"] = 1.2
+    with pytest.raises(ValueError, match="<= 1.0"):
+        validate_rans_mesh_smoothing_dict(d_tip)
 
 
 def test_cross_entrypoint_defaults_and_fingerprint_binding():
@@ -123,10 +144,52 @@ def test_cross_entrypoint_defaults_and_fingerprint_binding():
         wake_chords=4.0,
         rans_smoothing_config=cfg_alt,
     )
-    assert fp0["projection_k_nearest"] == 8
+    assert fp0["projection_k_nearest"] == 12
     assert fp1["projection_k_nearest"] == 4
     assert fp0["fingerprint"] != fp1["fingerprint"]
     assert fp0["rans_smoothing_fp"] != fp1["rans_smoothing_fp"]
+
+
+def test_quadrature_projection_prevents_thin_le_bleed_and_reduces_jump():
+    # Thin sharp-LE delta wing: upper Cp = -2.0 near LE -> -0.5 aft; lower Cp = +0.4 uniformly.
+    wing = make_wing(chord_panels=6, span_panels=6, span=2.0, thickness=0.06, wake_panels=2)
+    tris = wing.xyz[wing.faces]
+    c = tris.mean(axis=1)
+    cr = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    nrm = np.linalg.norm(cr, axis=1)
+    a = 0.5 * nrm
+    n = cr / np.maximum(nrm[:, None], 1e-30)
+
+    # Build a dense source cloud on both upper and lower faces (subdivided 4 points per face).
+    src_c, src_n, src_a, src_cp, src_cf = [], [], [], [], []
+    for fi in range(len(wing.faces)):
+        if abs(n[fi, 2]) < 0.2:
+            continue
+        is_up = n[fi, 2] > 0.0
+        v0, v1, v2 = tris[fi]
+        for b0, b1, b2 in ((0.6, 0.2, 0.2), (0.2, 0.6, 0.2), (0.2, 0.2, 0.6), (1/3, 1/3, 1/3)):
+            pt = b0 * v0 + b1 * v1 + b2 * v2
+            src_c.append(pt)
+            src_n.append(n[fi])
+            src_a.append(0.25 * a[fi])
+            src_cp.append(-2.5 * np.exp(-6.0 * pt[0]) if is_up else 0.4)
+            src_cf.append(np.array([0.002, 0.0, 0.0]))
+    src_c = np.asarray(src_c)
+    src_n = np.asarray(src_n)
+    src_a = np.asarray(src_a)
+    src_cp = np.asarray(src_cp)
+    src_cf = np.asarray(src_cf)
+
+    cp_q, _ = project_surface_rans_to_panel(
+        src_c, src_n, src_a, src_cp, src_cf, wing.xyz, wing.faces, preserve_loads=False
+    )
+    up_mask = n[:, 2] > 0.2
+    lo_mask = n[:, 2] < -0.2
+    # Lower surface must have zero suction bleed from upper surface.
+    assert np.allclose(cp_q[lo_mask], 0.4, atol=1e-6)
+    # Upper surface LE faces must stay strictly negative and smooth.
+    assert float(cp_q[up_mask].min()) < -1.0
+    assert float(cp_q[up_mask].max()) < 0.0
 
 
 def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
@@ -205,7 +268,8 @@ def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
     rec_dense = _base_rec("dense_c0", "blendednet")
     rec_dense["cp_rans"] = torch.full((nf,), -0.35, dtype=torch.float32)
     rec_dense["cf_rans"] = torch.tensor([[0.002, 0.0, 0.0]], dtype=torch.float32).repeat(nf, 1)
-    rec_dense["cf_rans"][0, 0] = -0.001  # Force one separated face
+    pos_faces = np.flatnonzero(xyz[faces].mean(axis=1)[:, 1] > 1e-5)
+    rec_dense["cf_rans"][int(pos_faces[0]), 0] = -0.001  # Force one separated face on y >= 0 half-model
 
     rec_tap = _base_rec("tap_c0", "optiwing3d")
     rec_tap["tap_face_idx"] = torch.tensor([[0, 1], [2, 3]], dtype=torch.int32)
@@ -259,6 +323,8 @@ def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
                 sys.executable,
                 "-m",
                 "tools.neural.sample_dataset_case",
+                "--mode",
+                "full",
                 "--dataset",
                 ds_key,
                 "--manifest",
@@ -283,6 +349,8 @@ def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
     assert pd["guards"]["suction_saturation"] is True
     assert pd["guards"]["pred_cd_err_counts"] is not None
     flds = pd["fields"]
+    nf_half = int(len(pos_faces))
+    assert pd["case_info"]["n_faces"] == nf_half
     for k in (
         "cp", "cp_rans_head", "cp_rans_true", "cp_err_head",
         "cp_delta_panel", "cp_delta", "cp_delta_true", "cp_delta_err",
@@ -291,7 +359,7 @@ def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
         "mach_panel", "mach_head", "mach_true", "mach_err",
         "cd_dens_panel", "cd_dens_head", "cd_dens_true", "cd_dens_err",
     ):
-        assert flds[k] is not None and len(flds[k]) == nf
+        assert flds[k] is not None and len(flds[k]) == nf_half
         assert np.isfinite(flds[k]).all()
     assert pd["metrics"]["sep_area_frac_true"] > 0.0
 

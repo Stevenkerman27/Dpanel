@@ -157,3 +157,26 @@ python -m tools.neural.benchmark_half --case profile --out models/rans_head/half
 可追加 `--samples models/rans_head/20261222_gmsh5_half_curv_v8/remote_rans_v8_samples.json` 重放五个缓存半模（SHA-256 前缀 `fdf337d604e9`，坐标和 Cp 仅保留五位小数）。[脚本](../../tools/neural/audit_half_rans.py) 为观测探针，不将运行成功视为达标。本次分开运行 contracts 与 solve，见 [契约结果](../../models/rans_head/20261222_half_review/contracts.json)、[求解结果](../../models/rans_head/20261222_half_review/loads.json)。工作区文件 SHA-256 前缀：网格器 `b05594523368`、配置 `0409f2254208`、特征 `14221cdeedd0`、拼批 `fc53979f1048`、代理训练 `646623b47e50`、统一库 `eebb95b4a47e`。
 
 历史汇总位于 `models/rans_head/{20261220_features_v3_cv5,20261221_stage_c_saturation_guards}/cv5_oof_summary.json` 与后者的 `stage_c_audit_summary.json`。数据和结果按仓库规则不纳入 Git。本次未重训、未读取官方测试标签。现有 universal_mesher、dpanel_solver_config、neural_p0_contracts、neural_rans_schema、neural_external_adapters 共 30 项测试通过，未覆盖本文全部反例。此前审计基线与旧复现命令可用 `git show 2b364d1:verification/neural/README.md` 查阅；原固定尾迹拒绝、真实测点、缓存校验和部件传递已有修复，本文所列是当前路径的独立核验。
+
+---
+
+## 6. 修复后复核（2026-12-22，`20261222_half_exact_envelope_v8`）
+
+针对第 1–4 节全部 P0/P1 半模契约、投影分歧、串列翼特征串扰、`Gmsh` 会话安全与外包络几何保真问题已完成本地修复与独立复测（**尚未启动任何批量数据集预计算或训练**）：
+
+| 复审项 | 修复前 | 修复后实测（[audit_contracts_and_solve.json](../../models/rans_head/20261222_half_exact_envelope_v8/audit_contracts_and_solve.json)） |
+|---|---|---|
+| 半模系数跨设备传递与侧力抵消 | `_to_device` 丢 `symmetry_factor`、`force[:,1]` 翻倍 | `collated` / `device` / `diff` 均为 `[2.0]`、载荷一致、`force_y == 0.0` |
+| `evaluate_surrogate` 复制目标（`has_vjp=True`） | `CL 0.20543 / CDp 179.73 cts / CMy 0.03484` | `False` / `True` / 混批均全为 **`0.0`** |
+| `Dual-P1` vs `unified_db` 投影 | 退回 7 点求积，`RMS 0.02949 / max 0.22386` | 均真实执行 `dual_p1`、`fallback_used=false`、**`RMS 0.0 / max 0.0`**（独立积分 `loads_proj`） |
+| 串列翼 `features_v3` `component_id` 隔离 | 前翼 `Re_s 1.344e6 -> 2.838e6` | `dx=1.5` 与 `3.0` 前翼 `Re_s` 均为 **`253297.53`**、驻点 `0.11588`（垂尾轴交换安全、同前向 `section_stats` 复用） |
+| 精确外包络（`rect`/`delta65` × 3 档） | 矩形 `span 1.045 / area 1.030`，三角 `span 0.975` | 6/6 **`span_ratio == 1.0`、`projected_area_ratio == 1.0`、`pct_ar_gt_15 == 0.0%`**（`delta65 max_ar=5.71..10.97`） |
+| `Gmsh` 会话安全、线程锁与 `y=0` 捏合边 | 调用者模型被 `gmsh.clear()` 清除 | **`caller_model_preserved == true`**；每几何锁 + PID/UUID 临时文件；12/12 随机 `freeAss` 水密且 **`y0_pinch_edges == 0`** |
+| 矩形翼 3 档求解与测速 | — | 固定 3/3、自由 3/3 通过，积分与 `state` 差 `<1e-15`；RTX 5060 `fixed_warm 670.1 ms`、`free_cached 1248.7 ms`、三载荷白盒伴随 `21.71 s` |
+
+- 复现命令：
+  ```powershell
+  & 'C:/Users/zyx20/anaconda3/envs/myml/python.exe' -B -m tools.neural.audit_half_rans --case all --out models/rans_head/half_exact_replay/audit.json
+  & 'C:/Users/zyx20/anaconda3/envs/myml/python.exe' -B -m tools.neural.verify_half_curv_v8_freewake --compact --samples-cache models/rans_head/20261222_gmsh5_half_curv_v8/remote_rans_v8_samples.json --out models/rans_head/half_exact_replay
+  ```
+- 产物与可视化（`models/rans_head/20261222_half_exact_envelope_v8/`）：`fig1_bwb_half_curv_v8.png`（注：因 `.58` 尚未同步新代码，BWB 与 `Double-Delta` 样片显式回退至修复前缓存）、`fig2_deltas_wings_half_curv_v8.png`、`fig3_freeass_random_families_v8.png`、`fig4_freewake_4metrics_v8.png`、`solver_bench.json`、`v8_freewake_verification_report.json`。受影响回归测试集 **`85/85`** 全过。

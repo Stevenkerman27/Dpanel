@@ -27,6 +27,7 @@ from panel.neural import (
     AphynityCorrectionNet,
     HybridAeroModel,
     PanelSurrogateNet,
+    SurfaceGeometry,
     VirtualSensorSuite,
     build_derived_features,
     build_geometry_features,
@@ -223,7 +224,20 @@ def evaluate_surrogate(model: PanelSurrogateNet, loader: DataLoader, device: tor
             p_cl = p_l["CL"].detach()
             p_cd = p_l["CD"].detach()
             p_cm = p_l["CM_y"].detach()
-            g_eval = b["geom"]
+            g_eval = SurfaceGeometry(
+                centers=g.centers.detach(),
+                normals=g.normals.detach(),
+                areas=g.areas.detach(),
+                neighbors=g.neighbors.detach(),
+                neighbor_mask=g.neighbor_mask.detach(),
+                valid=g.valid.detach(),
+                ref_area=g.ref_area.detach(),
+                ref_chord=g.ref_chord.detach(),
+                ref_length=g.ref_length.detach(),
+                ref_point=g.ref_point.detach(),
+                component_id=g.component_id.detach() if g.component_id is not None else None,
+                symmetry_factor=g.symmetry_factor.detach() if g.symmetry_factor is not None else None,
+            )
         else:
             with torch.no_grad():
                 g_eval = b["geom"]

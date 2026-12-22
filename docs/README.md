@@ -4,12 +4,13 @@
 
 ```text
 docs/
-├── README.md        本页（索引与文档纪律）
-├── ROADMAP_P1.md    P1 阶段任务清单（大迎角自由尾迹工程化推进）
-├── MODEL.md         数学模型：控制方程、P1 离散、Kutta 闭合、速度恢复、力与 Trefftz、尾迹三轴架构、可微链
-├── NUMERICS.md      数值实现：装配、约束降维、非线性求解、灾变门、双层自由尾迹收敛、反传内存与硬件约束
-├── INTERFACE.md     代码契约：目录职责、生产调用链、自动外壁/放样/对称接口、默认值、输出字段与异常
-└── VALIDATION.md    验证手册：微观/宏观测试、解析标模、概念扫角与 VSPAERO/Euler 对照入口
+├── README.md           本页（索引与文档纪律）
+├── ROADMAP_P1.md       P1/P2 阶段任务清单（大迎角自由尾迹与面元法工程收口）
+├── ROADMAP_P3_NEURAL.md P3 路线图（可微智能增广三维面元求解器）
+├── MODEL.md            数学模型：控制方程、P1 离散、Kutta 闭合、速度恢复、力与 Trefftz、尾迹三轴架构、可微链
+├── NUMERICS.md         数值实现：装配、约束降维、非线性求解、灾变门、双层自由尾迹收敛、反传内存与硬件约束
+├── INTERFACE.md        代码契约：目录职责、生产调用链、自动外壁/放样/对称接口、默认值、输出字段与异常
+└── VALIDATION.md       验证手册：微观/宏观测试、解析标模、概念扫角与 VSPAERO/Euler 对照入口
 ```
 
 ## 模块入口
@@ -21,8 +22,7 @@ docs/
 | [vspapi/README.md](../vspapi/README.md) | 外部 OpenVSP / VSPAERO 对照客户端与环境注意事项 |
 | [test/README.md](../test/README.md) | pytest 分层测试套件与运行命令 |
 | [monitor/README.md](../monitor/README.md) | GitHub 只读监听工具（按需） |
-
-历史研究/对照子包（非生产主线，各自只保留精简 README）：`lifting3d/`、`potential/`、`volume/`、`airfoil2d/`、`core/`、`torch_panel/`。
+| [models/README.md](../models/README.md) | P3 神经模型注册表与实验产物目录约定 |
 
 ## 维护规则
 

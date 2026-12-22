@@ -15,17 +15,21 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import threading
 import time
 
 import numpy as np
 import torch
 
 from panel.neural import (
+    DPanelSolverConfig,
     RansMeshSmoothingConfig,
     build_panel_mesh,
     compact_surface_mesh,
@@ -33,6 +37,7 @@ from panel.neural import (
     compute_surface_loads_np,
     face_connected_components,
     face_neighbors_k3,
+    load_dpanel_solver_config,
     load_rans_mesh_smoothing_config,
     panel_state_acceptance,
     project_surface_rans_to_panel,
@@ -41,7 +46,7 @@ from panel.neural import (
 
 PRECOMPUTE_SCHEMA = "dpanel_p3_precompute_v2"
 PROJECTION_VERSION = load_rans_mesh_smoothing_config().projection.projection_version
-SOLVER_CODE_VERSION = "p1_galerkin_v2"
+SOLVER_CODE_VERSION = load_dpanel_solver_config().solver_code_version
 
 
 @dataclass
@@ -137,22 +142,35 @@ def case_content_signature(c: AeroCaseSpec, mesh_sha16: str) -> str:
 def precompute_config_fingerprint(
     dataset_config: dict[str, object],
     *,
-    wake_mode: str,
-    iterations: int,
-    max_nfev: int,
-    core_radius: float,
-    wake_panels: int,
-    wake_chords: float,
+    wake_mode: str | None = None,
+    iterations: int | None = None,
+    max_nfev: int | None = None,
+    core_radius: float | None = None,
+    wake_panels: int | None = None,
+    wake_chords: float | None = None,
     preserve_loads: bool | None = None,
     rans_smoothing_config: RansMeshSmoothingConfig | None = None,
+    solver_config: DPanelSolverConfig | None = None,
 ) -> dict[str, object]:
     """Deterministic fingerprint binding dataset mesh config + DPanel solver & projection versions."""
     rcfg = rans_smoothing_config if rans_smoothing_config is not None else load_rans_mesh_smoothing_config()
+    scfg = solver_config if solver_config is not None else load_dpanel_solver_config()
     p_cfg = rcfg.projection
+    fw_cfg = scfg.free_wake
+    vc_cfg = scfg.vortex_core
+    wm_cfg = scfg.wake_mesh
     eff_preserve = p_cfg.preserve_loads if preserve_loads is None else bool(preserve_loads)
+    eff_wake_mode = fw_cfg.wake_mode if wake_mode is None else str(wake_mode)
+    eff_iters = fw_cfg.iterations if iterations is None else int(iterations)
+    eff_max_nfev = fw_cfg.max_nfev if max_nfev is None else int(max_nfev)
+    eff_core_radius = vc_cfg.core_radius if core_radius is None else float(core_radius)
+    eff_wake_panels = wm_cfg.wake_panels if wake_panels is None else int(wake_panels)
+    eff_wake_chords = wm_cfg.wake_chords if wake_chords is None else float(wake_chords)
     payload: dict[str, object] = {
         "schema": PRECOMPUTE_SCHEMA,
-        "solver_version": SOLVER_CODE_VERSION,
+        "solver_version": scfg.solver_code_version,
+        "dpanel_solver_version": scfg.config_version,
+        "dpanel_solver_fp": scfg.fingerprint(),
         "dataset_config": dataset_config,
         "projection_version": p_cfg.projection_version,
         "projection_k_nearest": int(p_cfg.k_nearest),
@@ -161,12 +179,23 @@ def precompute_config_fingerprint(
         "rans_smoothing_version": rcfg.config_version,
         "rans_smoothing_fp": rcfg.fingerprint(),
         "preserve_loads": bool(eff_preserve),
-        "wake_mode": str(wake_mode),
-        "iterations": int(iterations),
-        "max_nfev": int(max_nfev),
-        "core_radius": round(float(core_radius), 6),
-        "wake_panels": int(wake_panels),
-        "wake_chords": round(float(wake_chords), 6),
+        "wake_mode": eff_wake_mode,
+        "iterations": int(eff_iters),
+        "max_nfev": int(eff_max_nfev),
+        "core_mode": str(vc_cfg.core_mode),
+        "core_radius": round(float(eff_core_radius), 6),
+        "ribbon_spacing_floor_scale": round(float(vc_cfg.ribbon_spacing_floor_scale), 6),
+        "min_core_ref_ratio": round(float(vc_cfg.min_core_ref_ratio), 6),
+        "max_core_ref_ratio": round(float(vc_cfg.max_core_ref_ratio), 6),
+        "subdivisions": int(vc_cfg.subdivisions),
+        "diffusion": round(float(vc_cfg.diffusion), 6),
+        "inter_group_core_scale": round(float(vc_cfg.inter_group_core_scale), 6),
+        "relaxation": round(float(fw_cfg.relaxation), 6),
+        "anderson_m": int(fw_cfg.anderson_m),
+        "intersection_guard": bool(fw_cfg.intersection_guard),
+        "wall_clearance": round(float(fw_cfg.wall_clearance), 6),
+        "wake_panels": int(eff_wake_panels),
+        "wake_chords": round(float(eff_wake_chords), 6),
     }
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     payload["fingerprint"] = digest
@@ -190,6 +219,12 @@ def _compute_panel_projected_loads(
     norm = np.linalg.norm(cross, axis=1)
     areas = 0.5 * norm
     normals = cross / np.maximum(norm[:, None], 1e-30)
+    scale = max(float(np.ptp(tris.reshape(-1, 3), axis=0).max()), 1e-6)
+    is_half = bool(
+        len(centers) > 0
+        and float(centers[:, 1].min()) >= -1e-4 * scale
+        and float(centers[:, 1].max()) > 1e-3 * scale
+    )
     res = compute_surface_loads_np(
         centers,
         normals,
@@ -200,6 +235,7 @@ def _compute_panel_projected_loads(
         ref_area=ref_area,
         ref_chord=ref_chord,
         ref_point=ref_point,
+        symmetry_factor=(2.0 if is_half else 1.0),
     )
     return res["CL"], res["CD"], res["CMy"]
 
@@ -266,19 +302,23 @@ def precompute_cases(
     *,
     dataset_config: dict[str, object],
     device: str = "cuda",
-    wake_mode: str = "free_filament",
-    iterations: int = 20,
-    max_nfev: int = 320,
-    core_radius: float = 0.08,
-    wake_panels: int = 4,
-    wake_chords: float = 4.0,
+    wake_mode: str | None = None,
+    iterations: int | None = None,
+    max_nfev: int | None = None,
+    core_radius: float | None = None,
+    wake_panels: int | None = None,
+    wake_chords: float | None = None,
     shard_size: int = 64,
     preserve_loads: bool | None = None,
     rans_smoothing_config: RansMeshSmoothingConfig | None = None,
+    solver_config: DPanelSolverConfig | None = None,
     compute_vjp: bool = False,
     vjp_only_converged: bool = True,
     backfill_vjp: bool = False,
     max_geom_cache: int = 16,
+    max_op_geoms: int = 2,
+    max_mach_per_geom: int = 4,
+    prefetch_workers: int = 4,
 ) -> dict[str, object]:
     """Run resumable, content-verified DPanel precomputation on generic ``AeroCaseSpec`` items."""
     if not cases:
@@ -292,17 +332,25 @@ def precompute_cases(
         seen_input_names.add(c.case_name)
 
     rcfg = rans_smoothing_config if rans_smoothing_config is not None else load_rans_mesh_smoothing_config()
+    scfg = solver_config if solver_config is not None else load_dpanel_solver_config()
     eff_preserve = rcfg.projection.preserve_loads if preserve_loads is None else bool(preserve_loads)
+    eff_wake_mode = scfg.free_wake.wake_mode if wake_mode is None else str(wake_mode)
+    eff_iters = scfg.free_wake.iterations if iterations is None else int(iterations)
+    eff_max_nfev = scfg.free_wake.max_nfev if max_nfev is None else int(max_nfev)
+    eff_core_radius = scfg.vortex_core.core_radius if core_radius is None else float(core_radius)
+    eff_wake_panels = scfg.wake_mesh.wake_panels if wake_panels is None else int(wake_panels)
+    eff_wake_chords = scfg.wake_mesh.wake_chords if wake_chords is None else float(wake_chords)
     expected_fp = precompute_config_fingerprint(
         dataset_config,
-        wake_mode=wake_mode,
-        iterations=iterations,
-        max_nfev=max_nfev,
-        core_radius=core_radius,
-        wake_panels=wake_panels,
-        wake_chords=wake_chords,
+        wake_mode=eff_wake_mode,
+        iterations=eff_iters,
+        max_nfev=eff_max_nfev,
+        core_radius=eff_core_radius,
+        wake_panels=eff_wake_panels,
+        wake_chords=eff_wake_chords,
         preserve_loads=eff_preserve,
         rans_smoothing_config=rcfg,
+        solver_config=scfg,
     )
 
     split_dir = Path(out_dir) / "shards" / split
@@ -340,47 +388,89 @@ def precompute_cases(
             f"Found unindexed shard_*.pt files without completed_cases.json fingerprint in {split_dir}."
         )
 
+    geom_lock = threading.Lock()
+    per_geom_locks: dict[str, threading.Lock] = {}
     geom_cache: OrderedDict[str, tuple[np.ndarray, np.ndarray, str, torch.Tensor, torch.Tensor, torch.Tensor, object]] = (
         OrderedDict()
     )
     mesh_sha_cache: dict[str, str] = {}
+    op_cache_by_geom: OrderedDict[str, OrderedDict[tuple, dict]] = OrderedDict()
+
+    def _geom_key(spec: AeroCaseSpec) -> str:
+        return f"{spec.geom_name}|{spec.ref_area:.6g}|{spec.ref_chord:.6g}|{spec.ref_point}|{spec.symmetry}"
+
+    def _get_op_cache(spec: AeroCaseSpec) -> dict:
+        key = _geom_key(spec)
+        if key in op_cache_by_geom:
+            op_cache_by_geom.move_to_end(key)
+            inner = op_cache_by_geom[key]
+        else:
+            inner = OrderedDict()
+            op_cache_by_geom[key] = inner
+            while len(op_cache_by_geom) > max(1, int(max_op_geoms)):
+                op_cache_by_geom.popitem(last=False)
+        while len(inner) > max(1, int(max_mach_per_geom)):
+            inner.popitem(last=False)
+        return inner
+
+    def _get_geom_lock(key: str) -> threading.Lock:
+        with geom_lock:
+            lk = per_geom_locks.get(key)
+            if lk is None:
+                lk = threading.Lock()
+                per_geom_locks[key] = lk
+            return lk
 
     def _get_geom_bundle(spec: AeroCaseSpec):
-        key = f"{spec.geom_name}|{spec.ref_area:.6g}|{spec.ref_chord:.6g}|{spec.ref_point}|{spec.symmetry}"
-        if key in geom_cache:
-            geom_cache.move_to_end(key)
-            return geom_cache[key]
-        xyz_raw, faces_raw = spec.mesh_loader()
-        xyz, faces, _ = compact_surface_mesh(xyz_raw, faces_raw)
-        m_sha = mesh_content_sha16(xyz, faces)
-        mesh_sha_cache[key] = m_sha
-        nbr, nmask = face_neighbors_k3(faces)
-        comp_id = face_connected_components(nbr, nmask)
-        pmesh = build_panel_mesh(
-            xyz,
-            faces,
-            ref_area=spec.ref_area,
-            ref_chord=spec.ref_chord,
-            ref_point=spec.ref_point,
-            symmetry=spec.symmetry,
-            wake_panels=wake_panels,
-            wake_chords=wake_chords,
-        )
-        bundle = (xyz, faces, m_sha, nbr, nmask, comp_id, pmesh)
-        geom_cache[key] = bundle
-        while len(geom_cache) > max(1, int(max_geom_cache)):
-            geom_cache.popitem(last=False)
-        return bundle
+        key = _geom_key(spec)
+        with geom_lock:
+            if key in geom_cache:
+                geom_cache.move_to_end(key)
+                return geom_cache[key]
+        with _get_geom_lock(key):
+            with geom_lock:
+                if key in geom_cache:
+                    geom_cache.move_to_end(key)
+                    return geom_cache[key]
+            xyz_raw, faces_raw = spec.mesh_loader()
+            xyz, faces, _ = compact_surface_mesh(xyz_raw, faces_raw)
+            m_sha = mesh_content_sha16(xyz, faces)
+            nbr, nmask = face_neighbors_k3(faces, xyz)
+            comp_id = face_connected_components(nbr, nmask)
+            pmesh = build_panel_mesh(
+                xyz,
+                faces,
+                ref_area=spec.ref_area,
+                ref_chord=spec.ref_chord,
+                ref_point=spec.ref_point,
+                symmetry=spec.symmetry,
+                wake_panels=eff_wake_panels,
+                wake_chords=eff_wake_chords,
+                solver_config=scfg,
+            )
+            bundle = (xyz, faces, m_sha, nbr, nmask, comp_id, pmesh)
+            with geom_lock:
+                mesh_sha_cache[key] = m_sha
+                geom_cache[key] = bundle
+                while len(geom_cache) > max(1, int(max_geom_cache)):
+                    geom_cache.popitem(last=False)
+            return bundle
 
     def _get_mesh_sha16_only(spec: AeroCaseSpec) -> str:
-        key = f"{spec.geom_name}|{spec.ref_area:.6g}|{spec.ref_chord:.6g}|{spec.ref_point}|{spec.symmetry}"
-        if key in mesh_sha_cache:
-            return mesh_sha_cache[key]
-        xyz_raw, faces_raw = spec.mesh_loader()
-        xyz, faces, _ = compact_surface_mesh(xyz_raw, faces_raw)
-        m_sha = mesh_content_sha16(xyz, faces)
-        mesh_sha_cache[key] = m_sha
-        return m_sha
+        key = _geom_key(spec)
+        with geom_lock:
+            if key in mesh_sha_cache:
+                return mesh_sha_cache[key]
+        with _get_geom_lock(key):
+            with geom_lock:
+                if key in mesh_sha_cache:
+                    return mesh_sha_cache[key]
+            xyz_raw, faces_raw = spec.mesh_loader()
+            xyz, faces, _ = compact_surface_mesh(xyz_raw, faces_raw)
+            m_sha = mesh_content_sha16(xyz, faces)
+            with geom_lock:
+                mesh_sha_cache[key] = m_sha
+            return m_sha
 
     # Strictly validate content signatures for every already-completed case before skipping!
     pending: list[AeroCaseSpec] = []
@@ -420,14 +510,17 @@ def precompute_cases(
                     pmesh,
                     spec.alpha_deg,
                     mach=spec.mach,
-                    wake_mode=wake_mode,
-                    iterations=iterations,
-                    max_nfev=max_nfev,
-                    core_radius=core_radius,
+                    wake_mode=eff_wake_mode,
+                    iterations=eff_iters,
+                    max_nfev=eff_max_nfev,
+                    core_radius=eff_core_radius,
+                    operator_cache=_get_op_cache(spec),
+                    compute_l2_diagnostics=False,
+                    solver_config=scfg,
                     assembly_device=device,
-                    solve_device=device,
+                    solve_device="auto",
                 )
-                bf_valid, _, _ = panel_state_acceptance(st_bf, wake_mode)
+                bf_valid, _, _ = panel_state_acceptance(st_bf, eff_wake_mode)
                 if not bf_valid:
                     continue
                 t_vjp = time.perf_counter()
@@ -436,10 +529,12 @@ def precompute_cases(
                         final_mesh,
                         spec.alpha_deg,
                         mach=spec.mach,
-                        wake_mode=wake_mode,
-                        max_nfev=max(max_nfev, 320),
+                        wake_mode=eff_wake_mode,
+                        max_nfev=max(eff_max_nfev, scfg.adjoint.max_nfev),
                         assembly_device=device,
-                        solve_device=device,
+                        solve_device="auto",
+                        forward_state=st_bf,
+                        solver_config=scfg,
                     )
                     if bool(torch.isfinite(g_xyz).all()):
                         rec["load_grad_xyz"] = g_xyz.to(torch.float32)
@@ -466,13 +561,14 @@ def precompute_cases(
             existing_shards=existing_shards,
         )
 
-    # Group pending cases by geometry to maximize LRU mesh cache hits without breaking determinism.
-    pending.sort(key=lambda c: (c.geom_name, c.case_name))
+    # Group pending cases by (geom, mach, alpha) to maximize operator_cache hits across alpha.
+    pending.sort(key=lambda c: (c.geom_name, round(float(c.mach), 6), float(c.alpha_deg), c.case_name))
     print(
-        f"[precompute:{split}] fp={expected_fp['fingerprint']} total={len(cases)}, "
+        f"[precompute:{split}] fp={expected_fp['fingerprint']} solver={scfg.solver_code_version} "
+        f"core_mode={scfg.vortex_core.core_mode} total={len(cases)}, "
         f"already_done={len(done_cases)}, pending={len(pending)}, backfilled_vjp={n_backfilled_vjp}, "
-        f"wake_mode={wake_mode}, iters={iterations}, core={core_radius}, max_nfev={max_nfev}, "
-        f"preserve_loads={preserve_loads}, compute_vjp={compute_vjp}, device={device}",
+        f"wake_mode={eff_wake_mode}, iters={eff_iters}, core={eff_core_radius}, max_nfev={eff_max_nfev}, "
+        f"preserve_loads={eff_preserve}, compute_vjp={compute_vjp}, device={device}",
         flush=True,
     )
 
@@ -522,63 +618,94 @@ def precompute_cases(
         next_shard_idx += 1
         buffer = []
 
-    for c in pending:
-        try:
-            xyz, faces, m_sha, nbr, nmask, comp_id, pmesh = _get_geom_bundle(c)
-            cur_sig = case_content_signature(c, m_sha)
+    def _prepare_case_cpu(spec: AeroCaseSpec):
+        xyz, faces, m_sha, nbr, nmask, comp_id, pmesh = _get_geom_bundle(spec)
+        cur_sig = case_content_signature(spec, m_sha)
+        cp_rans = cf_rans = proj_diag = None
+        vtk_loads_vec = proj_loads_vec = None
+        if spec.surface_loader is not None:
+            surf = spec.surface_loader()
+            sc_s = surf["face_centers"]
+            sn_s = surf["face_normals"]
+            sa_s = surf["face_areas"]
+            scp_s = surf["face_cp"]
+            scf_s = surf["face_cf"]
+            s_scale = max(float(np.ptp(sc_s, axis=0).max()) if len(sc_s) else 1.0, 1e-6)
+            sn_len = np.maximum(np.linalg.norm(sn_s, axis=1), 1e-30)
+            is_cap_s = (np.abs(sc_s[:, 1]) <= 1e-5 * s_scale) & (np.abs(sn_s[:, 1]) / sn_len > 0.998)
+            if np.any(is_cap_s) and not np.all(is_cap_s):
+                kw_s = ~is_cap_s
+                sc_w, sn_w, sa_w, scp_w, scf_w = sc_s[kw_s], sn_s[kw_s], sa_s[kw_s], scp_s[kw_s], scf_s[kw_s]
+            else:
+                sc_w, sn_w, sa_w, scp_w, scf_w = sc_s, sn_s, sa_s, scp_s, scf_s
+            src_is_half = bool(
+                len(sc_w) > 0
+                and float(sc_w[:, 1].min()) >= -1e-4 * s_scale
+                and float(sc_w[:, 1].max()) > 1e-3 * s_scale
+            )
+            src_sym = 2.0 if (bool(spec.symmetry) and src_is_half) else 1.0
+            vtk_l = compute_surface_loads_np(
+                sc_w,
+                sn_w,
+                sa_w,
+                scp_w,
+                scf_w,
+                spec.alpha_deg,
+                ref_area=spec.ref_area,
+                ref_chord=spec.ref_chord,
+                ref_point=spec.ref_point,
+                symmetry_factor=src_sym,
+            )
+            cp_rans, cf_rans, proj_diag = project_surface_rans_to_panel(
+                surf["face_centers"],
+                surf["face_normals"],
+                surf["face_areas"],
+                surf["face_cp"],
+                surf["face_cf"],
+                xyz,
+                faces,
+                src_points=surf.get("points"),
+                src_faces=surf.get("faces"),
+                src_point_cp=surf.get("cp"),
+                src_point_cf=surf.get("cf"),
+                ref_point=spec.ref_point,
+                preserve_loads=eff_preserve,
+                config=rcfg.projection,
+                return_diagnostics=True,
+            )
+            proj_cl, proj_cd, proj_cmy = _compute_panel_projected_loads(
+                xyz,
+                faces,
+                cp_rans,
+                cf_rans,
+                spec.alpha_deg,
+                ref_area=spec.ref_area,
+                ref_chord=spec.ref_chord,
+                ref_point=spec.ref_point,
+            )
+            vtk_loads_vec = [vtk_l["CL"], vtk_l["CD"], vtk_l["CMy"]]
+            proj_loads_vec = [proj_cl, proj_cd, proj_cmy]
+        return xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, cur_sig, cp_rans, cf_rans, proj_diag, vtk_loads_vec, proj_loads_vec
 
-            cp_rans = cf_rans = proj_diag = None
-            vtk_loads_vec = proj_loads_vec = None
-            if c.surface_loader is not None:
-                surf = c.surface_loader()
-                vtk_l = compute_surface_loads_np(
-                    surf["face_centers"],
-                    surf["face_normals"],
-                    surf["face_areas"],
-                    surf["face_cp"],
-                    surf["face_cf"],
-                    c.alpha_deg,
-                    ref_area=c.ref_area,
-                    ref_chord=c.ref_chord,
-                    ref_point=c.ref_point,
-                )
-                cp_rans, cf_rans, proj_diag = project_surface_rans_to_panel(
-                    surf["face_centers"],
-                    surf["face_normals"],
-                    surf["face_areas"],
-                    surf["face_cp"],
-                    surf["face_cf"],
-                    xyz,
-                    faces,
-                    ref_point=c.ref_point,
-                    preserve_loads=eff_preserve,
-                    config=rcfg.projection,
-                    return_diagnostics=True,
-                )
-                proj_cl, proj_cd, proj_cmy = _compute_panel_projected_loads(
-                    xyz,
-                    faces,
-                    cp_rans,
-                    cf_rans,
-                    c.alpha_deg,
-                    ref_area=c.ref_area,
-                    ref_chord=c.ref_chord,
-                    ref_point=c.ref_point,
-                )
-                vtk_loads_vec = [vtk_l["CL"], vtk_l["CD"], vtk_l["CMy"]]
-                proj_loads_vec = [proj_cl, proj_cd, proj_cmy]
+    def _process_one(c: AeroCaseSpec, prepared) -> None:
+        nonlocal n_solved, n_converged, n_valid_vjp
+        try:
+            xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, cur_sig, cp_rans, cf_rans, proj_diag, vtk_loads_vec, proj_loads_vec = prepared
 
             t0 = time.perf_counter()
             final_mesh, st, _, outlet = solve_exact_panel_outlet(
                 pmesh,
                 c.alpha_deg,
                 mach=c.mach,
-                wake_mode=wake_mode,
-                iterations=iterations,
-                max_nfev=max_nfev,
-                core_radius=core_radius,
+                wake_mode=eff_wake_mode,
+                iterations=eff_iters,
+                max_nfev=eff_max_nfev,
+                core_radius=eff_core_radius,
+                operator_cache=_get_op_cache(c),
+                compute_l2_diagnostics=False,
+                solver_config=scfg,
                 assembly_device=device,
-                solve_device=device,
+                solve_device="auto",
             )
             solve_s = time.perf_counter() - t0
             cp_p = outlet.cp[0].detach().cpu().to(torch.float32)
@@ -595,7 +722,7 @@ def precompute_cases(
                     f"Non-finite or blown-up outlet (max|cp|={float(cp_p.abs().max()):.1f}, CL={st['CL']})"
                 )
 
-            panel_valid, fw_status, acc_details = panel_state_acceptance(st, wake_mode)
+            panel_valid, fw_status, acc_details = panel_state_acceptance(st, eff_wake_mode)
             conv = bool(panel_valid)
             status_counts[fw_status] = status_counts.get(fw_status, 0) + 1
 
@@ -609,10 +736,12 @@ def precompute_cases(
                         final_mesh,
                         c.alpha_deg,
                         mach=c.mach,
-                        wake_mode=wake_mode,
-                        max_nfev=max(max_nfev, 320),
+                        wake_mode=eff_wake_mode,
+                        max_nfev=max(eff_max_nfev, scfg.adjoint.max_nfev),
                         assembly_device=device,
-                        solve_device=device,
+                        solve_device="auto",
+                        forward_state=st,
+                        solver_config=scfg,
                     )
                     vjp_s = time.perf_counter() - t_vjp
                     if bool(torch.isfinite(g_xyz).all()):
@@ -638,14 +767,17 @@ def precompute_cases(
             record: dict[str, object] = {
                 "schema": PRECOMPUTE_SCHEMA,
                 "fingerprint": expected_fp["fingerprint"],
-                "solver_version": SOLVER_CODE_VERSION,
+                "solver_version": scfg.solver_code_version,
+                "dpanel_solver_version": scfg.config_version,
+                "dpanel_solver_fp": scfg.fingerprint(),
+                "core_mode": str(scfg.vortex_core.core_mode),
                 "case_signature": cur_sig,
                 "mesh_sha16": m_sha,
                 "dataset": c.dataset,
                 "split": split,
                 "case_name": c.case_name,
                 "geom_name": c.geom_name,
-                "wake_mode": str(wake_mode),
+                "wake_mode": eff_wake_mode,
                 "alpha_deg": float(c.alpha_deg),
                 "mach": float(c.mach),
                 "reynolds": float(c.reynolds),
@@ -654,6 +786,8 @@ def precompute_cases(
                 "ref_chord": float(c.ref_chord),
                 "ref_point": tuple(float(v) for v in c.ref_point),
                 "symmetry": bool(c.symmetry),
+                "half_model": bool(getattr(pmesh, "half_model", False)),
+                "symmetry_factor": 2.0 if (bool(c.symmetry) and bool(getattr(pmesh, "half_model", False))) else 1.0,
                 "xyz": torch.from_numpy(xyz.astype(np.float32)),
                 "faces": torch.from_numpy(faces.astype(np.int32)),
                 "neighbors": nbr.to(torch.int32),
@@ -735,6 +869,39 @@ def precompute_cases(
             failures.append({"case_name": c.case_name, "geom_name": c.geom_name, "error": repr(exc)})
             print(f"[precompute:{split}] WARN failed {c.case_name} ({c.geom_name}): {exc}", flush=True)
 
+    use_prefetch = int(prefetch_workers) > 0 and len(pending) > 4
+    if use_prefetch:
+        win = 8
+        with ThreadPoolExecutor(max_workers=int(prefetch_workers)) as pool:
+            inflight: OrderedDict[int, tuple[AeroCaseSpec, Future]] = OrderedDict()
+            next_sub = 0
+            while next_sub < len(pending) and len(inflight) < win:
+                sc = pending[next_sub]
+                inflight[next_sub] = (sc, pool.submit(_prepare_case_cpu, sc))
+                next_sub += 1
+            while inflight:
+                _, (c, fut) = inflight.popitem(last=False)
+                if next_sub < len(pending):
+                    sc = pending[next_sub]
+                    inflight[next_sub] = (sc, pool.submit(_prepare_case_cpu, sc))
+                    next_sub += 1
+                try:
+                    prepared = fut.result()
+                except Exception as exc:
+                    failures.append({"case_name": c.case_name, "geom_name": c.geom_name, "error": repr(exc)})
+                    print(f"[precompute:{split}] WARN prefetch failed {c.case_name} ({c.geom_name}): {exc}", flush=True)
+                    continue
+                _process_one(c, prepared)
+    else:
+        for c in pending:
+            try:
+                prepared = _prepare_case_cpu(c)
+            except Exception as exc:
+                failures.append({"case_name": c.case_name, "geom_name": c.geom_name, "error": repr(exc)})
+                print(f"[precompute:{split}] WARN failed {c.case_name} ({c.geom_name}): {exc}", flush=True)
+                continue
+            _process_one(c, prepared)
+
     _flush_shard()
     summary = {
         "schema": PRECOMPUTE_SCHEMA,
@@ -754,4 +921,129 @@ def precompute_cases(
     tmp_sum = (split_dir / "summary.json").with_suffix(".json.tmp")
     tmp_sum.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     os.replace(tmp_sum, split_dir / "summary.json")
+    return summary
+
+
+def merge_worker_splits(out_dir: Path, split: str, num_workers: int) -> dict[str, object]:
+    """Zero-copy merge of geometry-partitioned ``{split}_w{0..W-1}`` shards into ``{split}``."""
+    n_w = int(num_workers)
+    if n_w < 2:
+        raise ValueError(f"num_workers must be >= 2 to merge, got {n_w}")
+    shards_root = Path(out_dir) / "shards"
+    target_dir = shards_root / str(split)
+    if target_dir.exists() and any(target_dir.iterdir()):
+        raise RuntimeError(f"Refusing to merge into non-empty target directory: {target_dir}")
+
+    expected_fp: dict[str, object] | None = None
+    expected_fp_hex: str | None = None
+    expected_vjp: bool | None = None
+    merged_done: set[str] = set()
+    merged_sigs: dict[str, str] = {}
+    worker_infos: list[tuple[Path, list[dict], dict]] = []
+    status_counts: dict[str, int] = {}
+    failures: list[dict] = []
+    total_available = 0
+    total_solved = 0
+    total_conv = 0
+    total_vjp = 0
+    total_bf = 0
+
+    for rank in range(n_w):
+        w_dir = shards_root / f"{split}_w{rank}"
+        idx_path = w_dir / "completed_cases.json"
+        if not idx_path.is_file():
+            raise FileNotFoundError(f"Missing worker index file: {idx_path}")
+        saved = json.loads(idx_path.read_text(encoding="utf-8"))
+        w_shards = _verify_existing_shards(w_dir, saved)
+        w_fp_hex = str(saved.get("fingerprint"))
+        w_vjp = bool(saved.get("compute_vjp", False))
+        if expected_fp_hex is None:
+            expected_fp_hex = w_fp_hex
+            expected_fp = dict(saved.get("config") or {})
+            expected_vjp = w_vjp
+        else:
+            if w_fp_hex != expected_fp_hex:
+                raise RuntimeError(
+                    f"Fingerprint mismatch while merging {w_dir}: {w_fp_hex!r} vs {expected_fp_hex!r}"
+                )
+            if w_vjp != expected_vjp:
+                raise RuntimeError(
+                    f"compute_vjp mismatch while merging {w_dir}: {w_vjp} vs {expected_vjp}"
+                )
+        w_done = set(str(k) for k in saved.get("completed", []))
+        overlap = merged_done & w_done
+        if overlap:
+            raise RuntimeError(
+                f"Overlapping case_names while merging {w_dir}: {sorted(overlap)[:5]}"
+            )
+        merged_done.update(w_done)
+        for k, v in (saved.get("case_signatures") or {}).items():
+            merged_sigs[str(k)] = str(v)
+        sum_path = w_dir / "summary.json"
+        w_sum = json.loads(sum_path.read_text(encoding="utf-8")) if sum_path.is_file() else {}
+        for sk, sv in (w_sum.get("status_counts") or {}).items():
+            status_counts[str(sk)] = status_counts.get(str(sk), 0) + int(sv)
+        failures.extend(list(w_sum.get("failures") or []))
+        total_available += int(w_sum.get("total_available", len(w_done)))
+        total_solved += int(w_sum.get("solved_this_run", 0))
+        total_conv += int(w_sum.get("converged_this_run", 0))
+        total_vjp += int(w_sum.get("valid_vjp_this_run", 0))
+        total_bf += int(w_sum.get("backfilled_vjp_this_run", 0))
+        worker_infos.append((w_dir, w_shards, w_sum))
+
+    assert expected_fp is not None and expected_fp_hex is not None and expected_vjp is not None
+    expected_fp.setdefault("fingerprint", expected_fp_hex)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    merged_shards: list[dict] = []
+    next_idx = 0
+    for w_dir, w_shards, _ in worker_infos:
+        for sh in w_shards:
+            src = w_dir / str(sh["file"])
+            dst_name = f"shard_{next_idx:04d}.pt"
+            dst = target_dir / dst_name
+            os.replace(src, dst)
+            new_sh = dict(sh)
+            new_sh["file"] = dst_name
+            merged_shards.append(new_sh)
+            next_idx += 1
+
+    idx_out = target_dir / "completed_cases.json"
+    _write_index_atomic(
+        idx_out,
+        expected_fp=expected_fp,
+        compute_vjp=expected_vjp,
+        done_cases=merged_done,
+        case_signatures=merged_sigs,
+        existing_shards=merged_shards,
+    )
+    # Re-verify final merged directory before deleting worker folders.
+    _verify_existing_shards(target_dir, json.loads(idx_out.read_text(encoding="utf-8")))
+
+    summary = {
+        "schema": PRECOMPUTE_SCHEMA,
+        "fingerprint": expected_fp_hex,
+        "config": expected_fp,
+        "split": str(split),
+        "merged_from_workers": n_w,
+        "total_available": total_available,
+        "completed": len(merged_done),
+        "solved_this_run": total_solved,
+        "converged_this_run": total_conv,
+        "valid_vjp_this_run": total_vjp,
+        "backfilled_vjp_this_run": total_bf,
+        "status_counts": status_counts,
+        "failures": failures,
+        "shards": merged_shards,
+    }
+    tmp_sum = (target_dir / "summary.json").with_suffix(".json.tmp")
+    tmp_sum.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    os.replace(tmp_sum, target_dir / "summary.json")
+
+    for w_dir, _, _ in worker_infos:
+        shutil.rmtree(w_dir)
+    print(
+        f"[merge:{split}] Merged {n_w} workers -> {len(merged_shards)} shards, "
+        f"completed={len(merged_done)}, fp={expected_fp_hex}",
+        flush=True,
+    )
     return summary

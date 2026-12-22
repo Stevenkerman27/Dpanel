@@ -182,7 +182,7 @@ def test_p0_2_resume_content_validation_manifests_orphans_and_vjp_backfill(tmp_p
     dummy_vsp = tmp_path / "model.vsp3"
     dummy_vsp.write_text("<vsp/>", encoding="utf-8")
     np.savez(mesh_cache / "geom_000.npz", xyz=wing.xyz, faces=wing.faces)
-    fp = mesh_export_fingerprint(dummy_vsp, tess_w=25, sect_tess_u=(1, 6, 2, 10), out_cluster=0.25)
+    fp = mesh_export_fingerprint(dummy_vsp)
     fp["geom_param_hashes"] = {"geom_000": "0000000000000000"}
     (mesh_cache / "mesh_fingerprint.json").write_text(json.dumps(fp), encoding="utf-8")
     with pytest.raises(RuntimeError, match="geom_params hash mismatch"):
@@ -513,3 +513,240 @@ def test_audit_windows_path_parsing_and_teacher_mismatch_guard(tmp_path: Path):
     # Second run with same --run-label MUST fail (refuses overwrite).
     r2 = subprocess.run(cmd, capture_output=True, text=True)
     assert r2.returncode != 0 and "Refusing to overwrite" in r2.stderr
+
+
+def test_half_model_symmetry_transfer_copy_and_mixed_batch():
+    """Explicit symmetry_factor=2.0 must survive collate, _to_device, _build_diff_geom, mixed batches, and evaluate_surrogate."""
+    from tools.neural.train_surrogate import evaluate_surrogate
+    from tools.neural.training_common import _build_diff_geom, _to_device
+    from panel.universal_mesher import mesh_analytical_planform_universal
+    from tools.neural.external_adapters import naca4_section
+
+    y = np.linspace(0.0, 1.0, 61)
+    xh, fh = mesh_analytical_planform_universal(
+        y, np.zeros_like(y), np.ones_like(y), lambda u: naca4_section("0010", u),
+        target_faces=400, half_model=True,
+    )
+    nbr_h, mask_h = face_neighbors_k3(fh, xh)
+    tris_h = xh[fh]
+    cp_h = (-6.0 * tris_h.mean(axis=1)[:, 2]).astype(np.float32)
+
+    rec_h = {
+        "geom_name": "rect_half",
+        "xyz": torch.tensor(xh, dtype=torch.float32),
+        "faces": torch.tensor(fh, dtype=torch.int64),
+        "neighbors": nbr_h,
+        "neighbor_mask": mask_h,
+        "cp_panel": torch.tensor(cp_h, dtype=torch.float32),
+        "u_e_panel": torch.zeros((len(fh), 3), dtype=torch.float32),
+        "alpha_deg": 5.0,
+        "mach": 0.25,
+        "reynolds": 2e6,
+        "ref_area": 2.0,
+        "ref_chord": 1.0,
+        "ref_point": (0.25, 0.0, 0.0),
+        "half_model": True,
+    }
+    # Build mirrored full wing record for mixed half/full batch test.
+    xh_neg = xh.copy()
+    xh_neg[:, 1] *= -1.0
+    fh_neg = fh[:, [0, 2, 1]] + len(xh)
+    xf = np.vstack([xh, xh_neg])
+    ff = np.vstack([fh, fh_neg])
+    nbr_f, mask_f = face_neighbors_k3(ff, xf)
+    cp_f = (-6.0 * xf[ff].mean(axis=1)[:, 2]).astype(np.float32)
+    rec_f = {
+        **rec_h,
+        "geom_name": "rect_full",
+        "xyz": torch.tensor(xf, dtype=torch.float32),
+        "faces": torch.tensor(ff, dtype=torch.int64),
+        "neighbors": nbr_f,
+        "neighbor_mask": mask_f,
+        "cp_panel": torch.tensor(cp_f, dtype=torch.float32),
+        "u_e_panel": torch.zeros((len(ff), 3), dtype=torch.float32),
+        "half_model": False,
+    }
+
+    ds = PrecomputedAeroDataset([rec_h, rec_f])
+    raw = _collate_cases([ds[0], ds[1]])
+    moved = _to_device(raw, torch.device("cpu"))
+    diff = _build_diff_geom(moved, moved["xyz"].detach().requires_grad_(True))
+
+    assert raw["geom"].symmetry_factor.tolist() == pytest.approx([2.0, 1.0])
+    assert moved["geom"].symmetry_factor.tolist() == pytest.approx([2.0, 1.0])
+    assert diff.symmetry_factor.tolist() == pytest.approx([2.0, 1.0])
+
+    # Pressure loads must agree across collate, _to_device, _build_diff_geom, and Fy must be strictly 0 on half-model.
+    l_raw = integrate_surface_loads(raw["outlet"].cp, torch.zeros_like(raw["geom"].normals), raw["geom"], raw["alpha_deg"])
+    l_mov = integrate_surface_loads(moved["outlet"].cp, torch.zeros_like(moved["geom"].normals), moved["geom"], moved["alpha_deg"])
+    l_dif = integrate_surface_loads(moved["outlet"].cp, torch.zeros_like(diff.normals), diff, moved["alpha_deg"])
+    assert torch.allclose(l_raw["loads"], l_mov["loads"], atol=1e-6)
+    assert torch.allclose(l_raw["loads"], l_dif["loads"], atol=1e-6)
+    assert abs(float(l_raw["force"][0, 1])) == 0.0
+    assert abs(float(l_mov["force"][0, 1])) == 0.0
+    assert abs(float(l_dif["force"][0, 1].detach())) == 0.0
+    assert torch.allclose(l_raw["loads"][0], l_raw["loads"][1], atol=1e-5)
+
+    # Perfect-copy surrogate must yield zero load error across has_vjp False, True, and mixed.
+    for vjp_flags in ([False, False], [True, True], [True, False]):
+        b = _collate_cases([ds[0], ds[1]])
+        b["has_vjp"] = torch.tensor(vjp_flags, dtype=torch.bool)
+        b["load_grad_xyz"] = torch.zeros((2, 3, b["xyz"].shape[1], 3), dtype=torch.float32)
+
+        class _Copy(torch.nn.Module):
+            def forward(self, *args, **kwargs):
+                return b["outlet"]
+
+        ev = evaluate_surrogate(_Copy(), [b], torch.device("cpu"))
+        assert ev["cp_rmse"] == pytest.approx(0.0, abs=1e-7)
+        assert ev["u_e_rmse"] == pytest.approx(0.0, abs=1e-7)
+        assert ev["CL_mae"] == pytest.approx(0.0, abs=1e-7)
+        assert ev["CDp_counts_mae"] == pytest.approx(0.0, abs=1e-5)
+        assert ev["CMy_mae"] == pytest.approx(0.0, abs=1e-7)
+
+
+def test_dual_p1_unified_projection_provenance_and_half_raw_cfd():
+    """audit_raw_surface_and_reproject must match Dual-P1 exactly, report fallback honestly, and integrate loads_proj independently."""
+    from panel.neural import project_surface_rans_to_panel
+    from panel.universal_mesher import mesh_analytical_planform_universal
+    from tools.neural.external_adapters import naca4_section
+    from tools.neural.unified_db import audit_raw_surface_and_reproject, mesh_face_geometry_np
+
+    y = np.linspace(0.0, 1.0, 61)
+    xs, fs = mesh_analytical_planform_universal(
+        y, np.zeros_like(y), np.ones_like(y), lambda u: naca4_section("0010", u),
+        target_faces=1200, half_model=True,
+    )
+    xd, fd = mesh_analytical_planform_universal(
+        y, np.zeros_like(y), np.ones_like(y), lambda u: naca4_section("0010", u),
+        target_faces=400, half_model=True,
+    )
+    c, n, a = mesh_face_geometry_np(xs, fs)
+    p = (0.55 * np.sin(11.0 * xs[:, 0]) - 6.0 * xs[:, 2] + 0.2 * xs[:, 1] ** 2).astype(np.float64)
+    cf = np.zeros_like(xs)
+    raw = {
+        "points": xs,
+        "faces": fs,
+        "cp": p,
+        "cf": cf,
+        "face_cp": p[fs].mean(axis=1),
+        "face_cf": cf[fs].mean(axis=1),
+        "face_normals": n,
+        "face_areas": a,
+        "face_centers": c,
+    }
+    kw = dict(k_nearest=12, normal_weight=0.15, preserve_loads=True, ref_point=(0.25, 0.0, 0.0))
+    cp_dir, cf_dir, d_dir = project_surface_rans_to_panel(
+        c, n, a, raw["face_cp"], raw["face_cf"], xd, fd,
+        src_points=xs, src_faces=fs, src_point_cp=p, src_point_cf=cf,
+        return_diagnostics=True, **kw,
+    )
+    cp_uni, cf_uni, d_uni, audit = audit_raw_surface_and_reproject(
+        raw, xd, fd, alpha_deg=5.0, mach=0.25, reynolds=2e6, ref_area=2.0, ref_chord=1.0,
+        loads_rans=(0.0, 0.0, 0.0), symmetry_expected=True, **kw,
+    )
+    assert d_dir["projection_method_actual"] == "dual_p1"
+    assert d_uni["projection_method_actual"] == "dual_p1"
+    assert d_uni["fallback_used"] is False
+    assert np.allclose(cp_dir, cp_uni, atol=1e-12)
+    assert np.allclose(cf_dir, cf_uni, atol=1e-12)
+    assert audit["src_half_model"] is True
+    assert audit["dst_half_model"] is True
+    assert audit["src_symmetry_factor"] == pytest.approx(2.0)
+    assert audit["dst_symmetry_factor"] == pytest.approx(2.0)
+    assert audit["cy_raw"] == 0.0
+    assert audit["cl_roll_raw"] == 0.0
+    assert audit["projection_fallback_used"] is False
+
+    # Omitting vertex fields must report explicit fallback to quadrature_7pt (never pretend dual_p1).
+    raw_novtx = {k: v for k, v in raw.items() if k not in ("points", "faces", "cp", "cf")}
+    _, _, d_fb, audit_fb = audit_raw_surface_and_reproject(
+        raw_novtx, xd, fd, alpha_deg=5.0, mach=0.25, reynolds=2e6, ref_area=2.0, ref_chord=1.0,
+        loads_rans=(0.0, 0.0, 0.0), symmetry_expected=True, **kw,
+    )
+    assert d_fb["projection_method_actual"] == "quadrature_7pt"
+    assert d_fb["fallback_used"] is True
+    assert audit_fb["projection_fallback_used"] is True
+    assert "loads_proj" in audit_fb and audit_fb["loads_proj"] is not audit_fb["loads_vtk"]
+
+
+def test_multicomponent_features_v3_isolation_vertical_fin_and_section_stats_reuse():
+    """features_v3 must isolate stagnation/suction-peak/Re_s per component_id, handle vertical fins, and reuse section_stats."""
+    from panel.neural import build_geometry_features
+    from panel.universal_mesher import mesh_analytical_planform_universal
+    from tools.neural.external_adapters import naca4_section
+    from tools.neural.unified_db import mesh_face_geometry_np
+
+    y = np.linspace(0.0, 1.0, 41)
+    xh, fh = mesh_analytical_planform_universal(
+        y, np.zeros_like(y), np.ones_like(y), lambda u: naca4_section("0010", u),
+        target_faces=400, half_model=True,
+    )
+    c, _, _ = mesh_face_geometry_np(xh, fh)
+    cp_pair = np.tile(-6.0 * c[:, 2], 2).astype(np.float32)
+
+    results = []
+    for dx in (1.5, 3.0):
+        x2 = np.vstack([xh, xh + np.array([dx, 0.0, 0.0])])
+        f2 = np.vstack([fh, fh + len(xh)])
+        nbr2, mask2 = face_neighbors_k3(f2, x2)
+        rec = {
+            "geom_name": "tandem_pair",
+            "xyz": torch.tensor(x2, dtype=torch.float32),
+            "faces": torch.tensor(f2, dtype=torch.int64),
+            "neighbors": nbr2,
+            "neighbor_mask": mask2,
+            "cp_panel": torch.tensor(cp_pair, dtype=torch.float32),
+            "u_e_panel": torch.tensor(np.tile([1.0, 0.0, 0.0], (len(f2), 1)), dtype=torch.float32),
+            "alpha_deg": 5.0,
+            "mach": 0.25,
+            "reynolds": 2e6,
+            "ref_area": 4.0,
+            "ref_chord": 1.0,
+            "ref_point": (0.25, 0.0, 0.0),
+            "half_model": True,
+        }
+        b = _collate_cases([PrecomputedAeroDataset([rec])[0]])
+        g = b["geom"]
+        assert int(g.component_id.unique().numel()) == 2
+        gf_a, gc_a, _, _, sec_stats = build_geometry_features(
+            g, 5.0, 0.25, 2e6, feature_version="v3", return_section_stats=True
+        )
+        d_reuse = build_derived_features(g, b["outlet"], 5.0, 0.25, 2e6, feature_version="v3", section_stats=sec_stats)
+        d_fresh = build_derived_features(g, b["outlet"], 5.0, 0.25, 2e6, feature_version="v3")
+        assert torch.allclose(d_reuse.phys_features, d_fresh.phys_features, atol=1e-7)
+        assert torch.allclose(d_reuse.re_x, d_fresh.re_x, atol=1e-6)
+        results.append(d_reuse)
+
+    nf = len(fh)
+    assert abs(float(results[0].re_x[0, :nf].median() - results[1].re_x[0, :nf].median())) < 1e-6
+    assert abs(float(results[0].phys_features[0, :nf, 5].median() - results[1].phys_features[0, :nf, 5].median())) < 1e-6
+
+    # Vertical fin component (swap y <-> z) must remain finite with non-degenerate section_stats.
+    xv = xh[:, [0, 2, 1]].copy()
+    xv[:, 1] += 0.05
+    xv[:, 2] += 0.5
+    fv = fh[:, [0, 2, 1]]
+    nbr_v, mask_v = face_neighbors_k3(fv, xv)
+    rec_v = {
+        "geom_name": "vfin",
+        "xyz": torch.tensor(xv, dtype=torch.float32),
+        "faces": torch.tensor(fv, dtype=torch.int64),
+        "neighbors": nbr_v,
+        "neighbor_mask": mask_v,
+        "cp_panel": torch.zeros(len(fv), dtype=torch.float32),
+        "u_e_panel": torch.tensor(np.tile([1.0, 0.0, 0.0], (len(fv), 1)), dtype=torch.float32),
+        "alpha_deg": 5.0,
+        "mach": 0.25,
+        "reynolds": 2e6,
+        "ref_area": 2.0,
+        "ref_chord": 1.0,
+        "ref_point": (0.25, 0.0, 0.0),
+        "half_model": True,
+    }
+    bv = _collate_cases([PrecomputedAeroDataset([rec_v])[0]])
+    gv = bv["geom"]
+    gf_v, _, _, _, st_v = build_geometry_features(gv, 5.0, 0.25, 2e6, feature_version="v3", return_section_stats=True)
+    dv = build_derived_features(gv, bv["outlet"], 5.0, 0.25, 2e6, feature_version="v3", section_stats=st_v)
+    assert bool(st_v["is_vert"].all())
+    assert torch.isfinite(gf_v).all() and torch.isfinite(dv.phys_features).all()

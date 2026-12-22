@@ -1,5 +1,20 @@
 """Differentiable physics-AI hybrid aerodynamics modules (DPanel P3)."""
 
+from ..mesh_quality import (
+    compute_le_cp_jump_metrics,
+    compute_mesh_quality_metrics,
+)
+from ..solver_config import (
+    DPANEL_SOLVER_JSON_SCHEMA,
+    DPANEL_SOLVER_SCHEMA_ID,
+    AdjointSolverConfig,
+    DPanelSolverConfig,
+    FreeWakeSolverConfig,
+    VortexCoreConfig,
+    WakeMeshConfig,
+    load_dpanel_solver_config,
+    validate_dpanel_solver_dict,
+)
 from .aphynity import (
     AphynityAugmentedLagrangian,
     HybridAeroModel,
@@ -22,6 +37,7 @@ from .exact_bridge import (
     differentiable_exact_panel_outlet,
     extract_panel_outlet_from_state,
     panel_state_acceptance,
+    preferred_solve_device,
     solve_exact_panel_outlet,
 )
 from .features import (
@@ -39,6 +55,7 @@ from .features import (
     feature_mach_index,
     flat_plate_cf_base,
     local_isentropic_mach,
+    resolve_symmetry_factor,
     saturate_panel_cp,
     surface_geometry_from_xyz,
     surface_gradient_k3,
@@ -57,6 +74,7 @@ from .rans_config import (
     RansMeshExtractionConfig,
     RansMeshSmoothingConfig,
     RansProjectionConfig,
+    RansSurfaceMeshingConfig,
     RansTapMappingConfig,
     load_rans_mesh_smoothing_config,
     validate_rans_mesh_smoothing_dict,
@@ -72,13 +90,18 @@ from .sensors import (
 )
 
 __all__ = [
+    "AdjointSolverConfig",
     "AphynityAugmentedLagrangian",
     "AphynityCorrectionNet",
     "CalibratedRiskMonitor",
+    "DPANEL_SOLVER_JSON_SCHEMA",
+    "DPANEL_SOLVER_SCHEMA_ID",
+    "DPanelSolverConfig",
     "DerivedPanelFeatures",
     "DirectAeroNet",
     "FEATURE_SCHEMA_V2",
     "FEATURE_SCHEMA_V3",
+    "FreeWakeSolverConfig",
     "HybridAeroModel",
     "LocalK3EdgeResidual",
     "MahalanobisTrustMonitor",
@@ -90,10 +113,13 @@ __all__ = [
     "RansMeshExtractionConfig",
     "RansMeshSmoothingConfig",
     "RansProjectionConfig",
+    "RansSurfaceMeshingConfig",
     "RansTapMappingConfig",
     "SurfaceGeometry",
     "SurfaceOperatorBlock",
     "VirtualSensorSuite",
+    "VortexCoreConfig",
+    "WakeMeshConfig",
     "approximate_streamwise_reynolds",
     "build_derived_features",
     "build_geometry_features",
@@ -101,6 +127,8 @@ __all__ = [
     "build_risk_summary",
     "compact_surface_mesh",
     "compute_exact_panel_load_gradients",
+    "compute_le_cp_jump_metrics",
+    "compute_mesh_quality_metrics",
     "compute_surface_loads_np",
     "count_parameters",
     "differentiable_exact_panel_outlet",
@@ -112,12 +140,15 @@ __all__ = [
     "feature_mach_index",
     "flat_plate_cf_base",
     "integrate_surface_loads",
+    "load_dpanel_solver_config",
     "load_rans_mesh_smoothing_config",
     "local_isentropic_mach",
     "panel_state_acceptance",
     "pool_direct_trust_summary",
     "pool_trust_summary",
+    "resolve_symmetry_factor",
     "project_surface_field_conservative",
+    "validate_dpanel_solver_dict",
     "project_surface_rans_to_panel",
     "project_tangential",
     "risk_feature_dim",

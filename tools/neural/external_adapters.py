@@ -23,13 +23,30 @@ import os
 from pathlib import Path
 import pickle
 import struct
+import uuid
 import xml.etree.ElementTree as ET
 
 import numpy as np
 from scipy.spatial import cKDTree
 
-from panel.neural import load_rans_mesh_smoothing_config
-from panel.p1_lifting_g1 import _quad_flip_bd, make_wing
+from panel.loft_mesh import (
+    MeshConfig,
+    le_fractions,
+    loft_sections_symmetric,
+    oblique_spanwise,
+    section_to_ring,
+    slice_tri_surface_to_loft,
+    smooth_chord_counts,
+)
+from panel.universal_mesher import (
+    mesh_analytical_planform_universal,
+    mesh_sections_universal,
+    slice_surface_universal,
+)
+from panel.neural import (
+    load_rans_mesh_smoothing_config,
+)
+from panel.p1_lifting_g1 import _airfoil, _quad_flip_bd, make_wing
 from panel.p1_symmetry import mirror_faces
 from tools.neural.precompute_engine import AeroCaseSpec, file_sha256
 
@@ -43,11 +60,11 @@ def naca4_section(code: str, xi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     p = int(s[1]) / 10.0
     t = int(s[2:4]) / 100.0
     x = np.clip(np.asarray(xi, dtype=np.float64), 0.0, 1.0)
+    at_end = (x <= 1e-12) | (x >= 1.0 - 1e-12)
     yt = 5.0 * t * (
         0.2969 * np.sqrt(x) - 0.1260 * x - 0.3516 * x**2 + 0.2843 * x**3 - 0.1036 * x**4
     )
-    yt[0] = 0.0
-    yt[-1] = 0.0
+    yt = np.where(at_end, 0.0, yt)
     if m <= 0.0 or p <= 0.0:
         return yt.copy(), -yt.copy()
     yc = np.where(
@@ -61,10 +78,8 @@ def naca4_section(code: str, xi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         2.0 * m / ((1.0 - p) ** 2) * (p - x),
     )
     th = np.arctan(dyc)
-    zu = yc + yt * np.cos(th)
-    zl = yc - yt * np.cos(th)
-    zu[0] = zl[0] = 0.0
-    zu[-1] = zl[-1] = 0.0
+    zu = np.where(at_end, 0.0, yc + yt * np.cos(th))
+    zl = np.where(at_end, 0.0, yc - yt * np.cos(th))
     return zu, zl
 
 
@@ -232,6 +247,13 @@ def map_taps_to_faces(
     cross = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
     nrms = cross / np.maximum(np.linalg.norm(cross, axis=1, keepdims=True), 1e-30)
 
+    # Fold any negative-y taps onto +y when mapping onto a y >= 0 half-model mesh
+    scale_m = max(float(np.ptp(tris.reshape(-1, 3), axis=0).max()), 1e-6)
+    mesh_is_half = bool(len(ctrs) > 0 and float(ctrs[:, 1].min()) >= -1e-4 * scale_m)
+    if mesh_is_half and pts.shape[1] >= 2 and np.any(pts[:, 1] < 0.0):
+        pts = pts.copy()
+        pts[:, 1] = np.abs(pts[:, 1])
+
     dim = 2 if use_xy_only else 3
     q_pts = pts[:, :dim]
     f_pts = ctrs[:, :dim]
@@ -290,27 +312,39 @@ def _stable_bytes_hash16(*chunks: bytes) -> str:
 # 1. OptiWing3D (Cashen/optiwing3d_engibench): High-subsonic + real H_tap
 # ---------------------------------------------------------------------------
 
+# CAD wing half-span of Cashen/optiwing3d_engibench (S_ref = 5.0 m^2, c = 1.0 m -> b/2 = 2.5 m).
+OPTIWING3D_CAD_HALF_SPAN = 2.5
+
+
 def _build_optiwing3d_mesh(
     coords_9x192x2: np.ndarray,
     span_stations_9: np.ndarray,
     *,
     half_span: float | None = None,
+    target_faces: int | None = None,
+    chord: int | None = None,
+    span: int | None = None,
+    min_half_thickness: float | None = None,
     nc: int | None = None,
     ns_half: int | None = None,
-    cap_panels: int | None = None,
-    min_half_thickness: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Loft watertight symmetric sharp-TE rectangular 3D wing (b/2=2.5c) from 9 ADflow sections."""
-    owcfg = load_rans_mesh_smoothing_config().mesh_extraction.optiwing3d_loft
-    half_span = owcfg.half_span if half_span is None else float(half_span)
-    nc = owcfg.nc if nc is None else int(nc)
-    ns_half = owcfg.ns_half if ns_half is None else int(ns_half)
-    cap_panels = owcfg.cap_panels if cap_panels is None else int(cap_panels)
-    min_ht = owcfg.min_half_thickness if min_half_thickness is None else float(min_half_thickness)
+    """Mesh watertight symmetric sharp-TE 3D wing via geometry-driven Gmsh 5 ``mesh_sections_universal``."""
+    sm = load_rans_mesh_smoothing_config().surface_meshing
+    b_half = OPTIWING3D_CAD_HALF_SPAN if half_span is None else float(half_span)
+    eff_c = nc if nc is not None else chord
+    eff_s = ns_half if ns_half is not None else span
+    if target_faces is not None:
+        eff_tf: int | None = int(target_faces)
+    elif eff_c is not None or eff_s is not None:
+        eff_tf = max(120, 4 * int(eff_c or 18) * int(eff_s or 18))
+    else:
+        eff_tf = None
+    min_ht = sm.min_half_thickness_ratio if min_half_thickness is None else float(min_half_thickness)
+
     co = np.asarray(coords_9x192x2, dtype=np.float64)
     ys = np.asarray(span_stations_9, dtype=np.float64)
-    xi = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, nc + 1)))
-    y_grid = np.concatenate(([0.0], ys, [float(half_span)]))
+    xi = np.linspace(0.0, 1.0, 161)
+    y_grid = np.concatenate(([0.0], ys, [float(b_half)]))
 
     zu_9: list[np.ndarray] = []
     zl_9: list[np.ndarray] = []
@@ -335,15 +369,16 @@ def _build_optiwing3d_mesh(
 
     zu_all = np.asarray([zu_9[0]] + zu_9 + [zu_9[-1]], dtype=np.float64)
     zl_all = np.asarray([zl_9[0]] + zl_9 + [zl_9[-1]], dtype=np.float64)
-    # Mild cosine clustering toward wingtip to resolve tip roll-off cleanly
-    theta = np.linspace(0.0, 0.5 * math.pi, ns_half + 1)
-    y_dense = float(half_span) * np.sin(theta)
-    y_dense[0] = 0.0
-    y_dense[-1] = float(half_span)
-    zu_d = np.column_stack([np.interp(y_dense, y_grid, zu_all[:, i]) for i in range(nc + 1)])
-    zl_d = np.column_stack([np.interp(y_dense, y_grid, zl_all[:, i]) for i in range(nc + 1)])
-    x_d = np.broadcast_to(xi[None, :], zu_d.shape).copy()
-    return loft_symmetric_wing(y_dense, x_d, zu_d, x_d, zl_d, cap_panels=cap_panels)
+    x_all = np.broadcast_to(xi[None, :], zu_all.shape).copy()
+    return mesh_sections_universal(
+        y_grid,
+        x_all,
+        zu_all,
+        x_all,
+        zl_all,
+        target_faces=eff_tf,
+        min_half_thickness_ratio=min_ht,
+    )
 
 
 def _optiwing3d_tap_arrays(
@@ -385,13 +420,11 @@ def build_optiwing3d_specs(
 ) -> tuple[list[AeroCaseSpec], dict[str, object]]:
     """Build ``AeroCaseSpec`` items for OptiWing3D subsonic (M <= 0.70) split."""
     rcfg = load_rans_mesh_smoothing_config()
-    owcfg = rcfg.mesh_extraction.optiwing3d_loft
+    sm = rcfg.surface_meshing
     tcfg = rcfg.taps
-    half_span = owcfg.half_span if half_span is None else float(half_span)
-    nc = owcfg.nc if nc is None else int(nc)
-    ns_half = owcfg.ns_half if ns_half is None else int(ns_half)
-    cap_panels = owcfg.cap_panels if cap_panels is None else int(cap_panels)
-    tap_stride = tcfg.optiwing3d_stride if tap_stride is None else int(tap_stride)
+    half_span = OPTIWING3D_CAD_HALF_SPAN if half_span is None else float(half_span)
+    del cap_panels
+    tap_stride = tcfg.section_tap_stride if tap_stride is None else int(tap_stride)
     tap_k = tcfg.k_nearest if tap_k is None else int(tap_k)
     file_split = "validation" if split == "val" else split
     npz_path = Path(data_root) / "dpanel_ready" / f"{file_split}_subsonic_m070.npz"
@@ -438,7 +471,7 @@ def build_optiwing3d_specs(
 
         def _make_mesh_loader(ca=c_arr, sa=s_arr):
             return lambda: _build_optiwing3d_mesh(
-                ca, sa, half_span=half_span, nc=nc, ns_half=ns_half, cap_panels=cap_panels
+                ca, sa, half_span=half_span, nc=nc, ns_half=ns_half
             )
 
         def _make_tap_loader(ca=c_arr, sa=s_arr, cpa=cp_arr):
@@ -486,9 +519,8 @@ def build_optiwing3d_specs(
         "adapter": ADAPTER_VERSION,
         "dataset": "optiwing3d",
         "half_span": round(float(half_span), 6),
-        "nc": int(nc),
-        "ns_half": int(ns_half),
-        "cap_panels": int(cap_panels),
+        "mesher_version": sm.mesher_version,
+        "meshing_fp": rcfg.meshing_fingerprint(),
         "tap_stride": int(tap_stride),
         "tap_k": int(tap_k),
         "deduplicate": bool(deduplicate),
@@ -512,31 +544,39 @@ def _build_delta_wing_mesh(
     c_root: float,
     b_half: float,
     *,
-    nc: int = 16,
-    ns_half: int = 14,
-    cap_panels: int = 2,
-    tip_clip: float = 0.95,
-    te_beta: float = 0.75,
+    target_faces: int | None = None,
+    chord: int | None = None,
+    span: int | None = None,
+    tip_clip: float | None = None,
+    nc: int | None = None,
+    ns_half: int | None = None,
+    **_: object,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Loft a closed mirror-symmetric sharp-TE NACA 4-digit delta wing.
+    """Mesh a closed mirror-symmetric sharp-TE NACA 4-digit delta wing via pure-geometry Gmsh 5."""
+    sm = load_rans_mesh_smoothing_config().surface_meshing
+    eff_c = nc if nc is not None else chord
+    eff_s = ns_half if ns_half is not None else span
+    if target_faces is not None:
+        eff_tf: int | None = int(target_faces)
+    elif eff_c is not None or eff_s is not None:
+        eff_tf = max(120, 4 * int(eff_c or 18) * int(eff_s or 18))
+    else:
+        eff_tf = None
 
-    Uses LE-clustered cosine spacing with moderated TE spacing (``te_beta=0.75``) and
-    ``tip_clip=0.95`` to preserve 99.75% of delta planform area while preventing
-    sub-millimeter TE tip-cap slivers that cause inviscid |Cp| spikes and singular VJP Hessians.
-    """
-    u = np.linspace(0.0, 1.0, nc + 1)
-    xi = (1.0 - np.cos(float(te_beta) * math.pi * u)) / (1.0 - math.cos(float(te_beta) * math.pi))
-    xi[0] = 0.0
-    xi[-1] = 1.0
-    eta = np.linspace(0.0, float(tip_clip), ns_half + 1)
-    y_st = eta * float(b_half)
-    x_le = y_st * math.tan(math.radians(float(sweep_deg)))
-    chord_y = np.maximum(float(c_root) - x_le, 1e-4)
-    zu_u, zl_u = naca4_section(naca, xi)
-    x_mat = x_le[:, None] + chord_y[:, None] * xi[None, :]
-    zu_mat = chord_y[:, None] * zu_u[None, :]
-    zl_mat = chord_y[:, None] * zl_u[None, :]
-    return loft_symmetric_wing(y_st, x_mat, zu_mat, x_mat, zl_mat, cap_panels=cap_panels)
+    tan_sw = math.tan(math.radians(float(sweep_deg)))
+    cr = float(c_root)
+    y_end = float(b_half) if tip_clip is None else float(tip_clip) * float(b_half)
+    y_probe = np.linspace(0.0, y_end, 201)
+    x_le_p = y_probe * tan_sw
+    x_te_p = np.full_like(y_probe, cr)
+    return mesh_analytical_planform_universal(
+        y_probe,
+        x_le_p,
+        x_te_p,
+        lambda u: naca4_section(naca, u),
+        method=sm.engine,
+        target_faces=eff_tf,
+    )
 
 
 def _mf_vortexnet_pkl_meta(data_root: Path) -> dict[tuple[str, str], dict[str, float]]:
@@ -569,26 +609,25 @@ def build_mf_vortexnet_specs(
     data_root: Path,
     split: str,
     *,
-    nc: int | None = None,
-    ns_half: int | None = None,
-    cap_panels: int | None = None,
+    chord: int | None = None,
+    span: int | None = None,
+    clustering: float | None = None,
+    taper_bias: float | None = None,
     tip_clip: float | None = None,
-    te_beta: float | None = None,
+    max_count_step: int | None = None,
     tap_y_clip_frac: float | None = None,
     tap_k: int | None = None,
     max_cases: int = 0,
 ) -> tuple[list[AeroCaseSpec], dict[str, object]]:
     """Build ``AeroCaseSpec`` items for MF-VortexNet delta wings (exact per-geom XBAR + H_tap Cp)."""
     rcfg = load_rans_mesh_smoothing_config()
-    mcfg = rcfg.mesh_extraction.mf_vortexnet_delta
+    sm = rcfg.surface_meshing
     tcfg = rcfg.taps
-    nc = mcfg.nc if nc is None else int(nc)
-    ns_half = mcfg.ns_half if ns_half is None else int(ns_half)
-    cap_panels = mcfg.cap_panels if cap_panels is None else int(cap_panels)
-    tip_clip = mcfg.tip_clip if tip_clip is None else float(tip_clip)
-    te_beta = mcfg.te_beta if te_beta is None else float(te_beta)
-    tap_y_clip_frac = tcfg.mfv_y_clip_frac if tap_y_clip_frac is None else float(tap_y_clip_frac)
+    del clustering, taper_bias, max_count_step
+    eff_tc = 1.0 if tip_clip is None else float(tip_clip)
+    tap_y_clip_frac = tcfg.tip_margin_frac if tap_y_clip_frac is None else float(tap_y_clip_frac)
     tap_k = tcfg.k_nearest if tap_k is None else int(tap_k)
+
     ready_dir = Path(data_root) / "dpanel_ready"
     manifest_path = ready_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -619,12 +658,12 @@ def build_mf_vortexnet_specs(
 
         # Keep strictly interior +y CFD Cp ports inside the clipped wingtip so cosine-clustered
         # tip taps (yc > tip_clip * b_half) never snap onto the clipped tip-cap corner singularity.
-        y_tap_max = float(tap_y_clip_frac) * float(tip_clip) * float(gm["b_half"])
+        y_tap_max = float(tap_y_clip_frac) * float(eff_tc) * float(gm["b_half"])
         pos = (yc > 0.0) & (yc <= y_tap_max)
         xy_pos = np.column_stack([xc[pos], yc[pos]])
         tap_xy = np.vstack([xy_pos, xy_pos])
         tap_side = np.concatenate([np.ones(len(xy_pos), dtype=np.int64), -np.ones(len(xy_pos), dtype=np.int64)])
-        tap_max_dist = float(tcfg.mfv_max_dist_chord_frac) * float(gm["c_root"])
+        tap_max_dist = float(tcfg.max_dist_chord_frac) * float(gm["c_root"])
 
         def _make_mesh_loader(s_deg=sw, n_str=naca, cr=gm["c_root"], bh=gm["b_half"]):
             return lambda: _build_delta_wing_mesh(
@@ -632,11 +671,9 @@ def build_mf_vortexnet_specs(
                 n_str,
                 cr,
                 bh,
-                nc=nc,
-                ns_half=ns_half,
-                cap_panels=cap_panels,
+                chord=chord,
+                span=span,
                 tip_clip=tip_clip,
-                te_beta=te_beta,
             )
 
         mesh_loader = _make_mesh_loader()
@@ -685,11 +722,8 @@ def build_mf_vortexnet_specs(
     dataset_config: dict[str, object] = {
         "adapter": ADAPTER_VERSION,
         "dataset": "mf_vortexnet",
-        "nc": int(nc),
-        "ns_half": int(ns_half),
-        "cap_panels": int(cap_panels),
-        "tip_clip": round(float(tip_clip), 6),
-        "te_beta": round(float(te_beta), 6),
+        "mesher_version": sm.mesher_version,
+        "meshing_fp": rcfg.meshing_fingerprint(),
         "tap_y_clip_frac": round(float(tap_y_clip_frac), 6),
         "tap_k": int(tap_k),
         "source_manifest_sha16": file_sha256(manifest_path)[:16],
@@ -766,111 +800,64 @@ def extract_double_delta_mesh_from_vtu(
     faces: np.ndarray,
     *,
     bw2_frac: float = 0.35,
-    nc: int = 16,
-    ns_in: int = 6,
-    ns_out: int = 10,
-    cap_panels: int = 2,
-    tip_clip: float = 0.990,
-    te_beta: float = 0.75,
+    target_faces: int | None = None,
+    chord: int | None = None,
+    span: int | None = None,
+    tip_clip: float | None = None,
+    min_half_thickness_ratio: float | None = None,
+    **_: object,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Extract a watertight kink-aligned mirror-symmetric sharp-TE wing from a SU2 Double-Delta VTU."""
-    tris = pts[faces]
-    ctrs = tris.mean(axis=1)
-    cross = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-    nrm = cross / np.maximum(np.linalg.norm(cross, axis=1, keepdims=True), 1e-30)
+    """Extract a watertight kink-aligned symmetric Double-Delta wing via pure-geometry Gmsh 5."""
+    sm = load_rans_mesh_smoothing_config().surface_meshing
+    if target_faces is not None:
+        eff_tf: int | None = int(target_faces)
+    elif chord is not None or span is not None:
+        eff_tf = max(120, 4 * int(chord or 22) * int(span or 20))
+    else:
+        eff_tf = int(sm.target_faces_single)
+    eff_mht = sm.min_half_thickness_ratio if min_half_thickness_ratio is None else float(min_half_thickness_ratio)
+    y_max = float(np.asarray(pts, dtype=np.float64)[:, 1].max())
+    return slice_surface_universal(
+        pts,
+        faces,
+        method=sm.engine,
+        target_faces=eff_tf,
+        tip_clip=tip_clip,
+        min_half_thickness_ratio=eff_mht,
+        kink_y=float(bw2_frac) * y_max,
+    )
 
-    pos = ctrs[:, 1] >= -0.05
-    p_tris = tris[pos]
-    p_nrm = nrm[pos]
-    y_max = float(pts[:, 1].max())
-    y_tip = y_max * float(tip_clip)
-    y_kink = float(np.clip(float(bw2_frac) * y_max, 0.15 * y_tip, 0.75 * y_tip))
-    y_st = np.concatenate([
-        np.linspace(0.0, y_kink, ns_in + 1)[:-1],
-        np.linspace(y_kink, y_tip, ns_out + 1),
-    ])
-    u = np.linspace(0.0, 1.0, nc + 1)
-    xi = (1.0 - np.cos(float(te_beta) * math.pi * u)) / (1.0 - math.cos(float(te_beta) * math.pi))
-    xi[0] = 0.0
-    xi[-1] = 1.0
-    ns_tot = len(y_st) - 1
 
-    up_tris = p_tris[p_nrm[:, 2] > 0.15]
-    lo_tris = p_tris[p_nrm[:, 2] < -0.15]
-
-    def _sample_skin_z(skin_tris: np.ndarray, xq: np.ndarray, yq: np.ndarray) -> np.ndarray:
-        tx0, tx1 = skin_tris[:, :, 0].min(axis=1), skin_tris[:, :, 0].max(axis=1)
-        ty0, ty1 = skin_tris[:, :, 1].min(axis=1), skin_tris[:, :, 1].max(axis=1)
-        v0 = skin_tris[:, 0, :2]
-        v1 = skin_tris[:, 1, :2] - v0
-        v2 = skin_tris[:, 2, :2] - v0
-        det = v1[:, 0] * v2[:, 1] - v1[:, 1] * v2[:, 0]
-        good = np.abs(det) > 1e-12
-        z0 = skin_tris[:, 0, 2]
-        dz1 = skin_tris[:, 1, 2] - z0
-        dz2 = skin_tris[:, 2, 2] - z0
-        g_idx = np.where(good)[0]
-        tree_fb = cKDTree(skin_tris[good, :, :2].mean(axis=1))
-        out = np.empty(len(xq), dtype=np.float64)
-        for k_i in range(len(xq)):
-            x0, y0 = float(xq[k_i]), float(yq[k_i])
-            cand = np.where(
-                good & (tx0 - 1e-4 <= x0) & (x0 <= tx1 + 1e-4) & (ty0 - 1e-4 <= y0) & (y0 <= ty1 + 1e-4)
-            )[0]
-            hit = False
-            if len(cand) > 0:
-                px = x0 - v0[cand, 0]
-                py = y0 - v0[cand, 1]
-                u = (px * v2[cand, 1] - py * v2[cand, 0]) / det[cand]
-                v = (v1[cand, 0] * py - v1[cand, 1] * px) / det[cand]
-                ins = (u >= -1e-3) & (v >= -1e-3) & (u + v <= 1.0 + 1e-3)
-                if np.any(ins):
-                    ii = np.where(ins)[0]
-                    best = ii[np.argmax(np.minimum(np.minimum(u[ii], v[ii]), 1.0 - u[ii] - v[ii]))]
-                    ci = cand[best]
-                    out[k_i] = z0[ci] + u[best] * dz1[ci] + v[best] * dz2[ci]
-                    hit = True
-            if not hit:
-                _, nn = tree_fb.query([x0, y0])
-                out[k_i] = skin_tris[g_idx[int(nn)], :, 2].mean()
-        return out
-
-    ty0_a, ty1_a = p_tris[:, :, 1].min(axis=1), p_tris[:, :, 1].max(axis=1)
-    x_le = np.zeros(ns_tot + 1)
-    x_te = np.zeros(ns_tot + 1)
-    z_le = np.zeros(ns_tot + 1)
-    z_te = np.zeros(ns_tot + 1)
-    for j, yj in enumerate(y_st):
-        sub = p_tris[(ty0_a <= yj + 1e-6) & (ty1_a >= yj - 1e-6)]
-        xs_s, zs_s = [], []
-        for e0, e1 in ((0, 1), (1, 2), (2, 0)):
-            y0, y1 = sub[:, e0, 1], sub[:, e1, 1]
-            ce = ((y0 <= yj) & (y1 >= yj)) | ((y1 <= yj) & (y0 >= yj))
-            if np.any(ce):
-                dy = y1[ce] - y0[ce]
-                safe_dy = np.where(np.abs(dy) > 1e-12, dy, 1.0)
-                t = np.clip(np.where(np.abs(dy) > 1e-12, (yj - y0[ce]) / safe_dy, 0.5), 0.0, 1.0)
-                xs_s.append(sub[ce, e0, 0] + t * (sub[ce, e1, 0] - sub[ce, e0, 0]))
-                zs_s.append(sub[ce, e0, 2] + t * (sub[ce, e1, 2] - sub[ce, e0, 2]))
-        xa = np.concatenate(xs_s)
-        za = np.concatenate(zs_s)
-        x_le[j] = float(xa.min())
-        x_te[j] = float(xa.max())
-        ch_j = max(x_te[j] - x_le[j], 1e-6)
-        z_le[j] = float(np.mean(za[xa <= x_le[j] + 0.005 * ch_j]))
-        z_te[j] = float(np.mean(za[xa >= x_te[j] - 0.005 * ch_j]))
-
-    x_mat = x_le[:, None] + (x_te - x_le)[:, None] * xi[None, :]
-    y_mat = np.broadcast_to(y_st[:, None], x_mat.shape)
-    zu_int = _sample_skin_z(up_tris, x_mat[:, 1:-1].ravel(), y_mat[:, 1:-1].ravel()).reshape(ns_tot + 1, nc - 1)
-    zl_int = _sample_skin_z(lo_tris, x_mat[:, 1:-1].ravel(), y_mat[:, 1:-1].ravel()).reshape(ns_tot + 1, nc - 1)
-    zu_mat = np.column_stack([z_le, zu_int, z_te])
-    zl_mat = np.column_stack([z_le, zl_int, z_te])
-    zm = 0.5 * (zu_mat[:, 1:-1] + zl_mat[:, 1:-1])
-    ht = np.maximum(0.5 * (zu_mat[:, 1:-1] - zl_mat[:, 1:-1]), 1e-4)
-    zu_mat[:, 1:-1] = zm + ht
-    zl_mat[:, 1:-1] = zm - ht
-    return loft_symmetric_wing(y_st, x_mat, zu_mat, x_mat, zl_mat, cap_panels=cap_panels)
+def double_delta_mesh_fingerprint(
+    *,
+    target_faces: int | None = None,
+    chord: int | None = None,
+    span: int | None = None,
+    tip_clip: float | None = None,
+    min_half_thickness_ratio: float | None = None,
+    **_: object,
+) -> tuple[dict[str, object], str]:
+    rcfg = load_rans_mesh_smoothing_config()
+    sm = rcfg.surface_meshing
+    if target_faces is not None:
+        eff_tf = int(target_faces)
+    elif chord is not None or span is not None:
+        eff_tf = max(120, 4 * int(chord or 22) * int(span or 20))
+    else:
+        eff_tf = int(sm.target_faces_single)
+    eff_mht = sm.min_half_thickness_ratio if min_half_thickness_ratio is None else float(min_half_thickness_ratio)
+    mesh_cfg: dict[str, object] = {
+        "adapter": ADAPTER_VERSION,
+        "dataset": "double_delta",
+        "loft_mode": sm.mesher_version,
+        "meshing_method": sm.engine,
+        "meshing_fp": rcfg.meshing_fingerprint(),
+        "target_faces": eff_tf,
+        "tip_clip": None if tip_clip is None else round(float(tip_clip), 6),
+        "min_half_thickness_ratio": round(float(eff_mht), 8),
+    }
+    mesh_fp = hashlib.sha256(json.dumps(mesh_cfg, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    return mesh_cfg, mesh_fp
 
 
 def _load_or_extract_dd_mesh(
@@ -879,12 +866,12 @@ def _load_or_extract_dd_mesh(
     bw2_frac: float,
     *,
     mesh_fp: str,
-    nc: int,
-    ns_in: int,
-    ns_out: int,
-    cap_panels: int,
-    tip_clip: float,
-    te_beta: float,
+    target_faces: int | None = None,
+    chord: int | None = None,
+    span: int | None = None,
+    tip_clip: float | None = None,
+    min_half_thickness_ratio: float | None = None,
+    **_: object,
 ) -> tuple[np.ndarray, np.ndarray]:
     if cache_path.exists():
         d = np.load(cache_path, allow_pickle=True)
@@ -895,15 +882,14 @@ def _load_or_extract_dd_mesh(
         surf["points"],
         surf["faces"],
         bw2_frac=bw2_frac,
-        nc=nc,
-        ns_in=ns_in,
-        ns_out=ns_out,
-        cap_panels=cap_panels,
+        target_faces=target_faces,
+        chord=chord,
+        span=span,
         tip_clip=tip_clip,
-        te_beta=te_beta,
+        min_half_thickness_ratio=min_half_thickness_ratio,
     )
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = cache_path.with_name(cache_path.stem + ".tmp.npz")
+    tmp_path = cache_path.with_name(f"{cache_path.stem}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}.npz")
     np.savez_compressed(tmp_path, xyz=xyz.astype(np.float64), faces=faces.astype(np.int64), mesh_fp=mesh_fp)
     os.replace(tmp_path, cache_path)
     return xyz, faces
@@ -914,12 +900,13 @@ def build_double_delta_specs(
     split: str,
     *,
     mesh_cache_dir: Path,
-    nc: int | None = None,
-    ns_in: int | None = None,
-    ns_out: int | None = None,
-    cap_panels: int | None = None,
+    chord: int | None = None,
+    span: int | None = None,
+    clustering: float | None = None,
+    taper_bias: float | None = None,
     tip_clip: float | None = None,
-    te_beta: float | None = None,
+    min_half_thickness_ratio: float | None = None,
+    max_count_step: int | None = None,
     max_cases: int = 0,
     max_geoms: int = 0,
 ) -> tuple[list[AeroCaseSpec], dict[str, object]]:
@@ -927,13 +914,15 @@ def build_double_delta_specs(
 
     Maps manifest ``"holdout"`` to canonical split ``"test"`` so official holdout remains locked by default.
     """
-    dcfg = load_rans_mesh_smoothing_config().mesh_extraction.double_delta_vtu
-    nc = dcfg.nc if nc is None else int(nc)
-    ns_in = dcfg.ns_in if ns_in is None else int(ns_in)
-    ns_out = dcfg.ns_out if ns_out is None else int(ns_out)
-    cap_panels = dcfg.cap_panels if cap_panels is None else int(cap_panels)
-    tip_clip = dcfg.tip_clip if tip_clip is None else float(tip_clip)
-    te_beta = dcfg.te_beta if te_beta is None else float(te_beta)
+    mesh_cfg, mesh_fp = double_delta_mesh_fingerprint(
+        chord=chord,
+        span=span,
+        clustering=clustering,
+        taper_bias=taper_bias,
+        tip_clip=tip_clip,
+        min_half_thickness_ratio=min_half_thickness_ratio,
+        max_count_step=max_count_step,
+    )
     src_split = "holdout" if split in ("test", "holdout") else split
     manifest_path = Path(data_root) / "dpanel_ready" / "manifest.json"
     extracted_root = Path(data_root) / "extracted"
@@ -947,18 +936,6 @@ def build_double_delta_specs(
         records = [r for r in records if r["geom_name"] in keep_g]
     if max_cases > 0:
         records = records[:max_cases]
-
-    mesh_cfg = {
-        "adapter": ADAPTER_VERSION,
-        "dataset": "double_delta",
-        "nc": int(nc),
-        "ns_in": int(ns_in),
-        "ns_out": int(ns_out),
-        "cap_panels": int(cap_panels),
-        "tip_clip": round(float(tip_clip), 6),
-        "te_beta": round(float(te_beta), 6),
-    }
-    mesh_fp = hashlib.sha256(json.dumps(mesh_cfg, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
     # Pick one representative VTU per geometry for deterministic mesh extraction.
     first_vtu_by_geom: dict[str, tuple[Path, float]] = {}
@@ -1004,20 +981,14 @@ def build_double_delta_specs(
                 rv,
                 bw,
                 mesh_fp=mesh_fp,
-                nc=nc,
-                ns_in=ns_in,
-                ns_out=ns_out,
-                cap_panels=cap_panels,
+                target_faces=int(mesh_cfg["target_faces"]),
                 tip_clip=tip_clip,
-                te_beta=te_beta,
+                min_half_thickness_ratio=float(mesh_cfg["min_half_thickness_ratio"]),
             )
 
         def _make_surf_loader(vp=vtu_path):
             return lambda: read_su2_surface_vtu(vp)
 
-        # Bind VTU content via fast size+path hash (avoid hashing 18 GB of VTUs on every resume init;
-        # full-file SHA-256 of individual 7 MB VTUs takes ~0.01s -> 24s for 2,450 files, which is fast & exact!).
-        surf_hash = file_sha256(vtu_path)[:16] if vtu_path.exists() else None
         specs.append(
             AeroCaseSpec(
                 dataset="double_delta",
@@ -1035,7 +1006,6 @@ def build_double_delta_specs(
                 integral_mask=(True, True, True),
                 mesh_loader=_make_mesh_loader(),
                 surface_loader=_make_surf_loader(),
-                surface_content_hash=surf_hash,
                 extra_meta={
                     "geom_entity": gname,
                     "scheme": str(r.get("scheme", "JST")),
@@ -1060,7 +1030,7 @@ def build_double_delta_specs(
 # 4. TU Delft PROWIM Clean Wing: Real Wind-Tunnel Pure Integral (CL, CD)
 # ---------------------------------------------------------------------------
 
-def _build_prowim_wing_mesh(
+def _build_legacy_prowim_wing_mesh(
     semi_span: float,
     chord: float,
     *,
@@ -1068,7 +1038,7 @@ def _build_prowim_wing_mesh(
     span_panels: int = 28,
     cap_panels: int = 4,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Build Model II cambered rectangular wing (NACA 64(2)-A015 equivalent from tools/prowim_validation.py)."""
+    """Legacy v2/v3 cosine-clustered PROWIM rectangular wing (kept for A/B mesh audits)."""
     wing = make_wing(
         chord_panels=chord_panels,
         span_panels=span_panels,
@@ -1084,13 +1054,52 @@ def _build_prowim_wing_mesh(
     return np.asarray(wing.xyz, dtype=np.float64), np.asarray(mirror_faces(wing.xyz, wing.faces), dtype=np.int64)
 
 
+def _build_prowim_wing_mesh(
+    semi_span: float,
+    chord: float,
+    *,
+    target_faces: int | None = None,
+    chord_panels: int | None = None,
+    span_panels: int | None = None,
+    clustering: float | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build Model II cambered rectangular wing via geometry-driven Gmsh 5 ``mesh_sections_universal``."""
+    del clustering
+    sm = load_rans_mesh_smoothing_config().surface_meshing
+    if target_faces is not None:
+        eff_tf: int | None = int(target_faces)
+    elif chord_panels is not None or span_panels is not None:
+        eff_tf = max(120, 4 * int(chord_panels or 16) * int(span_panels or 36))
+    else:
+        eff_tf = None
+    ch = float(chord)
+    y_st = np.array([0.0, float(semi_span)], dtype=np.float64)
+    u = np.linspace(0.0, 1.0, 161)
+    t_u, zcam_u = _airfoil(u, thickness=0.15, camber=0.0332)
+    xj = ch * u
+    zu = ch * (zcam_u + t_u)
+    zl = ch * (zcam_u - t_u)
+    x_all = np.vstack([xj, xj])
+    zu_all = np.vstack([zu, zu])
+    zl_all = np.vstack([zl, zl])
+    return mesh_sections_universal(
+        y_st,
+        x_all,
+        zu_all,
+        x_all,
+        zl_all,
+        target_faces=eff_tf,
+        min_half_thickness_ratio=sm.min_half_thickness_ratio,
+    )
+
+
 def build_prowim_specs(
     data_root: Path,
     split: str,
     *,
-    chord_panels: int = 12,
-    span_panels: int = 28,
-    cap_panels: int = 4,
+    chord_panels: int | None = None,
+    span_panels: int | None = None,
+    cap_panels: int | None = None,
     max_cases: int = 0,
 ) -> tuple[list[AeroCaseSpec], dict[str, object]]:
     """Build ``AeroCaseSpec`` items for TU Delft PROWIM clean-wing wind-tunnel polars.
@@ -1100,6 +1109,9 @@ def build_prowim_specs(
       - ``"val"``  : ``tip_mounted`` wing geometry (``b/2 = 0.730 m``, Re 450k & 640k, 48 points)
       - ``"all"``  : all 4 configs (86 points)
     """
+    del cap_panels
+    rcfg = load_rans_mesh_smoothing_config()
+    sm = rcfg.surface_meshing
     manifest_path = Path(data_root) / "clean_wing_manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     layout_filter = {"train": "conventional", "val": "tip_mounted", "all": None}.get(split)
@@ -1120,7 +1132,10 @@ def build_prowim_specs(
 
         def _make_mesh_loader(ss=semi_span, ch=chord):
             return lambda: _build_prowim_wing_mesh(
-                ss, ch, chord_panels=chord_panels, span_panels=span_panels, cap_panels=cap_panels
+                ss,
+                ch,
+                chord_panels=chord_panels,
+                span_panels=span_panels,
             )
 
         mesh_loader = _make_mesh_loader()
@@ -1159,9 +1174,8 @@ def build_prowim_specs(
     dataset_config: dict[str, object] = {
         "adapter": ADAPTER_VERSION,
         "dataset": "prowim",
-        "chord_panels": int(chord_panels),
-        "span_panels": int(span_panels),
-        "cap_panels": int(cap_panels),
+        "mesher_version": sm.mesher_version,
+        "meshing_fp": rcfg.meshing_fingerprint(),
         "source_manifest_sha16": file_sha256(manifest_path)[:16],
     }
     print(f"[adapter:prowim:{split}] specs={len(specs)}", flush=True)

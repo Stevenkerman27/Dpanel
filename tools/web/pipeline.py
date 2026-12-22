@@ -443,8 +443,9 @@ def load_benchmark(job, options):
         raw_fold = options.get("fold")
         fold = int(raw_fold) if raw_fold not in (None, "", -1) else None
         case_name = str(options.get("case_name") or "").strip() or None
+        geom_name = str(options.get("geom_name") or "").strip() or None
         mesh_stub, meta, surface_dict, result_dict, logs = load_dataset_case_record(
-            bench_id, seed=seed, case_name=case_name, fold=fold
+            bench_id, seed=seed, case_name=case_name, geom_name=geom_name, fold=fold
         )
         design = dict(
             name=bench_id,

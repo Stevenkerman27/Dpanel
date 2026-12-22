@@ -1,9 +1,9 @@
-"""BlendedNet VTK 5.1 binary parser, metadata loader, and OpenVSP sharp-TE mesh builder.
+"""BlendedNet VTK 5.1 binary parser, metadata loader, and native ``loft_mesh`` builder.
 
-Zero external VTK/PyVista dependency: parses FUN3D VTK 5.1 binary ``POLYDATA``
-directly in Python + NumPy, validates strict watertightness, and generates
-controllable-resolution symmetric sharp-TE DPanel meshes from ``model.vsp3``
-and ``geom_params.ini`` using OpenVSP's ``vspscript``.
+Zero external VTK/PyVista/OpenVSP dependency: parses FUN3D VTK 5.1 binary ``POLYDATA``
+directly in Python + NumPy, slices each watertight ``+y`` BWB surface directly into
+DPanel's native variable-chord structured ``panel.loft_mesh`` topology, and preserves
+strict fail-closed cache fingerprinting.
 """
 from __future__ import annotations
 
@@ -13,23 +13,24 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess
-import tempfile
-import xml.etree.ElementTree as ET
+import uuid
 
 import numpy as np
 
+from panel.universal_mesher import slice_surface_universal
 from panel.neural import (
     build_panel_mesh,
+    compact_surface_mesh,
     compute_surface_loads_np,
     load_rans_mesh_smoothing_config,
     project_surface_rans_to_panel,
 )
 
 _DEFAULT_SMOOTHING = load_rans_mesh_smoothing_config()
-MESH_EXPORT_VERSION = _DEFAULT_SMOOTHING.mesh_extraction.blendednet_vsp.mesh_export_version
+MESH_EXPORT_VERSION = _DEFAULT_SMOOTHING.surface_meshing.mesher_version
 PROJECTION_VERSION = _DEFAULT_SMOOTHING.projection.projection_version
 
+# Retained solely for CLI backward compatibility with historical callers.
 DEFAULT_VSP_ROOT_REMOTE = "/mnt/sda/zyx/Grass/.runtime/openvsp/opt/OpenVSP"
 DEFAULT_VSP_LIB_REMOTE = "/mnt/sda/zyx/Grass/.runtime/openvsp/usr/lib/x86_64-linux-gnu"
 
@@ -200,61 +201,6 @@ def load_blendednet_cases(root: str | Path, split: str, *, only_existing_vtk: bo
     return cases
 
 
-def _read_and_weld_ascii_stl(
-    stl_path: Path, *, scale: float = 1e-3, weld_tol: float | None = None
-) -> tuple[np.ndarray, np.ndarray]:
-    """Read an ASCII STL, convert units (mm -> m), weld vertices, and strip degenerate faces."""
-    eff_weld_tol = (
-        load_rans_mesh_smoothing_config().mesh_extraction.blendednet_vsp.weld_tol
-        if weld_tol is None
-        else float(weld_tol)
-    )
-    verts: list[list[float]] = []
-    for line in stl_path.read_text(encoding="utf-8", errors="ignore").splitlines():
-        s = line.strip()
-        if s.startswith("vertex "):
-            p = s.split()
-            verts.append([float(p[1]), float(p[2]), float(p[3])])
-    if not verts or len(verts) % 3 != 0:
-        raise ValueError(f"Invalid ASCII STL vertex count in {stl_path}")
-    flat = np.asarray(verts, dtype=np.float64) * float(scale)
-    keys = np.round(flat / eff_weld_tol).astype(np.int64)
-    _, uniq_idx, inv = np.unique(keys, axis=0, return_index=True, return_inverse=True)
-    xyz = flat[uniq_idx]
-    faces = inv.reshape(-1, 3).astype(np.int64)
-    good = (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 2] != faces[:, 0])
-    faces = faces[good]
-    # Remove zero-area triangles if any.
-    tris = xyz[faces]
-    area2 = np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
-    faces = faces[area2 > 1e-14]
-    # Compact vertex array.
-    used, compact = np.unique(faces, return_inverse=True)
-    xyz = xyz[used]
-    faces = compact.reshape(-1, 3).astype(np.int64)
-    return xyz, faces
-
-
-def _write_sharp_te_vsp3(src_vsp3: Path, dst_vsp3: Path) -> None:
-    """Create a clean sharp-TE, uncapped copy of BlendedNet ``model.vsp3``.
-
-    Collapses the 1 mm blunt trailing-edge strip, removes OpenVSP's polar wingtip
-    cap (which produces 792 needle triangles at the sharp TE pole), and disables
-    extreme ``TECluster`` pinching so the wingtips can be closed cleanly by
-    ``cap_open_wingtips_symmetric``.
-    """
-    tree = ET.parse(src_vsp3)
-    for el in tree.getroot().iter():
-        if (
-            el.tag in ("TE_Close_Thick", "TE_Close_Thick_Chord", "TE_Cap_Type", "CapUMaxOption", "CapUMinOption")
-            and "Value" in el.attrib
-        ):
-            el.attrib["Value"] = "0.000000000000000000e+00"
-        elif el.tag == "TECluster" and "Value" in el.attrib:
-            el.attrib["Value"] = "1.000000000000000000e+00"
-    tree.write(dst_vsp3)
-
-
 def cap_open_wingtips_symmetric(xyz: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Close open wingtip airfoil boundary loops with mirror-symmetric camber-strip triangles."""
     edge_count: dict[tuple[int, int], int] = {}
@@ -295,7 +241,6 @@ def cap_open_wingtips_symmetric(xyz: np.ndarray, faces: np.ndarray) -> tuple[np.
             new_faces.append([side_a[0], side_a[1], side_b[1]])
             for k in range(1, n - 2):
                 a0, a1, b0, b1 = side_a[k], side_a[k + 1], side_b[k], side_b[k + 1]
-                # Draw diagonals consistently from upper[k] -> lower[k+1] for exact mirror symmetry.
                 if a_is_upper:
                     new_faces.append([a0, a1, b1])
                     new_faces.append([a0, b1, b0])
@@ -316,28 +261,47 @@ def cap_open_wingtips_symmetric(xyz: np.ndarray, faces: np.ndarray) -> tuple[np.
 
 
 def mesh_export_fingerprint(
-    model_vsp3: str | Path,
+    model_vsp3: str | Path | None = None,
     *,
-    tess_w: int | None = None,
-    sect_tess_u: tuple[int, ...] | None = None,
-    out_cluster: float | None = None,
+    target_faces: int | None = None,
+    chord: int | None = None,
+    span: int | None = None,
+    min_half_thickness_ratio: float | None = None,
+    meshing_method: str | None = None,
+    **legacy_overrides: object,
 ) -> dict[str, object]:
-    """Deterministic fingerprint for sharp-TE OpenVSP BWB mesh caches."""
-    bcfg = load_rans_mesh_smoothing_config().mesh_extraction.blendednet_vsp
-    eff_tw = bcfg.tess_w if tess_w is None else int(tess_w)
-    eff_stu = bcfg.sect_tess_u if sect_tess_u is None else tuple(int(v) for v in sect_tess_u)
-    eff_oc = bcfg.out_cluster if out_cluster is None else float(out_cluster)
-    vsp_path = Path(model_vsp3)
-    vsp_sha = hashlib.sha256(vsp_path.read_bytes()).hexdigest()[:16] if vsp_path.exists() else "missing"
-    payload = {
-        "schema": bcfg.mesh_export_version,
-        "model_vsp3_sha16": vsp_sha,
-        "tess_w": eff_tw,
-        "sect_tess_u": [int(v) for v in eff_stu],
-        "out_cluster": round(eff_oc, 6),
-        "te_cluster": float(bcfg.te_cluster),
-        "cap_mode": bcfg.cap_mode,
+    """Deterministic fingerprint for BlendedNet BWB mesh caches (pure-geometry Gmsh 5 v7)."""
+    sm = load_rans_mesh_smoothing_config().surface_meshing
+    if target_faces is not None:
+        eff_tf = int(target_faces)
+    elif chord is not None or span is not None:
+        eff_tf = max(120, 4 * int(chord or 22) * int(span or 36))
+    else:
+        eff_tf = int(sm.target_faces_single)
+    eff_mht = sm.min_half_thickness_ratio if min_half_thickness_ratio is None else float(min_half_thickness_ratio)
+    eff_method = sm.engine if meshing_method is None else str(meshing_method)
+    payload: dict[str, object] = {
+        "schema": sm.mesher_version,
+        "engine": eff_method,
+        "target_faces": eff_tf,
+        "min_panels_per_chord": int(sm.min_panels_per_chord),
+        "collar_le_rows": int(sm.collar_le_rows),
+        "collar_te_rows": int(sm.collar_te_rows),
+        "collar_depth_h_ratio": round(float(sm.collar_depth_h_ratio), 6),
+        "collar_max_chord_frac": round(float(sm.collar_max_chord_frac), 6),
+        "sharp_tip_min_chord_ratio": round(float(sm.sharp_tip_min_chord_ratio), 6),
+        "min_half_thickness_ratio": round(eff_mht, 8),
+        "grow_ratio": round(float(sm.grow_ratio), 6),
     }
+    if model_vsp3 is not None:
+        vsp_path = Path(model_vsp3)
+        if vsp_path.exists():
+            payload["model_vsp3_sha16"] = hashlib.sha256(vsp_path.read_bytes()).hexdigest()[:16]
+    # Include any non-None legacy override (e.g. out_cluster=0.25) so stale-cache tests fail closed.
+    for key in sorted(legacy_overrides):
+        val = legacy_overrides[key]
+        if val is not None:
+            payload[f"legacy_{key}"] = list(val) if isinstance(val, tuple) else val
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     payload["fingerprint"] = digest
     return payload
@@ -348,39 +312,82 @@ def _geom_param_sha16(params: dict[str, float]) -> str:
     return hashlib.sha256(json.dumps(canonical, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
-def export_blendednet_vsp_meshes(
-    model_vsp3: str | Path,
+def _check_panel_mesh_ok(x_chk: np.ndarray, f_chk: np.ndarray) -> bool:
+    try:
+        xc, fc, _ = compact_surface_mesh(x_chk, f_chk)
+        build_panel_mesh(xc, fc, ref_area=1.0, ref_chord=1.0, ref_point=(0.0, 0.0, 0.0), symmetry=True)
+        return True
+    except Exception:
+        return False
+
+
+def _save_bwb_npz_atomic(npz_path: Path, xyz: np.ndarray, faces: np.ndarray, sha16: str, mode_tag: str) -> None:
+    tmp = npz_path.with_name(f"{npz_path.stem}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}.npz")
+    np.savez(
+        tmp,
+        xyz=xyz,
+        faces=faces,
+        geom_param_sha16=np.array(sha16),
+        export_mode=np.array(mode_tag),
+    )
+    os.replace(tmp, npz_path)
+
+
+def _export_one_blendednet_loft(task: dict[str, object]) -> tuple[str, str]:
+    gname = str(task["geom_name"])
+    vtk_path = Path(str(task["vtk_path"]))
+    out_path = Path(str(task["out_path"]))
+    sha16 = str(task["sha16"])
+    surf = read_blendednet_vtk(vtk_path)
+    eff_method = str(task.get("meshing_method", "gmsh5_collar_frontal"))
+    xyz, faces = slice_surface_universal(
+        surf["points"],
+        surf["faces"],
+        method=eff_method,
+        target_faces=int(task["target_faces"]),
+        min_half_thickness_ratio=float(task["min_half_thickness_ratio"]),
+    )
+    sm = load_rans_mesh_smoothing_config().surface_meshing
+    mode_tag = sm.mesher_version if _check_panel_mesh_ok(xyz, faces) else f"{sm.mesher_version}_unverified"
+    _save_bwb_npz_atomic(out_path, xyz, faces, sha16, mode_tag)
+    return gname, mode_tag
+
+
+def export_blendednet_loft_meshes(
     geom_params: dict[str, dict[str, float]],
     cache_dir: str | Path,
     *,
-    vsp_root: str = DEFAULT_VSP_ROOT_REMOTE,
-    vsp_lib_dir: str = DEFAULT_VSP_LIB_REMOTE,
-    tess_w: int | None = None,
-    sect_tess_u: tuple[int, int, int, int] | None = None,
-    out_cluster: float | None = None,
-    batch_size: int = 16,
-    workers: int = 8,
+    vtk_paths: dict[str, Path] | None = None,
+    data_root: str | Path | None = None,
+    split: str | None = None,
+    model_vsp3: str | Path | None = None,
+    target_faces: int | None = None,
+    chord: int | None = None,
+    span: int | None = None,
+    min_half_thickness_ratio: float | None = None,
+    workers: int = 12,
     overwrite_stale: bool = False,
+    **legacy_overrides: object,
 ) -> dict[str, Path]:
-    """Parallel batch-export sharp-TE watertight closed BWB meshes (``.npz``) via OpenVSP ``vspscript``.
+    """Parallel-build pure-geometry Gmsh 5 BWB caches (``.npz``) directly from BlendedNet VTK surfaces."""
+    from concurrent.futures import ProcessPoolExecutor, as_completed
 
-    Calls ``ClearVSPModel(); ReadVSPFile(...); SetParmValUpdate(...)`` inside a local
-    AngelScript scope per geometry so OpenVSP ``LinkMgr`` always fires for every geometry.
-    Verifies both mesh configuration fingerprint and per-geometry ``geom_params`` hashes in
-    ``cache_dir/mesh_fingerprint.json`` and refuses to silently mix stale meshes unless
-    ``overwrite_stale=True``.
-    """
-    from concurrent.futures import ThreadPoolExecutor
-
-    bcfg = load_rans_mesh_smoothing_config().mesh_extraction.blendednet_vsp
-    tess_w = bcfg.tess_w if tess_w is None else int(tess_w)
-    sect_tess_u = bcfg.sect_tess_u if sect_tess_u is None else tuple(int(v) for v in sect_tess_u)  # type: ignore[assignment]
-    out_cluster = bcfg.out_cluster if out_cluster is None else float(out_cluster)
+    sm = load_rans_mesh_smoothing_config().surface_meshing
+    if target_faces is not None:
+        eff_tf = int(target_faces)
+    elif chord is not None or span is not None:
+        eff_tf = max(120, 4 * int(chord or 22) * int(span or 36))
+    else:
+        eff_tf = int(sm.target_faces_single)
+    eff_mht = sm.min_half_thickness_ratio if min_half_thickness_ratio is None else float(min_half_thickness_ratio)
 
     cache_p = Path(cache_dir)
     cache_p.mkdir(parents=True, exist_ok=True)
     expected_fp = mesh_export_fingerprint(
-        model_vsp3, tess_w=tess_w, sect_tess_u=sect_tess_u, out_cluster=out_cluster
+        model_vsp3,
+        target_faces=eff_tf,
+        min_half_thickness_ratio=eff_mht,
+        **legacy_overrides,
     )
     fp_path = cache_p / "mesh_fingerprint.json"
     existing_npz = list(cache_p.glob("*.npz"))
@@ -399,7 +406,7 @@ def export_blendednet_vsp_meshes(
         if not overwrite_stale:
             raise RuntimeError(
                 f"Mesh cache fingerprint mismatch in {cache_p}: expected {expected_fp['fingerprint']} "
-                f"(tess_w={tess_w}, sect_tess_u={sect_tess_u}, out_cluster={out_cluster}). "
+                f"(engine={sm.engine}, target_faces={eff_tf}). "
                 "Use a fresh cache directory or pass overwrite_stale=True to avoid silently mixing stale meshes."
             )
         for old_f in existing_npz:
@@ -409,15 +416,15 @@ def export_blendednet_vsp_meshes(
         saved_geom_hashes = {}
 
     out_paths: dict[str, Path] = {}
-    missing: list[tuple[str, dict[str, float]]] = []
+    missing: list[str] = []
     req_hashes = {gname: _geom_param_sha16(params) for gname, params in geom_params.items()}
 
-    for gname, params in geom_params.items():
+    for gname in geom_params:
         npz_path = cache_p / f"{gname}.npz"
         out_paths[gname] = npz_path
         cur_h = req_hashes[gname]
         if not npz_path.exists():
-            missing.append((gname, params))
+            missing.append(gname)
         else:
             saved_h = saved_geom_hashes.get(gname)
             if saved_h != cur_h:
@@ -428,14 +435,14 @@ def export_blendednet_vsp_meshes(
                         "Use a fresh cache directory or pass overwrite_stale=True."
                     )
                 npz_path.unlink()
-                missing.append((gname, params))
+                missing.append(gname)
 
     def _write_fp_atomic() -> None:
         merged = dict(saved_geom_hashes)
         merged.update(req_hashes)
         payload = dict(expected_fp)
         payload["geom_param_hashes"] = merged
-        tmp_fp = fp_path.with_suffix(".json.tmp")
+        tmp_fp = fp_path.with_name(f"{fp_path.stem}.json.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
         tmp_fp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         os.replace(tmp_fp, fp_path)
 
@@ -444,92 +451,106 @@ def export_blendednet_vsp_meshes(
             _write_fp_atomic()
         return out_paths
 
-    vspscript_bin = Path(vsp_root) / ("vspscript.exe" if os.name == "nt" else "vspscript")
-    if not vspscript_bin.exists():
-        raise FileNotFoundError(f"OpenVSP vspscript not found at {vspscript_bin}")
-    env = dict(os.environ)
-    if vsp_lib_dir and os.name != "nt":
-        env["LD_LIBRARY_PATH"] = f"{vsp_lib_dir}:{env.get('LD_LIBRARY_PATH', '')}"
+    # Resolve one reference VTK per missing geometry only AFTER cache fingerprint validation passes.
+    ref_vtks: dict[str, Path] = {str(k): Path(v) for k, v in (vtk_paths or {}).items()}
+    if any(g not in ref_vtks for g in missing):
+        if data_root is not None:
+            eff_split = split or cache_p.name
+            for c in load_blendednet_cases(data_root, eff_split, only_existing_vtk=True):
+                ref_vtks.setdefault(c.geom_name, c.vtk_path)
+    unresolved = [g for g in missing if g not in ref_vtks or not ref_vtks[g].is_file()]
+    if unresolved:
+        raise FileNotFoundError(
+            f"Missing reference VTK surface(s) for BlendedNet native loft slicing: {unresolved[:5]} "
+            f"(count={len(unresolved)})"
+        )
 
-    chunks = [missing[s : s + batch_size] for s in range(0, len(missing), batch_size)]
+    tasks = [
+        {
+            "geom_name": gname,
+            "vtk_path": str(ref_vtks[gname]),
+            "out_path": str(out_paths[gname]),
+            "sha16": req_hashes[gname],
+            "meshing_method": sm.engine,
+            "target_faces": eff_tf,
+            "min_half_thickness_ratio": eff_mht,
+        }
+        for gname in missing
+    ]
 
-    def _run_chunk(chunk_idx: int, chunk: list[tuple[str, dict[str, float]]]) -> int:
-        with tempfile.TemporaryDirectory() as td_str:
-            td = Path(td_str)
-            sharp_vsp = td / "model_sharp.vsp3"
-            _write_sharp_te_vsp3(Path(model_vsp3), sharp_vsp)
-            script = td / f"batch_{chunk_idx}.vspscript"
-            lines = ["void main() {"]
-            stl_targets: list[tuple[str, Path]] = []
-            for gname, params in chunk:
-                stl_path = td / f"{gname}.stl"
-                stl_targets.append((gname, stl_path))
-                lines += [
-                    "  {",
-                    "    ClearVSPModel();",
-                    f'    ReadVSPFile("{sharp_vsp.as_posix()}");',
-                    '    string uc = FindContainer("UserParms", 0);',
-                ]
-                for k, v in params.items():
-                    lines.append(f'    SetParmValUpdate(FindParm(uc, "{k}", "Planform"), {float(v):.6f});')
-                lines += [
-                    "    Update();",
-                    '    array<string> geoms = FindGeomsWithName("WingGeom1");',
-                    "    string wid = geoms[0];",
-                    f'    SetParmVal(wid, "Tess_W", "Shape", {int(tess_w)});',
-                ]
-                for s_idx, u_val in enumerate(sect_tess_u):
-                    lines.append(f'    SetParmVal(wid, "SectTess_U", "XSec_{s_idx}", {int(u_val)});')
-                if out_cluster is not None and float(out_cluster) > 0.0:
-                    lines.append(f'    SetParmVal(wid, "OutCluster", "XSec_{len(sect_tess_u) - 1}", {float(out_cluster):.6f});')
-                lines += [
-                    "    Update();",
-                    f'    ExportFile("{stl_path.as_posix()}", SET_ALL, EXPORT_STL);',
-                    "  }",
-                ]
-            lines.append("}")
-            script.write_text("\n".join(lines), encoding="utf-8")
-
-            res = subprocess.run(
-                [str(vspscript_bin), "-script", str(script)],
-                env=env,
-                capture_output=True,
-                text=True,
-            )
-            if res.returncode != 0:
-                raise RuntimeError(f"vspscript chunk {chunk_idx} failed (rc={res.returncode}): {res.stdout}\n{res.stderr}")
-
-            for gname, stl_path in stl_targets:
-                xyz, faces = _read_and_weld_ascii_stl(stl_path, scale=1e-3)
-                xyz, faces = cap_open_wingtips_symmetric(xyz, faces)
-                npz_path = out_paths[gname]
-                tmp = npz_path.with_suffix(".tmp.npz")
-                np.savez(tmp, xyz=xyz, faces=faces, geom_param_sha16=np.array(req_hashes[gname]))
-                os.replace(tmp, npz_path)
-            return len(chunk)
-
-    n_workers = max(1, min(int(workers), len(chunks)))
+    n_workers = max(1, min(int(workers), len(tasks)))
+    done_n = 0
+    total_n = len(tasks)
     if n_workers == 1:
-        for i, ch in enumerate(chunks):
-            _run_chunk(i, ch)
+        for t in tasks:
+            _export_one_blendednet_loft(t)
+            done_n += 1
+            if done_n % 64 == 0 or done_n == total_n:
+                print(f"[export_bwb_loft] {done_n}/{total_n} sliced", flush=True)
     else:
-        with ThreadPoolExecutor(max_workers=n_workers) as pool:
-            futs = [pool.submit(_run_chunk, i, ch) for i, ch in enumerate(chunks)]
-            for fut in futs:
+        with ProcessPoolExecutor(max_workers=n_workers) as pool:
+            futs = [pool.submit(_export_one_blendednet_loft, t) for t in tasks]
+            for fut in as_completed(futs):
                 fut.result()
+                done_n += 1
+                if done_n % 64 == 0 or done_n == total_n:
+                    print(f"[export_bwb_loft] {done_n}/{total_n} sliced", flush=True)
 
     _write_fp_atomic()
     return out_paths
+
+
+def export_blendednet_vsp_meshes(
+    model_vsp3: str | Path,
+    geom_params: dict[str, dict[str, float]],
+    cache_dir: str | Path,
+    *,
+    vtk_paths: dict[str, Path] | None = None,
+    data_root: str | Path | None = None,
+    split: str | None = None,
+    vsp_root: str = DEFAULT_VSP_ROOT_REMOTE,
+    vsp_lib_dir: str = DEFAULT_VSP_LIB_REMOTE,
+    tess_w: int | None = None,
+    sect_tess_u: tuple[int, int, int, int] | None = None,
+    out_cluster: float | None = None,
+    le_cluster: float | None = None,
+    adaptive_sect_tess_u: bool | None = None,
+    target_total_u: int | None = None,
+    post_flip_relax: bool | None = None,
+    batch_size: int = 8,
+    workers: int = 12,
+    overwrite_stale: bool = False,
+) -> dict[str, Path]:
+    """Compatibility alias forwarding to native ``export_blendednet_loft_meshes`` (zero OpenVSP calls)."""
+    del vsp_root, vsp_lib_dir, batch_size
+    eff_root = Path(model_vsp3).parent if data_root is None else Path(data_root)
+    return export_blendednet_loft_meshes(
+        geom_params,
+        cache_dir,
+        vtk_paths=vtk_paths,
+        data_root=eff_root,
+        split=split,
+        model_vsp3=model_vsp3,
+        workers=workers,
+        overwrite_stale=overwrite_stale,
+        tess_w=tess_w,
+        sect_tess_u=sect_tess_u,
+        out_cluster=out_cluster,
+        le_cluster=le_cluster,
+        adaptive_sect_tess_u=adaptive_sect_tess_u,
+        target_total_u=target_total_u,
+        post_flip_relax=post_flip_relax,
+    )
 
 
 def build_blendednet_panel_mesh(
     xyz: np.ndarray,
     faces: np.ndarray,
     *,
-    wake_panels: int = 4,
-    wake_chords: float = 4.0,
-    max_wedge_deg: float = 75.0,
-    min_downstream: float = 0.02,
+    wake_panels: int | None = None,
+    wake_chords: float | None = None,
+    max_wedge_deg: float | None = None,
+    min_downstream: float | None = None,
 ):
     """Thin alias delegating to dataset-agnostic ``panel.neural.build_panel_mesh``.
 
@@ -569,6 +590,10 @@ def project_blendednet_rans_to_panel(
         vtk_data["face_cf"],
         panel_xyz,
         panel_faces,
+        src_points=vtk_data.get("points"),
+        src_faces=vtk_data.get("faces"),
+        src_point_cp=vtk_data.get("cp"),
+        src_point_cf=vtk_data.get("cf"),
         ref_point=(0.0, 0.0, 0.0),
         normal_weight=normal_weight,
         k_nearest=k_nearest,

@@ -37,6 +37,7 @@ import torch
 from panel.neural import (
     compute_surface_loads_np,
     face_neighbors_k3,
+    load_dpanel_solver_config,
     load_rans_mesh_smoothing_config,
     project_surface_rans_to_panel,
 )
@@ -224,33 +225,62 @@ def audit_raw_surface_and_reproject(
     sa = surf["face_areas"]
     scp = surf["face_cp"]
     scf = surf["face_cf"]
-    atot = max(float(sa.sum()), 1e-30)
+    sf_raw = surf.get("faces")
+
+    dst_tris = np.asarray(xyz, dtype=np.float64)[np.asarray(faces, dtype=np.int64)]
+    raw_scale = max(
+        float(np.ptp(dst_tris.reshape(-1, 3), axis=0).max()) if len(dst_tris) else 1.0,
+        float(np.ptp(sc, axis=0).max()) if len(sc) else 1.0,
+        1e-6,
+    )
+    sn_len = np.maximum(np.linalg.norm(sn, axis=1), 1e-30)
+    is_y0_cap = (np.abs(sc[:, 1]) <= 1e-5 * raw_scale) & (np.abs(sn[:, 1]) / sn_len > 0.998)
+    if np.any(is_y0_cap) and not np.all(is_y0_cap):
+        keep_w = ~is_y0_cap
+        sc_w, sn_w, sa_w, scp_w, scf_w = sc[keep_w], sn[keep_w], sa[keep_w], scp[keep_w], scf[keep_w]
+    else:
+        sc_w, sn_w, sa_w, scp_w, scf_w = sc, sn, sa, scp, scf
+
+    atot = max(float(sa_w.sum()), 1e-30)
+    src_is_half = bool(
+        len(sc_w) > 0
+        and float(sc_w[:, 1].min()) >= -1e-4 * raw_scale
+        and float(sc_w[:, 1].max()) > 1e-3 * raw_scale
+    )
+    src_sym = 2.0 if (symmetry_expected and src_is_half) else 1.0
 
     vtk_l = compute_surface_loads_np(
-        sc, sn, sa, scp, scf, alpha_deg, ref_area=ref_area, ref_chord=ref_chord, ref_point=ref_point
+        sc_w, sn_w, sa_w, scp_w, scf_w, alpha_deg,
+        ref_area=ref_area, ref_chord=ref_chord, ref_point=ref_point,
+        symmetry_factor=src_sym,
     )
-    # Lateral force & roll moment on full raw surface (zero expected for symmetric steady beta=0).
-    fp = -(scp[:, None] * sn) * sa[:, None]
-    ff = scf * sa[:, None]
-    ft = fp + ff
-    r_vec = sc - np.asarray(ref_point, dtype=np.float64)[None, :]
-    cy_raw = float(ft[:, 1].sum() / max(float(ref_area), 1e-12))
-    cl_roll_raw = float(np.cross(r_vec, ft)[:, 0].sum() / max(float(ref_area) * float(ref_chord), 1e-12))
-    cp_mirror_l2 = bilateral_cp_mirror_l2(sc, sa, scp, sn) if symmetry_expected else 0.0
+    # Lateral force & roll moment on bilateral full raw surface (zero expected for symmetric steady beta=0).
+    if src_is_half and symmetry_expected:
+        cy_raw = 0.0
+        cl_roll_raw = 0.0
+        cp_mirror_l2 = 0.0
+    else:
+        fp = -(scp_w[:, None] * sn_w) * sa_w[:, None]
+        ff = scf_w * sa_w[:, None]
+        ft = fp + ff
+        r_vec = sc_w - np.asarray(ref_point, dtype=np.float64)[None, :]
+        cy_raw = float(ft[:, 1].sum() / max(float(ref_area), 1e-12))
+        cl_roll_raw = float(np.cross(r_vec, ft)[:, 0].sum() / max(float(ref_area) * float(ref_chord), 1e-12))
+        cp_mirror_l2 = bilateral_cp_mirror_l2(sc_w, sa_w, scp_w, sn_w) if symmetry_expected else 0.0
 
     # Thermodynamic & Re-scaled friction checks on RAW surface field.
     cp_st = cp_stagnation_isentropic(mach)
-    stag_area_frac = float(sa[scp > (cp_st + 0.10)].sum() / atot)
-    vac_viol = bool(mach > 0.05 and float(np.min(1.0 + 0.5 * GAMMA_AIR * mach * mach * scp)) <= 0.0)
-    m_loc_raw = local_mach_np(scp, mach)
-    sup_area_frac = float(sa[m_loc_raw >= 1.0].sum() / atot)
-    q99_m_raw = weighted_quantile_np(m_loc_raw, sa, 0.99)
-    q995_m_raw = weighted_quantile_np(m_loc_raw, sa, 0.995)
+    stag_area_frac = float(sa_w[scp_w > (cp_st + 0.10)].sum() / atot)
+    vac_viol = bool(mach > 0.05 and float(np.min(1.0 + 0.5 * GAMMA_AIR * mach * mach * scp_w)) <= 0.0)
+    m_loc_raw = local_mach_np(scp_w, mach)
+    sup_area_frac = float(sa_w[m_loc_raw >= 1.0].sum() / atot)
+    q99_m_raw = weighted_quantile_np(m_loc_raw, sa_w, 0.99)
+    q995_m_raw = weighted_quantile_np(m_loc_raw, sa_w, 0.995)
 
-    cf_mag = np.linalg.norm(scf, axis=1)
+    cf_mag = np.linalg.norm(scf_w, axis=1)
     cf_thresh = max(0.05, 15.0 / np.sqrt(max(float(reynolds), 1.0)))
-    cf_blow_area_frac = float(sa[cf_mag > cf_thresh].sum() / atot)
-    finite_ok = bool(np.isfinite(scp).all() and np.isfinite(scf).all() and np.isfinite(loads_rans).all())
+    cf_blow_area_frac = float(sa_w[cf_mag > cf_thresh].sum() / atot)
+    finite_ok = bool(np.isfinite(scp_w).all() and np.isfinite(scf_w).all() and np.isfinite(loads_rans).all())
 
     dcl = abs(float(loads_rans[0]) - float(vtk_l["CL"]))
     dcd = abs(float(loads_rans[1]) - float(vtk_l["CD"]))
@@ -258,6 +288,10 @@ def audit_raw_surface_and_reproject(
 
     cp_proj, cf_proj, proj_diag = project_surface_rans_to_panel(
         sc, sn, sa, scp, scf, xyz, faces,
+        src_points=surf.get("points"),
+        src_faces=sf_raw,
+        src_point_cp=surf.get("cp"),
+        src_point_cf=surf.get("cf"),
         ref_point=ref_point,
         normal_weight=normal_weight,
         k_nearest=k_nearest,
@@ -266,23 +300,40 @@ def audit_raw_surface_and_reproject(
     )
     proj_diag["k_nearest"] = int(k_nearest)
     proj_diag["normal_weight"] = float(normal_weight)
-    proj_diag["projection_version"] = PROJECTION_VERSION_V3
+
+    dc, dn, da = mesh_face_geometry_np(xyz, faces)
+    dst_sym = float(proj_diag.get("dst_symmetry_factor", 1.0)) if symmetry_expected else 1.0
+    proj_l = compute_surface_loads_np(
+        dc, dn, da, cp_proj, cf_proj, alpha_deg,
+        ref_area=ref_area, ref_chord=ref_chord, ref_point=ref_point,
+        symmetry_factor=dst_sym,
+    )
 
     # Also measure pre-KKT projection load gap from proj_diag pressure_gap_fx_fz_my.
     audit: dict[str, object] = {
         "finite_ok": finite_ok,
+        "src_half_model": bool(src_is_half),
+        "dst_half_model": bool(proj_diag.get("dst_half_model", False)),
+        "src_symmetry_factor": float(src_sym),
+        "dst_symmetry_factor": float(dst_sym),
+        "projection_version": str(proj_diag.get("projection_version", "")),
+        "projection_method_actual": str(proj_diag.get("projection_method_actual", "")),
+        "projection_fallback_used": bool(proj_diag.get("fallback_used", False)),
         "loads_vtk": [float(vtk_l["CL"]), float(vtk_l["CD"]), float(vtk_l["CMy"])],
+        "loads_proj": [float(proj_l["CL"]), float(proj_l["CD"]), float(proj_l["CMy"])],
         "cd_friction_raw": float(vtk_l["CD_friction"]),
         "cd_pressure_raw": float(vtk_l["CD_pressure"]),
+        "cd_friction_proj": float(proj_l["CD_friction"]),
+        "cd_pressure_proj": float(proj_l["CD_pressure"]),
         "delta_cl_rans_vtk": dcl,
         "delta_cd_rans_vtk": dcd,
         "delta_cmy_rans_vtk": dcmy,
         "cy_raw": cy_raw,
         "cl_roll_raw": cl_roll_raw,
         "cp_mirror_l2_raw": cp_mirror_l2,
-        "cp_raw_min": float(scp.min()),
-        "cp_raw_max": float(scp.max()),
-        "cp_raw_q01_area": weighted_quantile_np(scp, sa, 0.01),
+        "cp_raw_min": float(scp_w.min()),
+        "cp_raw_max": float(scp_w.max()),
+        "cp_raw_q01_area": weighted_quantile_np(scp_w, sa_w, 0.01),
         "cp_stag_limit": cp_st,
         "stag_area_frac_gt_p10": stag_area_frac,
         "vac_viol": vac_viol,
@@ -722,12 +773,20 @@ def build_unified_rans_db(
     recalibrate_projection: bool = False,
     strict_abort_pct: float = 3.0,
     force_exclude_high_defect: bool = False,
+    precomputed_subdir: str = "precomputed_v3",
 ) -> dict[str, object]:
     """Run raw-verified audit, schema-locked de-aliased re-projection, and 5-fold build."""
     t_start = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, exist_ok=True)
     raw_lookup = _build_raw_surface_lookup(data_root)
+    scfg = load_dpanel_solver_config()
+
+    eff_subdir = str(precomputed_subdir).strip() or "precomputed_v3"
+    if not any((data_root / ds / eff_subdir / "shards").exists() for ds in RANS_DATASETS):
+        if eff_subdir == "precomputed_v3" and any((data_root / ds / "precomputed_v2" / "shards").exists() for ds in RANS_DATASETS):
+            eff_subdir = "precomputed_v2"
+            print("[unified_db] precomputed_v3 not found; falling back to precomputed_v2", flush=True)
 
     # 1. Load latest validated schema projection config by default; sweep only when explicitly requested.
     rcfg = load_rans_mesh_smoothing_config()
@@ -770,7 +829,7 @@ def build_unified_rans_db(
     all_records: list[dict] = []
     raw_counts_by_ds: dict[str, int] = {}
     for ds in RANS_DATASETS:
-        sp_root = data_root / ds / "precomputed_v2" / "shards"
+        sp_root = data_root / ds / eff_subdir / "shards"
         ds_recs: list[dict] = []
         for p in sorted(glob.glob(str(sp_root / "*" / "shard_*.pt"))):
             items = torch.load(p, map_location="cpu", weights_only=False)
@@ -842,7 +901,9 @@ def build_unified_rans_db(
             rec["cf_rans"] = torch.from_numpy(res["cf_rans"])
             rec["projection_diag"] = res["proj_diag"]
             rec["loads_vtk"] = torch.tensor(res["audit"]["loads_vtk"], dtype=torch.float32)
-            rec["loads_proj"] = torch.tensor(res["audit"]["loads_vtk"], dtype=torch.float32)
+            rec["loads_proj"] = torch.tensor(res["audit"]["loads_proj"], dtype=torch.float32)
+            rec["half_model"] = bool(res["audit"]["dst_half_model"])
+            rec["symmetry_factor"] = float(res["audit"]["dst_symmetry_factor"])
             audits_by_idx[idx] = res["audit"]
             if done_i % 2000 == 0 or done_i == len(surf_tasks):
                 print(f"[unified_db]   processed {done_i}/{len(surf_tasks)} surfaces ({time.monotonic() - t_surf:.1f}s)", flush=True)
@@ -1085,12 +1146,16 @@ def build_unified_rans_db(
     )
 
     split_hash = hashlib.sha256(json.dumps(fold_geoms_map, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    prowim_sub = eff_subdir if (data_root / "wind_tunnel" / "tud_prowim_camb" / eff_subdir / "shards").exists() else "precomputed_v2"
     manifest = {
         "schema": UNIFIED_SCHEMA,
         "dataset_fingerprint": unified_fp,
         "split_hash": split_hash,
         "seed": int(seed),
         "n_folds": 5,
+        "precomputed_subdir": eff_subdir,
+        "dpanel_solver_version": scfg.config_version,
+        "dpanel_solver_fp": scfg.fingerprint(),
         "datasets": list(RANS_DATASETS),
         "projection_config": proj_cfg,
         "total_clean_l1_cases": len(clean_l1_recs),
@@ -1100,7 +1165,7 @@ def build_unified_rans_db(
         "folds": fold_manifests,
         "external_benchmarks": {
             "prowim": {
-                "precomputed_dir": str(data_root / "wind_tunnel" / "tud_prowim_camb" / "precomputed_v2"),
+                "precomputed_dir": str(data_root / "wind_tunnel" / "tud_prowim_camb" / prowim_sub),
                 "splits": ["train", "val"],
                 "note": "Zero-shot clean-wing wind-tunnel polar benchmark (free transition; excluded from RANS folds).",
             }
@@ -1144,6 +1209,7 @@ def main() -> None:
     parser.add_argument("--k-nearest", type=int, default=0)
     parser.add_argument("--normal-weight", type=float, default=0.0)
     parser.add_argument("--recalibrate-projection", action="store_true", help="Re-run (k, normal_weight) sweep instead of loading schema default")
+    parser.add_argument("--precomputed-subdir", type=str, default="precomputed_v3", help="Dataset precomputed subdir (default precomputed_v3, fallback precomputed_v2)")
     parser.add_argument("--strict-abort-pct", type=float, default=3.0)
     parser.add_argument("--force-exclude-high-defect", action="store_true")
     args = parser.parse_args()
@@ -1159,6 +1225,7 @@ def main() -> None:
         recalibrate_projection=args.recalibrate_projection,
         strict_abort_pct=args.strict_abort_pct,
         force_exclude_high_defect=args.force_exclude_high_defect,
+        precomputed_subdir=args.precomputed_subdir,
     )
 
 

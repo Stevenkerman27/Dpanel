@@ -22,6 +22,7 @@ from ..face_sensitivity import _prepare_operator_mesh, wall_coordinates
 from ..p1_assembly_torch import mesh_kernel
 from ..p1_cst_gradient import fixed_wake_geometry
 from ..p1_lifting_g2 import MultiLiftingMesh, combine_wings
+from ..solver_config import DPanelSolverConfig, load_dpanel_solver_config
 from .features import (
     PanelOutlet,
     SurfaceGeometry,
@@ -29,6 +30,36 @@ from .features import (
     face_neighbors_k3,
     surface_geometry_from_xyz,
 )
+
+
+def preferred_solve_device(assembly_device: str | torch.device | None) -> str:
+    """Select dense FP64 linear-algebra device matching ``tools/web/compute_devices.py`` rules.
+
+    Workstation/datacenter GPUs (RTX PRO 6000, A100, H100, V100, A6000, etc.) keep dense
+    FP64 linear algebra on CUDA; consumer GeForce GPUs (1/64 FP64 throughput) keep Triton
+    assembly and Biot-Savart on CUDA while running dense FP64 QR/SVD/Cholesky on CPU.
+    """
+    if assembly_device is None:
+        return "cpu"
+    dev_str = str(assembly_device)
+    if not dev_str.startswith("cuda") or not torch.cuda.is_available():
+        return "cpu"
+    try:
+        dev_obj = torch.device(dev_str)
+        idx = 0 if dev_obj.index is None else int(dev_obj.index)
+        name = torch.cuda.get_device_name(idx).upper()
+    except Exception:
+        return "cpu"
+    workstation_tags = ("PRO", "A100", "H100", "H200", "B100", "B200", "V100", "A6000", "RTX 6000", "A40", "L40", "TESLA", "QUADRO")
+    if any(tag in name for tag in workstation_tags) and "GEFORCE" not in name:
+        return dev_str
+    return "cpu"
+
+
+def _resolve_solve_device(assembly_device: str | torch.device | None, solve_device: str | torch.device | None) -> str:
+    if solve_device is None or str(solve_device) == "auto":
+        return preferred_solve_device(assembly_device)
+    return str(solve_device)
 
 
 def compact_surface_mesh(xyz: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -126,13 +157,20 @@ def build_panel_mesh(
     ref_chord: float = 1.0,
     ref_point: tuple[float, float, float] = (0.0, 0.0, 0.0),
     symmetry: bool = True,
-    wake_panels: int = 4,
-    wake_chords: float = 4.0,
-    max_wedge_deg: float = 75.0,
-    min_downstream: float = 0.02,
+    wake_panels: int | None = None,
+    wake_chords: float | None = None,
+    max_wedge_deg: float | None = None,
+    min_downstream: float | None = None,
     allow_unreferenced_vertices: bool = False,
+    component_id: np.ndarray | torch.Tensor | None = None,
+    solver_config: DPanelSolverConfig | None = None,
 ):
     """Build a dataset-agnostic DPanel MultiLiftingMesh from any watertight closed surface."""
+    wm = (solver_config if solver_config is not None else load_dpanel_solver_config()).wake_mesh
+    eff_wp = wm.wake_panels if wake_panels is None else int(wake_panels)
+    eff_wc = wm.wake_chords if wake_chords is None else float(wake_chords)
+    eff_mw = wm.max_wedge_deg if max_wedge_deg is None else float(max_wedge_deg)
+    eff_md = wm.min_downstream if min_downstream is None else float(min_downstream)
     x_arr = np.asarray(xyz, dtype=np.float64)
     f_arr = np.asarray(faces, dtype=np.int64)
     used = np.unique(f_arr)
@@ -150,17 +188,32 @@ def build_panel_mesh(
         reference_area=float(ref_area),
         reference_chord=float(ref_chord),
         reference_point=tuple(float(v) for v in ref_point),
-        max_wedge_deg=float(max_wedge_deg),
-        wake_chords=float(wake_chords),
-        wake_panels=int(wake_panels),
+        max_wedge_deg=eff_mw,
+        wake_chords=eff_wc,
+        wake_panels=eff_wp,
         symmetry=bool(symmetry),
-        min_downstream=float(min_downstream),
+        min_downstream=eff_md,
     )
-    if not allow_unreferenced_vertices and len(mesh.xyz) != len(x_arr):
-        raise ValueError(
-            f"candidate_mesh changed vertex count ({len(x_arr)} -> {len(mesh.xyz)}); "
-            "compact and weld vertices before building panel mesh."
-        )
+    if not allow_unreferenced_vertices:
+        if getattr(mesh, "half_model", False) and mesh.n_half_vertices is not None:
+            if int(mesh.n_half_vertices) != len(x_arr) or int(mesh.n_half_faces or 0) != len(f_arr):
+                raise ValueError(
+                    f"candidate_mesh changed half-model counts (V={len(x_arr)}->{mesh.n_half_vertices}, "
+                    f"F={len(f_arr)}->{mesh.n_half_faces}); compact and weld vertices before building panel mesh."
+                )
+        elif len(mesh.xyz) != len(x_arr):
+            raise ValueError(
+                f"candidate_mesh changed vertex count ({len(x_arr)} -> {len(mesh.xyz)}); "
+                "compact and weld vertices before building panel mesh."
+            )
+    if component_id is not None:
+        comp_arr = np.asarray(
+            component_id.detach().cpu().numpy() if torch.is_tensor(component_id) else component_id,
+            dtype=np.int64,
+        ).reshape(-1)
+        if len(comp_arr) != len(f_arr):
+            raise ValueError(f"component_id length ({len(comp_arr)}) must match input face count ({len(f_arr)})")
+        setattr(mesh, "face_component_id", comp_arr)
     return mesh
 
 
@@ -198,12 +251,28 @@ def _gothert_velocity_to_physical(
     return u_phys - (u_phys * phys_normals).sum(dim=-1, keepdim=True) * phys_normals
 
 
+def _resolve_mesh_component_id(
+    model,
+    f_cnt: int,
+    nbr: torch.Tensor,
+    nmask: torch.Tensor,
+    override: np.ndarray | torch.Tensor | None,
+) -> torch.Tensor:
+    src = override if override is not None else getattr(model, "face_component_id", None)
+    if src is not None:
+        comp_np = np.asarray(src.detach().cpu().numpy() if torch.is_tensor(src) else src, dtype=np.int64).reshape(-1)
+        if len(comp_np) >= f_cnt:
+            return torch.from_numpy(comp_np[:f_cnt].copy())
+    return face_connected_components(nbr, nmask)
+
+
 def extract_panel_outlet_from_state(
     physical_mesh,
     state: dict,
     *,
     alpha_deg: float | None = None,
     mach: float | None = None,
+    component_id: np.ndarray | torch.Tensor | None = None,
     dtype: torch.dtype = torch.float64,
     device: str | torch.device = "cpu",
 ) -> tuple[SurfaceGeometry, PanelOutlet]:
@@ -212,10 +281,21 @@ def extract_panel_outlet_from_state(
     a_deg = float(state["alpha_deg"] if alpha_deg is None else alpha_deg)
     m_val, beta = validate_mach(float(state.get("mach", 0.0) if mach is None else mach))
 
-    xyz_64 = torch.as_tensor(model.xyz, dtype=torch.float64, device=device)
-    faces = torch.as_tensor(model.faces, dtype=torch.long, device=device)
-    nbr, nmask = face_neighbors_k3(model.faces)
-    comp_id = face_connected_components(nbr, nmask)
+    is_half_out = bool(
+        getattr(model, "half_model", False)
+        and model.n_half_vertices is not None
+        and model.n_half_faces is not None
+    )
+    v_cnt = int(model.n_half_vertices) if is_half_out else len(model.xyz)
+    f_cnt = int(model.n_half_faces) if is_half_out else len(model.faces)
+    sym_fac = 2.0 if is_half_out else 1.0
+
+    xyz_np = model.xyz[:v_cnt]
+    faces_np = model.faces[:f_cnt]
+    xyz_64 = torch.as_tensor(xyz_np, dtype=torch.float64, device=device)
+    faces = torch.as_tensor(faces_np, dtype=torch.long, device=device)
+    nbr, nmask = face_neighbors_k3(faces_np, xyz_np)
+    comp_id = _resolve_mesh_component_id(model, f_cnt, nbr, nmask, component_id)
     geom_64 = surface_geometry_from_xyz(
         xyz_64,
         faces,
@@ -226,6 +306,7 @@ def extract_panel_outlet_from_state(
         ref_length=float(model.reference_chord),
         ref_point=tuple(float(v) for v in model.reference_point),
         component_id=comp_id.to(device=device, dtype=torch.long),
+        symmetry_factor=sym_fac,
     )
 
     # Always reconstruct metric gradients and Gothert velocities in FP64 (matching mesh_kernel),
@@ -233,12 +314,12 @@ def extract_panel_outlet_from_state(
     scale = torch.tensor([1.0, beta, beta], dtype=torch.float64, device=device)
     xyz_g = xyz_64 * scale
     mk_g = mesh_kernel(xyz_g, faces, device=device, dtype=torch.float64)
-    dofs = torch.as_tensor(model.dof_face, dtype=torch.long, device=device)
+    dofs = torch.as_tensor(model.dof_face[:f_cnt], dtype=torch.long, device=device)
     mu = torch.as_tensor(state["mu"], dtype=torch.float64, device=device)
     u_g = torch.einsum("fki,fk->fi", mk_g["basis_gradients"], mu[dofs])
     u_e_phys = _gothert_velocity_to_physical(u_g, geom_64.normals[0], a_deg, m_val)
 
-    cp_phys = torch.as_tensor(state["cp"], dtype=torch.float64, device=device)
+    cp_phys = torch.as_tensor(state["cp"][:f_cnt], dtype=torch.float64, device=device)
     if dtype == torch.float64:
         geom = geom_64
         outlet = PanelOutlet(cp=cp_phys.unsqueeze(0), u_e=u_e_phys.unsqueeze(0))
@@ -255,6 +336,7 @@ def extract_panel_outlet_from_state(
             ref_length=geom_64.ref_length.to(dtype=dtype),
             ref_point=geom_64.ref_point.to(dtype=dtype),
             component_id=geom_64.component_id,
+            symmetry_factor=geom_64.symmetry_factor.to(dtype=dtype) if geom_64.symmetry_factor is not None else None,
         )
         outlet = PanelOutlet(
             cp=cp_phys.to(dtype=dtype).unsqueeze(0),
@@ -268,57 +350,120 @@ def solve_exact_panel_outlet(
     alpha_deg: float,
     *,
     mach: float = 0.0,
-    wake_mode: str = "free_filament",
-    kutta: str = "pressure",
+    wake_mode: str | None = None,
+    kutta: str | None = None,
     assembly_device: str = "cpu",
     solve_device: str = "cpu",
-    iterations: int = 16,
-    max_nfev: int = 160,
-    core_radius: float = 0.035,
+    iterations: int | None = None,
+    max_nfev: int | None = None,
+    core_radius: float | None = None,
+    core_mode: str | None = None,
+    relaxation: float | None = None,
+    intersection_guard: bool | None = None,
+    diffusion: float | None = None,
+    subdivisions: int | None = None,
+    wall_clearance: float | None = None,
+    inter_group_core_scale: float | None = None,
+    anderson_m: int | None = None,
+    operator_cache: dict | None = None,
+    compute_l2_diagnostics: bool = True,
+    component_id: np.ndarray | torch.Tensor | None = None,
+    solver_config: DPanelSolverConfig | None = None,
     dtype: torch.dtype = torch.float64,
     out_device: str | torch.device = "cpu",
 ):
     """Run exact DPanel solver (filament free wake or fixed wake) and return ``(final_mesh, state, geom, outlet)``."""
+    scfg = solver_config if solver_config is not None else load_dpanel_solver_config()
+    fw_cfg = scfg.free_wake
+    vc_cfg = scfg.vortex_core
+
+    eff_wake_mode = fw_cfg.wake_mode if wake_mode is None else str(wake_mode)
+    eff_kutta = fw_cfg.kutta if kutta is None else str(kutta)
+    eff_iters = fw_cfg.iterations if iterations is None else int(iterations)
+    eff_max_nfev = fw_cfg.max_nfev if max_nfev is None else int(max_nfev)
+    eff_core_radius = vc_cfg.core_radius if core_radius is None else float(core_radius)
+    eff_core_mode = vc_cfg.core_mode if core_mode is None else str(core_mode)
+    eff_relax = fw_cfg.relaxation if relaxation is None else float(relaxation)
+    eff_guard = fw_cfg.intersection_guard if intersection_guard is None else bool(intersection_guard)
+    eff_diff = vc_cfg.diffusion if diffusion is None else float(diffusion)
+    eff_subdiv = vc_cfg.subdivisions if subdivisions is None else int(subdivisions)
+    eff_clear = fw_cfg.wall_clearance if wall_clearance is None else float(wall_clearance)
+    eff_ig_scale = vc_cfg.inter_group_core_scale if inter_group_core_scale is None else float(inter_group_core_scale)
+    eff_anderson = fw_cfg.anderson_m if anderson_m is None else int(anderson_m)
+
     model = _coerce_multi_mesh(mesh)
+    eff_solve_dev = _resolve_solve_device(assembly_device, solve_device)
     m_val, _ = validate_mach(mach)
-    if wake_mode == "free_filament":
+    if eff_wake_mode == "free_filament":
         from ..p1_filament_free_wake import solve_filament_free_wake
 
+        cache_key = (round(m_val, 9), str(assembly_device), bool(model.symmetry))
+        cached_ops = operator_cache.get(cache_key) if operator_cache is not None else None
         fw_res = solve_filament_free_wake(
             model,
             alpha_deg,
-            iterations=iterations,
-            max_nfev=max_nfev,
-            kutta=kutta,
-            core_radius=core_radius,
-            stop_at_engineering=True,
+            iterations=eff_iters,
+            relaxation=eff_relax,
+            max_nfev=eff_max_nfev,
+            kutta=eff_kutta,
+            galerkin_order=fw_cfg.galerkin_order,
+            core_radius=eff_core_radius,
+            core_mode=eff_core_mode,
+            ribbon_spacing_floor_scale=vc_cfg.ribbon_spacing_floor_scale,
+            min_core_ref_ratio=vc_cfg.min_core_ref_ratio,
+            max_core_ref_ratio=vc_cfg.max_core_ref_ratio,
+            subdivisions=eff_subdiv,
+            diffusion=eff_diff,
+            inter_group_core_scale=eff_ig_scale,
+            anderson_m=eff_anderson,
+            intersection_guard=eff_guard,
+            stop_at_engineering=fw_cfg.stop_at_engineering,
+            allow_inter_wake_crossing=fw_cfg.allow_inter_wake_crossing,
+            wall_clearance=eff_clear,
+            geometry_tol=fw_cfg.geometry_tol,
+            direction_tol=fw_cfg.direction_tol,
+            slip_tol=fw_cfg.slip_tol,
+            cp_jump_tol=fw_cfg.cp_jump_tol,
+            load_cl_tol=fw_cfg.load_cl_tol,
+            load_cd_tol=fw_cfg.load_cd_tol,
+            load_cm_tol=fw_cfg.load_cm_tol,
+            load_window=fw_cfg.load_window,
+            min_backtrack_factor=fw_cfg.min_backtrack_factor,
+            compute_l2_diagnostics=bool(compute_l2_diagnostics),
+            static_operators=cached_ops,
             assembly_device=assembly_device,
-            solve_device=solve_device,
+            solve_device=eff_solve_dev,
             mach=m_val,
         )
+        if operator_cache is not None and "static_operators" in fw_res:
+            operator_cache[cache_key] = fw_res["static_operators"]
         final_mesh = fw_res["mesh"]
         state = dict(fw_res["state"])
         state["converged"] = bool(fw_res["converged"])
         state["free_wake_iterations"] = int(fw_res["iterations"])
         state["free_wake_status"] = fw_res["status"]
-    elif wake_mode == "fixed":
+        state["core_mode"] = fw_res.get("core_mode", eff_core_mode)
+    elif eff_wake_mode == "fixed":
         from ..p1_lifting_g2 import solve_multi
 
         state = solve_multi(
             model,
             alpha_deg,
-            kutta=kutta,
-            max_nfev=max_nfev,
+            kutta=eff_kutta,
+            max_nfev=eff_max_nfev,
             assembly_device=assembly_device,
-            device=solve_device,
+            device=eff_solve_dev,
             mach=m_val,
         )
         final_mesh = model
     else:
-        raise ValueError(f"Unsupported wake_mode {wake_mode!r}; expected 'free_filament' or 'fixed'")
+        raise ValueError(f"Unsupported wake_mode {eff_wake_mode!r}; expected 'free_filament' or 'fixed'")
 
+    eff_comp_id = component_id if component_id is not None else getattr(model, "face_component_id", None)
+    if eff_comp_id is not None:
+        setattr(final_mesh, "face_component_id", np.asarray(eff_comp_id, dtype=np.int64).reshape(-1))
     geom, outlet = extract_panel_outlet_from_state(
-        final_mesh, state, alpha_deg=alpha_deg, mach=m_val, dtype=dtype, device=out_device
+        final_mesh, state, alpha_deg=alpha_deg, mach=m_val, component_id=eff_comp_id, dtype=dtype, device=out_device
     )
     return final_mesh, state, geom, outlet
 
@@ -331,9 +476,12 @@ def differentiable_exact_panel_outlet(
     mach: float = 0.0,
     wake_mode: str | None = None,
     kutta: str = "pressure",
-    max_nfev: int = 160,
+    max_nfev: int | None = None,
     assembly_device: str | None = None,
     solve_device: str | None = None,
+    forward_state: dict | None = None,
+    component_id: np.ndarray | torch.Tensor | None = None,
+    solver_config: DPanelSolverConfig | None = None,
 ) -> tuple[SurfaceGeometry, PanelOutlet, dict]:
     """Differentiable Exact-Mode bridge ``xyz [V, 3] -> (SurfaceGeometry, PanelOutlet, info)``.
 
@@ -343,6 +491,8 @@ def differentiable_exact_panel_outlet(
     """
     if kutta != "pressure":
         raise ValueError("Differentiable exact panel outlet requires kutta='pressure'")
+    scfg = solver_config if solver_config is not None else load_dpanel_solver_config()
+    eff_max_nfev = scfg.adjoint.max_nfev if max_nfev is None else int(max_nfev)
     model = _coerce_multi_mesh(mesh)
     m_val, beta = validate_mach(mach)
 
@@ -351,18 +501,44 @@ def differentiable_exact_panel_outlet(
     xyz_64 = xyz.to(dtype=torch.float64)
     device = xyz_64.device
 
+    is_half_in = bool(
+        getattr(model, "half_model", False)
+        and model.n_half_vertices is not None
+        and model.n_half_faces is not None
+        and len(xyz_64) == int(model.n_half_vertices)
+    )
+    if is_half_in:
+        v_cnt = int(model.n_half_vertices)
+        f_cnt = int(model.n_half_faces)
+        other_np = np.flatnonzero(np.abs(model.xyz[:v_cnt, 1]) > 0.0)
+        if len(other_np) != len(model.xyz) - v_cnt:
+            raise RuntimeError(
+                f"Half-model mirror index mismatch: expected {len(model.xyz) - v_cnt} off-symmetry vertices, got {len(other_np)}"
+            )
+        other_t = torch.as_tensor(other_np, dtype=torch.long, device=device)
+        mir_vec = torch.tensor([1.0, -1.0, 1.0], dtype=torch.float64, device=device)
+        xyz_full_64 = torch.cat((xyz_64, xyz_64[other_t] * mir_vec), dim=0)
+        sym_fac = 2.0
+    else:
+        v_cnt = len(xyz_64)
+        f_cnt = len(model.faces)
+        xyz_full_64 = xyz_64
+        sym_fac = 1.0
+
     # Apply 3D Gothert scaling BEFORE _prepare_operator_mesh so the 24c far-wake
     # extension matches solve_filament_free_wake(..., mach=M) to machine precision.
     scale = torch.tensor([1.0, beta, beta], dtype=torch.float64, device=device)
-    xyz_g = xyz_64 * scale
+    xyz_full_g = xyz_full_64 * scale
+    xyz_out_g = xyz_64 * scale
     alpha_g = gothert_alpha_deg(alpha_deg, m_val)
     model_g = gothert_transform_mesh(model, m_val)
     op_mesh_g, resolved_mode = _prepare_operator_mesh(model_g, alpha_g, wake_mode)
 
-    faces = torch.as_tensor(op_mesh_g.faces, dtype=torch.long, device=device)
-    dofs = torch.as_tensor(op_mesh_g.dof_face, dtype=torch.long, device=device)
-    nbr, nmask = face_neighbors_k3(op_mesh_g.faces)
-    comp_id = face_connected_components(nbr, nmask)
+    faces_out_np = op_mesh_g.faces[:f_cnt]
+    faces = torch.as_tensor(faces_out_np, dtype=torch.long, device=device)
+    dofs = torch.as_tensor(op_mesh_g.dof_face[:f_cnt], dtype=torch.long, device=device)
+    nbr, nmask = face_neighbors_k3(faces_out_np, model.xyz[:v_cnt])
+    comp_id = _resolve_mesh_component_id(model, f_cnt, nbr, nmask, component_id)
 
     geom = surface_geometry_from_xyz(
         xyz_64,
@@ -374,30 +550,59 @@ def differentiable_exact_panel_outlet(
         ref_length=float(model.reference_chord),
         ref_point=tuple(float(v) for v in model.reference_point),
         component_id=comp_id.to(device=device, dtype=torch.long),
+        symmetry_factor=sym_fac,
     )
 
     wake_g = (
-        wall_coordinates(op_mesh_g, xyz_g.cpu()).to(device=device)
+        wall_coordinates(op_mesh_g, xyz_full_g)
         if op_mesh_g.groups
         else torch.zeros(0, dtype=torch.float64, device=device)
     )
     ref_area_g = torch.tensor(float(op_mesh_g.reference_area), dtype=torch.float64, device=device)
 
+    init_state_g = None
+    if (
+        forward_state is not None
+        and scfg.adjoint.warm_start_from_forward
+        and forward_state.get("mu") is not None
+        and forward_state.get("gamma") is not None
+    ):
+        mu_np = np.asarray(forward_state["mu"], dtype=np.float64).reshape(-1)
+        gamma_np = np.asarray(forward_state["gamma"], dtype=np.float64).reshape(-1)
+        if np.isfinite(mu_np).all() and np.isfinite(gamma_np).all():
+            # apply_gothert_loads divides gamma by beta^2 while leaving mu in Gothert space.
+            if (
+                m_val > 0.0
+                and forward_state.get("compressibility") == "gothert_prandtl_glauert"
+            ):
+                gamma_g_np = gamma_np * (beta * beta)
+            else:
+                gamma_g_np = gamma_np
+            init_state_g = torch.cat(
+                (
+                    torch.as_tensor(mu_np, dtype=torch.float64, device=device),
+                    torch.as_tensor(gamma_g_np, dtype=torch.float64, device=device),
+                ),
+                dim=0,
+            )
+
+    eff_solve_dev = None if solve_device is None else _resolve_solve_device(assembly_device, solve_device)
     out_vec, info = fixed_wake_geometry(
         op_mesh_g,
-        xyz_g,
+        xyz_full_g,
         wake_g,
         ref_area_g,
         alpha_g,
-        max_nfev,
+        eff_max_nfev,
         kutta="pressure",
         include_state=True,
         assembly_device=assembly_device,
-        solve_device=solve_device,
+        solve_device=eff_solve_dev,
+        initial_state=init_state_g,
     )
     state_phys = out_vec[2:]  # [mu; gamma] with exact implicit adjoint
 
-    mk_g = mesh_kernel(xyz_g, faces)
+    mk_g = mesh_kernel(xyz_out_g, faces, device=device, dtype=torch.float64)
     u_g = torch.einsum("fkj,fk->fj", mk_g["basis_gradients"], state_phys[dofs])
     cp_g = 1.0 - (u_g * u_g).sum(dim=1)
 
@@ -418,6 +623,8 @@ def differentiable_exact_panel_outlet(
             ref_chord=float(model.reference_chord),
             ref_length=float(model.reference_chord),
             ref_point=tuple(float(v) for v in model.reference_point),
+            component_id=geom.component_id[0] if geom.component_id is not None else None,
+            symmetry_factor=sym_fac,
         )
     info = dict(info, wake_mode=resolved_mode, mach=m_val, beta=beta)
     return geom, outlet, info
@@ -430,9 +637,12 @@ def compute_exact_panel_load_gradients(
     mach: float = 0.0,
     wake_mode: str | None = None,
     kutta: str = "pressure",
-    max_nfev: int = 160,
+    max_nfev: int | None = None,
     assembly_device: str | None = None,
     solve_device: str | None = None,
+    forward_state: dict | None = None,
+    component_id: np.ndarray | torch.Tensor | None = None,
+    solver_config: DPanelSolverConfig | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, dict]:
     """Compute exact frozen-wake DPanel geometry gradients ``d(CL, CDp, CMy)/dxyz``.
 
@@ -443,7 +653,14 @@ def compute_exact_panel_load_gradients(
     from .sensors import integrate_surface_loads
 
     model = _coerce_multi_mesh(mesh)
-    xyz = torch.tensor(model.xyz, dtype=torch.float64, requires_grad=True)
+    eff_solve_dev = _resolve_solve_device(assembly_device, solve_device) if (solve_device is not None or assembly_device is not None) else "cpu"
+    work_dev = torch.device(eff_solve_dev)
+    v_in = (
+        int(model.n_half_vertices)
+        if (getattr(model, "half_model", False) and model.n_half_vertices is not None)
+        else len(model.xyz)
+    )
+    xyz = torch.tensor(model.xyz[:v_in], dtype=torch.float64, device=work_dev, requires_grad=True)
     geom, outlet, info = differentiable_exact_panel_outlet(
         model,
         xyz,
@@ -453,7 +670,9 @@ def compute_exact_panel_load_gradients(
         kutta=kutta,
         max_nfev=max_nfev,
         assembly_device=assembly_device,
-        solve_device=solve_device,
+        solve_device=eff_solve_dev,
+        forward_state=forward_state,
+        solver_config=solver_config,
     )
     zero_cf = torch.zeros_like(outlet.u_e)
     loads = integrate_surface_loads(outlet.cp, zero_cf, geom, alpha_deg)["loads"][0]  # [3]

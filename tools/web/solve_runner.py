@@ -322,11 +322,22 @@ def _format_group_rows(final: dict) -> list[dict]:
 
 
 def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta=None,
-               assembly_device="cpu", sensitivity=False, anderson_m=4, core_radius=.035, diffusion=.04,
-               amr=None, static_cache=None, solve_device="cpu", disks=(),
+               assembly_device="cpu", sensitivity=False, anderson_m=None, core_radius=None, diffusion=None,
+               relaxation=None, amr=None, static_cache=None, solve_device="cpu", disks=(),
                partial_out: Path | None = None, runner_meta: dict | None = None):
     """Steady free wake: the wake shape and mu/Gamma are solved together."""
     from panel.p1_steady_free_wake import solve_steady_free_wake
+    from panel.solver_config import load_dpanel_solver_config
+
+    scfg = load_dpanel_solver_config()
+    if anderson_m is None:
+        anderson_m = scfg.free_wake.anderson_m
+    if core_radius is None:
+        core_radius = scfg.vortex_core.core_radius
+    if diffusion is None:
+        diffusion = scfg.vortex_core.diffusion
+    if relaxation is None:
+        relaxation = scfg.free_wake.relaxation
 
     data = json.loads(Path(surface).read_text(encoding="utf-8"))
     automatic = data.get("schema") == "dpanel.full_wall.v1"
@@ -465,7 +476,7 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
     else:
         if static_cache is not None and "ops" in static_cache:
             settings["static_operators"] = static_cache["ops"]
-        value = solver(model, alpha, relaxation=.5, intersection_guard=True, stop_at_engineering=True,
+        value = solver(model, alpha, relaxation=relaxation, intersection_guard=True, stop_at_engineering=True,
                        assembly_device=assembly_device, solve_device=solve_device, disks=disks, **settings)
         if static_cache is not None and "ops" not in static_cache and "static_operators" in value:
             static_cache["ops"] = value["static_operators"]
@@ -675,9 +686,9 @@ def main(argv=None):
                         help="JSON list of ActuatorDisk specifications")
     parser.add_argument("--fields", action="store_true")
     parser.add_argument("--amr", type=json.loads)
-    parser.add_argument("--anderson-m", type=int, default=4)
-    parser.add_argument("--core-radius", type=float, default=.035)
-    parser.add_argument("--diffusion", type=float, default=.04)
+    parser.add_argument("--anderson-m", type=int, default=None)
+    parser.add_argument("--core-radius", type=float, default=None)
+    parser.add_argument("--diffusion", type=float, default=None)
     parser.add_argument("--iterations", type=int, default=12)
     parser.add_argument("--reference", default="{}")
     parser.add_argument("--kutta", default="production",

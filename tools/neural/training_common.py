@@ -789,6 +789,15 @@ def load_split_records(
     }
 
 
+def _record_symmetry_factor(rec: dict) -> float | None:
+    """Resolve explicit symmetry factor metadata from a precomputed shard record."""
+    if "symmetry_factor" in rec and rec["symmetry_factor"] is not None:
+        return float(rec["symmetry_factor"])
+    if "half_model" in rec and rec["half_model"] is not None:
+        return 2.0 if (bool(rec["half_model"]) and bool(rec.get("symmetry", True))) else 1.0
+    return None
+
+
 class PrecomputedAeroDataset(Dataset):
     """In-memory dataset of precomputed DPanel + optional projected RANS / sparse tap / load cases."""
 
@@ -837,8 +846,15 @@ class PrecomputedAeroDataset(Dataset):
                     ref_chord=float(rec.get("ref_chord", 1.0)),
                     ref_point=tuple(float(v) for v in rec.get("ref_point", (0.0, 0.0, 0.0))),
                     component_id=comp_t,
+                    symmetry_factor=_record_symmetry_factor(rec),
                 )
-                self._geom_cache[gkey] = (g1.centers[0], g1.normals[0], g1.areas[0], comp_t)
+                self._geom_cache[gkey] = (
+                    g1.centers[0],
+                    g1.normals[0],
+                    g1.areas[0],
+                    comp_t,
+                    float(g1.symmetry_factor[0].item()) if g1.symmetry_factor is not None else 1.0,
+                )
 
         for gkey in sorted(geom_face_count):
             n_f = geom_face_count[gkey]
@@ -859,7 +875,7 @@ class PrecomputedAeroDataset(Dataset):
             mode = "integral_only"
         elif gname in self.taps_only or ns_gname in self.taps_only:
             mode = "taps_only"
-        centers, normals, areas, comp_id = self._geom_cache[gkey]
+        centers, normals, areas, comp_id, sym_fac = self._geom_cache[gkey]
         return {
             **rec,
             "sensor_mode": mode,
@@ -868,6 +884,7 @@ class PrecomputedAeroDataset(Dataset):
             "_normals": normals,
             "_areas": areas,
             "_component_id": comp_id,
+            "_symmetry_factor": sym_fac,
         }
 
 
@@ -929,6 +946,7 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
     ref_area = torch.ones((bsz,), dtype=torch.float32)
     ref_chord = torch.ones((bsz,), dtype=torch.float32)
     ref_point = torch.zeros((bsz, 3), dtype=torch.float32)
+    symmetry_factor = torch.ones((bsz,), dtype=torch.float32)
 
     cp_panel = torch.zeros((bsz, n_max), dtype=torch.float32)
     u_e_panel = torch.zeros((bsz, n_max, 3), dtype=torch.float32)
@@ -974,6 +992,7 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
             normals[b, :n_f] = item["_normals"]
             areas[b, :n_f] = item["_areas"]
             component_id[b, :n_f] = item["_component_id"]
+            symmetry_factor[b] = float(item.get("_symmetry_factor", 1.0))
         else:
             nbr_t = item["neighbors"].to(torch.long)
             nmask_t = item["neighbor_mask"].to(torch.bool)
@@ -991,11 +1010,13 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
                 ref_chord=float(ref_chord[b]),
                 ref_point=tuple(float(v) for v in ref_point[b].tolist()),
                 component_id=comp_t,
+                symmetry_factor=_record_symmetry_factor(item),
             )
             centers[b, :n_f] = g1.centers[0]
             normals[b, :n_f] = g1.normals[0]
             areas[b, :n_f] = g1.areas[0]
             component_id[b, :n_f] = comp_t
+            symmetry_factor[b] = float(g1.symmetry_factor[0].item()) if g1.symmetry_factor is not None else 1.0
         neighbors[b, :n_f] = item["neighbors"].to(torch.long)
         neighbor_mask[b, :n_f] = item["neighbor_mask"].to(torch.bool)
         valid[b, :n_f] = True
@@ -1068,6 +1089,7 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         ref_length=ref_chord,
         ref_point=ref_point,
         component_id=component_id,
+        symmetry_factor=symmetry_factor,
     )
     outlet = PanelOutlet(cp=cp_panel, u_e=u_e_panel)
     targets = {
@@ -1114,6 +1136,7 @@ def _to_device(batch: dict, device: torch.device) -> dict:
         ref_length=g.ref_length.to(device),
         ref_point=g.ref_point.to(device),
         component_id=g.component_id.to(device) if g.component_id is not None else None,
+        symmetry_factor=g.symmetry_factor.to(device) if g.symmetry_factor is not None else None,
     )
     o = batch["outlet"]
     outlet_d = PanelOutlet(cp=o.cp.to(device), u_e=o.u_e.to(device))
@@ -1149,6 +1172,7 @@ def _build_diff_geom(batch: dict, xyz_req: torch.Tensor) -> SurfaceGeometry:
         ref_point=g.ref_point,
         valid=g.valid,
         component_id=g.component_id,
+        symmetry_factor=g.symmetry_factor,
     )
 
 
@@ -1391,14 +1415,14 @@ def evaluate_model(
         has_cp_all.append(has_cp_b)
         has_cf_all.append(has_cf_b)
 
-        # Sparse pressure-tap evaluation (strictly masked).
+        # Sparse pressure-tap evaluation (strictly masked, single GPU->CPU sync).
         t_mask_b = b["targets"]["tap_mask"].to(torch.bool)
         per_case_tap_rmse: list[float | None] = [None] * bsz
-        per_case_n_taps: list[int] = [int(t_mask_b[i].sum().item()) for i in range(bsz)]
+        per_case_n_taps: list[int] = [int(v) for v in t_mask_b.sum(dim=1).detach().cpu().tolist()]
         case_sq_s = torch.zeros((bsz,), dtype=torch.float64)
         case_abs_s = torch.zeros((bsz,), dtype=torch.float64)
         case_cnt_s = torch.tensor(per_case_n_taps, dtype=torch.long)
-        if bool(t_mask_b.any()):
+        if any(per_case_n_taps):
             pred_taps = sensors.sample_taps(out["cp"], b["targets"]["tap_face_idx"], b["targets"]["tap_weights"])
             tap_diff = (pred_taps - b["targets"]["tap_cp"]).detach().cpu()
             t_mask_cpu = t_mask_b.cpu()

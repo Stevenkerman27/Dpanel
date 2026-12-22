@@ -476,8 +476,23 @@ function sizeMatchesMesh() {
   return String(state.mesh.size) === String(parsed.specs[0]);
 }
 
+function datasetGeomCases() {
+  const cases = state.result?.dataset_case?.geom_cases;
+  return Array.isArray(cases) ? cases : [];
+}
+
+function formatDatasetCaseOption(c, showMach, showRe) {
+  let label = Number(c.alpha_deg).toFixed(2) + '°';
+  const extras = [];
+  if (showMach) extras.push('M=' + Number(c.mach).toFixed(2));
+  if (showRe) extras.push('Re=' + Number(c.reynolds).toExponential(1));
+  if (extras.length) label += ' (' + extras.join(', ') + ')';
+  return label;
+}
+
 function updateHint() {
-  el('anglePicker').hidden = !state.batch || state.tab !== 'result';
+  const hasDsCases = datasetGeomCases().length > 0;
+  el('anglePicker').hidden = (!state.batch && !hasDsCases) || state.tab !== 'result';
   el('densityPicker').hidden = !(state.rawResult?.density_rows?.length > 1) || state.tab !== 'result';
   if (state.tab === 'result' && ['polar', 'convergence', 'compare'].includes(state.resultViewMode)) {
     el('viewHint').textContent = state.resultViewMode === 'convergence' ? '壁面面元数 N' : 'α / ° · CL-CD 对照';
@@ -512,7 +527,7 @@ function updateHint() {
       cp: state.result?.dataset_case ? 'DPanel 壁面 Cp_panel' : '壁面 Cp',
       cp_rans_head: '最新 RANS 头预测 Cp',
       cp_delta: 'RANS 头修正 ΔCp（预测 − DPanel）',
-      cp_rans_true: 'RANS 真值 Cp（去锯齿投影）',
+      cp_rans_true: isMeshPreview() ? ('RANS 投影 Cp + ' + (state.result?.dataset_case?.case_info?.mesh_version || 'v6') + ' 网格（左键旋转 · 滚轮缩放）') : 'RANS 真值 Cp（去锯齿投影）',
       cp_err_head: 'RANS 头误差（预测 − 真值）',
       cf_head: '最新 RANS 头壁面 |Cf|',
       cf_true: 'RANS 真值壁面 |Cf|',
@@ -723,15 +738,77 @@ function computeCpBounds(cp, count, sensitivity, fullRange) {
   return bounds;
 }
 
+function toHalfModelScene(scene) {
+  if (!scene || !Array.isArray(scene.vertices) || !Array.isArray(scene.faces)) return scene;
+  const verts = scene.vertices;
+  const faces = scene.faces;
+  let hasNeg = false;
+  let hasPos = false;
+  for (let i = 0; i < faces.length; i += 1) {
+    const f = faces[i];
+    const yc = ((verts[f[0]]?.[1] || 0) + (verts[f[1]]?.[1] || 0) + (verts[f[2]]?.[1] || 0)) / 3;
+    if (yc < -1e-5) hasNeg = true;
+    if (yc > 1e-5) hasPos = true;
+    if (hasNeg && hasPos) break;
+  }
+  if (!hasNeg || !hasPos) {
+    return { ...scene, mirror: false, half_model: true };
+  }
+  const keepIdx = [];
+  const halfFaces = [];
+  for (let i = 0; i < faces.length; i += 1) {
+    const f = faces[i];
+    const yc = ((verts[f[0]]?.[1] || 0) + (verts[f[1]]?.[1] || 0) + (verts[f[2]]?.[1] || 0)) / 3;
+    if (yc >= -1e-6) {
+      keepIdx.push(i);
+      halfFaces.push(f);
+    }
+  }
+  const pick = (arr) => (Array.isArray(arr) && arr.length === faces.length ? keepIdx.map((k) => arr[k]) : arr);
+  let halfWake = scene.wake;
+  let halfRefinedWake = scene.refinedWake;
+  if (Array.isArray(scene.wake) && scene.wake.length) {
+    const wFaces = [];
+    const wIdx = [];
+    for (let i = 0; i < scene.wake.length; i += 1) {
+      const wf = scene.wake[i];
+      let ySum = 0;
+      for (let j = 0; j < wf.length; j += 1) ySum += (verts[wf[j]]?.[1] || 0);
+      if (ySum / Math.max(wf.length, 1) >= -1e-6) {
+        wFaces.push(wf);
+        wIdx.push(i);
+      }
+    }
+    halfWake = wFaces;
+    if (Array.isArray(scene.refinedWake) && scene.refinedWake.length === scene.wake.length) {
+      halfRefinedWake = wIdx.map((k) => scene.refinedWake[k]);
+    }
+  }
+  return {
+    ...scene,
+    faces: halfFaces,
+    cp: pick(scene.cp),
+    refined: pick(scene.refined),
+    panelArr: pick(scene.panelArr),
+    trueArr: pick(scene.trueArr),
+    headArr: pick(scene.headArr),
+    errArr: pick(scene.errArr),
+    wake: halfWake,
+    refinedWake: halfRefinedWake,
+    mirror: false,
+    half_model: true,
+  };
+}
+
 function sceneGeometry() {
   if (!state.build?.mesh && state.build?.design && state.mesh) return { ...sceneMesh(), mode: 'plain' };
   if (!state.build || !state.build.mesh) return null;
-  return { vertices: state.build.mesh.vertices, faces: state.build.mesh.faces, mode: 'plain', mirror: false };
+  return toHalfModelScene({ vertices: state.build.mesh.vertices, faces: state.build.mesh.faces, mode: 'plain', mirror: false });
 }
 function sceneMesh() {
   if (!state.mesh) return null;
-  return { vertices: state.mesh.coordinates, faces: state.mesh.faces,
-           mode: 'mesh', mirror: state.mesh.mirror !== false, fitFacesOnly: true };
+  return toHalfModelScene({ vertices: state.mesh.coordinates, faces: state.mesh.faces,
+           mode: 'mesh', mirror: false, fitFacesOnly: true });
 }
 function angles() {
   const a = el('alpha').value.split(/[,，]/).map(s => s.trim() ? Number(s) : NaN);
@@ -1014,20 +1091,8 @@ function expandVisualDisks(disks) {
   const out = [];
   for (const d of (disks || [])) {
     if (!d || !Array.isArray(d.center) || !(Number(d.diameter) > 0)) continue;
+    if (d.is_mirror === true || Number(d.center[1]) < -1e-5) continue;
     out.push(d);
-    if (d.is_mirror !== undefined) continue; // Already expanded by backend propulsion summary.
-    const r = 0.5 * Number(d.diameter);
-    if ((d.mirror_spin || 'counter') !== 'none' && Math.abs(d.center[1]) > 1e-6 * r) {
-      const ax = d.axis || [1, 0, 0];
-      out.push({
-        ...d,
-        name: (d.name || 'prop') + '_mirror',
-        is_mirror: true,
-        center: [d.center[0], -d.center[1], d.center[2]],
-        axis: [ax[0], -ax[1], ax[2]],
-        spin: (d.mirror_spin || 'counter') === 'counter' ? -(d.spin ?? -1) : (d.spin ?? -1),
-      });
-    }
   }
   return out;
 }
@@ -1318,9 +1383,31 @@ function computeArrayBounds(arrays, signed, fullRange, errQuantile) {
   return { lo, hi, rawLo, rawHi, clipped: lo > rawLo + 1e-9 || hi < rawHi - 1e-9 };
 }
 
+function isMeshPreview() {
+  return Boolean(state.result?.dataset_case?.case_info?.preview_only);
+}
+
 function sceneField() {
   const field = state.result && state.result.field;
   if (!field || !field.cp || !field.cp.length) return null;
+  if (isMeshPreview()) {
+    if (!field.cp_rans_true || state.resultViewMode === 'mesh_only') {
+      return toHalfModelScene({ vertices: field.vertices, faces: field.faces, mode: 'mesh', mirror: false, fitFacesOnly: true, crispMeshEdges: true });
+    }
+    return toHalfModelScene({
+      vertices: field.vertices,
+      faces: field.faces,
+      cp: field.cp_rans_true,
+      sensitivity: false,
+      isCf: false,
+      fieldKey: 'cp_rans_true',
+      wake: [],
+      mode: 'cp',
+      mirror: false,
+      fitFacesOnly: true,
+      crispMeshEdges: true,
+    });
+  }
   const key = state.resultViewMode;
   if (Object.prototype.hasOwnProperty.call(QUAD_VIEW_SPECS, key)) {
     const spec = QUAD_VIEW_SPECS[key];
@@ -1329,7 +1416,7 @@ function sceneField() {
     const trueArr = field[spec.trueKey] || null;
     const headArr = field[spec.headKey];
     const errArr = field[spec.errKey] || null;
-    return {
+    return toHalfModelScene({
       vertices: field.vertices,
       faces: field.faces,
       wake: field.wake_faces || [],
@@ -1343,15 +1430,15 @@ function sceneField() {
       taps3d: (spec.tapTrue && field.taps_3d && field.taps_3d[spec.tapTrue]) ? field.taps_3d : null,
       mirror: false,
       fitFacesOnly: true,
-    };
+    });
   }
   if (!field[key]) return null;
   const isSigned = key === 'dCL_dn' || key === 'dCD_dn' || key === 'cp_delta' || key === 'cp_err_head';
   const isCf = key === 'cf_head' || key === 'cf_true';
-  return { vertices: field.vertices, faces: field.faces, cp: field[key], sensitivity: isSigned,
+  return toHalfModelScene({ vertices: field.vertices, faces: field.faces, cp: field[key], sensitivity: isSigned,
            isCf, fieldKey: key,
            refined: key === 'cp' && field.refined, refinedWake: key === 'cp' && field.refined_wake,
-           wake: field.wake_faces || [], mode: 'cp', mirror: false, fitFacesOnly: true };
+           wake: field.wake_faces || [], mode: 'cp', mirror: false, fitFacesOnly: true });
 }
 
 function triangleAreaBelow(y, ymin, ymid, ymax) {
@@ -1375,7 +1462,11 @@ function spanwisePressure(field, alpha, referenceArea) {
   if (count < 1) return null;
   const lift = new Array(count).fill(0);
   const drag = new Array(count).fill(0);
-  const scale = (field.mirror ? 2 : 1) / referenceArea;
+  const isHalf = Boolean(field.half_model) || Boolean(field.mirror) || field.faces.every((fc) => {
+    const yc = ((field.vertices[fc[0]]?.[1] || 0) + (field.vertices[fc[1]]?.[1] || 0) + (field.vertices[fc[2]]?.[1] || 0)) / 3;
+    return yc >= -1e-5;
+  });
+  const scale = (isHalf ? 2 : 1) / referenceArea;
   const sin = Math.sin(alpha), cos = Math.cos(alpha);
   for (let f = 0; f < field.faces.length; f += 1) {
     const [a, b, c] = field.faces[f].map(id => field.vertices[id]);
@@ -2874,15 +2965,15 @@ function renderScene(scene, width, height, targetOptions) {
       } else target.fillStyle = cpColor(scalar, cpLo, cpHi, 0.95);
       target.fill();
       const refined = scene.refined?.[item.index];
-      target.strokeStyle = refined ? '#ed16a8' : 'rgba(0,0,0,0.18)';
-      target.lineWidth = refined ? 1 : 0.4;
+      target.strokeStyle = refined ? '#ed16a8' : (scene.crispMeshEdges ? 'rgba(10,15,24,0.55)' : 'rgba(0,0,0,0.18)');
+      target.lineWidth = refined ? 1 : (scene.crispMeshEdges ? 0.7 : 0.4);
       target.stroke();
     } else {
       const s = shade(item.normal);
       target.fillStyle = 'rgb(' + Math.round(238 * s) + ',' + Math.round(242 * s) + ',' + Math.round(248 * s) + ')';
       target.fill();
-      target.strokeStyle = 'rgba(120,135,155,0.35)';
-      target.lineWidth = 0.5;
+      target.strokeStyle = scene.crispMeshEdges ? 'rgba(35,48,68,0.55)' : 'rgba(120,135,155,0.35)';
+      target.lineWidth = scene.crispMeshEdges ? 0.65 : 0.5;
       target.stroke();
     }
   }
@@ -2976,7 +3067,9 @@ function setResultRow(label, value, warn) {
   table.appendChild(tr);
 }
 
-function openResult(result) {
+function openResult(result, opts) {
+  const preserveView = Boolean(opts?.preserveDatasetView);
+  const prevMode = state.resultViewMode;
   state.rawResult = result || null;
   state.polarHidden.clear();
   state.densityIndex = result?.density_rows?.length ? result.density_rows.length - 1 : 0;
@@ -2998,6 +3091,7 @@ function openResult(result) {
 
   const select = el('point');
   select.replaceChildren();
+  const dsCases = datasetGeomCases();
   if (state.batch) {
     state.batch.polar.forEach((r, i) => {
       const option = new Option(r.alpha + '°' + (r.error ? ' 失败' : r.resolved ? '' : ' ⚠'), i);
@@ -3007,10 +3101,28 @@ function openResult(result) {
     const preferredIdx = state.batch.polar.findIndex((r) => r.field && Math.abs(Number(r.alpha) - Number(state.rawResult?.alpha ?? row.alpha)) < 1e-6);
     const firstIdx = preferredIdx >= 0 ? preferredIdx : state.batch.polar.findIndex((r) => r.field);
     if (firstIdx >= 0) selectPoint(firstIdx);
+  } else if (dsCases.length) {
+    const machSet = new Set(dsCases.map((c) => Number(c.mach).toFixed(3)));
+    const reSet = new Set(dsCases.map((c) => Number(c.reynolds).toExponential(1)));
+    const showMach = machSet.size > 1;
+    const showRe = reSet.size > 1;
+    const curName = state.result?.dataset_case?.case_info?.case_name;
+    let curIdx = 0;
+    dsCases.forEach((c, i) => {
+      const opt = new Option(formatDatasetCaseOption(c, showMach, showRe), i);
+      opt.title = c.case_name + ' | α=' + Number(c.alpha_deg).toFixed(2) + '° | M=' + Number(c.mach).toFixed(3) + ' | Re=' + Number(c.reynolds).toExponential(2);
+      select.add(opt);
+      if (c.case_name === curName) curIdx = i;
+    });
+    select.value = String(curIdx);
   }
 
   if (result?.convergence) {
     state.resultViewMode = el('resultViewMode').value = 'convergence';
+  } else if (result?.dataset_case?.case_info?.preview_only) {
+    state.resultViewMode = el('resultViewMode').value = result?.field?.cp_rans_true ? 'cp_rans_true' : 'cp';
+  } else if (preserveView && result?.dataset_case && prevMode && el('resultViewMode').querySelector('[value="' + prevMode + '"]')) {
+    state.resultViewMode = el('resultViewMode').value = prevMode;
   } else if (result?.dataset_case && result?.field?.cp_rans_head) {
     state.resultViewMode = el('resultViewMode').value = 'quad_cp';
   } else if (result?.reference_polars) {
@@ -3070,11 +3182,52 @@ function selectPoint(i) {
     engineering_converged: row.engineering_converged ?? row.resolved ?? batch.engineering_converged,
     mode:batch.mode === 'fixed_polar' ? 'fixed' : 'free'};
 }
+async function selectDatasetCase(item) {
+  if (!item || state.busy) return;
+  const curName = state.result?.dataset_case?.case_info?.case_name;
+  const prevGeom = state.result?.dataset_case?.case_info?.geom_name;
+  if (item.case_name === curName) return;
+  const benchId = state.build?.design?.name || el('benchmarkName').value;
+  if (!benchId || !benchId.startsWith('dataset:')) return;
+  const prevCam = { ...cam };
+  const prevFit = { ...viewFit };
+  setBusy(true);
+  try {
+    const payload = { id: benchId, case_name: item.case_name };
+    if (item.fold !== null && item.fold !== undefined) payload.fold = item.fold;
+    if (item.geom_name) payload.geom_name = item.geom_name;
+    const data = await api('/api/benchmark', payload);
+    applyRunRecord(data, { preserveDatasetView: true });
+    const nextGeom = data.result?.dataset_case?.case_info?.geom_name;
+    if (prevGeom && nextGeom === prevGeom && prevFit.radius) {
+      Object.assign(cam, prevCam);
+      viewFit.center = prevFit.center;
+      viewFit.radius = prevFit.radius;
+    }
+    el('runHistory').value = '';
+    draw();
+    logLine('已切换迎角：' + item.case_name + ' (α=' + Number(item.alpha_deg).toFixed(2) + '°, M=' + Number(item.mach).toFixed(3) + ')');
+  } catch (error) {
+    logLine('[错误] ' + error.message);
+    const dsCases = datasetGeomCases();
+    const restoreIdx = dsCases.findIndex((c) => c.case_name === curName);
+    if (restoreIdx >= 0) el('point').value = String(restoreIdx);
+  } finally {
+    setBusy(false);
+  }
+}
+
 el('point').onchange = () => {
-  selectPoint(+el('point').value);
-  renderResult();
-  updateHint();
-  draw();
+  if (state.batch) {
+    selectPoint(+el('point').value);
+    renderResult();
+    updateHint();
+    draw();
+  } else {
+    const dsCases = datasetGeomCases();
+    const item = dsCases[+el('point').value];
+    if (item) selectDatasetCase(item);
+  }
 };
 
 const columns = ['alpha','CL','CDi','CD_pressure','CM_y','resolved'];
@@ -3161,7 +3314,8 @@ function renderResult() {
   grid.hidden = el('csv').hidden = polar.disabled = polar.hidden = !state.batch;
   grid.replaceChildren();
   const strip = el('angleStrip');
-  strip.hidden = !state.batch;
+  const dsCases = datasetGeomCases();
+  strip.hidden = !state.batch && !dsCases.length;
   strip.replaceChildren();
   if (state.batch) {
     strip.append('切换迎角');
@@ -3185,31 +3339,63 @@ function renderResult() {
         ? (r.error ? '失败' : r.status === 'blocked_geometry' ? '几何受阻' : r.resolved ? '通过' : '待核查')
         : k === 'alpha' ? r.alpha : r[k]?.toFixed(5) ?? '·';
     });
+  } else if (dsCases.length) {
+    strip.append('同几何迎角 (' + dsCases.length + ')');
+    const curName = state.result?.dataset_case?.case_info?.case_name;
+    dsCases.forEach((c) => {
+      const active = c.case_name === curName;
+      const button = document.createElement('button');
+      button.textContent = Number(c.alpha_deg).toFixed(2) + '°';
+      button.title = c.case_name + ' | α=' + Number(c.alpha_deg).toFixed(2) + '° | M=' + Number(c.mach).toFixed(3) + ' | Re=' + Number(c.reynolds).toExponential(2);
+      button.setAttribute('aria-pressed', active);
+      if (active) button.classList.add('active');
+      button.disabled = state.busy;
+      button.onclick = () => selectDatasetCase(c);
+      strip.append(button);
+    });
   }
   const modes = el('resultViewMode');
-  for (const key of ['dCL_dn','dCD_dn']) modes.querySelector('[value="'+key+'"]').disabled = !state.result?.field?.[key];
   const f = state.result?.field || {};
-  const dsModeChecks = {
-    quad_cp: Boolean(f.cp && f.cp_rans_head),
-    quad_cf: Boolean(f.cf_head),
-    quad_cf_stream: Boolean(f.cf_stream_head),
-    quad_mach: Boolean(f.mach_head),
-    quad_cd_density: Boolean(f.cd_dens_head),
-    quad_delta_cp: Boolean(f.cp_delta && f.cp_rans_head),
-    cp_rans_head: Boolean(f.cp_rans_head),
-    cp_delta: Boolean(f.cp_delta),
-    cp_rans_true: Boolean(f.cp_rans_true),
-    cp_err_head: Boolean(f.cp_err_head),
-    cf_head: Boolean(f.cf_head),
-    cf_true: Boolean(f.cf_true),
-  };
-  Object.entries(dsModeChecks).forEach(([k, avail]) => {
-    const opt = modes.querySelector('[value="' + k + '"]');
-    if (opt) opt.hidden = opt.disabled = !avail;
-  });
-  if (modes.selectedOptions[0]?.disabled) {
-    state.resultViewMode = modes.value = hasConv ? 'convergence' : (dsModeChecks.quad_cp ? 'quad_cp' : (hasCmp ? 'compare' : 'cp'));
-    renderPolarSeriesBar();
+  const preview = isMeshPreview();
+  const cpTrueOpt = modes.querySelector('[value="cp_rans_true"]');
+  if (cpTrueOpt) cpTrueOpt.textContent = preview ? 'RANS 投影 Cp + 网格' : 'RANS 真值 Cp';
+  const cpOpt = modes.querySelector('[value="cp"]');
+  if (cpOpt) cpOpt.textContent = preview ? (f.cp_rans_true ? 'RANS 投影 Cp + 网格' : '仅网格') : '壁面 Cp';
+  if (preview) {
+    Array.from(modes.options).forEach((opt) => {
+      const keep = opt.value === 'cp_rans_true' ? Boolean(f.cp_rans_true)
+        : (opt.value === 'cp' ? !Boolean(f.cp_rans_true) : false);
+      opt.hidden = opt.disabled = !keep;
+    });
+    state.resultViewMode = modes.value = f.cp_rans_true ? 'cp_rans_true' : 'cp';
+  } else {
+    for (const key of ['dCL_dn','dCD_dn']) modes.querySelector('[value="'+key+'"]').disabled = !state.result?.field?.[key];
+    for (const key of ['lift','drag']) {
+      const opt = modes.querySelector('[value="'+key+'"]');
+      if (opt) opt.hidden = opt.disabled = false;
+    }
+    const dsModeChecks = {
+      quad_cp: Boolean(f.cp && f.cp_rans_head),
+      quad_cf: Boolean(f.cf_head),
+      quad_cf_stream: Boolean(f.cf_stream_head),
+      quad_mach: Boolean(f.mach_head),
+      quad_cd_density: Boolean(f.cd_dens_head),
+      quad_delta_cp: Boolean(f.cp_delta && f.cp_rans_head),
+      cp_rans_head: Boolean(f.cp_rans_head),
+      cp_delta: Boolean(f.cp_delta),
+      cp_rans_true: Boolean(f.cp_rans_true),
+      cp_err_head: Boolean(f.cp_err_head),
+      cf_head: Boolean(f.cf_head),
+      cf_true: Boolean(f.cf_true),
+    };
+    Object.entries(dsModeChecks).forEach(([k, avail]) => {
+      const opt = modes.querySelector('[value="' + k + '"]');
+      if (opt) opt.hidden = opt.disabled = !avail;
+    });
+    if (modes.selectedOptions[0]?.disabled) {
+      state.resultViewMode = modes.value = hasConv ? 'convergence' : (dsModeChecks.quad_cp ? 'quad_cp' : (hasCmp ? 'compare' : 'cp'));
+      renderPolarSeriesBar();
+    }
   }
   const table = el('resultTable');
   table.innerHTML = '';
@@ -3334,10 +3520,20 @@ function renderResult() {
     const lds = dc.loads || {};
     const mts = dc.metrics || {};
     const gds = dc.guards || {};
+    const fmtTri = (obj) => obj ? ('CL ' + fmt(obj.CL, 4) + ' / CD ' + (obj.CD == null ? '-' : (Number(obj.CD) * 1e4).toFixed(1) + 'cts') + ' / CMy ' + fmt(obj.CM_y, 4)) : '-';
+    if (ci.preview_only) {
+      const mq = ci.mesh_quality || {};
+      setResultRow('数据集 / 几何 / 算例', (ci.dataset || '-') + ' / ' + (ci.geom_name || '-') + ' / ' + (ci.case_name || '-'));
+      setResultRow('工况 (α / M / Re)', Number(ci.alpha_deg).toFixed(2) + '° / ' + Number(ci.mach).toFixed(3) + ' / ' + Number(ci.reynolds).toExponential(2));
+      setResultRow('网格配置', (ci.mesh_version || 'rans_smoothing_v6') + ' · ' + (ci.n_faces ?? '-') + ' 三角面元' + (ci.export_mode ? (' · ' + ci.export_mode) : ''));
+      setResultRow('网格长细比 AR', '中位 ' + fmt(mq.median_ar, 2) + ' · P95 ' + fmt(mq.p95_ar, 2) + ' · 最大 ' + fmt(mq.max_ar, 2) + ' · AR>15 占 ' + fmt(mq.pct_ar_gt_15, 2) + '%');
+      setResultRow('相邻面积跳变', 'P95 ' + fmt(mq.p95_area_jump, 2) + '× · P99 ' + fmt(mq.p99_area_jump, 2) + '× · 最大 ' + fmt(mq.max_area_jump, 2) + '×');
+      setResultRow('RANS / 风洞真值载荷', fmtTri(lds.rans_true) + (ci.has_surface_cp ? '' : '（无壁面 Cp，仅展示网格）'));
+      return;
+    }
     setResultRow('数据集 / 几何 / 算例', (ci.dataset || '-') + ' / ' + (ci.geom_name || '-') + ' / ' + (ci.case_name || '-'));
     setResultRow('工况 (α / M / Re)', Number(ci.alpha_deg).toFixed(2) + '° / ' + Number(ci.mach).toFixed(3) + ' / ' + Number(ci.reynolds).toExponential(2));
     setResultRow('最新 RANS 头检查点', (mi.ckpt_rel || '-') + ' (' + (mi.feature_version || '-') + ', ep=' + (mi.best_epoch ?? '-') + (mi.is_oof ? ', 严格未见 OOF' : ', 外推') + ')');
-    const fmtTri = (obj) => obj ? ('CL ' + fmt(obj.CL, 4) + ' / CD ' + (obj.CD == null ? '-' : (Number(obj.CD) * 1e4).toFixed(1) + 'cts') + ' / CMy ' + fmt(obj.CM_y, 4)) : '-';
     setResultRow('无粘 DPanel', fmtTri(lds.panel_inviscid));
     setResultRow('DPanel + 平板 Cf 基线', fmtTri(lds.panel_baseline));
     setResultRow('最新 RANS 头预测', fmtTri(lds.rans_head));
@@ -3404,7 +3600,7 @@ function setBusy(value) {
     if (el(id)) el(id).disabled = value;
   });
   state.busy = value;
-  ['runHistory', 'newWorkbench', 'mesh', 'solve', 'unlockCase', 'editParts', 'build', 'addWing', 'addBody', 'delPart'].forEach((id) => {
+  ['runHistory', 'newWorkbench', 'mesh', 'solve', 'unlockCase', 'editParts', 'build', 'addWing', 'addBody', 'delPart', 'point'].forEach((id) => {
     if (el(id)) el(id).disabled = value;
   });
   if (!value) {
@@ -3722,13 +3918,15 @@ el('loadBenchmark').onclick = async () => {
 if (el('resampleDataset')) {
   el('resampleDataset').addEventListener('click', async () => {
     const benchId = state.build?.design?.name || el('benchmarkName').value;
-    if (!benchId || !benchId.startsWith('dataset:') || state.busy) return;
+    if (!benchId || (!benchId.startsWith('dataset:') && !benchId.startsWith('freeass:')) || state.busy) return;
     setBusy(true);
     try {
       const data = await api('/api/benchmark', { id: benchId });
       applyRunRecord(data);
       el('runHistory').value = '';
-      logLine('已重新随机抽样：' + (data.result?.dataset_case?.case_info?.case_name || benchId));
+      const ci = data.result?.dataset_case?.case_info || {};
+      const nCases = (data.result?.dataset_case?.geom_cases || []).length;
+      logLine('已随机切换几何：' + (ci.geom_name || '-') + ' / ' + (ci.case_name || benchId) + (nCases ? '（共 ' + nCases + ' 个迎角/工况）' : ''));
     } catch (error) { logLine('[错误] ' + error.message); }
     finally { setBusy(false); }
   });
@@ -3773,7 +3971,7 @@ el('editParts').addEventListener('click', () => {
   updateHint();
 });
 
-function applyRunRecord(record) {
+function applyRunRecord(record, opts) {
   const build = record.build;
   if (!build.design) {
     const wings = build.parts.wings || [{ params: build.parts.wing, origin: [0, 0, 0] }];
@@ -3795,7 +3993,7 @@ function applyRunRecord(record) {
     state.mesh.size_label = (record.mesh_info || {}).size_label;
   }
   showDesign(build.design);
-  openResult(record.result);
+  openResult(record.result, opts);
   state.meshError = null;
   state.dirty = false;
   const options = (record.result && record.result.options) || {};

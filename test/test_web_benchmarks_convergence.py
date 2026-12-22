@@ -82,7 +82,7 @@ def test_load_benchmark_job_populates_geometry_mesh_cp_and_readonly(tmp_path, mo
         assert res["mode"] == "fixed_polar"
     else:
         assert res["mode"] == "fixed"
-    assert ("convergence" in res) or ("reference_polars" in res)
+    assert ("convergence" in res) or ("reference_polars" in res) or ("dataset_case" in res)
     assert res["field"] is not None
     assert len(res["field"]["cp"]) == len(res["field"]["faces"]) > 0
     for row in res.get("density_rows") or []:

@@ -3,6 +3,7 @@
 openvsp，WBCAero已放在项目中供你参考。
 
 git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:7890代理连github，如果代理下线了不需要尝试debug，告诉用户即可
+文献库为D:\Literature-Vault
 
 ## 项目管理规范
 
@@ -13,14 +14,14 @@ git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:78
 
 ## 工程优先与收敛分级准则（强制执行）
 
-当前阶段核心目标是**高效、鲁棒、工程可用的面元法气动求解器（固定尾迹 + 自由尾迹两条主线）**。所有后续开发严格按 [docs/ROADMAP_P1.md](docs/ROADMAP_P1.md) 顺序推进，并遵守以下硬规则：
+当前阶段并行维护两条主线：① **白盒面元法求解器**（固定尾迹 + 自由尾迹，剩余 P2 项按 [docs/ROADMAP_P1.md](docs/ROADMAP_P1.md) 推进）；② **P3 智能增广气动求解器**（按 [docs/ROADMAP_P3_NEURAL.md](docs/ROADMAP_P3_NEURAL.md) 与 [神经气动复审](verification/neural/README.md) 推进）。执行时遵守以下硬规则：
 
 1. **迭代/工程收敛与物理平衡解耦。**
    - 自由尾迹停机与 `converged` 判定只看 **L1 工程收敛**：内层求解通过、当前步几何/接触有效、无冻结与步长坍缩、未松弛映射与步长 `< geometry_tol`、近 4 状态载荷滑窗极差满足 `CL < 1e-3`、`CD_pressure < 1e-4`、`CM_y < 5e-4`。
    - 面积加权滑移与跨片压差（及载荷归一化值）属于 **L2 物理平衡诊断**，仅作报告与网格细化参考，**禁止**为了在粗网格上把局部滑移/压差压到绝对常数 `0.01` 而反复打数值补丁。
    - **不再使用**一刀切的 `physical_accuracy_accepted=False` 字段。
 2. **自由尾迹按四项工程指标验收。** 每次算法改动必须报告：① −5°~20° 大迎角工程收敛成功率；② 载荷稳定性及网格加密/核半径稳健性；③ 端到端求解耗时；④ 多翼干扰算例与固定尾迹及 VSPAERO/Euler 的趋势一致性。
-3. **范围冻结。** 未经用户明确指令，暂停投入工时于：二维钝后缘变分环量（Taha / `base_pressure`）、全势流 P2（`potential/`）、高容差（`1e-9`）自由尾迹精确全耦合伴随。
+3. **范围冻结。** 未经用户明确指令，暂停投入工时于：二维钝后缘变分环量（Taha / `base_pressure`，`panel/base_pressure.py` 已移除）、全势流 P2（`potential/` 已移除）、高容差（`1e-9`）自由尾迹精确全耦合伴随（现存 `panel/material_adjoint.py` 仅保留既有引用）。
 4. **交付口径。** 固定尾迹引导使用 Trefftz `CDi` 评估诱导阻力、在 `design`/`check` 档位参考压力阻力；自由尾迹优化阶段优先复用冻结末次尾迹伴随。
 
 
@@ -36,42 +37,24 @@ git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:78
 
 > 目录和复现链按**功能**组织。按 issue/PR 组织只适用于 GitHub 上的跟踪，不进入文件系统。
 
-1. **目录按功能分层，不按 issue/PR 命名。** 证据、算例、基准分放在 `cases/`、`benchmarks/`、`studies/`、`verification/`、`scratch/`，用功能词命名（`geometry_robustness`、`vsp_convergence`）；issue 号只出现在文档标题、commit message 和 PR 里。对应的人读索引是 `runs/README.md`。
+1. **目录按功能分层，新增目录不按 issue/PR 命名。** 仓库根按 `cases/`、`benchmarks/`、`verification/`、`models/` 分层，运行产物位于 `runs/{benchmarks,studies,verification,web,scratch}/`；均用功能词命名（`geometry_robustness`、`vsp_convergence`），issue 号只出现在文档标题、commit message 和 PR 里。`runs/` 索引见 `runs/README.md`（少数历史 `verification/issue*` 目录待按需迁移，不新增同类命名）。
 2. **一份数据只存一份。** 第三方库、Python 绑定、网格、结果不得在仓库里存第二份副本，也不得复制成 `xxx_v2`；引用外部安装用路径。复制前先比 SHA-256，相同就删副本。
 3. **复现链 = 脚本 + 一条命令 + 输入。** 可复用的进 `tools/`（带 `--case/--out` 参数，一条 `python -m` 命令可跑完）；一次性的进 `runs/scratch/`，可随时整目录删除；禁止硬编码 worktree 绝对路径（`runs/xxx_git`），用 `Path(__file__)` 定位仓库根。
 4. **文档一模块一入口，严禁历史流水账。** `docs/` 只保留面向未来发展的架构、数学定义、数值规范、接口契约、验证方法与当前路线图（`ROADMAP_P1.md`）；当前进展与阻塞只写 `STATUS.md`（精简现状快照，不堆叠跨月日志）。过时报告、门禁回执与过程日志直接删除，历史由 `git log` 保存，不再维护 `docs/archive/` 或 `RETIRED_RESEARCH.md`。
 5. **文档不承载测试数据。** 测试只读数据文件（`json`/`npz`），不从 Markdown 正文抓关键词当契约——否则一次翻译或改写就会弄坏测试。
 6. **神经网络模型与可视化产物管理规范（参照 `GRASS-plane`）。**
-   - **严禁将任何产物写到工作区之外**；
+   - **严禁将任何产物写到工作区之外**（本机落在当前仓根，远程训练节点落在 `.58:/mnt/sda/zyx/Dpanel` 等对应仓根内）；
    - 所有神经网络训练权重（`.pt`）、训练指标（`metrics.json`）、日志（`.log`）以及训练曲线和表面场/极曲线可视化图片（`.png`），必须按模型类别分别放入 **`models/panel_surrogate/`**（DPanel 面板代理 $\hat{F}_p$）与 **`models/rans_head/`**（Panel → RANS 修正预测头 $F_a$），每次实验独立建子目录，各自在根目录维护 `experiment_records.md` 记录调参、架构对比与测试过程（二进制权重、指标、日志与图片由 `.gitignore` 忽略，仅跟踪文档与记录）；
-   - 训练脚本只输出结构化指标文件，可视化图片由绘图脚本读取产物生成并落在对应 `models/` 实验目录内；`runs/` 仅用于白盒求解器复现、临时研究与 Web 运行。
+   - 训练脚本只输出结构化指标文件，可视化图片优先由独立绘图脚本读取产物生成（审计脚本如 `audit_stage3.py` 可直接出图），且一律落在对应 `models/` 实验目录内；`runs/` 仅用于白盒求解器复现、临时研究与 Web 运行。
 
-## 工具使用约定（省 token、省时间）
-
-在一个 `run_command` 里做完「量 → 做 → 验 → 只打印结论」四件事，不要拆成四次模型往返。
-
-**判据：这一步的结论会不会改变我下一步做什么？**
-- 不会 → 合并进上一步。
-- 会（要分支、要用户拍板、要换方案）→ 才拆成两步。
-
-1. 单步同步命令时间控制在 60–90 秒内，超了转后台任务（见下）。
-2. 每个 `run_command` 只打印下一步真正需要的（一行结论 + 必要 id/路径），不要整段回传清单——它会被下一轮重新重读。
-3. 写操作先用一条命令验证前置条件（存在性、大小、git 状态），验证与改动可放同一个 `run_command`，验证失败要提前退出。
-4. 先以默认沙箱（`BypassSandbox: false`）执行；仅对确需访问沙箱外路径/网络或权限受限的外部程序（如 `myml` Python、`codegraph`、远程推送）切至 `BypassSandbox: true`。
-
-### CodeGraph 索引与查询（沙箱外运行，`codegraph sync .` 维护）
+## CodeGraph 索引与查询（沙箱外运行，`codegraph sync .` 维护）
 
 - **定位与探索优先用图**：陌生模块用 `codegraph explore "<关键词>"`、单符号源码与上下游用 `codegraph node <symbol>`、改前影响面用 `codegraph callers` / `codegraph impact <symbol>`。
 - **回归测试筛选**：使用 `codegraph affected -d 1 -f "test/test_*.py" <file>`（默认过滤会漏报）；修改公共底层模块时改用 `codegraph impact <具体符号>`，勿用默认 `-d 5`。
+- **索引时效**：新增目录/文件后 `codegraph status` 可能仍误报 `up to date`，须显式执行 `codegraph sync .`（必要时 `codegraph index .`）并用 `codegraph query` 抽查新模块已入图。
 - **已知解析盲区（必须补 `Select-String` 全文搜索）**：Triton `kernel[grid](...)` 启动、PyTorch `autograd.Function.apply(...)`、Web 前后端 `/api/...` 路由；`monitor/*.mjs` 等跨语言通用短名噪声边直接忽略。
 
-### 长任务：后台运行与事件唤醒，禁止轮询死等
-
-1. 耗时较长的命令通过 `WaitMsBeforeAsync` 异步后台执行并设置 `NotificationTimeoutSeconds`，后台服务使用 `IsDaemon: true`；发起后可继续独立工作或结束当前轮次，等待系统自动唤醒通知。
-2. 禁止用 shell `sleep` 定时，也不要反复调用 `manage_task(status)` 轮询。
-3. 要看进度的：让作业把日志写进文件，需要时读取日志尾部。
-
-### 推送：沙箱外运行 + 仓库内 token（沙箱内 TLS 后端不可用）
+## 推送：沙箱外运行 + 仓库内 token（沙箱内 TLS 后端不可用）
 
 沙箱内 git 连匿名 `git ls-remote` 都失败：schannel 报 `SEC_E_NO_CREDENTIALS`，openssl 后端被报 unavailable；把 `.agents/github_token` 拼进 URL 也不管用（失败发生在 TLS 初始化，不是认证）。可用路径只有一条：
 

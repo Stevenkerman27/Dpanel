@@ -159,7 +159,17 @@ def build_risk_summary(
     else:
         cos_a = torch.sqrt((1.0 - sin_a * sin_a).clamp_min(1e-6))
     drag_axis = torch.stack((cos_a, torch.zeros_like(sin_a), sin_a), dim=-1)
-    eff_a = w * float(symmetry_factor)
+    if symmetry_factor is None:
+        sym_b = (
+            geom.symmetry_factor.to(dtype=dtype, device=delta_cp.device)
+            if geom.symmetry_factor is not None
+            else torch.ones((delta_cp.shape[0],), dtype=dtype, device=delta_cp.device)
+        )
+        eff_a = w * sym_b[:, None]
+    elif torch.is_tensor(symmetry_factor):
+        eff_a = w * symmetry_factor.to(dtype=dtype, device=delta_cp.device).view(-1, 1)
+    else:
+        eff_a = w * float(symmetry_factor)
     df_corr = (-(delta_cp * eff_a).unsqueeze(-1) * geom.normals + eff_a.unsqueeze(-1) * cf_tan_raw).sum(dim=1)
     dcd_100cts = (df_corr * drag_axis).sum(dim=-1) / geom.ref_area.clamp_min(1e-12) * 100.0
     abs_dcd_100cts = torch.sqrt(dcd_100cts * dcd_100cts + 1e-6)

@@ -1,9 +1,10 @@
-"""Authoritative JSON Schema & default loader for RANS mesh smoothing and projection.
+"""Authoritative JSON Schema & default loader for RANS mesh smoothing and pure-geometry meshing.
 
 Consolidates all 6D load-conservative RANS-to-DPanel projection parameters, sparse
-pressure-tap IDW mapping parameters, and raw surface mesh extraction/smoothing
-parameters into a single validated configuration loaded by default everywhere so
-precomputation, unified DB construction, re-projection, and audits never drift.
+pressure-tap IDW mapping parameters, and dataset-agnostic geometry-driven Gmsh 5
+surface meshing parameters into a single validated configuration loaded by default
+everywhere so precomputation, unified DB construction, re-projection, and audits
+never drift or hardcode per-dataset meshing knobs.
 """
 from __future__ import annotations
 
@@ -17,13 +18,15 @@ from typing import Any
 RANS_MESH_SMOOTHING_SCHEMA_ID = "dpanel.rans_mesh_smoothing.v1"
 DEFAULT_RANS_CONFIG_PATH = Path(__file__).resolve().parent / "configs" / "rans_mesh_smoothing_latest.json"
 
+_VALID_SURFACE_ENGINES = ("gmsh5_collar_frontal",)
+
 RANS_MESH_SMOOTHING_JSON_SCHEMA: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": RANS_MESH_SMOOTHING_SCHEMA_ID,
-    "title": "DPanel RANS Mesh Smoothing and Projection Configuration",
+    "title": "DPanel RANS Projection and Geometry-Driven Surface Meshing Configuration",
     "type": "object",
     "additionalProperties": False,
-    "required": ["schema", "config_version", "projection", "taps", "mesh_extraction"],
+    "required": ["schema", "config_version", "projection", "taps", "surface_meshing"],
     "properties": {
         "schema": {"type": "string", "const": RANS_MESH_SMOOTHING_SCHEMA_ID},
         "config_version": {"type": "string", "minLength": 1},
@@ -60,97 +63,57 @@ RANS_MESH_SMOOTHING_JSON_SCHEMA: dict[str, Any] = {
                 "k_nearest",
                 "normal_z_thresh",
                 "idw_eps",
-                "mfv_y_clip_frac",
-                "mfv_max_dist_chord_frac",
-                "optiwing3d_stride",
+                "tip_margin_frac",
+                "max_dist_chord_frac",
+                "section_tap_stride",
             ],
             "properties": {
                 "k_nearest": {"type": "integer", "minimum": 1, "maximum": 32},
                 "normal_z_thresh": {"type": "number", "minimum": 0.0, "maximum": 1.0},
                 "idw_eps": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1e-2},
-                "mfv_y_clip_frac": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0},
-                "mfv_max_dist_chord_frac": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0},
-                "optiwing3d_stride": {"type": "integer", "minimum": 1, "maximum": 16},
+                "tip_margin_frac": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0},
+                "max_dist_chord_frac": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0},
+                "section_tap_stride": {"type": "integer", "minimum": 1, "maximum": 16},
             },
         },
-        "mesh_extraction": {
+        "surface_meshing": {
             "type": "object",
             "additionalProperties": False,
-            "required": ["blendednet_vsp", "double_delta_vtu", "mf_vortexnet_delta", "optiwing3d_loft"],
+            "required": [
+                "mesher_version",
+                "engine",
+                "half_model",
+                "target_faces_single",
+                "target_faces_multi",
+                "min_panels_per_chord",
+                "collar_le_rows",
+                "collar_te_rows",
+                "collar_depth_h_ratio",
+                "collar_max_chord_frac",
+                "sharp_tip_min_chord_ratio",
+                "min_half_thickness_ratio",
+                "n_circ_fuselage",
+                "grow_ratio",
+                "flat_coarsen_factor",
+                "curvature_turn_deg",
+            ],
             "properties": {
-                "blendednet_vsp": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": [
-                        "mesh_export_version",
-                        "tess_w",
-                        "sect_tess_u",
-                        "out_cluster",
-                        "te_cluster",
-                        "cap_mode",
-                        "weld_tol",
-                    ],
-                    "properties": {
-                        "mesh_export_version": {"type": "string", "minLength": 1},
-                        "tess_w": {"type": "integer", "minimum": 4, "maximum": 256},
-                        "sect_tess_u": {
-                            "type": "array",
-                            "minItems": 4,
-                            "maxItems": 4,
-                            "items": {"type": "integer", "minimum": 1, "maximum": 64},
-                        },
-                        "out_cluster": {"type": "number", "minimum": 0.0, "maximum": 4.0},
-                        "te_cluster": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 4.0},
-                        "cap_mode": {"type": "string", "minLength": 1},
-                        "weld_tol": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1e-2},
-                    },
-                },
-                "double_delta_vtu": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": [
-                        "nc",
-                        "ns_in",
-                        "ns_out",
-                        "cap_panels",
-                        "tip_clip",
-                        "te_beta",
-                        "min_half_thickness",
-                    ],
-                    "properties": {
-                        "nc": {"type": "integer", "minimum": 4, "maximum": 128},
-                        "ns_in": {"type": "integer", "minimum": 2, "maximum": 64},
-                        "ns_out": {"type": "integer", "minimum": 2, "maximum": 64},
-                        "cap_panels": {"type": "integer", "minimum": 2, "maximum": 32},
-                        "tip_clip": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0},
-                        "te_beta": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0},
-                        "min_half_thickness": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1e-1},
-                    },
-                },
-                "mf_vortexnet_delta": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": ["nc", "ns_half", "cap_panels", "tip_clip", "te_beta"],
-                    "properties": {
-                        "nc": {"type": "integer", "minimum": 4, "maximum": 128},
-                        "ns_half": {"type": "integer", "minimum": 2, "maximum": 128},
-                        "cap_panels": {"type": "integer", "minimum": 2, "maximum": 32},
-                        "tip_clip": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0},
-                        "te_beta": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0},
-                    },
-                },
-                "optiwing3d_loft": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": ["half_span", "nc", "ns_half", "cap_panels", "min_half_thickness"],
-                    "properties": {
-                        "half_span": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 100.0},
-                        "nc": {"type": "integer", "minimum": 4, "maximum": 128},
-                        "ns_half": {"type": "integer", "minimum": 2, "maximum": 128},
-                        "cap_panels": {"type": "integer", "minimum": 2, "maximum": 32},
-                        "min_half_thickness": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1e-1},
-                    },
-                },
+                "mesher_version": {"type": "string", "minLength": 1},
+                "engine": {"type": "string", "enum": list(_VALID_SURFACE_ENGINES)},
+                "half_model": {"type": "boolean"},
+                "target_faces_single": {"type": "integer", "minimum": 200, "maximum": 20000},
+                "target_faces_multi": {"type": "integer", "minimum": 500, "maximum": 40000},
+                "min_panels_per_chord": {"type": "integer", "minimum": 4, "maximum": 64},
+                "collar_le_rows": {"type": "integer", "minimum": 1, "maximum": 8},
+                "collar_te_rows": {"type": "integer", "minimum": 1, "maximum": 6},
+                "collar_depth_h_ratio": {"type": "number", "exclusiveMinimum": 0.2, "maximum": 3.0},
+                "collar_max_chord_frac": {"type": "number", "exclusiveMinimum": 0.02, "maximum": 0.35},
+                "sharp_tip_min_chord_ratio": {"type": "number", "minimum": 0.0, "maximum": 0.20},
+                "min_half_thickness_ratio": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1e-1},
+                "n_circ_fuselage": {"type": "integer", "minimum": 8, "maximum": 64},
+                "grow_ratio": {"type": "number", "exclusiveMinimum": 1.0, "maximum": 2.0},
+                "flat_coarsen_factor": {"type": "number", "minimum": 1.0, "maximum": 2.5},
+                "curvature_turn_deg": {"type": "number", "minimum": 4.0, "maximum": 35.0},
             },
         },
     },
@@ -168,11 +131,19 @@ def _check_keys(obj: Any, expected: set[str], path: str) -> None:
         raise ValueError(f"{path}: unexpected extra keys {extra}")
 
 
-def _check_str(val: Any, path: str, *, const: str | None = None) -> None:
+def _check_str(
+    val: Any,
+    path: str,
+    *,
+    const: str | None = None,
+    enum: tuple[str, ...] | None = None,
+) -> None:
     if not isinstance(val, str) or not val.strip():
         raise ValueError(f"{path}: expected non-empty string, got {val!r}")
     if const is not None and val != const:
         raise ValueError(f"{path}: expected {const!r}, got {val!r}")
+    if enum is not None and val not in enum:
+        raise ValueError(f"{path}: expected one of {enum}, got {val!r}")
 
 
 def _check_bool(val: Any, path: str) -> None:
@@ -186,7 +157,6 @@ def _check_int(
     *,
     minimum: int | None = None,
     maximum: int | None = None,
-    even: bool = False,
 ) -> None:
     if isinstance(val, bool) or not isinstance(val, int):
         raise ValueError(f"{path}: expected int (not bool), got {type(val).__name__} ({val!r})")
@@ -194,8 +164,6 @@ def _check_int(
         raise ValueError(f"{path}: expected >= {minimum}, got {val}")
     if maximum is not None and val > maximum:
         raise ValueError(f"{path}: expected <= {maximum}, got {val}")
-    if even and (val % 2 != 0):
-        raise ValueError(f"{path}: expected even integer, got {val}")
 
 
 def _check_num(
@@ -209,6 +177,8 @@ def _check_num(
     if isinstance(val, bool) or not isinstance(val, (int, float)):
         raise ValueError(f"{path}: expected number (not bool), got {type(val).__name__} ({val!r})")
     f = float(val)
+    if not (f == f and abs(f) != float("inf")):
+        raise ValueError(f"{path}: expected finite number, got {val!r}")
     if minimum is not None and f < minimum:
         raise ValueError(f"{path}: expected >= {minimum}, got {f}")
     if exclusive_min is not None and f <= exclusive_min:
@@ -218,8 +188,8 @@ def _check_num(
 
 
 def validate_rans_mesh_smoothing_dict(raw: dict[str, Any]) -> None:
-    """Strictly validate a RANS mesh smoothing config dict against the v1 schema."""
-    _check_keys(raw, {"schema", "config_version", "projection", "taps", "mesh_extraction"}, "root")
+    """Strictly validate a RANS mesh smoothing & geometry-driven meshing config dict."""
+    _check_keys(raw, {"schema", "config_version", "projection", "taps", "surface_meshing"}, "root")
     _check_str(raw["schema"], "schema", const=RANS_MESH_SMOOTHING_SCHEMA_ID)
     _check_str(raw["config_version"], "config_version")
 
@@ -256,69 +226,63 @@ def validate_rans_mesh_smoothing_dict(raw: dict[str, Any]) -> None:
             "k_nearest",
             "normal_z_thresh",
             "idw_eps",
-            "mfv_y_clip_frac",
-            "mfv_max_dist_chord_frac",
-            "optiwing3d_stride",
+            "tip_margin_frac",
+            "max_dist_chord_frac",
+            "section_tap_stride",
         },
         "taps",
     )
     _check_int(taps["k_nearest"], "taps.k_nearest", minimum=1, maximum=32)
     _check_num(taps["normal_z_thresh"], "taps.normal_z_thresh", minimum=0.0, maximum=1.0)
     _check_num(taps["idw_eps"], "taps.idw_eps", exclusive_min=0.0, maximum=1e-2)
-    _check_num(taps["mfv_y_clip_frac"], "taps.mfv_y_clip_frac", exclusive_min=0.0, maximum=1.0)
-    _check_num(taps["mfv_max_dist_chord_frac"], "taps.mfv_max_dist_chord_frac", exclusive_min=0.0, maximum=1.0)
-    _check_int(taps["optiwing3d_stride"], "taps.optiwing3d_stride", minimum=1, maximum=16)
+    _check_num(taps["tip_margin_frac"], "taps.tip_margin_frac", exclusive_min=0.0, maximum=1.0)
+    _check_num(taps["max_dist_chord_frac"], "taps.max_dist_chord_frac", exclusive_min=0.0, maximum=1.0)
+    _check_int(taps["section_tap_stride"], "taps.section_tap_stride", minimum=1, maximum=16)
 
-    me = raw["mesh_extraction"]
-    _check_keys(me, {"blendednet_vsp", "double_delta_vtu", "mf_vortexnet_delta", "optiwing3d_loft"}, "mesh_extraction")
-
-    bn = me["blendednet_vsp"]
+    sm = raw["surface_meshing"]
     _check_keys(
-        bn,
-        {"mesh_export_version", "tess_w", "sect_tess_u", "out_cluster", "te_cluster", "cap_mode", "weld_tol"},
-        "mesh_extraction.blendednet_vsp",
+        sm,
+        {
+            "mesher_version",
+            "engine",
+            "half_model",
+            "target_faces_single",
+            "target_faces_multi",
+            "min_panels_per_chord",
+            "collar_le_rows",
+            "collar_te_rows",
+            "collar_depth_h_ratio",
+            "collar_max_chord_frac",
+            "sharp_tip_min_chord_ratio",
+            "min_half_thickness_ratio",
+            "n_circ_fuselage",
+            "grow_ratio",
+            "flat_coarsen_factor",
+            "curvature_turn_deg",
+        },
+        "surface_meshing",
     )
-    _check_str(bn["mesh_export_version"], "mesh_extraction.blendednet_vsp.mesh_export_version")
-    _check_int(bn["tess_w"], "mesh_extraction.blendednet_vsp.tess_w", minimum=4, maximum=256)
-    stu = bn["sect_tess_u"]
-    if not isinstance(stu, list) or len(stu) != 4:
-        raise ValueError(f"mesh_extraction.blendednet_vsp.sect_tess_u: expected list of length 4, got {stu!r}")
-    for i, v in enumerate(stu):
-        _check_int(v, f"mesh_extraction.blendednet_vsp.sect_tess_u[{i}]", minimum=1, maximum=64)
-    _check_num(bn["out_cluster"], "mesh_extraction.blendednet_vsp.out_cluster", minimum=0.0, maximum=4.0)
-    _check_num(bn["te_cluster"], "mesh_extraction.blendednet_vsp.te_cluster", exclusive_min=0.0, maximum=4.0)
-    _check_str(bn["cap_mode"], "mesh_extraction.blendednet_vsp.cap_mode")
-    _check_num(bn["weld_tol"], "mesh_extraction.blendednet_vsp.weld_tol", exclusive_min=0.0, maximum=1e-2)
-
-    dd = me["double_delta_vtu"]
-    _check_keys(
-        dd,
-        {"nc", "ns_in", "ns_out", "cap_panels", "tip_clip", "te_beta", "min_half_thickness"},
-        "mesh_extraction.double_delta_vtu",
+    _check_str(sm["mesher_version"], "surface_meshing.mesher_version")
+    _check_str(sm["engine"], "surface_meshing.engine", enum=_VALID_SURFACE_ENGINES)
+    _check_bool(sm["half_model"], "surface_meshing.half_model")
+    _check_int(sm["target_faces_single"], "surface_meshing.target_faces_single", minimum=200, maximum=20000)
+    _check_int(sm["target_faces_multi"], "surface_meshing.target_faces_multi", minimum=500, maximum=40000)
+    _check_int(sm["min_panels_per_chord"], "surface_meshing.min_panels_per_chord", minimum=4, maximum=64)
+    _check_int(sm["collar_le_rows"], "surface_meshing.collar_le_rows", minimum=1, maximum=8)
+    _check_int(sm["collar_te_rows"], "surface_meshing.collar_te_rows", minimum=1, maximum=6)
+    _check_num(sm["collar_depth_h_ratio"], "surface_meshing.collar_depth_h_ratio", exclusive_min=0.2, maximum=3.0)
+    _check_num(sm["collar_max_chord_frac"], "surface_meshing.collar_max_chord_frac", exclusive_min=0.02, maximum=0.35)
+    _check_num(sm["sharp_tip_min_chord_ratio"], "surface_meshing.sharp_tip_min_chord_ratio", minimum=0.0, maximum=0.20)
+    _check_num(
+        sm["min_half_thickness_ratio"],
+        "surface_meshing.min_half_thickness_ratio",
+        exclusive_min=0.0,
+        maximum=1e-1,
     )
-    _check_int(dd["nc"], "mesh_extraction.double_delta_vtu.nc", minimum=4, maximum=128)
-    _check_int(dd["ns_in"], "mesh_extraction.double_delta_vtu.ns_in", minimum=2, maximum=64)
-    _check_int(dd["ns_out"], "mesh_extraction.double_delta_vtu.ns_out", minimum=2, maximum=64)
-    _check_int(dd["cap_panels"], "mesh_extraction.double_delta_vtu.cap_panels", minimum=2, maximum=32, even=True)
-    _check_num(dd["tip_clip"], "mesh_extraction.double_delta_vtu.tip_clip", exclusive_min=0.0, maximum=1.0)
-    _check_num(dd["te_beta"], "mesh_extraction.double_delta_vtu.te_beta", exclusive_min=0.0, maximum=1.0)
-    _check_num(dd["min_half_thickness"], "mesh_extraction.double_delta_vtu.min_half_thickness", exclusive_min=0.0, maximum=1e-1)
-
-    mfv = me["mf_vortexnet_delta"]
-    _check_keys(mfv, {"nc", "ns_half", "cap_panels", "tip_clip", "te_beta"}, "mesh_extraction.mf_vortexnet_delta")
-    _check_int(mfv["nc"], "mesh_extraction.mf_vortexnet_delta.nc", minimum=4, maximum=128)
-    _check_int(mfv["ns_half"], "mesh_extraction.mf_vortexnet_delta.ns_half", minimum=2, maximum=128)
-    _check_int(mfv["cap_panels"], "mesh_extraction.mf_vortexnet_delta.cap_panels", minimum=2, maximum=32, even=True)
-    _check_num(mfv["tip_clip"], "mesh_extraction.mf_vortexnet_delta.tip_clip", exclusive_min=0.0, maximum=1.0)
-    _check_num(mfv["te_beta"], "mesh_extraction.mf_vortexnet_delta.te_beta", exclusive_min=0.0, maximum=1.0)
-
-    ow = me["optiwing3d_loft"]
-    _check_keys(ow, {"half_span", "nc", "ns_half", "cap_panels", "min_half_thickness"}, "mesh_extraction.optiwing3d_loft")
-    _check_num(ow["half_span"], "mesh_extraction.optiwing3d_loft.half_span", exclusive_min=0.0, maximum=100.0)
-    _check_int(ow["nc"], "mesh_extraction.optiwing3d_loft.nc", minimum=4, maximum=128)
-    _check_int(ow["ns_half"], "mesh_extraction.optiwing3d_loft.ns_half", minimum=2, maximum=128)
-    _check_int(ow["cap_panels"], "mesh_extraction.optiwing3d_loft.cap_panels", minimum=2, maximum=32, even=True)
-    _check_num(ow["min_half_thickness"], "mesh_extraction.optiwing3d_loft.min_half_thickness", exclusive_min=0.0, maximum=1e-1)
+    _check_int(sm["n_circ_fuselage"], "surface_meshing.n_circ_fuselage", minimum=8, maximum=64)
+    _check_num(sm["grow_ratio"], "surface_meshing.grow_ratio", exclusive_min=1.0, maximum=2.0)
+    _check_num(sm["flat_coarsen_factor"], "surface_meshing.flat_coarsen_factor", minimum=1.0, maximum=2.5)
+    _check_num(sm["curvature_turn_deg"], "surface_meshing.curvature_turn_deg", minimum=4.0, maximum=35.0)
 
 
 @dataclass(frozen=True)
@@ -339,57 +303,33 @@ class RansTapMappingConfig:
     k_nearest: int
     normal_z_thresh: float
     idw_eps: float
-    mfv_y_clip_frac: float
-    mfv_max_dist_chord_frac: float
-    optiwing3d_stride: int
+    tip_margin_frac: float
+    max_dist_chord_frac: float
+    section_tap_stride: int
 
 
 @dataclass(frozen=True)
-class BlendedNetVspMeshConfig:
-    mesh_export_version: str
-    tess_w: int
-    sect_tess_u: tuple[int, int, int, int]
-    out_cluster: float
-    te_cluster: float
-    cap_mode: str
-    weld_tol: float
+class RansSurfaceMeshingConfig:
+    mesher_version: str
+    engine: str
+    half_model: bool
+    target_faces_single: int
+    target_faces_multi: int
+    min_panels_per_chord: int
+    collar_le_rows: int
+    collar_te_rows: int
+    collar_depth_h_ratio: float
+    collar_max_chord_frac: float
+    sharp_tip_min_chord_ratio: float
+    min_half_thickness_ratio: float
+    n_circ_fuselage: int
+    grow_ratio: float
+    flat_coarsen_factor: float
+    curvature_turn_deg: float
 
 
-@dataclass(frozen=True)
-class DoubleDeltaVtuMeshConfig:
-    nc: int
-    ns_in: int
-    ns_out: int
-    cap_panels: int
-    tip_clip: float
-    te_beta: float
-    min_half_thickness: float
-
-
-@dataclass(frozen=True)
-class MfVortexNetMeshConfig:
-    nc: int
-    ns_half: int
-    cap_panels: int
-    tip_clip: float
-    te_beta: float
-
-
-@dataclass(frozen=True)
-class OptiWing3DMeshConfig:
-    half_span: float
-    nc: int
-    ns_half: int
-    cap_panels: int
-    min_half_thickness: float
-
-
-@dataclass(frozen=True)
-class RansMeshExtractionConfig:
-    blendednet_vsp: BlendedNetVspMeshConfig
-    double_delta_vtu: DoubleDeltaVtuMeshConfig
-    mf_vortexnet_delta: MfVortexNetMeshConfig
-    optiwing3d_loft: OptiWing3DMeshConfig
+# Alias retained so external type imports of RansMeshExtractionConfig do not break.
+RansMeshExtractionConfig = RansSurfaceMeshingConfig
 
 
 @dataclass(frozen=True)
@@ -398,18 +338,14 @@ class RansMeshSmoothingConfig:
     config_version: str
     projection: RansProjectionConfig
     taps: RansTapMappingConfig
-    mesh_extraction: RansMeshExtractionConfig
+    surface_meshing: RansSurfaceMeshingConfig
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> RansMeshSmoothingConfig:
         validate_rans_mesh_smoothing_dict(raw)
         p = raw["projection"]
         t = raw["taps"]
-        m = raw["mesh_extraction"]
-        bn = m["blendednet_vsp"]
-        dd = m["double_delta_vtu"]
-        mfv = m["mf_vortexnet_delta"]
-        ow = m["optiwing3d_loft"]
+        s = raw["surface_meshing"]
         return cls(
             schema=str(raw["schema"]),
             config_version=str(raw["config_version"]),
@@ -428,55 +364,39 @@ class RansMeshSmoothingConfig:
                 k_nearest=int(t["k_nearest"]),
                 normal_z_thresh=float(t["normal_z_thresh"]),
                 idw_eps=float(t["idw_eps"]),
-                mfv_y_clip_frac=float(t["mfv_y_clip_frac"]),
-                mfv_max_dist_chord_frac=float(t["mfv_max_dist_chord_frac"]),
-                optiwing3d_stride=int(t["optiwing3d_stride"]),
+                tip_margin_frac=float(t["tip_margin_frac"]),
+                max_dist_chord_frac=float(t["max_dist_chord_frac"]),
+                section_tap_stride=int(t["section_tap_stride"]),
             ),
-            mesh_extraction=RansMeshExtractionConfig(
-                blendednet_vsp=BlendedNetVspMeshConfig(
-                    mesh_export_version=str(bn["mesh_export_version"]),
-                    tess_w=int(bn["tess_w"]),
-                    sect_tess_u=tuple(int(v) for v in bn["sect_tess_u"]),  # type: ignore[arg-type]
-                    out_cluster=float(bn["out_cluster"]),
-                    te_cluster=float(bn["te_cluster"]),
-                    cap_mode=str(bn["cap_mode"]),
-                    weld_tol=float(bn["weld_tol"]),
-                ),
-                double_delta_vtu=DoubleDeltaVtuMeshConfig(
-                    nc=int(dd["nc"]),
-                    ns_in=int(dd["ns_in"]),
-                    ns_out=int(dd["ns_out"]),
-                    cap_panels=int(dd["cap_panels"]),
-                    tip_clip=float(dd["tip_clip"]),
-                    te_beta=float(dd["te_beta"]),
-                    min_half_thickness=float(dd["min_half_thickness"]),
-                ),
-                mf_vortexnet_delta=MfVortexNetMeshConfig(
-                    nc=int(mfv["nc"]),
-                    ns_half=int(mfv["ns_half"]),
-                    cap_panels=int(mfv["cap_panels"]),
-                    tip_clip=float(mfv["tip_clip"]),
-                    te_beta=float(mfv["te_beta"]),
-                ),
-                optiwing3d_loft=OptiWing3DMeshConfig(
-                    half_span=float(ow["half_span"]),
-                    nc=int(ow["nc"]),
-                    ns_half=int(ow["ns_half"]),
-                    cap_panels=int(ow["cap_panels"]),
-                    min_half_thickness=float(ow["min_half_thickness"]),
-                ),
+            surface_meshing=RansSurfaceMeshingConfig(
+                mesher_version=str(s["mesher_version"]),
+                engine=str(s["engine"]),
+                half_model=bool(s["half_model"]),
+                target_faces_single=int(s["target_faces_single"]),
+                target_faces_multi=int(s["target_faces_multi"]),
+                min_panels_per_chord=int(s["min_panels_per_chord"]),
+                collar_le_rows=int(s["collar_le_rows"]),
+                collar_te_rows=int(s["collar_te_rows"]),
+                collar_depth_h_ratio=float(s["collar_depth_h_ratio"]),
+                collar_max_chord_frac=float(s["collar_max_chord_frac"]),
+                sharp_tip_min_chord_ratio=float(s["sharp_tip_min_chord_ratio"]),
+                min_half_thickness_ratio=float(s["min_half_thickness_ratio"]),
+                n_circ_fuselage=int(s["n_circ_fuselage"]),
+                grow_ratio=float(s["grow_ratio"]),
+                flat_coarsen_factor=float(s["flat_coarsen_factor"]),
+                curvature_turn_deg=float(s["curvature_turn_deg"]),
             ),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        d = asdict(self)
-        d["mesh_extraction"]["blendednet_vsp"]["sect_tess_u"] = list(
-            self.mesh_extraction.blendednet_vsp.sect_tess_u
-        )
-        return d
+        return asdict(self)
 
     def fingerprint(self) -> str:
         payload = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+    def meshing_fingerprint(self) -> str:
+        payload = json.dumps(asdict(self.surface_meshing), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
     def projection_fingerprint(self) -> str:

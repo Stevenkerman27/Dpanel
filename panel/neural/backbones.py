@@ -21,6 +21,8 @@ from .features import (
     PanelOutlet,
     SurfaceGeometry,
     _gather_neighbors,
+    _mirror_self_edge_mask,
+    _reflect_y_on_mask,
     build_geometry_features,
     feature_dims,
     feature_mach_index,
@@ -147,7 +149,8 @@ def precompute_k3_edge_geom(
         edge filter can distinguish smooth wing patches (``~+1``) from sharp TE (``~-1``)
         and 90° wingtip rim (``~0``) creases.
     """
-    c_nbr = _gather_neighbors(geom.centers, geom.neighbors)
+    is_mir = _mirror_self_edge_mask(geom.neighbors, geom.neighbor_mask)
+    c_nbr = _reflect_y_on_mask(_gather_neighbors(geom.centers, geom.neighbors), is_mir)
     inv_l = (1.0 / geom.ref_length.clamp_min(1e-12))[:, None, None, None]
     dx = (c_nbr - geom.centers.unsqueeze(2)) * inv_l  # [B, N, 3, 3]
     if cp_panel is None:
@@ -156,7 +159,7 @@ def precompute_k3_edge_geom(
         cp_nbr = _gather_neighbors(cp_panel, geom.neighbors)
         dcp = torch.asinh(cp_nbr - cp_panel.unsqueeze(2)).unsqueeze(-1)
     if include_normal_dot:
-        n_nbr = _gather_neighbors(geom.normals, geom.neighbors)
+        n_nbr = _reflect_y_on_mask(_gather_neighbors(geom.normals, geom.neighbors), is_mir)
         cos_n = (geom.normals.unsqueeze(2) * n_nbr).sum(dim=-1, keepdim=True)
         return torch.cat((dx, dcp, cos_n), dim=-1)
     return torch.cat((dx, dcp), dim=-1)
@@ -783,7 +786,7 @@ class DirectAeroNet(nn.Module):
         mach: float | torch.Tensor,
         reynolds: float | torch.Tensor,
         *,
-        symmetry_factor: float = 1.0,
+        symmetry_factor: float | torch.Tensor | None = None,
         return_balance: bool = False,
     ) -> dict[str, object]:
         geom_feat, global_cond, _, _ = build_geometry_features(

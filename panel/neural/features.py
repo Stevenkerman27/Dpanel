@@ -55,6 +55,7 @@ class SurfaceGeometry:
     ref_length: torch.Tensor     # [B] canonical scale length (default ref_chord)
     ref_point: torch.Tensor      # [B, 3] moment reference origin
     component_id: torch.Tensor | None = None  # [B, N] optional int64 connected-component id per face
+    symmetry_factor: torch.Tensor | None = None  # [B] 2.0 for y>=0 half-model, 1.0 for full-model
 
 
 @dataclass
@@ -84,12 +85,20 @@ class DerivedPanelFeatures:
     feature_version: str = "v2"
 
 
-def face_neighbors_k3(faces: np.ndarray | torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def face_neighbors_k3(
+    faces: np.ndarray | torch.Tensor,
+    xyz: np.ndarray | torch.Tensor | None = None,
+    *,
+    symmetry_y0: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
     """Build deterministic fixed-width K=3 edge-sharing face adjacency for a triangle mesh.
 
     For any closed manifold triangle mesh every face has 3 neighbors and
-    ``neighbor_mask`` is all True. On open boundary edges the neighbor index falls
-    back to the face itself with ``neighbor_mask = False`` so gathers stay safe.
+    ``neighbor_mask`` is all True. On ``y >= 0`` half-models (when ``xyz`` is supplied
+    and ``symmetry_y0=True``), edges lying on the ``y = 0`` symmetry plane link to the
+    face itself with ``neighbor_mask = True`` (mirror self-neighbor, reflected across
+    ``y -> -y`` in gradient/curvature/edge operators). True open non-symmetry boundary
+    edges fall back to self with ``neighbor_mask = False``.
     """
     faces_np = np.asarray(faces.detach().cpu().numpy() if torch.is_tensor(faces) else faces, dtype=np.int64)
     if faces_np.ndim != 2 or faces_np.shape[1] != 3:
@@ -99,6 +108,19 @@ def face_neighbors_k3(faces: np.ndarray | torch.Tensor) -> tuple[torch.Tensor, t
     mask = np.zeros((n_faces, 3), dtype=bool)
     if n_faces == 0:
         return torch.from_numpy(neighbors), torch.from_numpy(mask)
+
+    xyz_np = None
+    y0_tol = 0.0
+    if xyz is not None and symmetry_y0:
+        xyz_np = np.asarray(xyz.detach().cpu().numpy() if torch.is_tensor(xyz) else xyz, dtype=np.float64)
+        if xyz_np.ndim == 2 and len(xyz_np) > 0:
+            scale = max(float(np.ptp(xyz_np, axis=0).max()), 1.0)
+            if float(xyz_np[:, 1].min()) >= -1e-4 * scale:
+                y0_tol = 1e-5 * scale
+            else:
+                xyz_np = None
+        else:
+            xyz_np = None
 
     # Undirected edge table: edge slot e connects vertices (e, (e+1)%3).
     edge_map: dict[tuple[int, int], tuple[int, int]] = {}
@@ -115,6 +137,13 @@ def face_neighbors_k3(faces: np.ndarray | torch.Tensor) -> tuple[torch.Tensor, t
                 mask[f_idx, slot] = True
                 neighbors[o_face, o_slot] = f_idx
                 mask[o_face, o_slot] = True
+
+    if xyz_np is not None:
+        for (a, b), (f_idx, slot) in edge_map.items():
+            if not mask[f_idx, slot]:
+                if abs(float(xyz_np[a, 1])) <= y0_tol and abs(float(xyz_np[b, 1])) <= y0_tol:
+                    neighbors[f_idx, slot] = f_idx
+                    mask[f_idx, slot] = True
     return torch.from_numpy(neighbors), torch.from_numpy(mask)
 
 
@@ -159,6 +188,67 @@ def _as_batch_1d(value: float | torch.Tensor, batch: int, *, dtype: torch.dtype,
     return torch.full((batch,), float(value), dtype=dtype, device=device)
 
 
+def resolve_symmetry_factor(
+    coords: torch.Tensor,
+    valid: torch.Tensor | None = None,
+    *,
+    half_model: bool | None = None,
+    symmetry: bool = True,
+    symmetry_factor: float | torch.Tensor | None = None,
+    ref_length: float | torch.Tensor = 1.0,
+) -> torch.Tensor:
+    """Resolve and validate per-batch mirror symmetry factor (2.0 for y>=0 half-models, 1.0 for full).
+
+    Validates explicit ``symmetry_factor > 1.5`` or ``half_model=True`` against actual ``y``
+    coordinates so a bilateral full-span mesh can never be accidentally doubled.
+    """
+    if coords.ndim == 2:
+        c_b = coords.unsqueeze(0)
+    elif coords.ndim == 3:
+        c_b = coords
+    else:
+        raise ValueError(f"Expected coords [N, 3] or [B, N, 3], got {tuple(coords.shape)}")
+    batch, n_pts, _ = c_b.shape
+    dtype, device = c_b.dtype, c_b.device
+    ref_len_b = _as_batch_1d(ref_length, batch, dtype=dtype, device=device)
+
+    if valid is None:
+        valid_b = torch.ones((batch, n_pts), dtype=torch.bool, device=device)
+    else:
+        valid_b = valid.to(dtype=torch.bool, device=device)
+        if valid_b.ndim == 1:
+            valid_b = valid_b.unsqueeze(0).expand(batch, -1)
+
+    has_any = valid_b.any(dim=1)
+    if n_pts > 0:
+        y_c = c_b[..., 1]
+        y_min = y_c.masked_fill(~valid_b, float("inf")).min(dim=1).values
+        y_max = y_c.masked_fill(~valid_b, float("-inf")).max(dim=1).values
+    else:
+        y_min = torch.zeros((batch,), dtype=dtype, device=device)
+        y_max = torch.zeros((batch,), dtype=dtype, device=device)
+
+    if symmetry_factor is not None:
+        sym_b = _as_batch_1d(symmetry_factor, batch, dtype=dtype, device=device)
+        bad = has_any & (sym_b > 1.5) & (y_min < -1e-3 * ref_len_b)
+        if bool(bad.any()):
+            raise ValueError("symmetry_factor > 1.5 requires a y >= 0 half-domain mesh")
+        return sym_b
+
+    if half_model is not None:
+        val = 2.0 if (bool(half_model) and bool(symmetry)) else 1.0
+        sym_b = torch.full((batch,), val, dtype=dtype, device=device)
+        bad = has_any & (sym_b > 1.5) & (y_min < -1e-3 * ref_len_b)
+        if bool(bad.any()):
+            raise ValueError("half_model=True with symmetry=True requires a y >= 0 half-domain mesh")
+        return sym_b
+
+    if n_pts > 0:
+        is_half = has_any & (y_min >= -1e-4 * ref_len_b) & (y_max > 1e-3 * ref_len_b)
+        return torch.where(is_half, torch.full((batch,), 2.0, dtype=dtype, device=device), torch.ones((batch,), dtype=dtype, device=device))
+    return torch.ones((batch,), dtype=dtype, device=device)
+
+
 def surface_geometry_from_xyz(
     xyz: torch.Tensor,
     faces: torch.Tensor,
@@ -171,6 +261,7 @@ def surface_geometry_from_xyz(
     ref_point: torch.Tensor | tuple[float, float, float] = (0.0, 0.0, 0.0),
     valid: torch.Tensor | None = None,
     component_id: torch.Tensor | None = None,
+    symmetry_factor: float | torch.Tensor | None = None,
     eps: float = 1e-12,
 ) -> SurfaceGeometry:
     """Compute smoothly differentiable batched triangle geometry from vertices ``xyz``.
@@ -190,7 +281,7 @@ def surface_geometry_from_xyz(
         tris = xyz_b[:, faces_t]  # [B, N, 3, 3]
         n_faces = faces_t.shape[0]
         if neighbors is None or neighbor_mask is None:
-            nbr_1, mask_1 = face_neighbors_k3(faces_t)
+            nbr_1, mask_1 = face_neighbors_k3(faces_t, xyz_b[0])
             neighbors_b = nbr_1.to(device=device).unsqueeze(0).expand(batch, -1, -1).contiguous()
             mask_b = mask_1.to(device=device).unsqueeze(0).expand(batch, -1, -1).contiguous()
         else:
@@ -204,7 +295,7 @@ def surface_geometry_from_xyz(
         b_idx = torch.arange(batch, device=device)[:, None, None]
         tris = xyz_b[b_idx, faces_t]  # [B, N, 3, 3]
         if neighbors is None or neighbor_mask is None:
-            nbrs, masks = zip(*(face_neighbors_k3(faces_t[b]) for b in range(batch)))
+            nbrs, masks = zip(*(face_neighbors_k3(faces_t[b], xyz_b[b]) for b in range(batch)))
             neighbors_b = torch.stack(nbrs, dim=0).to(device=device)
             mask_b = torch.stack(masks, dim=0).to(device=device)
         else:
@@ -255,6 +346,13 @@ def surface_geometry_from_xyz(
         if comp_b.ndim == 1:
             comp_b = comp_b.unsqueeze(0).expand(batch, -1).contiguous()
 
+    sym_b = resolve_symmetry_factor(
+        centers,
+        valid_b,
+        symmetry_factor=symmetry_factor,
+        ref_length=ref_len_b,
+    ).to(dtype=ref_area_b.dtype, device=device)
+
     return SurfaceGeometry(
         centers=centers,
         normals=normals,
@@ -267,6 +365,7 @@ def surface_geometry_from_xyz(
         ref_length=ref_len_b,
         ref_point=ref_pt_b,
         component_id=comp_b,
+        symmetry_factor=sym_b,
     )
 
 
@@ -308,6 +407,20 @@ def _solve_3x3_spd(mat: torch.Tensor, rhs: torch.Tensor) -> torch.Tensor:
     return torch.stack((x0, x1, x2), dim=-1)
 
 
+def _mirror_self_edge_mask(neighbors: torch.Tensor, neighbor_mask: torch.Tensor) -> torch.Tensor:
+    """True ``[B, N, K]`` on ``y = 0`` symmetry-seam edges pointing back to the face itself."""
+    idx_self = torch.arange(neighbors.shape[1], device=neighbors.device, dtype=neighbors.dtype).view(1, -1, 1)
+    return neighbor_mask & (neighbors == idx_self)
+
+
+def _reflect_y_on_mask(vec3: torch.Tensor, mask_bnk: torch.Tensor) -> torch.Tensor:
+    """Reflect ``y`` component (``vec3[..., 1] -> -vec3[..., 1]``) where ``mask_bnk`` is True."""
+    if not bool(mask_bnk.any()):
+        return vec3
+    y_flip = torch.where(mask_bnk, -vec3[..., 1], vec3[..., 1])
+    return torch.stack((vec3[..., 0], y_flip, vec3[..., 2]), dim=-1)
+
+
 def surface_gradient_k3(
     field: torch.Tensor,
     centers: torch.Tensor,
@@ -325,7 +438,8 @@ def surface_gradient_k3(
     (``grad · n = 0``), C^1-smooth w.r.t. ``field`` and ``centers``, and crease-decoupled
     across sharp trailing edges (``n_i · n_j ~ -1``) and 90° wingtip rims (``n_i · n_j ~ 0``).
     """
-    nbr_centers = _gather_neighbors(centers, neighbors)  # [B, N, 3, 3]
+    is_mir = _mirror_self_edge_mask(neighbors, neighbor_mask)
+    nbr_centers = _reflect_y_on_mask(_gather_neighbors(centers, neighbors), is_mir)  # [B, N, 3, 3]
     nbr_field = _gather_neighbors(field, neighbors)      # [B, N, 3]
 
     inv_l = (1.0 / ref_length.clamp_min(1e-12))[:, None, None, None]
@@ -336,7 +450,7 @@ def surface_gradient_k3(
 
     mask_f = neighbor_mask.to(dtype=centers.dtype)
     if crease_decouple:
-        nbr_normals = _gather_neighbors(normals, neighbors)  # [B, N, 3, 3]
+        nbr_normals = _reflect_y_on_mask(_gather_neighbors(normals, neighbors), is_mir)  # [B, N, 3, 3]
         cos_n = (n_exp * nbr_normals).sum(dim=-1).clamp_min(0.0)
         mask_f = mask_f * (cos_n * cos_n)
     weights = mask_f / (t_norm2 + 1e-6)                   # [B, N, 3]
@@ -415,6 +529,9 @@ def approximate_streamwise_reynolds(
     ref_length: torch.Tensor,
     *,
     component_id: torch.Tensor | None = None,
+    symmetry_factor: torch.Tensor | None = None,
+    neighbors: torch.Tensor | None = None,
+    neighbor_mask: torch.Tensor | None = None,
     span_bins: int = 32,
     bin_sigma: float = 0.06,
     softmin_temp: float = 0.02,
@@ -440,26 +557,39 @@ def approximate_streamwise_reynolds(
         sv_f = sub_valid.to(dtype=dtype)
         w_area = areas * sv_f
         area_sum = w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)
+        has_any = sub_valid.any(dim=1, keepdim=True)
 
-        y_mean = (w_area * y).sum(dim=1, keepdim=True) / area_sum
+        y_mean_raw = (w_area * y).sum(dim=1, keepdim=True) / area_sum
+        if symmetry_factor is not None:
+            if neighbors is not None and neighbor_mask is not None:
+                mir_f = _mirror_self_edge_mask(neighbors, neighbor_mask).any(dim=-1)
+                touches_y0 = (mir_f & sub_valid).any(dim=1, keepdim=True)
+            else:
+                y_min_sub = y.masked_fill(~sub_valid, 1e9).min(dim=1, keepdim=True).values
+                touches_y0 = y_min_sub <= 0.12 * ref_length[:, None]
+            crosses_y0 = ((symmetry_factor > 1.5)[:, None]) & has_any & touches_y0
+            y_mean = torch.where(crosses_y0, torch.zeros_like(y_mean_raw), y_mean_raw)
+        else:
+            crosses_y0 = torch.zeros((centers.shape[0], 1), dtype=torch.bool, device=device)
+            y_mean = y_mean_raw
         y_rel = (y - y_mean) * inv_l[:, None]
         y_std = torch.sqrt(((w_area * (y_rel * y_rel)).sum(dim=1, keepdim=True) / area_sum) + 1e-6)
         eta = torch.tanh(y_rel / (2.5 * y_std)) * 0.5
 
         dist2 = (eta.unsqueeze(-1) - bin_centers).square()
         bin_w = torch.softmax(-dist2 / (2.0 * bin_sigma * bin_sigma), dim=-1)  # [B, N, M]
+        bin_w_agg = torch.where(crosses_y0.unsqueeze(-1), bin_w + bin_w.flip(-1), bin_w)
 
         xi_shift = (w_area * xi).sum(dim=1, keepdim=True) / area_sum
         xi_centered = xi - xi_shift
         scaled = -xi_centered / softmin_temp
         scaled_max = scaled.masked_fill(~sub_valid, -1e9).max(dim=1, keepdim=True).values
         # Guard empty component slice in mixed batches.
-        has_any = sub_valid.any(dim=1, keepdim=True)
         scaled_max = torch.where(has_any, scaled_max, torch.zeros_like(scaled_max))
         exp_term = torch.exp((scaled - scaled_max).clamp(min=-60.0, max=60.0)) * w_area
 
-        num = torch.einsum("bnm,bn->bm", bin_w, exp_term).clamp_min(1e-30)
-        den = torch.einsum("bnm,bn->bm", bin_w, w_area).clamp_min(1e-30)
+        num = torch.einsum("bnm,bn->bm", bin_w_agg, exp_term).clamp_min(1e-30)
+        den = torch.einsum("bnm,bn->bm", bin_w_agg, w_area).clamp_min(1e-30)
         xi_le_bins = xi_shift - softmin_temp * (torch.log(num / den) + scaled_max)
         return torch.einsum("bnm,bm->bn", bin_w, xi_le_bins)
 
@@ -508,7 +638,11 @@ def _spanwise_section_stats_v3(
     alpha_deg: torch.Tensor,
     ref_length: torch.Tensor,
     *,
+    normals: torch.Tensor | None = None,
     component_id: torch.Tensor | None = None,
+    symmetry_factor: torch.Tensor | None = None,
+    neighbors: torch.Tensor | None = None,
+    neighbor_mask: torch.Tensor | None = None,
     span_bins: int = 32,
     bin_sigma: float = 0.06,
     soft_temp: float = 0.02,
@@ -535,33 +669,57 @@ def _spanwise_section_stats_v3(
         area_sum = w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)
         has_any = sub_valid.any(dim=1, keepdim=True)
 
-        y_mean = (w_area * y).sum(dim=1, keepdim=True) / area_sum
-        y_rel = (y - y_mean) * inv_l[:, None]
+        if normals is not None:
+            ny2 = (w_area * normals[..., 1].square()).sum(dim=1, keepdim=True) / area_sum
+            nz2 = (w_area * normals[..., 2].square()).sum(dim=1, keepdim=True) / area_sum
+            is_vert = has_any & (ny2 > 2.5 * nz2)
+        else:
+            is_vert = torch.zeros((batch, 1), dtype=torch.bool, device=device)
+
+        s_span = torch.where(is_vert, zeta * ref_length[:, None], y)
+        s_thick = torch.where(is_vert, y * inv_l[:, None], zeta)
+
+        y_mean_raw = (w_area * s_span).sum(dim=1, keepdim=True) / area_sum
+        if symmetry_factor is not None:
+            if neighbors is not None and neighbor_mask is not None:
+                mir_f = _mirror_self_edge_mask(neighbors, neighbor_mask).any(dim=-1)
+                touches_y0 = (mir_f & sub_valid).any(dim=1, keepdim=True)
+            else:
+                y_min_sub = y.masked_fill(~sub_valid, 1e9).min(dim=1, keepdim=True).values
+                touches_y0 = y_min_sub <= 0.12 * ref_length[:, None]
+            crosses_y0 = ((symmetry_factor > 1.5)[:, None]) & (~is_vert) & has_any & touches_y0
+            y_mean = torch.where(crosses_y0, torch.zeros_like(y_mean_raw), y_mean_raw)
+        else:
+            crosses_y0 = torch.zeros((batch, 1), dtype=torch.bool, device=device)
+            y_mean = y_mean_raw
+        y_rel = (s_span - y_mean) * inv_l[:, None]
         y_std = torch.sqrt(((w_area * (y_rel * y_rel)).sum(dim=1, keepdim=True) / area_sum) + 1e-6)
         eta = torch.tanh(y_rel / (2.5 * y_std)) * 0.5  # [-0.5, 0.5]
 
         dist2 = (eta.unsqueeze(-1) - bin_centers.view(1, 1, span_bins)).square()
         bin_w = torch.softmax(-dist2 / (2.0 * bin_sigma * bin_sigma), dim=-1)  # [B, N, M]
+        bin_w_agg = torch.where(crosses_y0.unsqueeze(-1), bin_w + bin_w.flip(-1), bin_w)
+        bin_w_anti = torch.where(crosses_y0.unsqueeze(-1), bin_w - bin_w.flip(-1), bin_w)
 
         xi_mean = (w_area * xi).sum(dim=1, keepdim=True) / area_sum
         xi_c = xi - xi_mean
-        zeta_mean = (w_area * zeta).sum(dim=1, keepdim=True) / area_sum
-        zeta_c = zeta - zeta_mean
+        zeta_mean = (w_area * s_thick).sum(dim=1, keepdim=True) / area_sum
+        zeta_c = s_thick - zeta_mean
 
         # Local LE (softmin) and TE (softmax) in wind-axis streamwise coordinate.
         sc_min = (-xi_c / soft_temp).masked_fill(~sub_valid, -1e9)
         sc_min_max = torch.where(has_any, sc_min.max(dim=1, keepdim=True).values, torch.zeros_like(xi_mean))
         e_min = torch.exp((sc_min - sc_min_max).clamp(min=-60.0, max=60.0)) * w_area
-        den_b = torch.einsum("bnm,bn->bm", bin_w, w_area).clamp_min(1e-30)
-        xi_le_b = xi_mean - soft_temp * (torch.log(torch.einsum("bnm,bn->bm", bin_w, e_min).clamp_min(1e-30) / den_b) + sc_min_max)
+        den_b = torch.einsum("bnm,bn->bm", bin_w_agg, w_area).clamp_min(1e-30)
+        xi_le_b = xi_mean - soft_temp * (torch.log(torch.einsum("bnm,bn->bm", bin_w_agg, e_min).clamp_min(1e-30) / den_b) + sc_min_max)
 
         sc_max = (xi_c / soft_temp).masked_fill(~sub_valid, -1e9)
         sc_max_max = torch.where(has_any, sc_max.max(dim=1, keepdim=True).values, torch.zeros_like(xi_mean))
         e_max = torch.exp((sc_max - sc_max_max).clamp(min=-60.0, max=60.0)) * w_area
-        xi_te_b = xi_mean + soft_temp * (torch.log(torch.einsum("bnm,bn->bm", bin_w, e_max).clamp_min(1e-30) / den_b) + sc_max_max)
+        xi_te_b = xi_mean + soft_temp * (torch.log(torch.einsum("bnm,bn->bm", bin_w_agg, e_max).clamp_min(1e-30) / den_b) + sc_max_max)
 
         # Local LE sweep cos(Lambda_LE) = (1 + (d xi_le / d y_bar)^2)^(-1/2).
-        y_b = torch.einsum("bnm,bn->bm", bin_w, y_rel * w_area) / den_b
+        y_b = torch.einsum("bnm,bn->bm", bin_w_anti, y_rel * w_area) / den_b
         dxi_le = torch.zeros_like(xi_le_b)
         dy_b = torch.ones_like(y_b)
         if span_bins >= 3:
@@ -590,26 +748,39 @@ def _spanwise_section_stats_v3(
         g_eta = torch.linspace(-0.5, 0.5, tc_span_bins, dtype=dtype, device=device)
         gx_w = torch.softmax(-(xi_hat_f.unsqueeze(-1) - g_xi.view(1, 1, tc_chord_bins)).square() / (2.0 * 0.08 * 0.08), dim=-1)
         ge_w = torch.softmax(-(eta.unsqueeze(-1) - g_eta.view(1, 1, tc_span_bins)).square() / (2.0 * 0.10 * 0.10), dim=-1)
+        ge_w_agg = torch.where(crosses_y0.unsqueeze(-1), ge_w + ge_w.flip(-1), ge_w)
         grid_w = (gx_w.unsqueeze(-1) * ge_w.unsqueeze(-2)).reshape(batch, n_faces, tc_chord_bins * tc_span_bins)
+        grid_w_agg = (gx_w.unsqueeze(-1) * ge_w_agg.unsqueeze(-2)).reshape(batch, n_faces, tc_chord_bins * tc_span_bins)
 
         tz = 0.015
         z_max_s = (zeta_c / tz).masked_fill(~sub_valid, -1e9)
         z_max_m = torch.where(has_any, z_max_s.max(dim=1, keepdim=True).values, torch.zeros_like(zeta_mean))
         ez_max = torch.exp((z_max_s - z_max_m).clamp(min=-60.0, max=60.0)) * w_area
-        z_den = torch.einsum("bng,bn->bg", grid_w, w_area).clamp_min(1e-30)
-        z_up_g = zeta_mean + tz * (torch.log(torch.einsum("bng,bn->bg", grid_w, ez_max).clamp_min(1e-30) / z_den) + z_max_m)
+        z_den = torch.einsum("bng,bn->bg", grid_w_agg, w_area).clamp_min(1e-30)
+        z_up_g = zeta_mean + tz * (torch.log(torch.einsum("bng,bn->bg", grid_w_agg, ez_max).clamp_min(1e-30) / z_den) + z_max_m)
 
         z_min_s = (-zeta_c / tz).masked_fill(~sub_valid, -1e9)
         z_min_m = torch.where(has_any, z_min_s.max(dim=1, keepdim=True).values, torch.zeros_like(zeta_mean))
         ez_min = torch.exp((z_min_s - z_min_m).clamp(min=-60.0, max=60.0)) * w_area
-        z_lo_g = zeta_mean - tz * (torch.log(torch.einsum("bng,bn->bg", grid_w, ez_min).clamp_min(1e-30) / z_den) + z_min_m)
+        z_lo_g = zeta_mean - tz * (torch.log(torch.einsum("bng,bn->bg", grid_w_agg, ez_min).clamp_min(1e-30) / z_den) + z_min_m)
 
         z_up_f = torch.einsum("bng,bg->bn", grid_w, z_up_g)
         z_lo_f = torch.einsum("bng,bg->bn", grid_w, z_lo_g)
         tau_f = F.softplus((z_up_f - z_lo_f) / 0.01) * 0.01
         tc_loc_f = (tau_f / c_loc_f).clamp(max=1.5)
         z_mid_f = 0.5 * (z_up_f + z_lo_f) - zeta_mean
-        return xi_le_f, xi_te_f, dx_le_f, y_rel, z_mid_f, xi_hat_f, c_loc_f, tc_loc_f, cos_lam_f, eta, xi
+        if normals is not None:
+            is_vert_f = is_vert.expand(batch, n_faces)
+            skin_n_f = torch.where(is_vert_f, normals[..., 1], normals[..., 2])
+            crosses_f = crosses_y0.expand(batch, n_faces).to(dtype=dtype)
+        else:
+            is_vert_f = torch.zeros((batch, n_faces), dtype=dtype, device=device)
+            skin_n_f = torch.zeros((batch, n_faces), dtype=dtype, device=device)
+            crosses_f = crosses_y0.expand(batch, n_faces).to(dtype=dtype)
+        return (
+            xi_le_f, xi_te_f, dx_le_f, y_rel, z_mid_f, xi_hat_f, c_loc_f, tc_loc_f, cos_lam_f, eta, xi,
+            is_vert_f.to(dtype=dtype), skin_n_f, crosses_f,
+        )
 
     if component_id is None:
         out_t = _run_subset(valid)
@@ -618,15 +789,18 @@ def _spanwise_section_stats_v3(
         if n_comp <= 1:
             out_t = _run_subset(valid)
         else:
-            acc = [torch.zeros((batch, n_faces), dtype=dtype, device=device) for _ in range(11)]
+            acc = [torch.zeros((batch, n_faces), dtype=dtype, device=device) for _ in range(14)]
             for cid in range(n_comp):
                 cmask = valid & (component_id == cid)
                 sub_t = _run_subset(cmask)
-                for k_i in range(11):
+                for k_i in range(14):
                     acc[k_i] = torch.where(cmask, sub_t[k_i], acc[k_i])
             out_t = tuple(acc)
 
-    names = ("xi_le", "xi_te", "dx_le", "y_rel", "z_mid", "xi_hat", "c_loc", "tc_loc", "cos_lam_le", "eta", "xi")
+    names = (
+        "xi_le", "xi_te", "dx_le", "y_rel", "z_mid", "xi_hat", "c_loc", "tc_loc", "cos_lam_le", "eta", "xi",
+        "is_vert", "skin_normal", "crosses_y0",
+    )
     res = {k: v for k, v in zip(names, out_t)}
     # Whole-configuration mid-chord longitudinal offset (preserves wing/tail stagger & avoids sweep-chord collinearity).
     w_glob = areas * valid.to(dtype=dtype)
@@ -675,8 +849,9 @@ def _curvature_v3_k3(
     t2_hat: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Crease-decoupled mean curvature, mesh-invariant dihedral indicator, and directional anisotropy."""
-    nbr_centers = _gather_neighbors(centers, neighbors)
-    nbr_normals = _gather_neighbors(normals, neighbors)
+    is_mir = _mirror_self_edge_mask(neighbors, neighbor_mask)
+    nbr_centers = _reflect_y_on_mask(_gather_neighbors(centers, neighbors), is_mir)
+    nbr_normals = _reflect_y_on_mask(_gather_neighbors(normals, neighbors), is_mir)
     inv_l = (1.0 / ref_length.clamp_min(1e-12))[:, None, None, None]
     d_vec = (nbr_centers - centers.unsqueeze(2)) * inv_l  # [B, N, 3, 3]
     dn = nbr_normals - normals.unsqueeze(2)
@@ -718,8 +893,9 @@ def _local_curvature_k3(
     ref_length: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Translation- and scale-invariant mean signed & unsigned normal curvature proxies."""
-    nbr_centers = _gather_neighbors(centers, neighbors)
-    nbr_normals = _gather_neighbors(normals, neighbors)
+    is_mir = _mirror_self_edge_mask(neighbors, neighbor_mask)
+    nbr_centers = _reflect_y_on_mask(_gather_neighbors(centers, neighbors), is_mir)
+    nbr_normals = _reflect_y_on_mask(_gather_neighbors(normals, neighbors), is_mir)
     inv_l = (1.0 / ref_length.clamp_min(1e-12))[:, None, None, None]
     d_vec = (nbr_centers - centers.unsqueeze(2)) * inv_l
     dn = nbr_normals - normals.unsqueeze(2)
@@ -740,7 +916,8 @@ def build_geometry_features(
     reynolds: float | torch.Tensor,
     *,
     feature_version: str = "v2",
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    return_section_stats: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, torch.Tensor] | None]:
     """Pure physical geometry features, global condition, ``s_tilde``, and ``re_x``."""
     batch = geom.centers.shape[0]
     dtype, device = geom.centers.dtype, geom.centers.device
@@ -753,7 +930,11 @@ def build_geometry_features(
     if str(feature_version).lower() == "v3":
         st = _spanwise_section_stats_v3(
             geom.centers, geom.areas, geom.valid, alpha_b, geom.ref_length,
+            normals=geom.normals,
             component_id=geom.component_id,
+            symmetry_factor=geom.symmetry_factor,
+            neighbors=geom.neighbors,
+            neighbor_mask=geom.neighbor_mask,
         )
         kappa_h, psi_crease, _ = _curvature_v3_k3(
             geom.centers, geom.normals, geom.neighbors, geom.neighbor_mask, geom.ref_length
@@ -779,11 +960,17 @@ def build_geometry_features(
         s_tilde = F.softplus((st["xi"] - st["xi_le"]) / 0.01) * 0.01 + 1e-3
         s_tilde = s_tilde * valid_f + 1e-3 * (1.0 - valid_f)
         re_x = re_b[:, None] * s_tilde
+        if return_section_stats:
+            return geom_feat, global_cond, s_tilde, re_x, st
         return geom_feat, global_cond, s_tilde, re_x
 
     w_area = geom.areas * valid_f
     area_sum = w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)
     centroid = (w_area.unsqueeze(-1) * geom.centers).sum(dim=1, keepdim=True) / area_sum.unsqueeze(-1)
+    if geom.symmetry_factor is not None:
+        is_h = (geom.symmetry_factor > 1.5)[:, None, None]
+        cy = torch.where(is_h[..., 0], torch.zeros_like(centroid[..., 1]), centroid[..., 1])
+        centroid = torch.stack((centroid[..., 0], cy, centroid[..., 2]), dim=-1)
     x_norm = (geom.centers - centroid) / geom.ref_length.clamp_min(1e-12)[:, None, None]
 
     k_signed, k_unsigned = _local_curvature_k3(
@@ -795,6 +982,9 @@ def build_geometry_features(
     s_tilde, re_x = approximate_streamwise_reynolds(
         geom.centers, geom.areas, geom.valid, alpha_b, re_b, geom.ref_length,
         component_id=geom.component_id,
+        symmetry_factor=geom.symmetry_factor,
+        neighbors=geom.neighbors,
+        neighbor_mask=geom.neighbor_mask,
     )
     geom_feat = torch.cat(
         (
@@ -812,6 +1002,8 @@ def build_geometry_features(
     beta = torch.sqrt((1.0 - mach_b * mach_b).clamp_min(1e-6))
     log_re = torch.log10(re_b.clamp_min(1.0))
     global_cond = torch.stack((torch.sin(rad), torch.cos(rad), mach_b, beta, log_re), dim=-1)
+    if return_section_stats:
+        return geom_feat, global_cond, s_tilde, re_x, None
     return geom_feat, global_cond, s_tilde, re_x
 
 
@@ -823,6 +1015,7 @@ def build_derived_features(
     reynolds: float | torch.Tensor,
     *,
     precomputed_geom: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    section_stats: dict[str, torch.Tensor] | None = None,
     feature_version: str = "v2",
 ) -> DerivedPanelFeatures:
     """Derive all dimensionless physics features identically from Exact or Fast 4ch PanelOutlet."""
@@ -833,10 +1026,16 @@ def build_derived_features(
     re_b = _as_batch_1d(reynolds, batch, dtype=dtype, device=device)
     fv = str(feature_version).lower()
 
+    st_reuse = section_stats
     if precomputed_geom is None:
-        geom_feat, global_cond, _, re_x = build_geometry_features(
-            geom, alpha_deg, mach, reynolds, feature_version=fv
-        )
+        if fv == "v3" and st_reuse is None:
+            geom_feat, global_cond, _, re_x, st_reuse = build_geometry_features(
+                geom, alpha_deg, mach, reynolds, feature_version=fv, return_section_stats=True
+            )
+        else:
+            geom_feat, global_cond, _, re_x = build_geometry_features(
+                geom, alpha_deg, mach, reynolds, feature_version=fv
+            )
     else:
         geom_feat, global_cond, _, re_x = precomputed_geom
     valid_f = geom.valid.to(dtype=dtype)
@@ -853,9 +1052,17 @@ def build_derived_features(
     max_local_mach = m_loc.masked_fill(~geom.valid, 0.0).max(dim=1).values
 
     if fv == "v3":
-        st = _spanwise_section_stats_v3(
-            geom.centers, geom.areas, geom.valid, alpha_b, geom.ref_length,
-            component_id=geom.component_id,
+        st = (
+            st_reuse
+            if st_reuse is not None
+            else _spanwise_section_stats_v3(
+                geom.centers, geom.areas, geom.valid, alpha_b, geom.ref_length,
+                normals=geom.normals,
+                component_id=geom.component_id,
+                symmetry_factor=geom.symmetry_factor,
+                neighbors=geom.neighbors,
+                neighbor_mask=geom.neighbor_mask,
+            )
         )
         s1_hat, t2_hat = _drela_tangent_frame(u_e_tan, geom.normals, st["u_inf"])
         _, _, kappa_aniso = _curvature_v3_k3(
@@ -874,38 +1081,83 @@ def build_derived_features(
         dcp_s1 = (grad_cp * s1_hat).sum(dim=-1)
         dcp_t2 = (grad_cp * t2_hat).sum(dim=-1) * outboard
 
-        # Stagnation-attachment wrap-aware running length Re_s & same-skin suction-peak recovery.
+        # Component-partitioned stagnation-attachment running length Re_s & same-skin suction-peak recovery.
         span_bins = 24
         b_ctrs = torch.linspace(-0.5, 0.5, span_bins, dtype=dtype, device=device).view(1, 1, span_bins)
-        bin_w = torch.softmax(-(st["eta"].unsqueeze(-1) - b_ctrs).square() / (2.0 * 0.08 * 0.08), dim=-1)
-        has_any = geom.valid.any(dim=1, keepdim=True)
+        bin_w_all = torch.softmax(-(st["eta"].unsqueeze(-1) - b_ctrs).square() / (2.0 * 0.08 * 0.08), dim=-1)
+        skin_n_all = st["skin_normal"] if "skin_normal" in st else geom.normals[..., 2]
+        w_up_all = torch.sigmoid(skin_n_all / 0.15)
+        w_lo_all = 1.0 - w_up_all
+        stag_score_all = (outlet.cp - 2.0 * st["xi_hat"]) / 0.25
+        pk_sc_all = u_mag / 0.15
+        y_all = geom.centers[..., 1]
+        mir_all = (
+            _mirror_self_edge_mask(geom.neighbors, geom.neighbor_mask).any(dim=-1)
+            if (geom.neighbors is not None and geom.neighbor_mask is not None)
+            else None
+        )
 
-        stag_score = (outlet.cp - 2.0 * st["xi_hat"]) / 0.25
-        stag_score = stag_score.masked_fill(~geom.valid, -1e9)
-        stag_max = torch.where(has_any, stag_score.max(dim=1, keepdim=True).values, torch.zeros_like(y_mean))
-        w_stag = torch.exp((stag_score - stag_max).clamp(min=-60.0, max=60.0)) * w_area
-        xi_stag_b = torch.einsum("bnm,bn->bm", bin_w, w_stag * st["xi"]) / torch.einsum("bnm,bn->bm", bin_w, w_stag).clamp_min(1e-30)
-        xi_stag_f = torch.einsum("bnm,bm->bn", bin_w, xi_stag_b)
+        def _stag_peak_subset(sub_valid: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            sv_f = sub_valid.to(dtype=dtype)
+            wa_sub = geom.areas * sv_f
+            has_any_s = sub_valid.any(dim=1, keepdim=True)
+            if geom.symmetry_factor is not None:
+                is_vert_s = (
+                    ((st["is_vert"] * sv_f).sum(dim=1, keepdim=True) / sv_f.sum(dim=1, keepdim=True).clamp_min(1.0)) > 0.5
+                    if "is_vert" in st
+                    else torch.zeros((batch, 1), dtype=torch.bool, device=device)
+                )
+                if mir_all is not None:
+                    touches_y0 = (mir_all & sub_valid).any(dim=1, keepdim=True)
+                else:
+                    y_min_sub = y_all.masked_fill(~sub_valid, 1e9).min(dim=1, keepdim=True).values
+                    touches_y0 = y_min_sub <= 0.12 * geom.ref_length[:, None]
+                crosses_s = ((geom.symmetry_factor > 1.5)[:, None]) & (~is_vert_s) & has_any_s & touches_y0
+                bw_agg = torch.where(crosses_s.unsqueeze(-1), bin_w_all + bin_w_all.flip(-1), bin_w_all)
+            else:
+                bw_agg = bin_w_all
+
+            stag_sc = stag_score_all.masked_fill(~sub_valid, -1e9)
+            stag_max = torch.where(has_any_s, stag_sc.max(dim=1, keepdim=True).values, torch.zeros_like(y_mean))
+            w_stag = torch.exp((stag_sc - stag_max).clamp(min=-60.0, max=60.0)) * wa_sub
+            xi_stag_b = torch.einsum("bnm,bn->bm", bw_agg, w_stag * st["xi"]) / torch.einsum("bnm,bn->bm", bw_agg, w_stag).clamp_min(1e-30)
+            xi_stag_s = torch.einsum("bnm,bm->bn", bin_w_all, xi_stag_b)
+
+            u_peak_parts = []
+            xi_m_parts = []
+            for sk_w in (w_up_all, w_lo_all):
+                wa_s = wa_sub * sk_w
+                pk_sc = pk_sc_all.masked_fill(~sub_valid, -1e9)
+                pk_m = torch.where(has_any_s, pk_sc.max(dim=1, keepdim=True).values, torch.zeros_like(y_mean))
+                ew = torch.exp((pk_sc - pk_m).clamp(min=-60.0, max=60.0)) * wa_s
+                ew_den = torch.einsum("bnm,bn->bm", bw_agg, ew).clamp_min(1e-30)
+                u_pk_b = torch.einsum("bnm,bn->bm", bw_agg, ew * u_mag) / ew_den
+                xm_b = torch.einsum("bnm,bn->bm", bw_agg, ew * st["xi_hat"]) / ew_den
+                u_peak_parts.append(torch.einsum("bnm,bm->bn", bin_w_all, u_pk_b))
+                xi_m_parts.append(torch.einsum("bnm,bm->bn", bin_w_all, xm_b))
+            u_peak_s = w_up_all * u_peak_parts[0] + w_lo_all * u_peak_parts[1]
+            xi_m_s = w_up_all * xi_m_parts[0] + w_lo_all * xi_m_parts[1]
+            return xi_stag_s, u_peak_s, xi_m_s
+
+        if geom.component_id is None:
+            xi_stag_f, u_peak, xi_m = _stag_peak_subset(geom.valid)
+        else:
+            n_comp_p = int(geom.component_id.masked_fill(~geom.valid, 0).max().item()) + 1 if bool(geom.valid.any()) else 1
+            if n_comp_p <= 1:
+                xi_stag_f, u_peak, xi_m = _stag_peak_subset(geom.valid)
+            else:
+                xi_stag_f = torch.zeros_like(st["xi"])
+                u_peak = torch.zeros_like(u_mag)
+                xi_m = torch.zeros_like(st["xi_hat"])
+                for cid in range(n_comp_p):
+                    cmask = geom.valid & (geom.component_id == cid)
+                    xs_c, up_c, xm_c = _stag_peak_subset(cmask)
+                    xi_stag_f = torch.where(cmask, xs_c, xi_stag_f)
+                    u_peak = torch.where(cmask, up_c, u_peak)
+                    xi_m = torch.where(cmask, xm_c, xi_m)
+
         s_attach = torch.sqrt((st["xi"] - xi_stag_f).square() + 0.01 * 0.01) + 1e-3
         re_s = re_b[:, None] * s_attach
-
-        # Same-skin upstream suction peak u_max & xi_m via soft upper/lower skin masks.
-        w_up = torch.sigmoid(geom.normals[..., 2] / 0.15)
-        w_lo = 1.0 - w_up
-        u_peak_parts = []
-        xi_m_parts = []
-        for sk_w in (w_up, w_lo):
-            wa_s = w_area * sk_w
-            pk_sc = (u_mag / 0.15).masked_fill(~geom.valid, -1e9)
-            pk_m = torch.where(has_any, pk_sc.max(dim=1, keepdim=True).values, torch.zeros_like(y_mean))
-            ew = torch.exp((pk_sc - pk_m).clamp(min=-60.0, max=60.0)) * wa_s
-            ew_den = torch.einsum("bnm,bn->bm", bin_w, ew).clamp_min(1e-30)
-            u_pk_b = torch.einsum("bnm,bn->bm", bin_w, ew * u_mag) / ew_den
-            xm_b = torch.einsum("bnm,bn->bm", bin_w, ew * st["xi_hat"]) / ew_den
-            u_peak_parts.append(torch.einsum("bnm,bm->bn", bin_w, u_pk_b))
-            xi_m_parts.append(torch.einsum("bnm,bm->bn", bin_w, xm_b))
-        u_peak = w_up * u_peak_parts[0] + w_lo * u_peak_parts[1]
-        xi_m = w_up * xi_m_parts[0] + w_lo * xi_m_parts[1]
 
         down_gate = torch.sigmoid((st["xi_hat"] - xi_m) / 0.05)
         cp_rec_raw = 1.0 - (u_mag * u_mag) / (u_peak * u_peak + 1e-4)

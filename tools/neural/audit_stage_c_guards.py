@@ -347,8 +347,9 @@ def _benchmark_fallback_latency(
 def _plot_fig1_saturation(
     manifest_path: Path,
     results: list[dict[str, object]],
-    v3_dir: Path,
+    v3_dir: Path | None,
     sat_dir: Path,
+    surr_dir: Path | None,
     out_path: Path,
     device: torch.device,
 ) -> None:
@@ -378,13 +379,23 @@ def _plot_fig1_saturation(
     dd4 = [r for r in loaded4["val_recs"] if r.get("dataset") == "double_delta" and r.get("has_surface_cp", True)]
     if dd4:
         worst = max(dd4, key=lambda r: float(np.max(np.abs(np.asarray(r["cp_panel"], dtype=np.float64)))))
-        mod_v3, _ = _load_route_model("exact", v3_dir / "fold_4" / "best.pt", device)
+        use_unsat_v3 = v3_dir is not None and (v3_dir / "fold_4" / "best.pt").exists()
         mod_sat, _ = _load_route_model("exact", sat_dir / "fold_4" / "best.pt", device)
         b_raw = _collate_cases([PrecomputedAeroDataset([worst])[0]])
         b = _to_device(b_raw, device)
         with torch.no_grad():
-            out_v3 = mod_v3(b["geom"], b["alpha_deg"], b["mach"], b["reynolds"], panel_outlet=b["outlet"])
             out_sat = mod_sat(b["geom"], b["alpha_deg"], b["mach"], b["reynolds"], panel_outlet=b["outlet"])
+            if use_unsat_v3:
+                mod_cmp, _ = _load_route_model("exact", v3_dir / "fold_4" / "best.pt", device)
+                out_cmp = mod_cmp(b["geom"], b["alpha_deg"], b["mach"], b["reynolds"], panel_outlet=b["outlet"])
+                cmp_label = "Route C v3 (unsat)"
+            elif surr_dir is not None and (surr_dir / "fold_4" / "best.pt").exists():
+                mod_cmp, _ = _load_route_model("fast", sat_dir / "fold_4" / "best.pt", device, surr_path=surr_dir / "fold_4" / "best.pt")
+                out_cmp = mod_cmp(b["geom"], b["alpha_deg"], b["mach"], b["reynolds"], panel_outlet=None)
+                cmp_label = "Route C v3 Sat (Fast)"
+            else:
+                out_cmp = out_sat
+                cmp_label = "Route C v3 Sat"
         xyz = np.asarray(worst["xyz"], dtype=np.float64)
         faces = np.asarray(worst["faces"], dtype=np.int64)
         n_f = len(faces)
@@ -395,17 +406,25 @@ def _plot_fig1_saturation(
 
         cp_raw_p = np.asarray(worst["cp_panel"], dtype=np.float64)[upper]
         cp_rans = np.asarray(worst["cp_rans"], dtype=np.float64)[upper]
-        cp_p_v3 = out_v3["cp"][0, :n_f].detach().cpu().numpy()[upper]
+        cp_p_cmp = out_cmp["cp"][0, :n_f].detach().cpu().numpy()[upper]
         cp_p_sat = out_sat["cp"][0, :n_f].detach().cpu().numpy()[upper]
 
         vmin = float(np.percentile(cp_rans, 1))
         vmax = float(np.percentile(cp_rans, 99))
-        panels = [
-            (cp_raw_p, f"Raw DPanel\nmin={cp_raw_p.min():.0f}"),
-            (cp_rans, f"RANS Truth\nmin={cp_rans.min():.2f}"),
-            (cp_p_v3, f"Route C v3 (unsat)\nRMSE={np.sqrt(np.mean((cp_p_v3-cp_rans)**2)):.2f}"),
-            (cp_p_sat, f"Route C v3 Sat\nRMSE={np.sqrt(np.mean((cp_p_sat-cp_rans)**2)):.2f}"),
-        ]
+        if use_unsat_v3:
+            panels = [
+                (cp_raw_p, f"Raw DPanel\nmin={cp_raw_p.min():.0f}"),
+                (cp_rans, f"RANS Truth\nmin={cp_rans.min():.2f}"),
+                (cp_p_cmp, f"{cmp_label}\nRMSE={np.sqrt(np.mean((cp_p_cmp-cp_rans)**2)):.2f}"),
+                (cp_p_sat, f"Route C v3 Sat\nRMSE={np.sqrt(np.mean((cp_p_sat-cp_rans)**2)):.2f}"),
+            ]
+        else:
+            panels = [
+                (cp_raw_p, f"Raw DPanel\nmin={cp_raw_p.min():.0f}"),
+                (cp_rans, f"RANS Truth\nmin={cp_rans.min():.2f}"),
+                (cp_p_sat, f"Route C v3 Sat (Exact)\nRMSE={np.sqrt(np.mean((cp_p_sat-cp_rans)**2)):.2f}"),
+                (cp_p_cmp, f"{cmp_label}\nRMSE={np.sqrt(np.mean((cp_p_cmp-cp_rans)**2)):.2f}"),
+            ]
         for j, (arr, title) in enumerate(panels):
             ax = fig.add_subplot(gs[0, j + 1])
             tc = ax.tripcolor(tri_u, facecolors=np.clip(arr, vmin, vmax), cmap="RdYlBu_r", vmin=vmin, vmax=vmax, shading="flat")
@@ -623,7 +642,7 @@ def main() -> None:
     parser.add_argument("--unified-manifest", type=str, required=True)
     parser.add_argument("--route-a-dir", type=str, default="")
     parser.add_argument("--route-c-v2-dir", type=str, default="")
-    parser.add_argument("--route-c-v3-dir", type=str, required=True)
+    parser.add_argument("--route-c-v3-dir", type=str, default="")
     parser.add_argument("--route-c-v3-sat-dir", type=str, required=True)
     parser.add_argument("--surrogate-v3-sat-dir", type=str, required=True)
     parser.add_argument("--out-dir", type=str, required=True)
@@ -659,8 +678,9 @@ def main() -> None:
         suites.append((Path(args.route_a_dir), "direct", None, "route_a_v3"))
     if args.route_c_v2_dir.strip():
         suites.append((Path(args.route_c_v2_dir), "exact", None, "route_c_v2"))
+    if args.route_c_v3_dir.strip():
+        suites.append((Path(args.route_c_v3_dir), "exact", None, "route_c_v3"))
     suites.extend([
-        (Path(args.route_c_v3_dir), "exact", None, "route_c_v3"),
         (Path(args.route_c_v3_sat_dir), "exact", None, "route_c_v3_sat"),
         (Path(args.route_c_v3_sat_dir), "fast", Path(args.surrogate_v3_sat_dir), "route_c_v3_sat_fast"),
     ])
@@ -765,8 +785,13 @@ def main() -> None:
     (out_dir / "stage_c_audit_summary.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     _plot_fig1_saturation(
-        mp, results, Path(args.route_c_v3_dir), Path(args.route_c_v3_sat_dir),
-        out_dir / "fig1_suction_saturation_double_delta.png", dev,
+        mp,
+        results,
+        Path(args.route_c_v3_dir) if args.route_c_v3_dir.strip() else None,
+        Path(args.route_c_v3_sat_dir),
+        Path(args.surrogate_v3_sat_dir),
+        out_dir / "fig1_suction_saturation_double_delta.png",
+        dev,
     )
     _plot_fig2_guards(
         rc_ex_maha, rc_ex_risk, rc_fa_maha, rc_fa_risk, rc_fa_rdis, lat_info,

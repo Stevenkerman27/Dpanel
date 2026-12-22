@@ -61,6 +61,8 @@ def _load_route_model(kind: str, ckpt_path: Path, device: torch.device, surr_pat
             mod.fast_trust_monitor.load_state_dict(s_ckpt["fast_trust_monitor"])
         if s_ckpt is not None and "fast_risk_monitor" in s_ckpt:
             mod.fast_risk_monitor.load_state_dict(s_ckpt["fast_risk_monitor"])
+        if s_ckpt is not None:
+            ckpt["surr_train_geoms"] = s_ckpt.get("train_geoms", [])
         return mod, ckpt
     raise ValueError(f"Unknown kind {kind!r}")
 
@@ -135,9 +137,12 @@ def _load_transonic_shock_records(manifest_path: Path, manifest: dict) -> tuple[
         })
 
     data_root = manifest_path.parent.parent
+    sub = str(manifest.get("precomputed_subdir", "precomputed_v2"))
     matched: list[dict] = []
     for (ds, sp), targets in sorted(want_by_ds_sp.items()):
-        shard_dir = data_root / ds / "precomputed_v2" / "shards" / sp
+        shard_dir = data_root / ds / sub / "shards" / sp
+        if not (shard_dir / "completed_cases.json").exists():
+            shard_dir = data_root / ds / "precomputed_v2" / "shards" / sp
         if not (shard_dir / "completed_cases.json").exists():
             continue
         recs = _load_shards(shard_dir, only_converged=False, require_rans=False)
@@ -253,6 +258,19 @@ def _evaluate_cv5_suite(
             raise ValueError(f"Checkpoint {f_ckpt} cv_fold={ckpt_meta.get('cv_fold')} != {k}")
 
         loaded = load_unified_cv_records(manifest_path, cv_mode="five_fold", fold=k, require_rans=(kind != "fast"))
+        val_geom_set = set(loaded.get("val_geoms", []))
+        corr_leak = set(ckpt_meta.get("train_geoms", [])) & val_geom_set
+        if corr_leak:
+            raise ValueError(
+                f"Cross-fold geometry leakage in {f_ckpt}: {len(corr_leak)} train_geoms appear in fold_{k} val_geoms "
+                f"(sample={sorted(corr_leak)[:5]})"
+            )
+        surr_leak = set(ckpt_meta.get("surr_train_geoms", [])) & val_geom_set
+        if surr_leak:
+            raise ValueError(
+                f"Cross-fold geometry leakage in surrogate for fold_{k}: {len(surr_leak)} surr_train_geoms appear in "
+                f"val_geoms (sample={sorted(surr_leak)[:5]})"
+            )
         va_loader = DataLoader(PrecomputedAeroDataset(loaded["val_recs"]), batch_size=batch_size, shuffle=False, collate_fn=_collate_cases)
         ev = evaluate_model(mod, va_loader, sensors, device, use_fast_mode=(kind == "fast"), return_per_case=True)
         for row in ev["per_case"]:
