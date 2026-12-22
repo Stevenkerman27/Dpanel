@@ -221,6 +221,7 @@
 - [x] **P3 原型审计**：[神经架构、标签、未见几何及切换成本](../verification/neural/README.md)。
 - [x] **P3 半模实现复审**：[Gmsh 几何、DPanel 出口、标签、VJP 选模与回退成本](../verification/neural/README.md)。
 - [x] **P3 验证范围**：按 [AGENTS.md](../AGENTS.md) 的风险与用途原则区分日常迭代和正式验收。
+- [x] **半模效率定位**：[本机 Gmsh、白盒伴随、正式 Fast 权重与展向统计复用对照](../verification/neural/README.md)。
 - [ ] **半模批量制标前验收**：确认几何、物理量和监督数据在目标链路中一致可靠，具体风险见[复审](../verification/neural/README.md)。
 - [x] **P3 全量训练复审**：[冻结模型验证集全分母重放、跨入口反例与协作建议](../verification/neural/README.md)。
 - [ ] **P3 数据与验收修复**：固定尾迹准入、缓存与划分校验、真实测点、部件一致性、约束报告、独立评估及涡线面积门槛变更的四项对照。

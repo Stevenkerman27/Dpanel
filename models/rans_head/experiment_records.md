@@ -13,6 +13,7 @@
 ## 实验总览
 
 - **20261222_half_review**：[v8 半模独立审计](../../verification/neural/README.md)。仅 CPU 重放与解析对照，无训练。出口 6/6 与直接积分一致；设备路径 5/5 样本压力载荷减半；复制目标开启 VJP 后虚报 CDp 179.73 counts。历史 9.98 counts 属双路线打分放行子集，不能与 20% 回退成本合报。
+- **20261222_half_efficiency**：[半模效率复核](../../verification/neural/README.md)。第 0 折配对权重含护栏，RTX 5060，等长 B64 前向 0.89 ms/例；单次共享展向统计的 B1 前向省 16.9%。只测成本，不重新训练或验收精度。
 
 [20261218_pilot_audit](../../verification/neural/README.md)：复核第 197 轮修正头与第 498 轮代理。真实出口修正改善未见构型阻力但升力、力矩退化；原 Phase 0 计时只测随机面心。下表均为历史同集拟合。
 
