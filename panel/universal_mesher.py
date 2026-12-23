@@ -43,8 +43,13 @@ def _gmsh_isolated_model(gmsh_mod, model_prefix: str):
                     prev_current = str(gmsh_mod.model.getCurrent())
                 except Exception:
                     prev_current = existing[0]
+        options = ("General.Terminal", "Mesh.Algorithm", "Mesh.Optimize",
+                   "Mesh.MeshSizeFromPoints", "Mesh.MeshSizeFromCurvature",
+                   "Mesh.MeshSizeExtendFromBoundary", "Mesh.MeshSizeMin", "Mesh.MeshSizeMax")
+        saved = {} if own_init else {k: gmsh_mod.option.getNumber(k) for k in options}
         try:
             gmsh_mod.option.setNumber("General.Terminal", 0)
+            gmsh_mod.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
             gmsh_mod.model.add(tmp_name)
             yield tmp_name
         finally:
@@ -67,6 +72,8 @@ def _gmsh_isolated_model(gmsh_mod, model_prefix: str):
                         gmsh_mod.model.remove()
                 except Exception:
                     pass
+                for key, value in saved.items():
+                    gmsh_mod.option.setNumber(key, value)
                 if prev_current is not None:
                     try:
                         if prev_current in gmsh_mod.model.list():
@@ -130,6 +137,8 @@ class TriSurface3D:
             raise ValueError(f"Invalid TriSurface3D points shape {p.shape}")
         if f.ndim != 2 or f.shape[1] != 3 or len(f) < 4:
             raise ValueError(f"Invalid TriSurface3D faces shape {f.shape}")
+        if not np.isfinite(p).all() or f.min() < 0 or f.max() >= len(p):
+            raise ValueError("Invalid surface coordinates or connectivity")
         object.__setattr__(self, "points", p)
         object.__setattr__(self, "faces", f)
 
@@ -5368,6 +5377,8 @@ def _extract_single_sheet_from_trisurface(
     ty0_a = p_tris[:, :, 1].min(axis=1)
     ty1_a = p_tris[:, :, 1].max(axis=1)
 
+    _validate_sheet_sections(p_tris, ty0_a, ty1_a, y_max_raw)
+
     def _planform_at(yj: float) -> tuple[float, float]:
         sub = p_tris[(ty0_a <= yj + 1e-5) & (ty1_a >= yj - 1e-5)]
         if len(sub) == 0:
@@ -5544,6 +5555,8 @@ def _mesh_multibody_occ_gmsh5(
         sf_mult = float(mesh_scale)
 
     lofted_bodies = [b for b in bodies if isinstance(b, LoftedSolid3D)]
+    if len(lofted_bodies) != len(bodies):
+        raise ValueError("OCC cannot fuse intersecting triangulated and lofted bodies")
     if not lofted_bodies:
         raise ValueError("Multi-body OCC mesher requires LoftedSolid3D bodies")
 
@@ -6266,6 +6279,86 @@ def _mesh_multibody_occ_gmsh5(
     return xyz_full, faces_full
 
 
+def _surface_parts(body):
+    """Partition by shared vertices after welding exact duplicates (e.g. STL seams)."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    x, inv = np.unique(body.points, axis=0, return_inverse=True)
+    f = inv.reshape(-1)[body.faces]
+    src = f.ravel()
+    graph = coo_matrix((np.ones(len(src), dtype=np.int8), (src, np.roll(f, 1, axis=1).ravel())),
+                       shape=(len(x), len(x)))
+    _, part = connected_components(graph, directed=False)
+    ids = part[f[:, 0]]
+    for key in np.unique(ids):
+        faces = f[ids == key]
+        used, local = np.unique(faces, return_inverse=True)
+        if x[used, 1].max() <= 0:
+            raise ValueError("Disconnected surface without a positive half; check symmetry")
+        yield TriSurface3D(x[used], local.reshape(faces.shape))
+
+
+def _validate_sheet_sections(tris, lo, hi, span):
+    """Reject empty spans, chordwise gaps and multiple stacked skins before envelope fitting."""
+    eps = 1e-7 * max(span, np.ptp(tris[:, :, 0]))
+    if lo.min() > eps:
+        raise ValueError("Sheet does not reach the symmetry plane")
+    # Sample inside the intervals, never along span-station edges.
+    for y in span * (np.arange(128) + .5) / 128:
+        t = tris[(lo <= y) & (hi > y)]
+        if not len(t):
+            raise ValueError("Empty cross section in triangulated sheet")
+        a, b = t, np.roll(t, 1, axis=1)
+        cut = (a[:, :, 1] <= y) != (b[:, :, 1] <= y)
+        p, q = a[cut], b[cut]
+        x = (p[:, 0] + (y-p[:, 1]) * (q[:, 0]-p[:, 0]) / (q[:, 1]-p[:, 1])).reshape(-1, 2)
+        left, right = np.sort(x, axis=1).T
+        left, right = np.sort(left), np.sort(right)
+        if np.any(left[1:] > right[:-1] + eps):
+            raise ValueError("Disjoint chord intervals in triangulated sheet")
+        # A tessellated blunt edge may double back by a few microns per metre.
+        # Do not extend this allowance to interior folds or empty intervals.
+        chord = right[-1] - left[0]
+        edge = (left[2:] > right[-1] - 1e-4*chord) | (right[:-2] < left[0] + 1e-4*chord)
+        if np.any(right[:-2] - left[2:] > np.where(edge, max(eps, 1e-5*chord), eps)):
+            raise ValueError("Overlapping skins in triangulated sheet")
+
+
+def _mesh_separate_bodies(parts, **kwargs):
+    """Only compose independently meshed exteriors if their boxes prove separation."""
+    lofts = tuple(b for b in parts if isinstance(b, LoftedSolid3D))
+    sets = ([Geometry3D(lofts)] if lofts else []) + [
+        Geometry3D((b,)) for b in parts if isinstance(b, TriSurface3D)]
+    boxes = []
+    for geom in sets:
+        x = np.vstack([b.all_points() for b in geom.bodies])
+        lo, hi = x.min(0), x.max(0)
+        for lower, upper in boxes:
+            if np.all((lo <= upper) & (hi >= lower)):
+                raise ValueError("Overlapping body bounds require a conforming Boolean surface")
+        boxes.append((lo, hi))
+    vertices, faces, ids = [], [], []
+    nv = nc = 0
+    for geom in sets:
+        x, f, meta = mesh_geometry_universal(geom, return_meta=True, **kwargs)
+        vertices.append(x)
+        faces.append(f + nv)
+        ids.append(meta["face_component_id"] + nc)
+        nv += len(x)
+        nc = int(ids[-1].max()) + 1
+    x, f = np.vstack(vertices), np.vstack(faces)
+    half = bool(meta["half_model"])
+    stats = _check_manifold_stats(x, f, allow_y0_boundary=half)
+    if not stats["watertight"]:
+        raise ValueError("Non-manifold composite surface")
+    return x, f, dict(method="gmsh5_unified_geom", half_model=half, n_components=nc,
+                      face_component_id=np.concatenate(ids), watertight=True,
+                      half_stats=stats if half else None, full_stats=None if half else stats,
+                      n_faces_half=len(f) if half else len(f)//2,
+                      n_faces_full=2*len(f) if half else len(f))
+
+
 def mesh_geometry_universal(
     geometry: Geometry3D,
     *,
@@ -6288,6 +6381,17 @@ def mesh_geometry_universal(
         raise TypeError(f"Expected Geometry3D, got {type(geometry).__name__}")
     sm_cfg = load_rans_mesh_smoothing_config().surface_meshing
     eff_mht = float(sm_cfg.min_half_thickness_ratio if min_half_thickness_ratio is None else min_half_thickness_ratio)
+
+    if any(isinstance(b, TriSurface3D) for b in geometry.bodies):
+        parts = [part for b in geometry.bodies for part in
+                 (_surface_parts(b) if isinstance(b, TriSurface3D) else (b,))]
+        if len(parts) > 1:
+            result = _mesh_separate_bodies(
+                parts, mesh_scale=mesh_scale, target_faces=target_faces, half_model=half_model,
+                flat_coarsen_factor=flat_coarsen_factor, curvature_turn_deg=curvature_turn_deg,
+                min_half_thickness_ratio=min_half_thickness_ratio)
+            return result if return_meta else result[:2]
+        geometry = Geometry3D(tuple(parts))
 
     if _is_single_horizontal_lifting_body(geometry):
         body = geometry.bodies[0]
