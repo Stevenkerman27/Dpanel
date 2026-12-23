@@ -675,7 +675,8 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     auto_mode = bool(seg_data is not None or unstructured_auto_te)
     te_tol = 0.10 * float(reference_chord)
     y0_te_tol = max(tol, 1e-6 * float(reference_chord), 1e-7 * max(float(np.ptp(x, axis=0).max()), 1.0))
-    for (a, b), pair in _edge_table(f).items():
+    edge_tbl = _edge_table(f)
+    for (a, b), pair in edge_tbl.items():
         if len(pair) != 2 or pair[0][1:] != pair[1][1:][::-1]:
             raise ValueError("Expected a closed, consistently wound full wall")
         i, j = pair[0][0], pair[1][0]
@@ -788,6 +789,38 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             if x[ch_arr[0], 1] > x[ch_arr[-1], 1]:
                 ch_arr = ch_arr[::-1]
             pos_chains.append(ch_arr)
+        if auto_mode and seg_data is None and len(pos_chains) >= 2:
+            span_half = max(float(np.max(x[:, 1])), 1e-6)
+            has_primary_wing = any(
+                len(ch) >= 5 and float(np.ptp(x[ch, 1])) >= 0.25 * span_half
+                for ch in pos_chains
+            )
+            if has_primary_wing:
+                filtered_pos = []
+                for ch_arr in pos_chains:
+                    dy_c = float(np.ptp(x[ch_arr, 1]))
+                    dz_c = float(np.ptp(x[ch_arr, 2]))
+                    arc_c = float(np.sum(np.linalg.norm(np.diff(x[ch_arr], axis=0), axis=1)))
+                    # Prune predominantly vertical tip-strut / endplate chains
+                    if dz_c > 1.6 * max(dy_c, 1e-9):
+                        ny_adj = []
+                        for ua, ub in zip(ch_arr[:-1], ch_arr[1:]):
+                            ek_c = (int(min(ua, ub)), int(max(ua, ub)))
+                            for f_i, _, _ in edge_tbl.get(ek_c, ()):
+                                ny_adj.append(abs(float(normals[f_i, 1])))
+                        if ny_adj and float(np.mean(ny_adj)) > 0.65:
+                            continue
+                    # Prune off-centerline corner-fillet micro-stubs
+                    if (
+                        float(x[ch_arr[0], 1]) > tol
+                        and len(ch_arr) <= 4
+                        and dy_c < 0.12 * float(reference_chord)
+                        and arc_c < 0.18 * float(reference_chord)
+                    ):
+                        continue
+                    filtered_pos.append(ch_arr)
+                if filtered_pos:
+                    pos_chains = filtered_pos
         chains = []
         short_chains_seen = 0
         for ch_arr in pos_chains:

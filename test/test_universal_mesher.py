@@ -462,3 +462,65 @@ def test_unified_geometry_only_entrypoint_invariance():
     assert len(det) >= 1, f"Expected detected kink near {true_ky}, got none"
     min_err_frac = min(abs(float(k) - true_ky) for k in det) / y_max
     assert min_err_frac < 0.02, f"Expected kink error < 2% span, got {min_err_frac:.4f} (detected={det})"
+
+
+def test_step2_seam_comp_id_budget_and_stub_filtering():
+    """Verify exact topological face_component_id, multi-body face budget, twin_fuselage AR, and box-wing auto-TE."""
+    pytest.importorskip("gmsh")
+    from panel.neural import build_geometry_features, build_panel_mesh, solve_exact_panel_outlet
+    from panel.universal_mesher import freeass_spec_to_geometry3d, mesh_geometry_universal
+    from tools.neural.freeass_sampler import sample_freeass_aircraft_spec
+
+    # 1. Exact multi-component face_component_id (>= 3 parts) & clean local-chord Re_s on multi-wing layouts
+    for fam, sd in (("canard_layout", 101), ("box_joined_wing", 102), ("t_tail_layout", 103)):
+        sp = sample_freeass_aircraft_spec(fam, seed=sd)
+        xh, fh, meta = mesh_geometry_universal(freeass_spec_to_geometry3d(sp), half_model=True, return_meta=True)
+        assert meta["half_stats"]["watertight"] is True
+        cid = np.asarray(meta["face_component_id"], dtype=np.int64)
+        assert cid.shape == (len(fh),)
+        assert len(np.unique(cid)) >= 3, f"{fam} expected >=3 distinct components, got {np.unique(cid)}"
+        pm = build_panel_mesh(
+            xh, fh,
+            ref_area=float(sp["reference_area"]),
+            ref_chord=float(sp["reference_chord"]),
+            ref_point=tuple(float(v) for v in sp["reference_point"]),
+            symmetry=True,
+            component_id=cid,
+        )
+        _, _, geom, _ = solve_exact_panel_outlet(pm, alpha_deg=2.0, wake_mode="fixed")
+        gf, _, _, _ = build_geometry_features(geom, alpha_deg=2.0, mach=0.0, reynolds=2.0e6, feature_version="v3")
+        assert np.all(np.isfinite(gf.detach().cpu().numpy()))
+
+    # 2. box_joined_wing across target_faces in (500, 800, 1350): zero <=4-node stub groups
+    sp_box = sample_freeass_aircraft_spec("box_joined_wing", seed=102)
+    g_box = freeass_spec_to_geometry3d(sp_box)
+    for tf in (500, 800, 1350):
+        xh, fh, meta = mesh_geometry_universal(g_box, target_faces=tf, half_model=True, return_meta=True)
+        assert meta["half_stats"]["watertight"] is True
+        pm = build_panel_mesh(
+            xh, fh,
+            ref_area=float(sp_box["reference_area"]),
+            ref_chord=float(sp_box["reference_chord"]),
+            ref_point=tuple(float(v) for v in sp_box["reference_point"]),
+            symmetry=True,
+            component_id=meta["face_component_id"],
+        )
+        att_counts = [len(gr.wake_attachment_nodes) for gr in pm.groups]
+        assert len(pm.groups) >= 2, f"box_joined_wing tf={tf}: expected >=2 groups, got {att_counts}"
+        assert all(c > 4 for c in att_counts), f"box_joined_wing tf={tf}: stub group in {att_counts}"
+
+    # 3. three_surface_layout (seed=1301094575) bounded half-face count
+    sp_3s = sample_freeass_aircraft_spec("three_surface_layout", seed=1301094575)
+    g_3s = freeass_spec_to_geometry3d(sp_3s)
+    for tf in (None, 800):
+        xh, fh, meta = mesh_geometry_universal(g_3s, target_faces=tf, half_model=True, return_meta=True)
+        assert meta["half_stats"]["watertight"] is True
+        assert meta["n_faces_half"] <= 2250, f"three_surface_layout tf={tf} exploded: {meta['n_faces_half']}"
+
+    # 4. twin_fuselage (seeds 211, 312, 413): watertight y>=0 and max_AR < 30
+    for sd in (211, 312, 413):
+        sp_tf = sample_freeass_aircraft_spec("twin_fuselage", seed=sd)
+        xh, fh, meta = mesh_geometry_universal(freeass_spec_to_geometry3d(sp_tf), half_model=True, return_meta=True)
+        assert meta["half_stats"]["watertight"] is True
+        q = compute_mesh_quality_metrics(xh, fh)
+        assert q["max_ar"] < 30.0, f"twin_fuselage seed={sd} max_ar={q['max_ar']:.2f}"
