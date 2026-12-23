@@ -363,6 +363,43 @@ def _sample_via_parametric_showcase(fam: str, used_seed: int) -> dict[str, Any]:
             g["diameter"] = float(g["diameter"]) * 0.5 * (sy + sz)
 
     scale_m = float(spec.get("scale_m", 4.0)) * sy
+    # Enforce freeAss v9 minimum component size floors after affine/taper perturbations.
+    min_fus_d = 0.0309 * scale_m
+    min_wing_hs = max(0.0618 * scale_m, 0.054)
+    min_wing_ch = 0.0206 * scale_m
+    min_prop_d = 0.06 * scale_m
+    for comp in spec["components"]:
+        ctype = int(comp["type"])
+        g = comp["geometry"]
+        if ctype == 0:
+            hw_max = max(max(float(v) for v in g["half_width"]), 1e-6)
+            if 2.0 * hw_max < min_fus_d:
+                fac_w = min_fus_d / (2.0 * hw_max)
+                g["half_width"] = [float(v) * fac_w for v in g["half_width"]]
+            h_max = max(max(float(u) + float(d) for u, d in zip(g["half_height_up"], g["half_height_down"])), 1e-6)
+            if h_max < min_fus_d:
+                fac_h = min_fus_d / h_max
+                g["half_height_up"] = [float(v) * fac_h for v in g["half_height_up"]]
+                g["half_height_down"] = [float(v) * fac_h for v in g["half_height_down"]]
+        elif ctype == 1:
+            g["chord"] = [max(float(c_val), min_wing_ch) for c_val in g["chord"]]
+            cur_span = float(g.get("span_length", 0.0))
+            if cur_span < min_wing_hs and len(g["le_world"]) >= 2:
+                if cur_span > 1e-6:
+                    fac_s = min_wing_hs / cur_span
+                    p0 = g["le_world"][0]
+                    g["le_world"] = [
+                        [
+                            float(p0[0]) + (float(pt[0]) - float(p0[0])) * fac_s,
+                            float(p0[1]) + (float(pt[1]) - float(p0[1])) * fac_s,
+                            float(p0[2]) + (float(pt[2]) - float(p0[2])) * fac_s,
+                        ]
+                        for pt in g["le_world"]
+                    ]
+                g["span_length"] = float(min_wing_hs)
+        elif ctype == 2:
+            g["diameter"] = max(float(g["diameter"]), min_prop_d)
+
     ref_area, ref_chord, ref_point = compute_reference_geometry_from_components(spec["components"], scale_m)
     spec.update(
         schema="dpanel.freeass_aircraft.v1",

@@ -21,58 +21,126 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
     if labels[start] != labels[end] or x[start, 1] >= x[end, 1]-tol:
         raise ValueError("Expected two separated ridges on one wall")
     edge_pairs = _edge_table(faces)
-    if allow_unstructured and partner is not None and int(partner[start]) == int(end):
+    if allow_unstructured:
         import heapq
-        undir = defaultdict(list)
-        x_mid_target = 0.5 * (float(x[start, 0]) + float(x[end, 0]))
-        z_mid_target = 0.5 * (float(x[start, 2]) + float(x[end, 2]))
-        y_span = max(float(x[end, 1] - x[start, 1]), 1e-6)
-        x_max_body = float(np.max(x[labels == labels[start], 0]))
-        for a, b in edge_pairs:
-            if labels[a] != labels[start] or labels[b] != labels[start]:
-                continue
-            if (a in excluded and a not in (start, end)) or (b in excluded and b not in (start, end)):
-                continue
-            if x[a, 1] < -tol or x[b, 1] < -tol:
-                continue
-            if x[a, 1] > x[end, 1] + 0.15 * y_span or x[b, 1] > x[end, 1] + 0.15 * y_span:
-                continue
-            undir[a].append(b)
-            undir[b].append(a)
-        dist_pq = {}
-        prev_d = {}
-        pq = []
-        for v0 in undir:
-            if labels[v0] == labels[end] and int(partner[v0]) == int(v0) and v0 not in excluded:
-                c0 = 0.15 * abs(float(x[v0, 0]) - x_mid_target) + 0.30 * abs(float(x[v0, 2]) - z_mid_target)
-                dist_pq[int(v0)] = c0
-                heapq.heappush(pq, (c0, int(v0)))
-        while pq:
-            d_u, u = heapq.heappop(pq)
-            if u == end:
-                break
-            if d_u > dist_pq.get(u, np.inf):
-                continue
-            for v in undir[u]:
-                seg = float(np.linalg.norm(x[v] - x[u]))
-                aft_pen = 0.35 * max(0.0, x_max_body - 0.5 * (float(x[u, 0]) + float(x[v, 0])))
-                z_pen = 0.60 * abs(0.5 * (float(x[u, 2]) + float(x[v, 2])) - z_mid_target)
-                x_pen = 0.15 * abs(0.5 * (float(x[u, 0]) + float(x[v, 0])) - x_mid_target)
-                back_pen = 2.0 * max(0.0, float(x[u, 1] - x[v, 1]))
-                w = seg + (aft_pen + z_pen + x_pen + back_pen) * 0.25
-                nd = d_u + w
-                if nd < dist_pq.get(v, np.inf):
-                    dist_pq[v] = nd
-                    prev_d[v] = u
-                    heapq.heappush(pq, (nd, int(v)))
-        if end in dist_pq:
-            half_path = [int(end)]
-            while half_path[-1] in prev_d:
-                half_path.append(int(prev_d[half_path[-1]]))
-            half_path.reverse()
-            if int(partner[half_path[0]]) == half_path[0]:
-                full_path = [int(partner[w]) for w in half_path[:0:-1]] + [int(w) for w in half_path]
+
+        def _dijkstra_aft_silhouette(sym_half: bool):
+            body_lbl = int(labels[end])
+            body_f_mask = labels[faces[:, 0]] == body_lbl
+            body_tris = x[faces[body_f_mask]]
+            body_cr = np.cross(body_tris[:, 1] - body_tris[:, 0], body_tris[:, 2] - body_tris[:, 0])
+            body_nrm = body_cr / np.maximum(np.linalg.norm(body_cr, axis=1, keepdims=True), 1e-30)
+            y_span_loc = max(float(x[end, 1] - x[start, 1]), 1e-6)
+            x_mid_t = 0.5 * (float(x[start, 0]) + float(x[end, 0]))
+            z_mid_t = 0.5 * (float(x[start, 2]) + float(x[end, 2]))
+            c_est = max(0.35 * y_span_loc, float(np.ptp(x[labels == body_lbl, 2])) * 0.25, 1e-4)
+            # Exclude vertical dorsal/ventral fin vertices well above the wing plane so bridges stay on the fuselage tailcone.
+            fin_faces = faces[body_f_mask][
+                (np.abs(body_nrm[:, 1]) > 0.78)
+                & (body_tris[:, :, 2].mean(axis=1) > z_mid_t + 0.22 * c_est)
+            ]
+            fin_only_v = set()
+            if len(fin_faces):
+                non_fin_faces = faces[body_f_mask][
+                    ~(
+                        (np.abs(body_nrm[:, 1]) > 0.78)
+                        & (body_tris[:, :, 2].mean(axis=1) > z_mid_t + 0.22 * c_est)
+                    )
+                ]
+                non_fin_v = set(int(v) for v in non_fin_faces.ravel())
+                fin_only_v = {int(v) for v in fin_faces.ravel() if int(v) not in non_fin_v}
+            corr_mask = (labels == body_lbl) & (x[:, 2] <= z_mid_t + 0.45 * c_est)
+            if sym_half:
+                corr_mask &= (x[:, 1] >= -tol) & (x[:, 1] <= x[end, 1] + 0.15 * y_span_loc)
+            else:
+                corr_mask &= (x[:, 1] >= x[start, 1] - 0.15 * y_span_loc) & (x[:, 1] <= x[end, 1] + 0.15 * y_span_loc)
+            x_max_corr = float(np.max(x[corr_mask, 0])) if np.any(corr_mask) else float(np.max(x[labels == body_lbl, 0]))
+            y_lo_b = -tol if sym_half else float(x[start, 1]) - 0.15 * y_span_loc
+            y_hi_b = float(x[end, 1]) + 0.15 * y_span_loc
+            min_trans_edge = max(tol, 1e-6 * y_span_loc)
+            undir = defaultdict(list)
+            for a, b in edge_pairs:
+                if labels[a] != body_lbl or labels[b] != body_lbl:
+                    continue
+                if (a in excluded and a not in (start, end)) or (b in excluded and b not in (start, end)):
+                    continue
+                if (a in fin_only_v and a not in (start, end)) or (b in fin_only_v and b not in (start, end)):
+                    continue
+                if x[a, 1] < y_lo_b or x[b, 1] < y_lo_b or x[a, 1] > y_hi_b or x[b, 1] > y_hi_b:
+                    continue
+                if sym_half and int(partner[a]) == int(a) and int(partner[b]) == int(b):
+                    continue
+                if float(np.hypot(x[b, 1] - x[a, 1], x[b, 2] - x[a, 2])) <= min_trans_edge:
+                    continue
+                undir[a].append(b)
+                undir[b].append(a)
+            dist_pq: dict[int, float] = {}
+            prev_d: dict[int, int] = {}
+            pq: list[tuple[float, int]] = []
+            if sym_half:
+                for v0 in undir:
+                    if labels[v0] == body_lbl and int(partner[v0]) == int(v0) and v0 not in excluded:
+                        if float(x[v0, 0]) < x_mid_t - 0.10 * y_span_loc:
+                            continue
+                        c0 = (
+                            (x_max_corr - float(x[v0, 0])) * 0.25 * y_span_loc
+                            + 0.45 * y_span_loc * max(0.0, abs(float(x[v0, 2]) - z_mid_t) - 0.20 * y_span_loc)
+                        )
+                        dist_pq[int(v0)] = c0
+                        heapq.heappush(pq, (c0, int(v0)))
+                if not pq:
+                    for v0 in undir:
+                        if labels[v0] == body_lbl and int(partner[v0]) == int(v0) and v0 not in excluded:
+                            c0 = (x_max_corr - float(x[v0, 0])) * 0.25 * y_span_loc
+                            dist_pq[int(v0)] = c0
+                            heapq.heappush(pq, (c0, int(v0)))
+            else:
+                dist_pq[int(start)] = 0.0
+                heapq.heappush(pq, (0.0, int(start)))
+            while pq:
+                d_u, u = heapq.heappop(pq)
+                if u == end:
+                    break
+                if d_u > dist_pq.get(u, np.inf):
+                    continue
+                for v in undir[u]:
+                    seg = float(np.linalg.norm(x[v] - x[u]))
+                    dy_fwd = max(0.0, float(x[v, 1] - x[u, 1]))
+                    dy_back = max(0.0, float(x[u, 1] - x[v, 1]))
+                    x_bar = 0.5 * (float(x[u, 0]) + float(x[v, 0]))
+                    z_bar = 0.5 * (float(x[u, 2]) + float(x[v, 2]))
+                    w = (
+                        max(0.0, x_max_corr - x_bar) * dy_fwd
+                        + 3.5 * y_span_loc * dy_back
+                        + 0.04 * seg
+                        + 0.45 * seg * max(0.0, abs(z_bar - z_mid_t) - 0.25 * y_span_loc)
+                    )
+                    nd = d_u + w
+                    if nd < dist_pq.get(v, np.inf):
+                        dist_pq[v] = nd
+                        prev_d[v] = u
+                        heapq.heappush(pq, (nd, int(v)))
+            if end not in dist_pq:
+                return None
+            path_out = [int(end)]
+            while path_out[-1] in prev_d:
+                path_out.append(int(prev_d[path_out[-1]]))
+            path_out.reverse()
+            if sym_half:
+                if int(partner[path_out[0]]) != path_out[0]:
+                    return None
+                full_path = [int(partner[w]) for w in path_out[:0:-1]] + path_out
                 return np.r_[left, np.asarray(full_path[1:-1], int), right], len(left) - 1, len(full_path) - 1
+            if path_out[0] != int(start):
+                return None
+            return np.r_[left, np.asarray(path_out[1:-1], int), right], len(left) - 1, len(path_out) - 1
+
+        sym_res = _dijkstra_aft_silhouette(True) if (partner is not None and int(partner[start]) == int(end)) else None
+        if sym_res is not None:
+            return sym_res
+        if partner is not None and int(partner[start]) == int(end):
+            # Fall through to acyclic DP if symmetry-plane Dijkstra failed
+            pass
     links = defaultdict(list)
     for a, b in edge_pairs:
         if a in excluded or b in excluded:
@@ -92,89 +160,9 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
             if value > score.get(b, -np.inf):
                 score[b], previous[b] = value, a
     if end not in previous and allow_unstructured:
-        import heapq
-        undir = defaultdict(list)
-        x_mid_target = 0.5 * (float(x[start, 0]) + float(x[end, 0]))
-        z_mid_target = 0.5 * (float(x[start, 2]) + float(x[end, 2]))
-        y_span = max(float(x[end, 1] - x[start, 1]), 1e-6)
-        x_max_body = float(np.max(x[labels == labels[start], 0]))
-        sym_half = partner is not None and int(partner[start]) == int(end)
-        for a, b in edge_pairs:
-            if labels[a] != labels[start] or labels[b] != labels[start]:
-                continue
-            if (a in excluded and a not in (start, end)) or (b in excluded and b not in (start, end)):
-                continue
-            if sym_half:
-                if x[a, 1] < -tol or x[b, 1] < -tol:
-                    continue
-                if x[a, 1] > x[end, 1] + 0.15 * y_span or x[b, 1] > x[end, 1] + 0.15 * y_span:
-                    continue
-            else:
-                if x[a, 1] < x[start, 1] - 0.15 * y_span or x[a, 1] > x[end, 1] + 0.15 * y_span:
-                    continue
-                if x[b, 1] < x[start, 1] - 0.15 * y_span or x[b, 1] > x[end, 1] + 0.15 * y_span:
-                    continue
-            undir[a].append(b)
-            undir[b].append(a)
-        if sym_half:
-            dist_pq = {}
-            prev_d = {}
-            pq = []
-            for v0 in undir:
-                if labels[v0] == labels[end] and int(partner[v0]) == int(v0) and v0 not in excluded:
-                    c0 = 0.15 * abs(float(x[v0, 0]) - x_mid_target) + 0.30 * abs(float(x[v0, 2]) - z_mid_target)
-                    dist_pq[int(v0)] = c0
-                    heapq.heappush(pq, (c0, int(v0)))
-            while pq:
-                d_u, u = heapq.heappop(pq)
-                if u == end:
-                    break
-                if d_u > dist_pq.get(u, np.inf):
-                    continue
-                for v in undir[u]:
-                    seg = float(np.linalg.norm(x[v] - x[u]))
-                    aft_pen = 0.35 * max(0.0, x_max_body - 0.5 * (float(x[u, 0]) + float(x[v, 0])))
-                    z_pen = 0.60 * abs(0.5 * (float(x[u, 2]) + float(x[v, 2])) - z_mid_target)
-                    x_pen = 0.15 * abs(0.5 * (float(x[u, 0]) + float(x[v, 0])) - x_mid_target)
-                    back_pen = 2.0 * max(0.0, float(x[u, 1] - x[v, 1]))
-                    w = seg + (aft_pen + z_pen + x_pen + back_pen) * 0.25
-                    nd = d_u + w
-                    if nd < dist_pq.get(v, np.inf):
-                        dist_pq[v] = nd
-                        prev_d[v] = u
-                        heapq.heappush(pq, (nd, int(v)))
-            if end in dist_pq:
-                half_path = [int(end)]
-                while half_path[-1] in prev_d:
-                    half_path.append(int(prev_d[half_path[-1]]))
-                half_path.reverse()
-                if int(partner[half_path[0]]) == half_path[0]:
-                    full_path = [int(partner[w]) for w in half_path[:0:-1]] + [int(w) for w in half_path]
-                    return np.r_[left, np.asarray(full_path[1:-1], int), right], len(left) - 1, len(full_path) - 1
-        else:
-            dist_pq = {start: 0.0}
-            prev_d = {}
-            pq = [(0.0, int(start))]
-            while pq:
-                d_u, u = heapq.heappop(pq)
-                if u == end:
-                    break
-                if d_u > dist_pq.get(u, np.inf):
-                    continue
-                for v in undir[u]:
-                    seg = float(np.linalg.norm(x[v] - x[u]))
-                    aft_pen = 0.35 * max(0.0, x_max_body - 0.5 * (float(x[u, 0]) + float(x[v, 0])))
-                    z_pen = 0.60 * abs(0.5 * (float(x[u, 2]) + float(x[v, 2])) - z_mid_target)
-                    x_pen = 0.15 * abs(0.5 * (float(x[u, 0]) + float(x[v, 0])) - x_mid_target)
-                    back_pen = 2.0 * max(0.0, float(x[u, 1] - x[v, 1]))
-                    w = seg + (aft_pen + z_pen + x_pen + back_pen) * 0.25
-                    nd = d_u + w
-                    if nd < dist_pq.get(v, np.inf):
-                        dist_pq[v] = nd
-                        prev_d[v] = u
-                        heapq.heappush(pq, (nd, int(v)))
-            if end in prev_d:
-                previous = prev_d
+        off_res = _dijkstra_aft_silhouette(False)
+        if off_res is not None:
+            return off_res
     if end not in previous:
         raise ValueError("No span-monotone wall path between ridges")
     path = [end]
@@ -277,6 +265,28 @@ def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_cro
             att = g_obj.wake_attachment_nodes
             chunk[att] = g_obj.wake_xyz[att]
             targets[nm] = chunk
+
+    orig_grids = {g0.name: structured_wake(g0) for g0 in mesh.groups}
+    orig_lines = {g0.name: g0.wake_xyz[orig_grids[g0.name]].copy() for g0 in mesh.groups}
+    orig_seg_l = {nm: np.linalg.norm(np.diff(ln, axis=0), axis=2) for nm, ln in orig_lines.items()}
+    orig_seg_dx = {
+        nm: np.maximum(np.diff(ln[:, :, 0], axis=0), 1e-4 * reference_chord)
+        for nm, ln in orig_lines.items()
+    }
+
+    def _rebuild_with_orig_lengths(nm: str, w_arr: np.ndarray, grid_arr: np.ndarray) -> None:
+        w_pre = w_arr[grid_arr].copy()
+        raw_v = np.diff(w_pre, axis=0)
+        ref_l_g = orig_seg_l[nm]
+        ref_dx_g = orig_seg_dx[nm]
+        raw_v[:, :, 0] = np.maximum(raw_v[:, :, 0], 0.35 * ref_dx_g)
+        raw_n = np.maximum(np.linalg.norm(raw_v, axis=2), 1e-12)
+        unit_v = raw_v / raw_n[:, :, None]
+        rebuilt = np.empty_like(w_pre)
+        rebuilt[0] = orig_lines[nm][0]
+        for r_len in range(grid_arr.shape[0] - 1):
+            rebuilt[r_len + 1] = rebuilt[r_len] + ref_l_g[r_len][:, None] * unit_v[r_len]
+        w_arr[grid_arr] = rebuilt
 
     col_sgn_lock: dict[tuple[str, int], float] = {}
 
@@ -419,21 +429,41 @@ def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_cro
                                 z_wall_min_r = min(z_wall_min_r, float(f_bb_min[slab_ids, 2].min()))
                                 z_wall_max_r = max(z_wall_max_r, float(f_bb_max[slab_ids, 2].max()))
 
-                    # Lock one consistent vertical deflection sign per wake column across passes so a residual
-                    # grazing edge column on pass >= 1 never flips sign opposite to its already-deflected neighbors!
+                    # Scan ALL non-own wall faces in the full downstream (x, y) wake corridor before locking sign
+                    # so low booms/fins never trick pass 0 into locking upward over a tall downstream vertical fin.
+                    max_att_x_r = float(np.max(att_pts[run_cols, 0]))
+                    x_wake_end_r = float(np.max(w_xyz[grid[-1, run_cols], 0]))
+                    y_lo_corr = float(np.min(att_pts[run_cols, 1])) - 0.06 * reference_chord
+                    y_hi_corr = float(np.max(att_pts[run_cols, 1])) + 0.06 * reference_chord
+                    corr_mask = (
+                        (f_bb_max[:, 0] >= max_att_x_r + 0.04 * reference_chord)
+                        & (f_bb_min[:, 0] <= x_wake_end_r)
+                        & (f_bb_max[:, 1] >= y_lo_corr)
+                        & (f_bb_min[:, 1] <= y_hi_corr)
+                    )
+                    corr_own_d = np.min(np.linalg.norm(f_ctrs[:, None, :] - att_pts[run_cols][None, :, :], axis=2), axis=1)
+                    corr_mask &= corr_own_d > 0.045 * reference_chord
+                    corr_mask &= (f_bb_max[:, 2] >= z_lo_r - 0.12 * reference_chord) & (f_bb_min[:, 2] <= z_hi_r + 0.12 * reference_chord)
+                    corr_ids = np.flatnonzero(corr_mask)
+                    up_imm = z_wall_max_r - float(np.mean(att_pts[run_cols, 2]))
+                    dn_imm = float(np.mean(att_pts[run_cols, 2])) - z_wall_min_r
+                    if len(corr_ids) and abs(up_imm - dn_imm) <= 0.045 * reference_chord:
+                        z_corr_min = min(z_wall_min_r, float(f_bb_min[corr_ids, 2].min()))
+                        z_corr_max = max(z_wall_max_r, float(f_bb_max[corr_ids, 2].max()))
+                    else:
+                        z_corr_min, z_corr_max = z_wall_min_r, z_wall_max_r
+
                     att_z_r = float(np.mean(att_pts[run_cols, 2]))
-                    up_travel = z_wall_max_r - att_z_r
-                    dn_travel = att_z_r - z_wall_min_r
+                    up_travel = z_corr_max - att_z_r
+                    dn_travel = att_z_r - z_corr_min
                     locked_sgns = [col_sgn_lock[(g.name, c_i)] for c_i in run_cols if (g.name, c_i) in col_sgn_lock]
                     if locked_sgns:
                         sgn_r = 1.0 if sum(locked_sgns) >= 0.0 else -1.0
                     else:
-                        # Check if run_cols was already deflected by an adjacent transition blend on an earlier pass
                         cur_dz_mean = float(np.mean(w_xyz[grid[-1, run_cols], 2] - g.wake_xyz[grid[-1, run_cols], 2]))
                         if abs(cur_dz_mean) > 0.025 * reference_chord:
                             sgn_r = 1.0 if cur_dz_mean > 0.0 else -1.0
                         elif one_sided_skin and abs(mean_hit_nz) > 0.25 and x_obs_min <= max_att_x_r + 0.35 * reference_chord:
-                            # One-sided near-junction wall contact on a closed body: move along outward normal into fluid!
                             sgn_r = 1.0 if mean_hit_nz > 0.0 else -1.0
                         elif abs(up_travel - dn_travel) <= 0.025 * reference_chord and abs(mean_hit_nz) > 0.15:
                             sgn_r = 1.0 if mean_hit_nz > 0.0 else -1.0
@@ -441,7 +471,7 @@ def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_cro
                             sgn_r = 1.0 if up_travel <= dn_travel else -1.0
                     for c_i in run_cols:
                         col_sgn_lock[(g.name, c_i)] = sgn_r
-                    z_clear_r = (z_wall_max_r + margin) if sgn_r > 0.0 else (z_wall_min_r - margin)
+                    z_clear_r = (z_corr_max + margin) if sgn_r > 0.0 else (z_corr_min - margin)
                     is_bridge_col = (
                         (np.count_nonzero(g.gamma_hat[grid[0]], axis=1) > 1)
                         if g.contact_pairs is not None
@@ -451,25 +481,31 @@ def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_cro
                         min_abs_y_sheet = float(np.max(np.abs(att_pts[is_bridge_col, 1])))
                     else:
                         min_abs_y_sheet = float(np.min(np.abs(att_pts[:, 1])))
+                    max_abs_y_sheet = float(np.max(np.abs(att_pts[:, 1])))
 
                     for cc in run_cols:
                         x0_c = float(att_pts[cc, 0])
                         y0_c = float(att_pts[cc, 1])
                         z0_c = float(att_pts[cc, 2])
                         cw_ids = sorted(col_walls.get(cc, ()))
-                        is_root_cand = (
+                        is_inboard_end = (
                             not is_vert_fin
                             and not bool(is_bridge_col[cc])
                             and min_abs_y_sheet > 0.035 * reference_chord
                             and abs(y0_c) <= min_abs_y_sheet + 0.18 * reference_chord
-                            and abs(y0_c) < 0.85 * reference_chord
+                        )
+                        is_outboard_boom_end = (
+                            not is_vert_fin
+                            and not bool(is_bridge_col[cc])
+                            and abs(y0_c) >= max_abs_y_sheet - 0.18 * reference_chord
                         )
                         y_flank_goal = None
-                        if is_root_cand and cw_ids:
+                        y_flank_dir = 0.0
+                        if is_inboard_end and cw_ids:
                             near_flank = [
                                 wf for wf in cw_ids
                                 if float(f_bb_min[wf, 0]) <= x0_c + 0.75 * reference_chord
-                                and float(np.max(np.abs(tris[wf, :, 1]))) <= abs(y0_c) + 0.16 * reference_chord
+                                and float(np.max(np.abs(tris[wf, :, 1]))) <= abs(y0_c) + 0.18 * reference_chord
                             ]
                             if near_flank:
                                 nf_arr = np.asarray(near_flank, dtype=int)
@@ -478,6 +514,24 @@ def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_cro
                                     abs(y0_c) + (0.060 + 0.025 * pass_i) * reference_chord,
                                     cw_y_max + (0.035 + 0.015 * pass_i) * reference_chord,
                                 )
+                                y_flank_dir = 1.0
+                        elif is_outboard_boom_end and cw_ids:
+                            near_out_flank = [
+                                wf for wf in cw_ids
+                                if float(f_bb_max[wf, 0]) >= x0_c + 0.15 * reference_chord
+                                and float(np.min(np.abs(tris[wf, :, 1]))) >= abs(y0_c) - 0.18 * reference_chord
+                            ]
+                            if near_out_flank:
+                                nf_arr = np.asarray(near_out_flank, dtype=int)
+                                cw_y_min = float(np.min(np.abs(tris[nf_arr, :, 1])))
+                                y_flank_goal = max(
+                                    0.04 * reference_chord,
+                                    min(
+                                        abs(y0_c) - (0.060 + 0.025 * pass_i) * reference_chord,
+                                        cw_y_min - (0.035 + 0.015 * pass_i) * reference_chord,
+                                    ),
+                                )
+                                y_flank_dir = -1.0
 
                         prev_goal_z = z0_c
                         for r in range(1, n_rows):
@@ -487,8 +541,8 @@ def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_cro
                             if y_flank_goal is not None and r == 1:
                                 goal_z = z0_c + 0.28 * (z_clear_r - z0_c) + sgn_r * 0.01 * reference_chord
                             else:
-                                t_x = float(np.clip((x_obs_min - x0_c) / max(xr_c - x0_c, 1e-6), 0.55, 1.0)) if (r == 1 and x_obs_min < xr_c) else 1.0
-                                goal_z = z0_c + (z_clear_r - z0_c) / t_x + sgn_r * 0.02 * reference_chord * ramp
+                                ramp_x = float(np.clip((xr_c - x0_c) / max(x_obs_min - x0_c, 0.18 * reference_chord), 0.25, 1.0))
+                                goal_z = z0_c + ramp_x * (z_clear_r - z0_c) + sgn_r * 0.015 * reference_chord * ramp
                             if r > 1:
                                 goal_z = max(goal_z, prev_goal_z) if sgn_r > 0.0 else min(goal_z, prev_goal_z)
                             prev_goal_z = goal_z
@@ -500,30 +554,32 @@ def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_cro
                                 sgn_y = 1.0 if y0_c > 0.0 else -1.0
                                 r_y = max(ramp, 0.78 if r == 1 else ramp)
                                 tgt_abs_y = abs(y0_c) + (y_flank_goal - abs(y0_c)) * r_y
-                                dz_cap = min(abs(float(w_xyz[nid, 2]) - z0_c), 0.32 * reference_chord)
-                                tgt_abs_y = max(tgt_abs_y, abs(y0_c) + 0.95 * dz_cap)
                                 cur_y = float(w_xyz[nid, 1])
-                                if abs(cur_y) < tgt_abs_y - 1e-12:
+                                if y_flank_dir > 0.0:
+                                    dz_cap = min(abs(float(w_xyz[nid, 2]) - z0_c), 0.32 * reference_chord)
+                                    tgt_abs_y = max(tgt_abs_y, abs(y0_c) + 0.95 * dz_cap)
+                                    if abs(cur_y) < tgt_abs_y - 1e-12:
+                                        w_xyz[nid, 1] = sgn_y * tgt_abs_y
+                                        moved_g = True
+                                elif y_flank_dir < 0.0 and abs(cur_y) > tgt_abs_y + 1e-12:
                                     w_xyz[nid, 1] = sgn_y * tgt_abs_y
                                     moved_g = True
 
-                    # Blend up to 3 transition columns outside run_cols so canard/tail tips never form vertical cliffs
-                    for offset, c_out in (
-                        (1, run_cols[0] - 1), (2, run_cols[0] - 2), (3, run_cols[0] - 3),
-                        (1, run_cols[-1] + 1), (2, run_cols[-1] + 2), (3, run_cols[-1] + 3),
-                    ):
-                        if 0 <= c_out < n_cols and c_out not in run_cols and not bool(is_bridge_col[c_out]):
-                            w_bl = (0.82, 0.56, 0.30)[offset - 1]
-                            for r in range(1, n_rows):
-                                ramp = min(1.0, (r / max(float(n_rows - 1), 1.0)) ** 0.55)
-                                nid = int(grid[r, c_out])
-                                cur_z = float(w_xyz[nid, 2])
-                                if (sgn_r > 0.0 and cur_z < z_clear_r) or (sgn_r < 0.0 and cur_z > z_clear_r):
-                                    goal_bl = (1.0 - w_bl) * cur_z + w_bl * (z_clear_r + sgn_r * 0.02 * reference_chord * ramp)
-                                    w_xyz[nid, 2] = goal_bl
-                                    moved_g = True
+                    # Blend up to 5 transition columns outside run_cols so canard/tail tips never form vertical cliffs
+                    for offset, w_bl in enumerate((0.88, 0.70, 0.50, 0.30, 0.14), start=1):
+                        for c_out in (run_cols[0] - offset, run_cols[-1] + offset):
+                            if 0 <= c_out < n_cols and c_out not in run_cols and not bool(is_bridge_col[c_out]):
+                                for r in range(1, n_rows):
+                                    ramp = min(1.0, (r / max(float(n_rows - 1), 1.0)) ** 0.55)
+                                    nid = int(grid[r, c_out])
+                                    cur_z = float(w_xyz[nid, 2])
+                                    if (sgn_r > 0.0 and cur_z < z_clear_r) or (sgn_r < 0.0 and cur_z > z_clear_r):
+                                        goal_bl = (1.0 - w_bl) * cur_z + w_bl * (z_clear_r + sgn_r * 0.015 * reference_chord * ramp)
+                                        w_xyz[nid, 2] = goal_bl
+                                        moved_g = True
                 if moved_g:
                     _enforce_sheet_monotone(w_xyz)
+                    _rebuild_with_orig_lengths(g.name, w_xyz, grid)
                     targets[g.name] = w_xyz
                     moved_any = True
                     continue
@@ -540,6 +596,7 @@ def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_cro
                                 v_row[1:-1] = 0.25 * v_row[:-2] + 0.50 * v_row[1:-1] + 0.25 * v_row[2:]
                                 w_xyz[grid[r], ax_sm] = v_row
                     _enforce_sheet_monotone(w_xyz)
+                    _rebuild_with_orig_lengths(g.name, w_xyz, grid)
                     targets[g.name] = w_xyz
                     moved_any = True
 
@@ -574,6 +631,7 @@ def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_cro
                     ramp = min(1.0, (r / max(float(gr_s.shape[0] - 1), 1.0)) ** 0.7)
                     for c in range(gr_s.shape[1]):
                         ws[int(gr_s[r, c]), 2] += dz * (0.35 + 0.65 * ramp)
+                _rebuild_with_orig_lengths(s_name, ws, gr_s)
                 targets[s_name] = ws
             moved_any = True
 
@@ -597,7 +655,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                    reference_point=(0., 0., 0.), max_wedge_deg=55., wake_chords=12.,
                    wake_panels=1, continuous_root=None, symmetry=True, frozen_groups=None,
                    min_downstream=0.1, declared_te_polylines=None, unstructured_auto_te=False,
-                   _excluded_bridge_ids=None):
+                   _excluded_bridge_ids=None, _chain_trims=None):
     if not isinstance(wake_panels, (int, np.integer)) or wake_panels < 1:
         raise ValueError("wake_panels must be a positive integer")
     x = np.asarray(vertices, dtype=float)
@@ -1001,26 +1059,6 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     int(round(abs(float(x[pos_end, 1])) / max(0.05 * float(reference_chord), 1e-4))),
                 )
 
-            def _has_downstream_centerline_obstacle(p_start: np.ndarray, p_end: np.ndarray) -> bool:
-                """True if a tall centerline wall (e.g. vertical fin/tail tower) blocks the root bridge wake."""
-                x0_b = 0.5 * (float(p_start[0]) + float(p_end[0]))
-                z0_b = 0.5 * (float(p_start[2]) + float(p_end[2]))
-                y_rt = max(abs(float(p_end[1])), abs(float(p_start[1])), 1e-4)
-                ds_m = (
-                    (centers[:, 0] > x0_b + 0.08 * float(reference_chord))
-                    & (np.abs(centers[:, 1]) < 0.72 * y_rt)
-                )
-                if not np.any(ds_m):
-                    return False
-                z_lo_corr = z0_b - 0.12 * float(reference_chord)
-                z_hi_corr = z0_b + 0.35 * float(reference_chord)
-                in_corr = (centers[ds_m, 2] >= z_lo_corr) & (centers[ds_m, 2] <= z_hi_corr)
-                if not np.any(in_corr):
-                    return False
-                z_top_ds = float(np.max(centers[ds_m, 2]))
-                # Require a genuine tall downstream centerline fin/tail tower well above the bridge plane
-                return z_top_ds > z0_b + 0.45 * float(reference_chord) and float(np.ptp(centers[ds_m, 2])) > 0.55 * float(reference_chord)
-
             grouped_wp = defaultdict(list)
             for idx_c, ch_c in enumerate(chains):
                 if np.ptp(x[ch_c, 1]) > match_tol and np.all(np.diff(x[ch_c, 1]) >= -match_tol):
@@ -1042,6 +1080,47 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     if wp_id != -1:
                         grouped_wp[(int(labels[ch_c[0]]), wp_id)].append(idx_c)
 
+            # Merge collinear same-wing spanwise chains interrupted by an off-center boom/pod on the same body.
+            wp_keys = sorted(grouped_wp.keys())
+            uf_par = {k: k for k in wp_keys}
+
+            def _uf_find(k):
+                while uf_par[k] != k:
+                    uf_par[k] = uf_par[uf_par[k]]
+                    k = uf_par[k]
+                return k
+
+            pos_chain_info = []
+            for k in wp_keys:
+                if len(grouped_wp[k]) != 2:
+                    continue
+                idxs_k = sorted(grouped_wp[k], key=lambda ki: float(x[chains[ki][0], 1]))
+                ch_l, ch_r = chains[idxs_k[0]], chains[idxs_k[1]]
+                if float(x[ch_l[-1], 1]) < -tol and float(x[ch_r[0], 1]) > tol:
+                    pos_chain_info.append((k, ch_r))
+            for i_a in range(len(pos_chain_info)):
+                ka, cha = pos_chain_info[i_a]
+                for i_b in range(i_a + 1, len(pos_chain_info)):
+                    kb, chb = pos_chain_info[i_b]
+                    if ka[0] != kb[0]:
+                        continue
+                    # Check order 0 < y_a < y_b < y_c < y_d
+                    p_lo, p_hi = (cha, chb) if float(x[cha[0], 1]) < float(x[chb[0], 1]) else (chb, cha)
+                    y_gap = float(x[p_hi[0], 1]) - float(x[p_lo[-1], 1])
+                    if (
+                        0.0 < y_gap < 0.70 * float(reference_chord)
+                        and abs(float(x[p_hi[0], 0]) - float(x[p_lo[-1], 0])) < 0.50 * float(reference_chord)
+                        and abs(float(x[p_hi[0], 2]) - float(x[p_lo[-1], 2])) < 0.28 * float(reference_chord)
+                    ):
+                        ra, rb = _uf_find(ka), _uf_find(kb)
+                        if ra != rb:
+                            uf_par[rb] = ra
+            if any(_uf_find(k) != k for k in wp_keys):
+                merged_groups_wp = defaultdict(list)
+                for k in wp_keys:
+                    merged_groups_wp[_uf_find(k)].extend(grouped_wp[k])
+                grouped_wp = merged_groups_wp
+
             consumed_wp = set()
             merged_wp = []
             global_reserved_wp = set(adjacent)
@@ -1055,9 +1134,6 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 y_lo = float(x[chains[ordered[0]][0], 1])
                 y_hi = float(x[chains[ordered[-1]][-1], 1])
                 if not (y_lo < -tol and y_hi > tol):
-                    continue
-                # Skip bridge if a tall downstream centerline obstacle (vertical fin / tail tower) intersects corridor
-                if len(ordered) == 2 and _has_downstream_centerline_obstacle(x[chains[ordered[0]][-1]], x[chains[ordered[1]][0]]):
                     continue
                 cur = chains[ordered[0]]
                 cur_bridges = []
@@ -1112,6 +1188,22 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     paired.add(match)
                 merged.append(left)
             chains = merged
+    # Apply any concave junction-pocket end-station trims requested during recursive contact recovery.
+    trim_map = dict(_chain_trims or {})
+    if trim_map:
+        trimmed_chains = []
+        for idx_ch, ch_c in enumerate(chains):
+            if idx_ch in bridges:
+                trimmed_chains.append(ch_c)
+                continue
+            tl, tr = trim_map.get(idx_ch, (0, 0))
+            if (tl > 0 or tr > 0) and len(ch_c) - tl - tr >= 3:
+                end_i = len(ch_c) - tr if tr > 0 else len(ch_c)
+                trimmed_chains.append(ch_c[tl:end_i])
+            else:
+                trimmed_chains.append(ch_c)
+        chains = trimmed_chains
+
     owner = np.full(len(f), -1, int)
     if not chains:
         return MultiLiftingMesh(x, f, bank, owner, f.copy(), len(x), (), reference_area,
@@ -1306,7 +1398,79 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             min_downstream=min_downstream,
             declared_te_polylines=declared_te_polylines,
             unstructured_auto_te=unstructured_auto_te,
+            _chain_trims=_chain_trims,
         )
+    if (audit["reason"] or audit["detail"]["contacts"]["pre_existing"]) and auto_mode:
+        # Concave junction-pocket TE trim fallback: if an unbridged ridge still has pre-existing/wall
+        # contact localized to its end 1-3 stations (e.g. a diagonal strut tucked under a main wing),
+        # trim 1 end station per pass (up to 3 total while len(chain) >= 4), symmetrically on mirror pairs.
+        c_det = audit["detail"]["contacts"]
+        bad_pairs = list(c_det.get("pre_existing_pairs", [])) + list(c_det.get("violations", []))
+        new_trims = dict(_chain_trims or {})
+        trimmed_any = False
+        for ch_idx, g_obj in enumerate(groups):
+            if ch_idx in bridges:
+                continue
+            g_bad = [p for p in bad_pairs if p.get("group") == g_obj.name]
+            if not g_bad:
+                continue
+            grid_len = len(g_obj.wake_attachment_nodes)
+            if grid_len < 4:
+                continue
+            hit_cols_t: set[int] = set()
+            v2c_t = {int(g_obj.wake_attachment_nodes[c]): c for c in range(grid_len)}
+            for p in g_bad:
+                wf_i = int(p.get("wake_face", -1))
+                if 0 <= wf_i < len(g_obj.wake_faces):
+                    for nid in g_obj.wake_faces[wf_i]:
+                        if int(nid) in v2c_t:
+                            hit_cols_t.add(v2c_t[int(nid)])
+            if not hit_cols_t:
+                continue
+            end_band = max(2, min(5, grid_len // 6))
+            max_trim = max(3, min(5, grid_len // 5))
+            tl_cur, tr_cur = new_trims.get(ch_idx, (0, 0))
+            if tl_cur + tr_cur >= max_trim:
+                continue
+            near_lo = any(c <= end_band for c in hit_cols_t)
+            near_hi = any(c >= grid_len - 1 - end_band for c in hit_cols_t)
+            all_near_ends = all(c <= end_band or c >= grid_len - 1 - end_band for c in hit_cols_t)
+            if all_near_ends and (near_lo or near_hi):
+                dl = 1 if near_lo else 0
+                dr = 1 if near_hi else 0
+                if grid_len - dl - dr < 3:
+                    continue
+                new_trims[ch_idx] = (tl_cur + dl, tr_cur + dr)
+                trimmed_any = True
+                if partner_sym is not None:
+                    # Mirror trim onto symmetric twin chain if present
+                    ch_a = chains[ch_idx]
+                    p_mir = x[ch_a] * np.array([1.0, -1.0, 1.0])
+                    for j_idx, ch_b in enumerate(chains):
+                        if j_idx == ch_idx or len(ch_b) != len(ch_a):
+                            continue
+                        if np.allclose(p_mir, x[ch_b[::-1]], atol=max(tol, 2e-3 * float(reference_chord)), rtol=0.0):
+                            jt_l, jt_r = new_trims.get(j_idx, (0, 0))
+                            new_trims[j_idx] = (jt_l + dr, jt_r + dl)
+                            break
+        if trimmed_any:
+            return candidate_mesh(
+                vertices, faces,
+                reference_area=reference_area,
+                reference_chord=reporting_chord,
+                reference_point=reference_point,
+                max_wedge_deg=max_wedge_deg,
+                wake_chords=wake_chords,
+                wake_panels=wake_panels,
+                continuous_root=continuous_root,
+                symmetry=symmetry,
+                frozen_groups=frozen_groups,
+                min_downstream=min_downstream,
+                declared_te_polylines=declared_te_polylines,
+                unstructured_auto_te=unstructured_auto_te,
+                _excluded_bridge_ids=_excluded_bridge_ids,
+                _chain_trims=new_trims,
+            )
     if audit["reason"] or audit["detail"]["contacts"]["pre_existing"]:
         raise ValueError("Automatic extrusion intersects a wall or wake; provide a conforming cut")
     return mesh

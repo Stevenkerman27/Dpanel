@@ -1438,16 +1438,59 @@ def wake_wall_attachments(mesh, tolerance):
     """Map physical anchors to wall triangles, including retessellated edge points."""
     wall = mesh.xyz[mesh.faces]
     lower, upper = wall.min(axis=1), wall.max(axis=1)
+    w_cr = _cross3(wall[:, 1] - wall[:, 0], wall[:, 2] - wall[:, 0])
+    w_nrm = w_cr / np.maximum(np.linalg.norm(w_cr, axis=1, keepdims=True), 1e-30)
+    v2f_wall: dict[int, list[int]] = {}
+    e2f_wall: dict[tuple[int, int], list[int]] = {}
+    for j_f, wf in enumerate(mesh.faces):
+        a, b, c = int(wf[0]), int(wf[1]), int(wf[2])
+        for vid in (a, b, c):
+            v2f_wall.setdefault(vid, []).append(int(j_f))
+        for u, v in ((a, b), (b, c), (c, a)):
+            e2f_wall.setdefault((u, v) if u < v else (v, u), []).append(int(j_f))
+    f_nbrs: list[set[int]] = [set() for _ in range(len(mesh.faces))]
+    for fl in e2f_wall.values():
+        if len(fl) >= 2:
+            for f_a in fl:
+                for f_b in fl:
+                    if f_a != f_b:
+                        f_nbrs[f_a].add(f_b)
+    coplanar_tol = max(3.0 * float(tolerance), 2e-3 * float(mesh.numerical_chord))
     pairs = {}
     for group in mesh.groups:
         at_wall = {}
-        for node in group.wake_attachment_nodes:
+        wwi = getattr(group, "wake_wall_indices", None)
+        att_nodes = group.wake_attachment_nodes
+        is_unbridged_horiz = (
+            len(att_nodes) >= 2
+            and group.contact_pairs is None
+            and float(np.ptp(group.wake_xyz[att_nodes, 2])) <= 2.0 * max(float(np.ptp(group.wake_xyz[att_nodes, 1])), 1e-12)
+        )
+        end_nodes = {int(att_nodes[0]), int(att_nodes[-1])} if is_unbridged_horiz else set()
+        for node in att_nodes:
             point = group.wake_xyz[node]
             nearby = np.flatnonzero(np.all((lower-tolerance <= point)
                                            & (point <= upper+tolerance), axis=1))
-            at_wall[node] = [j for j in nearby
-                             if abs(_plane_distance(point[None], wall[j])[0][0]) <= tolerance
-                             and _point_inside_triangle_plane(point, wall[j], tolerance)]
+            hits = {
+                int(j) for j in nearby
+                if abs(_plane_distance(point[None], wall[j])[0][0]) <= tolerance
+                and _point_inside_triangle_plane(point, wall[j], tolerance)
+            }
+            if wwi is not None and int(node) < len(wwi):
+                hits.update(v2f_wall.get(int(wwi[int(node)]), ()))
+            if int(node) in end_nodes:
+                ring2 = set()
+                for j1 in list(hits):
+                    if abs(float(w_nrm[j1, 1])) >= 0.65:
+                        for j2 in f_nbrs[j1]:
+                            if (
+                                j2 not in hits
+                                and float(np.dot(w_nrm[j1], w_nrm[j2])) >= 0.94
+                                and abs(float(_plane_distance(point[None], wall[j2])[0][0])) <= coplanar_tol
+                            ):
+                                ring2.add(j2)
+                hits.update(ring2)
+            at_wall[node] = sorted(hits)
         for i, face in enumerate(group.wake_faces):
             face_contacts = {}
             for node in face:

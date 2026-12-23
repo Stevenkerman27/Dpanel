@@ -1,6 +1,6 @@
 {
   "schema": "dpanel.rans_mesh_smoothing.v1",
-  "config_version": "rans_smoothing_v11",
+  "config_version": "rans_smoothing_v12",
   "projection": {
     "projection_version": "dual_p1_conservative_v8",
     "k_nearest": 12,
@@ -21,7 +21,7 @@
     "section_tap_stride": 2
   },
   "surface_meshing": {
-    "mesher_version": "gmsh5_unified_geom_v11",
+    "mesher_version": "gmsh5_unified_geom_v12",
     "engine": "gmsh5_unified_geom",
     "half_model": true,
     "base_target_faces": 1350,
@@ -34,7 +34,7 @@
     "collar_max_chord_frac": 0.19,
     "sharp_tip_min_chord_ratio": 0.025,
     "min_half_thickness_ratio": 0.00022,
-    "n_circ_fuselage": 13,
+    "n_circ_fuselage": 16,
     "grow_ratio": 1.22,
     "flat_coarsen_factor": 1.55,
     "curvature_turn_deg": 13.0

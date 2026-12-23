@@ -16,21 +16,18 @@ import random
 import sys
 from typing import Any
 
+# Enforce zero bytecode writes inside external read-only freeAss repository.
+sys.dont_write_bytecode = True
+
 import numpy as np
 import torch
 
-SHOWCASE_FAMILIES: tuple[str, ...] = (
-    "conventional_wing_prop",
-    "t_tail_layout",
-    "v_tail_layout",
-    "canard_layout",
-    "three_surface_layout",
-    "twin_boom_bridge",
-    "box_joined_wing",
-    "strut_braced_multi_prop",
-    "flying_wing_pod",
-    "twin_fuselage",
+from tools.neural.freeass_sampler import (
+    ALL_FREEASS_FAMILIES,
+    compute_reference_geometry_from_components,
 )
+
+SHOWCASE_FAMILIES: tuple[str, ...] = ALL_FREEASS_FAMILIES
 
 
 def _to_plain(val: Any) -> Any:
@@ -94,7 +91,6 @@ def _compute_reference_quantities(asm: dict[str, Any], scale_m: float) -> tuple[
 def _export_one(family: str, rec: dict[str, Any]) -> dict[str, Any]:
     asm = rec["assembly"]
     scale_m = float(_to_plain(rec["scale_m"]))
-    s_ref, c_ref, ref_pt = _compute_reference_quantities(asm, scale_m)
     comps: list[dict[str, Any]] = []
     n_fus = n_wing = n_prop = 0
     for c in asm["components"]:
@@ -117,10 +113,11 @@ def _export_one(family: str, rec: dict[str, Any]) -> dict[str, Any]:
                 "geometry": _to_plain(c["geometry"]),
             }
         )
+    s_ref, c_ref, ref_pt = compute_reference_geometry_from_components(comps, scale_m)
     return {
         "schema": "dpanel.freeass_aircraft.v1",
         "family": family,
-        "source_seed": 20261221,
+        "source_seed": 20261223,
         "scale_m": scale_m,
         "reference_area": s_ref,
         "reference_chord": c_ref,
@@ -135,7 +132,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Export read-only freeAss aircraft fixtures.")
     parser.add_argument("--freeass-root", type=str, default="D:/3D/Projects/freeAss")
     parser.add_argument("--out-dir", type=str, default=str(repo_root / "cases" / "freeass_showcase"))
-    parser.add_argument("--seed", type=int, default=20261221)
+    parser.add_argument("--seed", type=int, default=20261223)
     args = parser.parse_args()
 
     freeass_root = Path(args.freeass_root)

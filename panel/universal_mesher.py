@@ -4945,7 +4945,7 @@ def _collapse_half_slivers_safe(
                 if su_on and sv_on:
                     if ek_uv not in seam_edges:
                         continue
-                    dot_lim = -0.92 if is_extreme_micro else -0.96
+                    dot_lim = -0.76 if max_ar_sh > 10.5 else (-0.92 if is_extreme_micro else -0.96)
                     cu_ok = (not bu) and _is_collinear_seam_vertex(u, dot_lim)
                     cv_ok = (not bv) and _is_collinear_seam_vertex(v, dot_lim)
                     candidates = []
@@ -5162,8 +5162,14 @@ def _eliminate_obtuse_half_slivers(
                             if ek_mod in e2f:
                                 e2f[ek_mod] = [f_new if x == f_old else x for x in e2f[ek_mod]]
                         continue
-                # Otherwise split obtuse longest edge conformally (2-to-4)
-                if cos_obt_val < cos_obt:
+                # Split obtuse slivers (> 125 deg) or acute isosceles needle fans (e_mid > 2.5 * e_short)
+                e_lens_t = sorted((
+                    float(np.linalg.norm(pts[t0[1]] - pts[t0[0]])),
+                    float(np.linalg.norm(pts[t0[2]] - pts[t0[1]])),
+                    float(np.linalg.norm(pts[t0[0]] - pts[t0[2]])),
+                ))
+                is_acute_needle = (_ar(t0) > float(ar_thresh)) and (e_lens_t[1] > 2.5 * max(e_lens_t[0], 1e-18))
+                if cos_obt_val < cos_obt or is_acute_needle:
                     mid = 0.5 * (pts[a] + pts[b])
                     m_id = len(pts)
                     pts.append(mid)
@@ -5367,10 +5373,13 @@ def freeass_spec_to_geometry3d(spec: dict[str, Any]) -> Geometry3D:
             th = np.linspace(0.0, 2.0 * math.pi, 29)[:-1]
             ct_a, st_a = np.cos(th), np.sin(th)
             rings_f: list[np.ndarray] = []
+            r_peak = max(float(np.max(hw)), float(np.max(0.5 * (hu + hd))))
+            r_tip_floor = max(3.5e-3 * L, 0.08 * r_peak)
             for j in range(len(xf)):
-                r_hw = max(float(hw[j]), 2e-3 * L)
-                r_hu = max(float(hu[j]), 2e-3 * L)
-                r_hd = max(float(hd[j]), 2e-3 * L)
+                r_floor_j = r_tip_floor if j in (0, len(xf) - 1) else 2e-3 * L
+                r_hw = max(float(hw[j]), r_floor_j)
+                r_hu = max(float(hu[j]), r_floor_j)
+                r_hd = max(float(hd[j]), r_floor_j)
                 yr = r_hw * np.sign(ct_a) * np.maximum(np.abs(ct_a), 1e-12) ** (2.0 / float(sm[j]))
                 hh = np.where(st_a >= 0.0, r_hu, r_hd)
                 zr = float(cz[j]) + hh * np.sign(st_a) * np.maximum(np.abs(st_a), 1e-12) ** (2.0 / float(sn[j]))
@@ -6254,43 +6263,42 @@ def _mesh_multibody_occ_gmsh5(
                 "is_twin": mirror_twin_needed[idx],
             })
 
-    # Pure-geometry area-budget guard when target_faces is unset
+    # Unified dimensionless sizing derived directly from sm_cfg.min_panels_per_chord & n_circ_fuselage
+    n_ppc = max(6.0, float(sm_cfg.min_panels_per_chord))
     eff_tip_ref_w = max(eff_tip_ref, 0.76)
-    if target_faces is None:
-        tri_fac = 4.0 / math.sqrt(3.0)
-        pred_hf = 0.0
-        for wr in wing_rules:
-            ds_half = float(0.5 * wr["span_tot"]) if wr["is_ctr_fin"] else float(wr["span_tot"])
-            c_avg = max(float(np.mean(wr["ch"])), 1e-4)
-            h_avg_w = 0.185 * c_avg * sf_mult
-            pred_hf += (2.0 * c_avg * ds_half) * tri_fac / max(h_avg_w * h_avg_w, 1e-12)
-        for fr in fus_rules:
-            L_f = max(float(fr["L"]), 1e-4)
-            r_avg = max(float(np.mean(fr["r_eff"])), 0.48 * float(fr["r_max"]), 1e-4)
-            h_fus_avg = min((2.0 * math.pi * r_avg / float(n_circ_fus)) * sf_mult, 0.075 * L_f * sf_mult)
-            factor_half = 0.5 if (abs(float(np.mean(fr["yc"]))) <= 0.03 * scale_m and not fr["is_twin"]) else 1.0
-            pred_hf += (factor_half * 2.0 * math.pi * r_avg * L_f) * tri_fac / max(h_fus_avg * h_fus_avg, 1e-12)
-        cap_hf = 2.40 * base_tf / max(float(mesh_scale) ** 2, 0.09)
-        if pred_hf > cap_hf:
-            sf_mult = sf_mult * min(math.sqrt(pred_hf / max(cap_hf, 1.0)), 1.35)
 
-    # Tight global sizing bounds governed purely by local component geometry (NO fuselage floor on wings!)
-    lip_3d = max(0.14, min(float(sm_cfg.grow_ratio) - 1.0, 0.35))
+    # Single global y >= 0 padded Lipschitz 3D sizing grid (zero per-solid bbox step discontinuities)
+    lip_3d = max(0.14, min(float(sm_cfg.grow_ratio) - 1.0, 0.24))
     j_tree = cKDTree(junction_pts) if len(junction_pts) > 0 else None
+    g_bb_min = np.array([float(bb_raw_min[0]), 0.0, float(bb_raw_min[2])], dtype=np.float64)
+    g_bb_max = np.array([float(bb_raw_max[0]), max(float(bb_raw_max[1]), 1e-3), float(bb_raw_max[2])], dtype=np.float64)
+    pad_g = max(0.12 * scale_m, 1e-2)
+    gx0 = float(g_bb_min[0]) - pad_g
+    gx1 = max(float(g_bb_max[0]) + pad_g, gx0 + 1e-3)
+    gy0 = 0.0
+    gy1 = max(float(g_bb_max[1]) + pad_g, 1e-3)
+    gz0 = float(g_bb_min[2]) - pad_g
+    gz1 = max(float(g_bb_max[2]) + pad_g, gz0 + 1e-3)
+    gnx, gny, gnz = 72, 56, 44
+    gxs = np.linspace(gx0, gx1, gnx)
+    gys = np.linspace(gy0, gy1, gny)
+    gzs = np.linspace(gz0, gz1, gnz)
+    g_xg, g_yg, g_zg = np.meshgrid(gxs, gys, gzs, indexing="ij")
+    g_pts = np.column_stack((g_xg.ravel(), g_yg.ravel(), g_zg.ravel()))
+    g_dx_s = float(gxs[1] - gxs[0]) * lip_3d
+    g_dy_s = float(gys[1] - gys[0]) * lip_3d
+    g_dz_s = float(gzs[1] - gzs[0]) * lip_3d
+    g_idx_s = (gnx - 1) / (gx1 - gx0)
+    g_idy_s = (gny - 1) / (gy1 - gy0)
+    g_idz_s = (gnz - 1) / (gz1 - gz0)
 
-    def _build_solid_grids(cur_sf_mult: float) -> tuple[float, float, list]:
+    def _build_global_sizing_grid(cur_sf_mult: float) -> tuple[float, float, list[float]]:
         h_min_loc = max(0.015 * min_comp_chord * cur_sf_mult, 1.5e-4 * scale_m)
         # Keep small lifting stabilizers chordwise-resolved even after multi-body budget scaling
         h_min_loc = min(h_min_loc, max(0.045 * min_comp_chord, 1.5e-4 * scale_m))
         h_max_loc = max(0.18 * scale_m * cur_sf_mult, 4.0 * h_min_loc)
-        grids_loc = []
+        eval_fns = []
         for wr in wing_rules:
-            c_max_w = float(np.max(wr["ch"]))
-            pad_w = max(0.32 * c_max_w, 0.04 * scale_m)
-            bmin_w = wr["bb_min"].copy()
-            bmax_w = wr["bb_max"].copy()
-            bmin_w[1] = max(0.0, float(bmin_w[1]))
-
             def _make_wing_eval(w_rec, sm=cur_sf_mult):
                 def _eval(pts_q: np.ndarray) -> np.ndarray:
                     rows_q = np.arange(len(pts_q))
@@ -6321,26 +6329,27 @@ def _mesh_multibody_occ_gmsh5(
                     else:
                         d_junc = np.full(len(pts_q), 1e6, dtype=np.float64)
 
-                    h_mid_base = 0.225 * c_loc * sm
+                    h_chord_ref = (c_loc / n_ppc) * sm
+                    h_mid_base = 1.56 * h_chord_ref
                     if eff_flat > 1.0 + 1e-6:
                         xi_q = np.clip(d_le / np.maximum(d_le + d_te, 1e-8), 0.0, 1.0)
                         k_dim = np.interp(xi_q, w_rec["xi_probe"], w_rec["k_xi_tab"])
                         w_mid = np.sin(math.pi * xi_q) ** 2
-                        w_k = np.exp(-((k_dim * 0.225 / max(eff_turn_rad, 0.05)) ** 2))
+                        w_k = np.exp(-((k_dim * (1.56 / n_ppc) / max(eff_turn_rad, 0.05)) ** 2))
                         s_jn = np.clip(1.0 - d_junc / np.maximum(0.45 * c_loc, 1e-6), 0.0, 1.0)
                         w_jfar = 1.0 - s_jn * s_jn * (3.0 - 2.0 * s_jn)
                         h_curv = np.maximum(eff_turn_rad / np.maximum(k_dim / c_loc, 1e-6), h_mid_base)
                         h_cc = np.minimum(
                             h_mid_base * (1.0 + (min(eff_flat, 1.55) - 1.0) * w_mid * w_k * w_jfar),
-                            np.minimum(h_curv, 0.320 * c_loc * sm),
+                            np.minimum(h_curv, 1.56 * h_mid_base),
                         )
                     else:
                         h_cc = h_mid_base
 
                     le_mask_p = w_rec["xi_probe"] <= 0.08
                     k_le_dim = float(np.max(w_rec["k_xi_tab"][le_mask_p])) if np.any(le_mask_p) else 8.0
-                    h_le = np.clip(0.102 * math.sqrt(12.0 / max(k_le_dim, 1e-3)), 0.082, 0.125) * c_loc * sm
-                    r_le = np.clip(0.15 * (h_le / np.maximum(0.102 * c_loc * sm, 1e-6)), 0.12, 0.20) * c_loc
+                    h_le = np.clip(0.72 * math.sqrt(12.0 / max(k_le_dim, 1e-3)), 0.58, 0.85) * h_chord_ref
+                    r_le = 0.16 * c_loc
                     s_le = np.clip(1.0 - d_le / np.maximum(r_le, 1e-8), 0.0, 1.0)
                     w_le = s_le * s_le * (3.0 - 2.0 * s_le)
                     h_surf = h_cc - (h_cc - h_le) * w_le
@@ -6348,7 +6357,7 @@ def _mesh_multibody_occ_gmsh5(
                     r_te = 0.15 * c_loc
                     s_te = np.clip(1.0 - d_te / np.maximum(r_te, 1e-8), 0.0, 1.0)
                     w_te = s_te * s_te * (3.0 - 2.0 * s_te)
-                    h_te = np.minimum(0.125 * c_loc, w_rec["span_tot"] / 10.0) * sm
+                    h_te = np.minimum(0.88 * h_chord_ref, (w_rec["span_tot"] / 14.0) * sm)
                     h_surf = np.minimum(h_surf, h_cc - (h_cc - h_te) * w_te)
 
                     w_tip_m = np.ones(len(pts_q), dtype=np.float64)
@@ -6363,20 +6372,9 @@ def _mesh_multibody_occ_gmsh5(
                     d_out = np.maximum(d_mid - 0.50 * c_loc, 0.0)
                     return h_surf + lip_3d * d_out
                 return _eval
-
-            grids_loc.append(
-                _build_local_sizing_grid_3d(
-                    bmin_w, bmax_w, pad_w, _make_wing_eval(wr),
-                    nx=36, ny=28, nz=22, h_min=h_min_loc, h_max=h_max_loc, lip_3d=lip_3d,
-                )
-            )
+            eval_fns.append(_make_wing_eval(wr))
 
         for fr in fus_rules:
-            pad_f = max(0.85 * fr["r_max"], 0.05 * scale_m)
-            bmin_f = fr["bb_min"].copy()
-            bmax_f = fr["bb_max"].copy()
-            bmin_f[1] = max(0.0, float(bmin_f[1]))
-
             def _make_fus_eval(f_rec, sm=cur_sf_mult):
                 def _eval(pts_q: np.ndarray) -> np.ndarray:
                     L_f = f_rec["L"]
@@ -6388,8 +6386,9 @@ def _mesh_multibody_occ_gmsh5(
                     d_rad = np.hypot(pts_q[:, 1] - yc_x, pts_q[:, 2] - zc_x)
                     dx_out = np.where(u_x < 0.0, -u_x * L_f, np.where(u_x > 1.0, (u_x - 1.0) * L_f, 0.0))
                     d_surf = np.hypot(dx_out, np.maximum(d_rad - r_loc, 0.0))
-                    h_circ = (2.0 * math.pi * np.maximum(r_loc, 0.48 * f_rec["r_max"])) / float(n_circ_fus)
-                    h_base = np.minimum(h_circ * sm, 0.075 * L_f * sm)
+                    r_eff_floor = np.maximum(r_loc, 0.45 * f_rec["r_max"])
+                    h_circ = (2.0 * math.pi * r_eff_floor) / float(n_circ_fus)
+                    h_base = np.minimum(h_circ * sm, 0.058 * L_f * sm)
                     if eff_flat > 1.0 + 1e-6:
                         k_ax = np.interp(uc, f_rec["u_probe"], f_rec["k_ax_tab"])
                         w_bar = np.sin(math.pi * uc) ** 1.6
@@ -6401,8 +6400,8 @@ def _mesh_multibody_occ_gmsh5(
                         s_jf = np.clip(1.0 - dj / max(2.2 * f_rec["r_max"], 0.08 * scale_m), 0.0, 1.0)
                         w_jf_far = 1.0 - s_jf * s_jf * (3.0 - 2.0 * s_jf)
                         h_cap = np.minimum(
-                            (2.0 * math.pi * np.maximum(r_loc, 0.48 * f_rec["r_max"])) / 9.5 * sm,
-                            0.115 * L_f * sm,
+                            (2.0 * math.pi * r_eff_floor) / 11.5 * sm,
+                            0.085 * L_f * sm,
                         )
                         h_f = np.minimum(h_base * (1.0 + (eff_flat - 1.0) * w_bar * w_kf * w_jf_far), np.maximum(h_base, h_cap))
                     else:
@@ -6411,46 +6410,52 @@ def _mesh_multibody_occ_gmsh5(
                     s_e = np.clip(1.0 - d_end / 0.09, 0.0, 1.0)
                     h_f = h_f * (1.0 - 0.22 * s_e * s_e * (3.0 - 2.0 * s_e))
                     # Guard closed periodic B-spline tubes against Gmsh duplicate-triangle failure
-                    h_f = np.minimum(h_f, max(0.55 * f_rec["r_max"], 1.15 * h_min_loc))
+                    h_f = np.minimum(h_f, np.maximum(0.95 * r_eff_floor, 1.25 * h_min_loc))
                     return h_f + lip_3d * d_surf
                 return _eval
+            eval_fns.append(_make_fus_eval(fr))
 
-            grids_loc.append(
-                _build_local_sizing_grid_3d(
-                    bmin_f, bmax_f, pad_f, _make_fus_eval(fr),
-                    nx=30, ny=22, nz=22, h_min=h_min_loc, h_max=h_max_loc, lip_3d=lip_3d,
-                )
-            )
-        return h_min_loc, h_max_loc, grids_loc
+        h_raw = np.full(len(g_pts), h_max_loc, dtype=np.float64)
+        for fn_e in eval_fns:
+            h_raw = np.minimum(h_raw, fn_e(g_pts))
+        h3 = np.clip(h_raw, h_min_loc, h_max_loc).reshape(gnx, gny, gnz)
+        # 6 forward/backward 3D fast-sweeping Lipschitz passes across the entire domain
+        for _ in range(6):
+            for i in range(gnx - 1):
+                h3[i + 1, :, :] = np.minimum(h3[i + 1, :, :], h3[i, :, :] + g_dx_s)
+            for i in range(gnx - 2, -1, -1):
+                h3[i, :, :] = np.minimum(h3[i, :, :], h3[i + 1, :, :] + g_dx_s)
+            for j in range(gny - 1):
+                h3[:, j + 1, :] = np.minimum(h3[:, j + 1, :], h3[:, j, :] + g_dy_s)
+            for j in range(gny - 2, -1, -1):
+                h3[:, j, :] = np.minimum(h3[:, j, :], h3[:, j + 1, :] + g_dy_s)
+            for k in range(gnz - 1):
+                h3[:, :, k + 1] = np.minimum(h3[:, :, k + 1], h3[:, :, k] + g_dz_s)
+            for k in range(gnz - 2, -1, -1):
+                h3[:, :, k] = np.minimum(h3[:, :, k], h3[:, :, k + 1] + g_dz_s)
+        return h_min_loc, h_max_loc, h3.ravel().tolist()
 
-    h_min_global, h_max_global, solid_grids = _build_solid_grids(sf_mult)
+    h_min_global, h_max_global, g_hl = _build_global_sizing_grid(sf_mult)
 
     def _query_h_xyz(x: float, y: float, z: float) -> float:
         ya = abs(y)
-        best = h_max_global
-        for (x0, x1, y0, y1, z0, z1, idx_s, idy_s, idz_s, nx, ny, nz, hl) in solid_grids:
-            if x < x0 or x > x1 or ya < y0 or ya > y1 or z < z0 or z > z1:
-                continue
-            fx = (x - x0) * idx_s
-            fy = (ya - y0) * idy_s
-            fz = (z - z0) * idz_s
-            ix = min(max(int(fx), 0), nx - 2); tx = fx - ix
-            iy = min(max(int(fy), 0), ny - 2); ty = fy - iy
-            iz = min(max(int(fz), 0), nz - 2); tz = fz - iz
-            sy = nz
-            sx = ny * nz
-            b00 = ix * sx + iy * sy + iz
-            b01 = b00 + sy
-            b10 = b00 + sx
-            b11 = b10 + sy
-            c00 = (1.0 - tz) * hl[b00] + tz * hl[b00 + 1]
-            c01 = (1.0 - tz) * hl[b01] + tz * hl[b01 + 1]
-            c10 = (1.0 - tz) * hl[b10] + tz * hl[b10 + 1]
-            c11 = (1.0 - tz) * hl[b11] + tz * hl[b11 + 1]
-            val = (1.0 - tx) * ((1.0 - ty) * c00 + ty * c01) + tx * ((1.0 - ty) * c10 + ty * c11)
-            if val < best:
-                best = val
-        return best
+        fx = min(max((x - gx0) * g_idx_s, 0.0), float(gnx - 1))
+        fy = min(max((ya - gy0) * g_idy_s, 0.0), float(gny - 1))
+        fz = min(max((z - gz0) * g_idz_s, 0.0), float(gnz - 1))
+        ix = min(max(int(fx), 0), gnx - 2); tx = fx - ix
+        iy = min(max(int(fy), 0), gny - 2); ty = fy - iy
+        iz = min(max(int(fz), 0), gnz - 2); tz = fz - iz
+        sy = gnz
+        sx = gny * gnz
+        b00 = ix * sx + iy * sy + iz
+        b01 = b00 + sy
+        b10 = b00 + sx
+        b11 = b10 + sy
+        c00 = (1.0 - tz) * g_hl[b00] + tz * g_hl[b00 + 1]
+        c01 = (1.0 - tz) * g_hl[b01] + tz * g_hl[b01 + 1]
+        c10 = (1.0 - tz) * g_hl[b10] + tz * g_hl[b10 + 1]
+        c11 = (1.0 - tz) * g_hl[b11] + tz * g_hl[b11 + 1]
+        return (1.0 - tx) * ((1.0 - ty) * c00 + ty * c01) + tx * ((1.0 - ty) * c10 + ty * c11)
 
     # Calibrate sizing field against true exterior y >= 0 surface integral over closed polyhedra
     ext_ctrs_l: list[np.ndarray] = []
@@ -6487,14 +6492,27 @@ def _mesh_multibody_occ_gmsh5(
         ext_areas = np.concatenate(ext_areas_l)
         h_ext = np.array([_query_h_xyz(float(c[0]), float(c[1]), float(c[2])) for c in ext_ctrs], dtype=np.float64)
         pred_hf_surf = float(np.sum((4.0 / math.sqrt(3.0)) * ext_areas / np.maximum(h_ext * h_ext, 1e-12)))
-        # Account for Gmsh LE/TE transition, transfinite TE curves, and obtuse-split overhead (~1.50x)
-        gmsh_inflate = 1.50
+        # Account for Gmsh LE/TE transition, transfinite TE curves, and sliver-split overhead (~1.85x)
+        gmsh_inflate = 1.85
         pred_hf_eff = pred_hf_surf * gmsh_inflate
-        budget_hf = float(eff_tf) if target_faces is not None else (1.30 * base_tf / max(float(mesh_scale) ** 2, 0.09))
-        if pred_hf_eff > 1.05 * budget_hf or (target_faces is not None and pred_hf_eff < 0.70 * budget_hf):
-            ratio_sf = math.sqrt(pred_hf_eff / max(budget_hf, 100.0))
-            sf_mult *= min(max(ratio_sf, 0.60), 2.25)
-            h_min_global, h_max_global, solid_grids = _build_solid_grids(sf_mult)
+        if target_faces is not None:
+            budget_hf = float(eff_tf)
+            if pred_hf_eff > 1.05 * budget_hf or pred_hf_eff < 0.75 * budget_hf:
+                ratio_sf = math.sqrt(pred_hf_eff / max(budget_hf, 100.0))
+                sf_mult *= min(max(ratio_sf, 0.50), 2.85)
+                h_min_global, h_max_global, g_hl = _build_global_sizing_grid(sf_mult)
+        else:
+            ms_sq = max(float(mesh_scale) ** 2, 0.09)
+            max_safety_hf = 1.85 * base_tf / ms_sq
+            min_conv_hf = 1.05 * base_tf / ms_sq
+            new_sf = sf_mult
+            if pred_hf_eff > max_safety_hf:
+                new_sf = sf_mult * min(math.sqrt(pred_hf_eff / max(max_safety_hf, 100.0)), 2.65)
+            elif pred_hf_eff < min_conv_hf:
+                new_sf = max(0.65 * float(mesh_scale), sf_mult * math.sqrt(pred_hf_eff / max(min_conv_hf, 100.0)))
+            if abs(new_sf - sf_mult) > 1e-4:
+                sf_mult = new_sf
+                h_min_global, h_max_global, g_hl = _build_global_sizing_grid(sf_mult)
 
     # 5. Build Gmsh 5.0.0 OCC solids (ZERO te_bevel — sharp closed TE everywhere!)
     with _gmsh_isolated_model(gmsh, "dpanel_unified_occ_gmsh5"):
@@ -6784,6 +6802,9 @@ def _mesh_multibody_occ_gmsh5(
     xh, fh, comp_id_half = _eliminate_obtuse_half_slivers(
         xh, fh, ar_thresh=10.5, obtuse_deg=125.0, y0_tol=tol, h_min_collapse=0.40 * h_min_global,
         h_base=h_ref_cleanup, smooth_iters=2, comp_ids=comp_id_half
+    )
+    xh, fh, comp_id_half = _collapse_half_slivers_safe(
+        xh, fh, h_min_collapse=0.35 * h_min_global, y0_tol=tol, h_base=h_ref_cleanup, comp_ids=comp_id_half
     )
     xh[np.abs(xh[:, 1]) <= tol, 1] = 0.0
     keep_pos2 = ~(np.all(np.abs(xh[fh, 1]) <= 1e-12, axis=1) | (xh[fh, 1].min(axis=1) < -2.0 * tol))

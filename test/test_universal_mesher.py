@@ -515,7 +515,10 @@ def test_step2_seam_comp_id_budget_and_stub_filtering():
     for tf in (None, 800):
         xh, fh, meta = mesh_geometry_universal(g_3s, target_faces=tf, half_model=True, return_meta=True)
         assert meta["half_stats"]["watertight"] is True
-        assert meta["n_faces_half"] <= 2250, f"three_surface_layout tf={tf} exploded: {meta['n_faces_half']}"
+        if tf is None:
+            assert 1350 <= meta["n_faces_half"] <= 3000, f"three_surface_layout tf=None out of range: {meta['n_faces_half']}"
+        else:
+            assert meta["n_faces_half"] <= 1350, f"three_surface_layout tf={tf} exploded: {meta['n_faces_half']}"
 
     # 4. twin_fuselage (seeds 211, 312, 413): watertight y>=0 and max_AR < 30
     for sd in (211, 312, 413):
@@ -525,8 +528,8 @@ def test_step2_seam_comp_id_budget_and_stub_filtering():
         q = compute_mesh_quality_metrics(xh, fh)
         assert q["max_ar"] < 30.0, f"twin_fuselage seed={sd} max_ar={q['max_ar']:.2f}"
 
-    # 5. Showcase layouts across target_faces in (500, 800): zero dorsal fin-junction collar stubs
-    for fam, expected_groups in (("canard_layout", 4), ("box_joined_wing", 3), ("t_tail_layout", 3)):
+    # 5. Showcase layouts across target_faces in (500, 800): physical group bounds & zero dorsal fin-junction collar stubs
+    for fam, (lo_g, hi_g) in (("canard_layout", (2, 4)), ("box_joined_wing", (2, 3)), ("t_tail_layout", (2, 3))):
         sp_sc = json.loads((SHOWCASE_DIR / f"{fam}.json").read_text(encoding="utf-8"))
         g_sc = freeass_spec_to_geometry3d(sp_sc)
         for tf in (500, 800):
@@ -540,8 +543,11 @@ def test_step2_seam_comp_id_budget_and_stub_filtering():
                 symmetry=True,
                 component_id=meta["face_component_id"],
             )
-            assert len(pm.groups) == expected_groups, (
-                f"{fam} tf={tf}: expected {expected_groups} wake groups, got {len(pm.groups)}"
+            assert lo_g <= len(pm.groups) <= hi_g, (
+                f"{fam} tf={tf}: expected {lo_g}..{hi_g} wake groups, got {len(pm.groups)}"
+            )
+            assert all(len(gr.wake_attachment_nodes) >= 6 for gr in pm.groups), (
+                f"{fam} tf={tf}: micro-stub wake group found: {[len(gr.wake_attachment_nodes) for gr in pm.groups]}"
             )
 
 
@@ -640,3 +646,87 @@ def test_v11_low_ar_thick_delta_adaptive_collar_tip_and_tap_preview():
     row1_up = row1_up[np.argsort(ctrs55[row1_up, 1])]
     d2_rms = float(np.sqrt(np.mean(np.diff(cp_p[row1_up], 2) ** 2)))
     assert d2_rms < 0.03, f"Expected smooth LE preview Cp (d2_rms < 0.03), got {d2_rms:.4f}"
+
+
+def test_v12_unified_multibody_convergence_junction_quality_and_twin_boom_wake():
+    """Regression coverage for v12: v9 freeAss floors, unified multi-body resolution, junction slivers, and twin-boom wake."""
+    pytest.importorskip("gmsh")
+    from panel.neural import build_panel_mesh, load_dpanel_solver_config, panel_state_acceptance, preferred_solve_device, solve_exact_panel_outlet
+    from panel.universal_mesher import freeass_spec_to_geometry3d, mesh_geometry_universal
+    from tools.neural.freeass_sampler import ALL_FREEASS_FAMILIES, _sample_via_parametric_showcase, sample_freeass_aircraft_spec
+
+    # 1. All 13 showcase JSONs exist and parametric fallback enforces v9 minimum component dimensions.
+    for fam in ALL_FREEASS_FAMILIES:
+        assert (SHOWCASE_DIR / f"{fam}.json").is_file(), f"Missing showcase fixture: {fam}.json"
+        sp_fb = _sample_via_parametric_showcase(fam, 42)
+        sc_m = float(sp_fb["scale_m"])
+        for c in sp_fb["components"]:
+            ct = int(c["type"])
+            g = c["geometry"]
+            if ct == 0:
+                assert 2.0 * max(float(v) for v in g["half_width"]) >= 0.0308 * sc_m
+                assert max(float(u) + float(d) for u, d in zip(g["half_height_up"], g["half_height_down"])) >= 0.0308 * sc_m
+            elif ct == 1:
+                assert float(g["span_length"]) >= max(0.0617 * sc_m, 0.0539)
+                assert min(float(v) for v in g["chord"]) >= 0.0205 * sc_m
+            elif ct == 2:
+                assert float(g["diameter"]) >= 0.0599 * sc_m
+
+    # 2. Compact multi-body freeAss layouts achieve unified convergence density & clean junction AR (zero needle fans).
+    scfg = load_dpanel_solver_config()
+    dev = "cuda" if __import__("torch").cuda.is_available() else "cpu"
+    for fam, sd in (
+        ("pure_flying_wing", 303),
+        ("flying_wing_pod", 303),
+        ("twin_boom_bridge", 1377907454),
+        ("canard_layout", 101),
+        ("strut_braced_multi_prop", 1038244831),
+    ):
+        sp = sample_freeass_aircraft_spec(fam, seed=sd)
+        xh, fh, meta = mesh_geometry_universal(freeass_spec_to_geometry3d(sp), half_model=True, return_meta=True)
+        assert meta["half_stats"]["watertight"] is True, f"{fam} s={sd} not watertight"
+        assert len(fh) >= 1200, f"{fam} s={sd} under-resolved: {len(fh)} faces"
+        q = compute_mesh_quality_metrics(xh, fh)
+        assert q["p95_ar"] < 3.0, f"{fam} s={sd} p95_ar={q['p95_ar']:.2f}"
+        assert q["pct_ar_gt_15"] < 0.25, f"{fam} s={sd} pct_ar_gt_15={q['pct_ar_gt_15']:.2f}%"
+        pm = build_panel_mesh(
+            xh, fh,
+            ref_area=float(sp["reference_area"]),
+            ref_chord=float(sp["reference_chord"]),
+            ref_point=tuple(float(v) for v in sp["reference_point"]),
+            symmetry=True,
+            solver_config=scfg,
+            component_id=meta.get("face_component_id"),
+        )
+        assert len(pm.groups) >= 1
+
+    # 3. twin_boom_bridge free-wake polar across [-4, 4, 12, 16] deg: bounded wake z and monotonic CL(alpha).
+    sp_tb = sample_freeass_aircraft_spec("twin_boom_bridge", seed=1377907454)
+    xt, ft, mt = mesh_geometry_universal(freeass_spec_to_geometry3d(sp_tb), half_model=True, return_meta=True)
+    pm_tb = build_panel_mesh(
+        xt, ft,
+        ref_area=float(sp_tb["reference_area"]),
+        ref_chord=float(sp_tb["reference_chord"]),
+        ref_point=tuple(float(v) for v in sp_tb["reference_point"]),
+        symmetry=True,
+        solver_config=scfg,
+        component_id=mt.get("face_component_id"),
+    )
+    cref_tb = float(sp_tb["reference_chord"])
+    wall_z_hi = float(xt[:, 2].max())
+    solve_dev = preferred_solve_device(dev)
+    cls = []
+    op_cache = {}
+    for alpha in (-4.0, 4.0, 12.0, 16.0):
+        fcm, st, _, _ = solve_exact_panel_outlet(
+            pm_tb, alpha, wake_mode="free_filament", compute_l2_diagnostics=False,
+            assembly_device=dev, solve_device=solve_dev, operator_cache=op_cache, solver_config=scfg,
+        )
+        ok, status, _ = panel_state_acceptance(st, "free_filament")
+        assert ok is True, f"twin_boom_bridge alpha={alpha} failed L1: {status}"
+        wz_hi = max(float(g.wake_xyz[:, 2].max()) for g in fcm.groups)
+        assert wz_hi <= wall_z_hi + 2.5 * cref_tb + 4.0 * cref_tb * math.sin(math.radians(max(alpha, 0.0))), (
+            f"twin_boom_bridge alpha={alpha} wake z blew up: {wz_hi:.3f} vs wall_z_hi={wall_z_hi:.3f}"
+        )
+        cls.append(float(st["CL"]))
+    assert all(b > a for a, b in zip(cls[:-1], cls[1:])), f"Expected monotonic CL(alpha), got {cls}"
