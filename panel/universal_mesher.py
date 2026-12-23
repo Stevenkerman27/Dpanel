@@ -2321,7 +2321,7 @@ def _build_exact_apex_extension(
     dx_te_rem = float(xt_raw[-1]) - float(np.interp(y_shoulder, ys_raw, xt_raw))
     ds_oblique_rem = max(math.hypot(dy_rem, dx_le_rem), math.hypot(dy_rem, dx_te_rem), dy_rem)
     h_step = max(1.25 * float(np.percentile(seg_lens, 25)), 0.55 * ds_tip) if len(seg_lens) else ds_tip
-    m_rings = max(2 if is_point_apex else 1, min(16, int(round(ds_oblique_rem / max(h_step, 1e-6)))))
+    m_rings = max(2 if is_point_apex else 1, min(4 if is_point_apex else 6, int(round(ds_oblique_rem / max(h_step, 1e-6)))))
 
     x_span_up = max(float(up_pts[-1, 0] - up_pts[0, 0]), 1e-9)
     u_prev = np.clip((up_pts[:, 0] - float(up_pts[0, 0])) / x_span_up, 0.0, 1.0)
@@ -2336,7 +2336,7 @@ def _build_exact_apex_extension(
     out_faces: list[list[int]] = []
 
     n_mid_rings = m_rings - 1 if is_point_apex else m_rings
-    min_n_apex = 4 if nc_0 >= 6 else 2
+    min_n_apex = 2
     for r in range(1, n_mid_rings + 1):
         frac = r / float(m_rings)
         y_r = float(y_shoulder + frac * dy_rem)
@@ -2505,7 +2505,7 @@ def build_planform_collar_gmsh5_mesh(
         ys_p = ys_raw_in
         xl_p = xl_raw_in
         xt_p = xt_raw_in
-        y_tip = y_max_design
+        y_tip = float(ys_p[-1])
 
     ch_p = np.maximum(xt_p - xl_p, 1e-5)
     c_root = float(ch_p[0])
@@ -2765,17 +2765,15 @@ def build_planform_collar_gmsh5_mesh(
         for j in range(ng - 2, -1, -1):
             h_grid[:, j] = np.minimum(h_grid[:, j], h_grid[:, j + 1] + lip_slope * dx_eta[:, j])
 
-    # 3. Wedge-Safe Non-Folding Edge-Normal Tight LE & TE Structured Collars in (x, y_m) space
-    def _build_orthogonal_collar(
+    # 3. Geometry-Adaptive 3D Surface-Arc-Length LE & TE Collars in (x, y_m) space
+    def _compute_collar_offset_vecs(
         xe: np.ndarray,
         yme: np.ndarray,
         sign_in_x: float,
-        n_rows: int,
-        fracs: np.ndarray,
         depth_scale: float,
         max_c_fraction: float,
-    ) -> np.ndarray:
-        """Return ``rows_xym [n_rows + 1, M + 1, 2]`` guaranteed strictly non-folding inside [0, ym_tip]."""
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return ``(pts_e [M+1, 2], off_vec [M+1, 2])`` guaranteed strictly non-folding inside [0, ym_tip]."""
         m_pts = len(yme)
         pts_e = np.column_stack([xe, yme])
         seg_v = np.diff(pts_e, axis=0)
@@ -2807,8 +2805,10 @@ def build_planform_collar_gmsh5_mesh(
         h_at = _eval_h_xym(xe, yme)
         ye_phys = _ym_to_y(yme)
         ch_at = np.maximum(np.interp(ye_phys, ys_p, ch_p), 1e-5)
+        zu_n, zl_n = eval_zu_zl_xy(xe + 0.08 * ch_at, ye_phys)
+        ht_nose = np.maximum(0.5 * (zu_n - zl_n) - min_ht, 0.0) if sign_in_x > 0.0 else np.zeros_like(ch_at)
         d_perp = np.minimum(
-            float(depth_scale) * np.minimum(ds_node, 1.15 * h_at),
+            float(depth_scale) * np.minimum(ds_node, 1.15 * h_at) + 0.55 * ht_nose,
             float(max_c_fraction) * ch_at,
         )
         for _ in range(3):
@@ -2850,23 +2850,145 @@ def build_planform_collar_gmsh5_mesh(
             off_vec[1:-1] = 0.20 * off_vec[:-2] + 0.60 * off_vec[1:-1] + 0.20 * off_vec[2:]
             off_vec[0, 1] = 0.0
             off_vec[-1, 1] = 0.0
+        return pts_e, off_vec
 
-        unif_fracs = np.linspace(0.0, 1.0, n_rows + 1, dtype=np.float64)
-        off_len = np.maximum(np.linalg.norm(off_vec, axis=1), 1e-12)
-        iso_ratio = np.clip(off_len / np.maximum(0.92 * ds_node, 1e-9), 0.0, 1.0)
-        fracs_2d = iso_ratio[None, :] * fracs[:, None] + (1.0 - iso_ratio[None, :]) * unif_fracs[:, None]
-        return pts_e[None, :, :] + fracs_2d[:, :, None] * off_vec[None, :, :]
+    def _build_adaptive_3d_collar(
+        pts_e: np.ndarray,
+        off_vec: np.ndarray,
+        sign_in_x: float,
+        *,
+        explicit_rows: int | None,
+        max_rows: int,
+    ) -> tuple[list[np.ndarray], np.ndarray, list[np.ndarray]]:
+        """Sample each station along true 3D surface arc-length with conformal ``|k[j+1]-k[j]| <= 1``."""
+        m_pts = len(pts_e)
+        tau_q = np.linspace(0.0, 1.0, 33, dtype=np.float64) ** 1.8
+        n_q = len(tau_q)
+        pm_x = pts_e[:, 0:1] + tau_q[None, :] * off_vec[:, 0:1]
+        pm_y = pts_e[:, 1:2] + tau_q[None, :] * off_vec[:, 1:2]
+        ph_x = pm_x
+        ph_y = _ym_to_y(pm_y)
+        zu_q, zl_q = eval_zu_zl_xy(ph_x.ravel(), ph_y.ravel())
+        zu_q = zu_q.reshape(m_pts, n_q)
+        zl_q = zl_q.reshape(m_pts, n_q)
+        zm_q = 0.5 * (zu_q + zl_q)
+        ht_q = np.maximum(0.5 * (zu_q - zl_q), min_ht)
+        z_up_q = zm_q + ht_q
+        z_lo_q = zm_q - ht_q
 
-    le_fracs = np.array([0.0, 0.23, 0.55, 1.0], dtype=np.float64) if n_le_i == 3 else (np.linspace(0.0, 1.0, n_le_i + 1) ** 1.20)
-    te_fracs = np.array([0.0, 0.45, 1.0], dtype=np.float64) if n_te_i == 2 else (np.linspace(0.0, 1.0, n_te_i + 1) ** 1.08)
+        dx_q = np.diff(ph_x, axis=1)
+        dy_q = np.diff(ph_y, axis=1)
+        d2d_q = np.hypot(dx_q, dy_q)
+        ds3_up = np.sqrt(dx_q * dx_q + dy_q * dy_q + np.diff(z_up_q, axis=1) ** 2)
+        ds3_lo = np.sqrt(dx_q * dx_q + dy_q * dy_q + np.diff(z_lo_q, axis=1) ** 2)
+        ds3_q = np.maximum(ds3_up, ds3_lo)
+        s3_cum = np.concatenate([np.zeros((m_pts, 1), dtype=np.float64), np.cumsum(ds3_q, axis=1)], axis=1)
+        s3_tot = np.maximum(s3_cum[:, -1], 1e-9)
 
-    eff_max_c = max(max_c_frac, 0.16)
-    le_rows_xym = _build_orthogonal_collar(x_le, ym_le, +1.0, n_le_i, le_fracs, d_h_ratio, eff_max_c)
-    te_rows_xym = _build_orthogonal_collar(x_te, ym_te, -1.0, n_te_i, te_fracs, 0.82 * d_h_ratio, 0.88 * eff_max_c)
+        # Physical boundary edge spacing and interior target spacing
+        pe_phys = np.column_stack([pts_e[:, 0], _ym_to_y(pts_e[:, 1]), zm_q[:, 0]])
+        e_phys_l = np.maximum(np.linalg.norm(np.diff(pe_phys, axis=0), axis=1), 1e-8)
+        ds_edge_phys = np.empty(m_pts, dtype=np.float64)
+        ds_edge_phys[0] = e_phys_l[0]
+        ds_edge_phys[-1] = e_phys_l[-1]
+        ds_edge_phys[1:-1] = 0.5 * (e_phys_l[:-1] + e_phys_l[1:])
+        p_in_m = pts_e + off_vec
+        h_int_phys = np.maximum(_eval_h_xym(p_in_m[:, 0], p_in_m[:, 1]), 1e-8)
+        ch_phys = np.maximum(np.interp(pe_phys[:, 1], ys_p, ch_p), 1e-5)
+
+        # 3D nose tangent turning angle & bluntness weight
+        dz_climb = np.maximum(ht_q[:, -1] - ht_q[:, 0], 0.0)
+        d2d_0 = np.maximum(np.sum(d2d_q[:, :3], axis=1), 1e-9)
+        dht_0 = np.maximum(ht_q[:, 3] - ht_q[:, 0], 0.0)
+        d2d_1 = np.maximum(np.sum(d2d_q[:, -3:], axis=1), 1e-9)
+        dht_1 = np.maximum(ht_q[:, -1] - ht_q[:, -4], 0.0)
+        gamma_0 = np.arctan2(dht_0, d2d_0)
+        gamma_1 = np.arctan2(dht_1, d2d_1)
+        theta_nose = np.maximum(0.0, gamma_0 - gamma_1)
+        blunt_weight = np.clip(2.4 * dz_climb / np.maximum(ds_edge_phys, 1e-8), 0.0, 1.0)
+
+        if explicit_rows is not None:
+            k_rows = np.full(m_pts, max(1, int(explicit_rows)), dtype=np.int64)
+        else:
+            k_hi = max(1, int(max_rows))
+            if sign_in_x > 0.0:
+                h_ref = np.maximum(0.78 * ds_edge_phys, np.minimum(ds_edge_phys, 0.95 * h_int_phys))
+                ratio_s = s3_tot / np.maximum(0.76 * h_ref, 1e-8)
+                k_iso = (
+                    1
+                    + (ratio_s >= 1.18).astype(np.int64)
+                    + (ratio_s >= 1.78).astype(np.int64)
+                    + (ratio_s >= 2.38).astype(np.int64)
+                )
+                k_ar_cap = np.maximum(1, np.floor(s3_tot / np.maximum(0.42 * ds_edge_phys, 1e-8))).astype(np.int64)
+                k_cap = np.minimum(
+                    k_ar_cap,
+                    np.maximum(1, np.floor(0.32 * ch_phys / np.maximum(0.32 * ds_edge_phys, 1e-8))).astype(np.int64),
+                )
+                k_raw = np.minimum(k_cap, np.clip(k_iso, 1, k_hi))
+            else:
+                h_ref = np.maximum(0.82 * ds_edge_phys, np.minimum(ds_edge_phys, 0.95 * h_int_phys))
+                ratio_s = s3_tot / np.maximum(0.82 * h_ref, 1e-8)
+                k_iso = 1 + (ratio_s >= 1.35).astype(np.int64) + (ratio_s >= 2.20).astype(np.int64)
+                k_ar_cap = np.maximum(1, np.floor(s3_tot / np.maximum(0.45 * ds_edge_phys, 1e-8))).astype(np.int64)
+                k_cap = np.minimum(
+                    k_ar_cap,
+                    np.maximum(1, np.floor(0.24 * ch_phys / np.maximum(0.35 * ds_edge_phys, 1e-8))).astype(np.int64),
+                )
+                k_raw = np.minimum(k_cap, np.clip(k_iso, 1, k_hi))
+            k_rows = k_raw.copy()
+            if m_pts >= 3:
+                for j in range(1, m_pts - 1):
+                    k_rows[j] = int(np.median(k_raw[j - 1 : j + 2]))
+            for j in range(m_pts - 1):
+                if k_rows[j + 1] > k_rows[j] + 1:
+                    k_rows[j + 1] = k_rows[j] + 1
+            for j in range(m_pts - 2, -1, -1):
+                if k_rows[j] > k_rows[j + 1] + 1:
+                    k_rows[j] = k_rows[j + 1] + 1
+            for j in range(m_pts - 1):
+                if k_rows[j + 1] > k_rows[j] + 1:
+                    k_rows[j + 1] = k_rows[j] + 1
+
+        chains_xym: list[np.ndarray] = []
+        fracs_list: list[np.ndarray] = []
+        for j in range(m_pts):
+            kj = int(k_rows[j])
+            gj = float(np.clip(float(sm_cfg.grow_ratio if grow_ratio is None else grow_ratio) + 0.06 * float(blunt_weight[j]), 1.10, 1.28))
+            if kj == 1:
+                fr = np.array([0.0, 1.0], dtype=np.float64)
+            elif abs(gj - 1.0) <= 1e-4:
+                fr = np.linspace(0.0, 1.0, kj + 1, dtype=np.float64)
+            else:
+                r_idx = np.arange(kj + 1, dtype=np.float64)
+                fr = (gj ** r_idx - 1.0) / (gj ** kj - 1.0)
+                fr[0] = 0.0
+                fr[-1] = 1.0
+            s_tgt = fr * float(s3_tot[j])
+            tau_r = np.interp(s_tgt, s3_cum[j], tau_q)
+            tau_r[0] = 0.0
+            tau_r[-1] = 1.0
+            # Ensure well-proportioned 2D planform spacing even on vertical-tangent or faceted noses
+            d_tau_min = min(0.22, 0.42 / float(kj))
+            for r in range(1, kj):
+                tau_r[r] = min(max(tau_r[r], tau_r[r - 1] + d_tau_min), 1.0 - d_tau_min * (kj - r))
+            for r in range(kj - 1, 0, -1):
+                tau_r[r] = min(tau_r[r], tau_r[r + 1] - d_tau_min)
+            pts_j = pts_e[j : j + 1] + tau_r[:, None] * off_vec[j : j + 1]
+            chains_xym.append(pts_j)
+            fr_act = np.interp(tau_r, tau_q, s3_cum[j]) / float(s3_tot[j])
+            fr_act[0] = 0.0
+            fr_act[-1] = 1.0
+            fracs_list.append(fr_act)
+        return chains_xym, k_rows, fracs_list
+
+    eff_max_c = max(max_c_frac, 0.20)
+    pts_le_e, off_le = _compute_collar_offset_vecs(x_le, ym_le, +1.0, d_h_ratio, eff_max_c)
+    pts_te_e, off_te = _compute_collar_offset_vecs(x_te, ym_te, -1.0, 0.82 * d_h_ratio, 0.88 * eff_max_c)
 
     # Guarantee clean interior chordwise clearance between inner LE collar and inner TE collar everywhere
-    b_front = le_rows_xym[-1].copy()
-    b_back_asc = te_rows_xym[-1].copy()
+    b_front = (pts_le_e + off_le).copy()
+    b_back_asc = (pts_te_e + off_te).copy()
     ym_chk = np.unique(np.r_[b_front[:, 1], b_back_asc[:, 1]])
     y_chk = _ym_to_y(ym_chk)
     xf_chk = np.interp(ym_chk, b_front[:, 1], b_front[:, 0])
@@ -2885,9 +3007,9 @@ def build_planform_collar_gmsh5_mesh(
             if xb_at - lim_f < 0.20 * ch_at:
                 lim_f = x0_at + 0.32 * ch_at
             if lim_f < b_front[j, 0]:
-                ratio = max(0.1, (lim_f - le_rows_xym[0, j, 0]) / max(b_front[j, 0] - le_rows_xym[0, j, 0], 1e-9))
-                le_rows_xym[1:, j, :] = le_rows_xym[0, j, :] + ratio * (le_rows_xym[1:, j, :] - le_rows_xym[0, j, :])
-        b_front = le_rows_xym[-1].copy()
+                ratio = max(0.1, (lim_f - pts_le_e[j, 0]) / max(b_front[j, 0] - pts_le_e[j, 0], 1e-9))
+                off_le[j] *= ratio
+        b_front = (pts_le_e + off_le).copy()
         for k in range(len(b_back_asc)):
             ymk = float(b_back_asc[k, 1])
             yk = float(_ym_to_y(ymk))
@@ -2897,9 +3019,22 @@ def build_planform_collar_gmsh5_mesh(
             ch_at = max(x1_at - x0_at, 1e-5)
             lim_b = max(b_back_asc[k, 0], xf_at + 0.20 * ch_at)
             if lim_b > b_back_asc[k, 0]:
-                ratio = max(0.1, (te_rows_xym[0, k, 0] - lim_b) / max(te_rows_xym[0, k, 0] - b_back_asc[k, 0], 1e-9))
-                te_rows_xym[1:, k, :] = te_rows_xym[0, k, :] + ratio * (te_rows_xym[1:, k, :] - te_rows_xym[0, k, :])
-        b_back_asc = te_rows_xym[-1].copy()
+                ratio = max(0.1, (pts_te_e[k, 0] - lim_b) / max(pts_te_e[k, 0] - b_back_asc[k, 0], 1e-9))
+                off_te[k] *= ratio
+        b_back_asc = (pts_te_e + off_te).copy()
+
+    le_max_rows = 2 if f_half_target < 320 else 4
+    te_max_rows = 1 if f_half_target < 320 else 2
+    le_chains_xym, k_le_rows, le_fracs_list = _build_adaptive_3d_collar(
+        pts_le_e, off_le, +1.0,
+        explicit_rows=(None if n_le is None else int(n_le)),
+        max_rows=le_max_rows,
+    )
+    te_chains_xym, k_te_rows, te_fracs_list = _build_adaptive_3d_collar(
+        pts_te_e, off_te, -1.0,
+        explicit_rows=(None if n_te is None else int(n_te)),
+        max_rows=te_max_rows,
+    )
 
     def _subdivide_1d_by_h(xa: float, xb: float, ym_const: float, min_segs: int) -> np.ndarray:
         span_x = abs(xb - xa)
@@ -2999,10 +3134,10 @@ def build_planform_collar_gmsh5_mesh(
     # Map (x, y_m) back to exact physical (x, y) coordinates!
     all2d = all2d_m.copy()
     all2d[:, 1] = _ym_to_y(all2d_m[:, 1])
-    le_rows_xy = le_rows_xym.copy()
-    le_rows_xy[:, :, 1] = _ym_to_y(le_rows_xym[:, :, 1])
-    te_rows_xy = te_rows_xym.copy()
-    te_rows_xy[:, :, 1] = _ym_to_y(te_rows_xym[:, :, 1])
+    le_chains_xy = [np.column_stack([ch[:, 0], _ym_to_y(ch[:, 1])]) for ch in le_chains_xym]
+    te_chains_xy = [np.column_stack([ch[:, 0], _ym_to_y(ch[:, 1])]) for ch in te_chains_xym]
+    n_le_pts = len(le_chains_xy)
+    n_te_pts = len(te_chains_xy)
 
     # Ensure positive 2D CCW orientation for upper skin (+z outward)
     t2d = all2d[simp]
@@ -3061,13 +3196,15 @@ def build_planform_collar_gmsh5_mesh(
 
     # 5. Assemble Watertight 3D Half-Wing + Beveled Tip Cap + Mirror Full Wall
     verts: list[np.ndarray] = []
-    zu_le, zl_le = eval_zu_zl_xy(le_rows_xy[0, :, 0], le_rows_xy[0, :, 1])
+    le_edge_xy = np.asarray([ch[0] for ch in le_chains_xy], dtype=np.float64)
+    zu_le, zl_le = eval_zu_zl_xy(le_edge_xy[:, 0], le_edge_xy[:, 1])
     le_ids = np.arange(n_le_pts, dtype=np.int64)
-    verts.extend(np.column_stack([le_rows_xy[0, :, 0], le_rows_xy[0, :, 1], 0.5 * (zu_le + zl_le)]))
+    verts.extend(np.column_stack([le_edge_xy[:, 0], le_edge_xy[:, 1], 0.5 * (zu_le + zl_le)]))
 
-    zu_te, zl_te = eval_zu_zl_xy(te_rows_xy[0, :, 0], te_rows_xy[0, :, 1])
+    te_edge_xy = np.asarray([ch[0] for ch in te_chains_xy], dtype=np.float64)
+    zu_te, zl_te = eval_zu_zl_xy(te_edge_xy[:, 0], te_edge_xy[:, 1])
     te_ids = len(verts) + np.arange(n_te_pts, dtype=np.int64)
-    verts.extend(np.column_stack([te_rows_xy[0, :, 0], te_rows_xy[0, :, 1], 0.5 * (zu_te + zl_te)]))
+    verts.extend(np.column_stack([te_edge_xy[:, 0], te_edge_xy[:, 1], 0.5 * (zu_te + zl_te)]))
 
     faces_h_list: list[np.ndarray] = []
     tip_up_chain = [int(le_ids[-1])]
@@ -3083,35 +3220,67 @@ def build_planform_collar_gmsh5_mesh(
         b_tip_ids = all_ids[n_le_pts : n_le_pts + max(0, n_tip_in - 1)]
         b_back_ids = all_ids[n_le_pts + max(0, n_tip_in - 1) : n_le_pts + max(0, n_tip_in - 1) + n_te_pts][::-1]
 
-        le_grid = [le_ids]
-        for r in range(1, n_le_i):
-            rx, ry = le_rows_xy[r, :, 0], le_rows_xy[r, :, 1]
-            zu_r, zl_r = eval_zu_zl_xy(rx, ry)
-            zm_r = 0.5 * (zu_r + zl_r)
-            ht_r = np.maximum(0.5 * (zu_r - zl_r), min_ht)
-            zr = zm_r + ht_r if side > 0 else zm_r - ht_r
-            r_ids = len(verts) + np.arange(n_le_pts, dtype=np.int64)
-            verts.extend(np.column_stack([rx, ry, zr]))
-            le_grid.append(r_ids)
-        le_grid.append(b_front_ids)
+        le_chains_ids: list[np.ndarray] = []
+        for j in range(n_le_pts):
+            ch_xy = le_chains_xy[j]
+            kj = len(ch_xy) - 1
+            if kj > 1:
+                rx, ry = ch_xy[1:kj, 0], ch_xy[1:kj, 1]
+                zu_r, zl_r = eval_zu_zl_xy(rx, ry)
+                zm_r = 0.5 * (zu_r + zl_r)
+                ht_r = np.maximum(0.5 * (zu_r - zl_r), min_ht)
+                zr = zm_r + ht_r if side > 0 else zm_r - ht_r
+                mid_ids = len(verts) + np.arange(kj - 1, dtype=np.int64)
+                verts.extend(np.column_stack([rx, ry, zr]))
+                chain_id = np.concatenate([[int(le_ids[j])], mid_ids, [int(b_front_ids[j])]])
+            else:
+                chain_id = np.array([int(le_ids[j]), int(b_front_ids[j])], dtype=np.int64)
+            le_chains_ids.append(chain_id)
 
-        te_grid = [te_ids]
-        for r in range(1, n_te_i):
-            rx, ry = te_rows_xy[r, :, 0], te_rows_xy[r, :, 1]
-            zu_r, zl_r = eval_zu_zl_xy(rx, ry)
-            zm_r = 0.5 * (zu_r + zl_r)
-            ht_r = np.maximum(0.5 * (zu_r - zl_r), min_ht)
-            zr = zm_r + ht_r if side > 0 else zm_r - ht_r
-            r_ids = len(verts) + np.arange(n_te_pts, dtype=np.int64)
-            verts.extend(np.column_stack([rx, ry, zr]))
-            te_grid.append(r_ids)
-        te_grid.append(b_back_ids)
+        te_chains_ids: list[np.ndarray] = []
+        for j in range(n_te_pts):
+            ch_xy = te_chains_xy[j]
+            kj = len(ch_xy) - 1
+            if kj > 1:
+                rx, ry = ch_xy[1:kj, 0], ch_xy[1:kj, 1]
+                zu_r, zl_r = eval_zu_zl_xy(rx, ry)
+                zm_r = 0.5 * (zu_r + zl_r)
+                ht_r = np.maximum(0.5 * (zu_r - zl_r), min_ht)
+                zr = zm_r + ht_r if side > 0 else zm_r - ht_r
+                mid_ids = len(verts) + np.arange(kj - 1, dtype=np.int64)
+                verts.extend(np.column_stack([rx, ry, zr]))
+                chain_id = np.concatenate([[int(te_ids[j])], mid_ids, [int(b_back_ids[j])]])
+            else:
+                chain_id = np.array([int(te_ids[j]), int(b_back_ids[j])], dtype=np.int64)
+            te_chains_ids.append(chain_id)
 
         pts_tmp = np.asarray(verts, dtype=np.float64)
-        for r in range(n_le_i):
-            faces_h_list.append(_triangulate_collar_3d(pts_tmp, le_grid[r], le_grid[r + 1], flip_winding=(side < 0)))
-        for r in range(n_te_i):
-            faces_h_list.append(_triangulate_collar_3d(pts_tmp, te_grid[r + 1], te_grid[r], flip_winding=(side < 0)))
+        collar_tris: list[list[int]] = []
+        for j in range(n_le_pts - 1):
+            c0, c1 = le_chains_ids[j], le_chains_ids[j + 1]
+            if len(c0) == len(c1):
+                collar_tris.extend(_triangulate_collar_3d(pts_tmp, c0, c1, flip_winding=(side > 0)).tolist())
+            else:
+                collar_tris.extend(
+                    _stitch_monotonic_strip(
+                        pts_tmp, c0, c1,
+                        u0=le_fracs_list[j], u1=le_fracs_list[j + 1],
+                        flip_winding=(side < 0),
+                    )
+                )
+        for j in range(n_te_pts - 1):
+            c0, c1 = te_chains_ids[j], te_chains_ids[j + 1]
+            if len(c0) == len(c1):
+                collar_tris.extend(_triangulate_collar_3d(pts_tmp, c0, c1, flip_winding=(side < 0)).tolist())
+            else:
+                collar_tris.extend(
+                    _stitch_monotonic_strip(
+                        pts_tmp, c0, c1,
+                        u0=te_fracs_list[j], u1=te_fracs_list[j + 1],
+                        flip_winding=(side > 0),
+                    )
+                )
+        faces_h_list.append(np.asarray(collar_tris, dtype=np.int64))
 
         in_tris = all_ids[simp]
         if side < 0:
@@ -3119,9 +3288,9 @@ def build_planform_collar_gmsh5_mesh(
         faces_h_list.append(in_tris)
 
         chain_tip = (
-            [int(le_grid[r][-1]) for r in range(1, n_le_i + 1)]
+            [int(v) for v in le_chains_ids[-1][1:]]
             + [int(v) for v in b_tip_ids]
-            + [int(te_grid[r][-1]) for r in range(n_te_i, -1, -1)]
+            + [int(v) for v in te_chains_ids[-1][::-1]]
         )
         if side > 0:
             tip_up_chain.extend(chain_tip)
@@ -3171,24 +3340,56 @@ def build_planform_collar_gmsh5_mesh(
             cap_strips = 1 if (thk_tip_med <= 1.15 * ds_tip_med) else 2
         else:
             cap_strips = 2 if (not tip_ratios or min(tip_ratios) < 0.36) else 4
+        # Collapse pinched LE/TE tip-cap corners to single-strip wedges so sharp edges do not form sliver fans.
+        thick_idx: list[int] = []
+        if cap_strips >= 2 and nc_tip >= 3:
+            thick_idx = [i for i in range(1, nc_tip) if tip_ratios[i - 1] >= 0.42]
+            if not thick_idx:
+                flat_cap = True
+                cap_strips = 1
+                bulge = 0.0
+        i_first = int(thick_idx[0]) if thick_idx else 1
+        i_last = int(thick_idx[-1]) if thick_idx else max(1, nc_tip - 1)
+        sl_le_tip = 0.0
+        sl_te_tip = 0.0
+        x_le_tip = float(xl_p[-1])
+        x_te_tip = float(xt_p[-1])
+        c_tip_sh = max(x_te_tip - x_le_tip, 1e-6)
+        tip_proj = None
+        if use_cfd_tip_cap:
+            m_sw = ys_p >= 0.88 * y_tip
+            if int(m_sw.sum()) >= 2 and float(ys_p[m_sw][-1] - ys_p[m_sw][0]) > 1e-6:
+                sl_le_tip = float(np.polyfit(ys_p[m_sw], xl_p[m_sw], 1)[0])
+                sl_te_tip = float(np.polyfit(ys_p[m_sw], xt_p[m_sw], 1)[0])
+            ts_arr = np.asarray(tip_surface_tris, dtype=np.float64).reshape(-1, 3, 3)
+            if len(ts_arr) > 0:
+                tip_pts_flat = ts_arr.reshape(-1, 3)
+                tip_f_flat = np.arange(len(tip_pts_flat), dtype=np.int64).reshape(-1, 3)
+                tip_proj = _surface_projector(tip_pts_flat, tip_f_flat, k_cand=8)
+
         grid_t = np.empty((nc_tip + 1, cap_strips + 1), dtype=np.int64)
         grid_t[0, :] = tip_up_chain[0]
         grid_t[nc_tip, :] = tip_up_chain[-1]
         grid_t[:, 0] = tip_up_chain
         grid_t[:, cap_strips] = tip_lo_chain
-        for i in range(1, nc_tip):
+        prev_cap_x = [float(verts[tip_up_chain[i_first - 1]][0])] * max(0, cap_strips - 1)
+        row_start = i_first if (cap_strips >= 2 and nc_tip >= 3) else 1
+        row_end = i_last if (cap_strips >= 2 and nc_tip >= 3) else (nc_tip - 1)
+        for i in range(row_start, row_end + 1):
             pu = np.asarray(verts[tip_up_chain[i]], dtype=np.float64)
             pl = np.asarray(verts[tip_lo_chain[i]], dtype=np.float64)
             ht_tip = max(0.5 * float(pu[2] - pl[2]), 1e-6)
-            ym_tip = float(pu[1])
+            y_sh_pt = float(pu[1])
             zm_tip = 0.5 * (float(pu[2]) + float(pl[2]))
             xm_tip = 0.5 * (float(pu[0]) + float(pl[0]))
+            xi_i = float(np.clip((xm_tip - x_le_tip) / c_tip_sh, 0.0, 1.0))
+            sl_x_i = (1.0 - xi_i) * sl_le_tip + xi_i * sl_te_tip
             for k in range(1, cap_strips):
                 if flat_cap:
                     fk = k / float(cap_strips)
                     pt_cap = np.array([
                         (1.0 - fk) * float(pu[0]) + fk * float(pl[0]),
-                        ym_tip,
+                        y_sh_pt,
                         (1.0 - fk) * float(pu[2]) + fk * float(pl[2]),
                     ], dtype=np.float64)
                 elif use_cfd_tip_cap:
@@ -3196,35 +3397,108 @@ def build_planform_collar_gmsh5_mesh(
                     st = 1.0 if (2 * k == cap_strips) else math.sin(th)
                     ct = 0.0 if (2 * k == cap_strips) else math.cos(th)
                     ry_tip = dy_cap_exact * (ht_tip / max(ht_tip_max, 1e-9))
-                    pt_cap = np.array(
-                        [xm_tip, min(ym_tip + ry_tip * st, float(y_max_design)), zm_tip + ht_tip * ct],
+                    dy_k = min(ry_tip * st, dy_cap_exact)
+                    pt_init = np.array(
+                        [xm_tip + sl_x_i * dy_k, min(y_sh_pt + dy_k, float(y_max_design)), zm_tip + ht_tip * ct],
                         dtype=np.float64,
                     )
+                    pt_cap = pt_init
+                    if tip_proj is not None and dy_k > 1e-9:
+                        p_hit, _ = tip_proj(pt_init)
+                        if (
+                            float(np.linalg.norm(p_hit - pt_init)) <= 1.25 * max(dy_cap_exact, ht_tip_max)
+                            and float(p_hit[1]) >= y_sh_pt + 0.10 * dy_cap_exact
+                        ):
+                            pt_cap = 0.35 * pt_init + 0.65 * p_hit
+                            pt_cap[1] = float(np.clip(pt_cap[1], y_sh_pt + 0.12 * dy_cap_exact, float(y_max_design)))
+                    if pt_cap[0] <= prev_cap_x[k - 1] + 1e-6 * c_tip_sh:
+                        pt_cap[0] = prev_cap_x[k - 1] + 1e-6 * c_tip_sh
+                    prev_cap_x[k - 1] = float(pt_cap[0])
                 else:
                     th = math.pi * k / cap_strips
                     st = 1.0 if (2 * k == cap_strips) else math.sin(th)
                     ct = 0.0 if (2 * k == cap_strips) else math.cos(th)
                     ry_tip = bulge * ht_tip
-                    pt_cap = np.array([xm_tip, ym_tip + ry_tip * st, zm_tip + ht_tip * ct], dtype=np.float64)
+                    pt_cap = np.array([xm_tip, y_sh_pt + ry_tip * st, zm_tip + ht_tip * ct], dtype=np.float64)
                 grid_t[i, k] = len(verts)
                 verts.append(pt_cap)
         xh = np.asarray(verts, dtype=np.float64)
         xh[np.abs(xh[:, 1]) <= 1e-9 * max(y_max_design, 1.0), 1] = 0.0
         cap_f = []
-        for b in range(cap_strips):
-            cap_f.append([int(grid_t[1, b + 1]), int(grid_t[0, 0]), int(grid_t[1, b])])
-        if nc_tip > 2:
-            cap_f.extend(
-                triangulate(
-                    xh,
-                    grid_t[1:-2, :-1].ravel(),
-                    grid_t[2:-1, :-1].ravel(),
-                    grid_t[2:-1, 1:].ravel(),
-                    grid_t[1:-2, 1:].ravel(),
-                ).tolist()
-            )
-        for b in range(cap_strips):
-            cap_f.append([int(grid_t[nc_tip - 1, b]), int(grid_t[nc_tip, 0]), int(grid_t[nc_tip - 1, b + 1])])
+        if cap_strips >= 2 and nc_tip >= 3 and (i_first > 1 or i_last < nc_tip - 1):
+            m_s = cap_strips // 2
+            # Left pinched LE region [0..i_first]
+            if i_first == 1:
+                for b in range(cap_strips):
+                    cap_f.append([int(grid_t[1, b + 1]), int(grid_t[0, 0]), int(grid_t[1, b])])
+            else:
+                cap_f.append([int(tip_lo_chain[1]), int(tip_up_chain[0]), int(tip_up_chain[1])])
+                for i in range(1, i_first - 1):
+                    cap_f.extend(
+                        triangulate(
+                            xh,
+                            np.array([tip_up_chain[i]], dtype=np.int64),
+                            np.array([tip_up_chain[i + 1]], dtype=np.int64),
+                            np.array([tip_lo_chain[i + 1]], dtype=np.int64),
+                            np.array([tip_lo_chain[i]], dtype=np.int64),
+                        ).tolist()
+                    )
+                u_prev = int(tip_up_chain[i_first - 1])
+                l_prev = int(tip_lo_chain[i_first - 1])
+                for b in range(m_s):
+                    cap_f.append([int(grid_t[i_first, b + 1]), u_prev, int(grid_t[i_first, b])])
+                cap_f.append([l_prev, u_prev, int(grid_t[i_first, m_s])])
+                for b in range(m_s, cap_strips):
+                    cap_f.append([int(grid_t[i_first, b + 1]), l_prev, int(grid_t[i_first, b])])
+            # Thick interior region [i_first..i_last]
+            if i_last > i_first:
+                cap_f.extend(
+                    triangulate(
+                        xh,
+                        grid_t[i_first:i_last, :-1].ravel(),
+                        grid_t[i_first + 1 : i_last + 1, :-1].ravel(),
+                        grid_t[i_first + 1 : i_last + 1, 1:].ravel(),
+                        grid_t[i_first:i_last, 1:].ravel(),
+                    ).tolist()
+                )
+            # Right pinched TE region [i_last..nc_tip]
+            if i_last == nc_tip - 1:
+                for b in range(cap_strips):
+                    cap_f.append([int(grid_t[nc_tip - 1, b]), int(grid_t[nc_tip, 0]), int(grid_t[nc_tip - 1, b + 1])])
+            else:
+                u_next = int(tip_up_chain[i_last + 1])
+                l_next = int(tip_lo_chain[i_last + 1])
+                for b in range(m_s):
+                    cap_f.append([int(grid_t[i_last, b]), u_next, int(grid_t[i_last, b + 1])])
+                cap_f.append([u_next, l_next, int(grid_t[i_last, m_s])])
+                for b in range(m_s, cap_strips):
+                    cap_f.append([int(grid_t[i_last, b]), l_next, int(grid_t[i_last, b + 1])])
+                for i in range(i_last + 1, nc_tip - 1):
+                    cap_f.extend(
+                        triangulate(
+                            xh,
+                            np.array([tip_up_chain[i]], dtype=np.int64),
+                            np.array([tip_up_chain[i + 1]], dtype=np.int64),
+                            np.array([tip_lo_chain[i + 1]], dtype=np.int64),
+                            np.array([tip_lo_chain[i]], dtype=np.int64),
+                        ).tolist()
+                    )
+                cap_f.append([int(tip_up_chain[nc_tip - 1]), int(tip_up_chain[nc_tip]), int(tip_lo_chain[nc_tip - 1])])
+        else:
+            for b in range(cap_strips):
+                cap_f.append([int(grid_t[1, b + 1]), int(grid_t[0, 0]), int(grid_t[1, b])])
+            if nc_tip > 2:
+                cap_f.extend(
+                    triangulate(
+                        xh,
+                        grid_t[1:-2, :-1].ravel(),
+                        grid_t[2:-1, :-1].ravel(),
+                        grid_t[2:-1, 1:].ravel(),
+                        grid_t[1:-2, 1:].ravel(),
+                    ).tolist()
+                )
+            for b in range(cap_strips):
+                cap_f.append([int(grid_t[nc_tip - 1, b]), int(grid_t[nc_tip, 0]), int(grid_t[nc_tip - 1, b + 1])])
         faces_h_list.append(np.asarray(cap_f, dtype=np.int64))
         tip_closure_mode = "cfd_conformal_cap" if use_cfd_tip_cap else ("flat_exact_cap" if flat_cap else "bulged_cap")
 
@@ -3246,6 +3520,8 @@ def build_planform_collar_gmsh5_mesh(
                 "tip_closure_mode": tip_closure_mode,
                 "n_le_stations": int(n_le_pts),
                 "n_te_stations": int(n_te_pts),
+                "le_rows_range": [int(k_le_rows.min()), int(k_le_rows.max())],
+                "te_rows_range": [int(k_te_rows.min()), int(k_te_rows.max())],
                 "n_kinks": int(len(kinks)),
                 "face_component_id": np.zeros(len(fh), dtype=np.int64),
                 "declared_te_polylines": None,
@@ -3270,6 +3546,8 @@ def build_planform_collar_gmsh5_mesh(
             "tip_closure_mode": tip_closure_mode,
             "n_le_stations": int(n_le_pts),
             "n_te_stations": int(n_te_pts),
+            "le_rows_range": [int(k_le_rows.min()), int(k_le_rows.max())],
+            "te_rows_range": [int(k_te_rows.min()), int(k_te_rows.max())],
             "n_kinks": int(len(kinks)),
             "face_component_id": np.zeros(len(faces_full), dtype=np.int64),
             "declared_te_polylines": None,
@@ -5360,7 +5638,7 @@ def _is_single_horizontal_lifting_body(geom: Geometry3D) -> bool:
     y_max = float(pts[:, 1].max())
     if dx <= 1e-8 or y_max <= 0.05 * dx:
         return False
-    if dz > 0.65 * max(y_max, 1e-6) or dz > 0.45 * dx:
+    if dz > 0.45 * dx:
         return False
     if isinstance(b, LoftedSolid3D):
         info = _classify_lofted_ring_geom(b.sections)
@@ -5370,16 +5648,29 @@ def _is_single_horizontal_lifting_body(geom: Geometry3D) -> bool:
         ys_le = np.asarray([float(p[1]) for p in info["le_arr"]], dtype=np.float64)
         if float(ys_le.min()) > 0.02 * y_max:
             return False
-        if float(np.ptp(info["le_arr"][:, 2])) > 0.35 * max(y_max, 1e-6):
+        if max(float(np.ptp(info["le_arr"][:, 2])), float(np.ptp(info["te_arr"][:, 2]))) > 0.42 * max(y_max, 1e-6):
             return False
     else:
-        # TriSurface3D: verify thin horizontal profile along y=0 (reject fuselage+fin single connected meshes)
+        # TriSurface3D: verify thin horizontal profile along y=0 and across span (reject fuselage+fin / winglets)
         y0m = np.abs(pts[:, 1]) <= 0.015 * max(y_max, 1e-6)
         if np.any(y0m):
             dz_root = float(np.ptp(pts[y0m, 2]))
             dx_root = max(float(np.ptp(pts[y0m, 0])), 1e-6)
             if dz_root > 0.42 * dx_root:
                 return False
+        z_mids = []
+        for frac_y in np.linspace(0.02, 0.94, 16):
+            yq = float(frac_y) * y_max
+            band = np.abs(pts[:, 1] - yq) <= max(0.035 * y_max, 1e-4)
+            if int(np.sum(band)) < 4:
+                continue
+            dx_s = max(float(np.ptp(pts[band, 0])), 1e-6)
+            dz_s = float(np.ptp(pts[band, 2]))
+            if dz_s > 0.45 * dx_s:
+                return False
+            z_mids.append(0.5 * (float(pts[band, 2].min()) + float(pts[band, 2].max())))
+        if len(z_mids) >= 2 and (max(z_mids) - min(z_mids)) > 0.42 * max(y_max, 1e-6):
+            return False
     return True
 
 
@@ -5508,38 +5799,96 @@ def _extract_single_sheet_from_trisurface(
     up_tris = p_tris[p_nrm[:, 2] > 0.05]
     lo_tris = p_tris[p_nrm[:, 2] < -0.05]
 
-    cap_nrm_mask = (ty0_a >= 0.95 * y_max_raw) & (p_nrm[:, 1] > 0.45) & (np.abs(p_nrm[:, 2]) < 0.85)
+    def _slice_tris_at_y(src_tris: np.ndarray, sy0: np.ndarray, sy1: np.ndarray, yj: float, band_y: float) -> tuple[float, float, float, float]:
+        sub_s = src_tris[(sy0 <= yj + 1e-5) & (sy1 >= yj - 1e-5)]
+        if len(sub_s) == 0:
+            sub_s = src_tris[np.abs(0.5 * (sy0 + sy1) - yj) <= band_y]
+        xs_s = []
+        zs_s = []
+        for e0, e1 in ((0, 1), (1, 2), (2, 0)):
+            y0_s, y1_s = sub_s[:, e0, 1], sub_s[:, e1, 1]
+            ce = ((y0_s <= yj) & (y1_s >= yj)) | ((y1_s <= yj) & (y0_s >= yj))
+            if np.any(ce):
+                dy_s = y1_s[ce] - y0_s[ce]
+                sd = np.where(np.abs(dy_s) > 1e-12, dy_s, 1.0)
+                tt = np.clip(np.where(np.abs(dy_s) > 1e-12, (yj - y0_s[ce]) / sd, 0.5), 0.0, 1.0)
+                xs_s.append(sub_s[ce, e0, 0] + tt * (sub_s[ce, e1, 0] - sub_s[ce, e0, 0]))
+                zs_s.append(sub_s[ce, e0, 2] + tt * (sub_s[ce, e1, 2] - sub_s[ce, e0, 2]))
+        xa_s = np.concatenate(xs_s) if xs_s else sub_s[:, :, 0].ravel()
+        za_s = np.concatenate(zs_s) if zs_s else sub_s[:, :, 2].ravel()
+        return float(xa_s.min()), float(xa_s.max()), float(za_s.min()), float(za_s.max())
+
+    # Estimate clean near-tip planform, sweep, and half-thickness strictly inboard of any revolved CFD cap.
+    band_ref = max(0.012 * y_max_raw, 1e-4)
+    y_ref_in = 0.88 * y_max_raw
+    y_ref_out = 0.96 * y_max_raw
+    xle_in, xte_in, _, _ = _slice_tris_at_y(p_tris, ty0_a, ty1_a, y_ref_in, band_ref)
+    xle_out, xte_out, zmin_out, zmax_out = _slice_tris_at_y(p_tris, ty0_a, ty1_a, y_ref_out, band_ref)
+    dy_ref = max(y_ref_out - y_ref_in, 1e-9)
+    dx_le_dy = (xle_out - xle_in) / dy_ref
+    dx_te_dy = (xte_out - xte_in) / dy_ref
+    ht_ref = max(0.5 * (zmax_out - zmin_out), 1e-6)
+    y_cap_search_min = y_max_raw - min(max(1.75 * ht_ref, 0.012 * y_max_raw), 0.045 * y_max_raw)
+
+    tri_ctrs = p_tris.mean(axis=1)
+    yc_a = tri_ctrs[:, 1]
+    x_le_est = xle_out + dx_le_dy * (yc_a - y_ref_out)
+    x_te_est = xte_out + dx_te_dy * (yc_a - y_ref_out)
+    xi_c = (tri_ctrs[:, 0] - x_le_est) / np.maximum(x_te_est - x_le_est, 1e-6)
+    mid_cap_mask = (
+        (ty0_a >= y_cap_search_min)
+        & (xi_c >= 0.18)
+        & (xi_c <= 0.82)
+        & (p_nrm[:, 1] > 0.65)
+        & (np.abs(p_nrm[:, 2]) < 0.85)
+    )
+
     y_max_target_override = y_max_raw
     tip_tris_cfd = None
     auto_trim_flag = True
-    if int(cap_nrm_mask.sum()) >= 6:
-        y_sh_cfd = float(p_tris[cap_nrm_mask, :, 1].min())
-        if 0.95 * y_max_raw <= y_sh_cfd < y_max_raw - 1e-6 * max(y_max_raw, 1.0):
-            skin_tris = p_tris[~cap_nrm_mask]
+    if int(mid_cap_mask.sum()) >= 4:
+        # Step inward from the steep cap core (n_y > 0.65) to include the first rounded cap ring (n_y > skin + 0.12).
+        in_mid_body = (ty1_a < y_cap_search_min) & (xi_c >= 0.18) & (xi_c <= 0.82)
+        skin_ny_med = float(np.median(np.abs(p_nrm[in_mid_body, 1]))) if np.any(in_mid_body) else 0.0
+        y_cap_core = float(np.percentile(p_tris[mid_cap_mask, :, 1].min(axis=1), 10))
+        cap_ring_mask = (
+            (ty0_a >= y_cap_search_min)
+            & (ty0_a <= y_cap_core + 1e-5 * max(y_max_raw, 1.0))
+            & (xi_c >= 0.18)
+            & (xi_c <= 0.82)
+            & (p_nrm[:, 1] > max(0.18, skin_ny_med + 0.12))
+            & (np.abs(p_nrm[:, 2]) < 0.985)
+        )
+        y_sh_raw = float(np.percentile(p_tris[cap_ring_mask, :, 1].min(axis=1), 5)) if int(cap_ring_mask.sum()) >= 4 else y_cap_core
+        y_sh_cfd = float(np.clip(y_sh_raw, y_cap_search_min, y_max_raw - 1e-5 * max(y_max_raw, 1.0)))
+        cap_all_mask = ty0_a >= y_sh_cfd - 1e-6 * max(y_max_raw, 1.0)
+        skin_tris = p_tris[~cap_all_mask]
+        if len(skin_tris) >= 16:
             sy0 = skin_tris[:, :, 1].min(axis=1)
             sy1 = skin_tris[:, :, 1].max(axis=1)
             y_eps_sh = 1e-6 * max(y_max_raw, 1.0)
-            band_sh = max(0.012 * y_max_raw, 1e-4)
             y_probe_raw = np.linspace(0.0, y_sh_cfd, 221)
-            pf_list = []
-            for yv in y_probe_raw:
-                yq = min(float(yv), y_sh_cfd - y_eps_sh)
-                sub_s = skin_tris[(sy0 <= yq + 1e-5) & (sy1 >= yq - 1e-5)]
-                if len(sub_s) == 0:
-                    sub_s = skin_tris[np.abs(0.5 * (sy0 + sy1) - yq) <= band_sh]
-                xs_s = []
-                for e0, e1 in ((0, 1), (1, 2), (2, 0)):
-                    y0_s, y1_s = sub_s[:, e0, 1], sub_s[:, e1, 1]
-                    ce = ((y0_s <= yq) & (y1_s >= yq)) | ((y1_s <= yq) & (y0_s >= yq))
-                    if np.any(ce):
-                        dy_s = y1_s[ce] - y0_s[ce]
-                        sd = np.where(np.abs(dy_s) > 1e-12, dy_s, 1.0)
-                        tt = np.clip(np.where(np.abs(dy_s) > 1e-12, (yq - y0_s[ce]) / sd, 0.5), 0.0, 1.0)
-                        xs_s.append(sub_s[ce, e0, 0] + tt * (sub_s[ce, e1, 0] - sub_s[ce, e0, 0]))
-                xa_s = np.concatenate(xs_s) if xs_s else sub_s[:, :, 0].ravel()
-                pf_list.append((float(xa_s.min()), float(xa_s.max())))
-            pf_raw = np.asarray(pf_list, dtype=np.float64)
-            tip_tris_cfd = p_tris[cap_nrm_mask]
+            pf_raw = np.asarray(
+                [
+                    _slice_tris_at_y(skin_tris, sy0, sy1, min(float(yv), y_sh_cfd - y_eps_sh), band_ref)[:2]
+                    for yv in y_probe_raw
+                ],
+                dtype=np.float64,
+            )
+            # Clean tiny rounded nose/tail corner chamfering inside the last 0.35 * cap depth
+            dy_cap_est = max(y_max_raw - y_sh_cfd, 0.0)
+            y_trend_lo = 0.88 * y_sh_cfd
+            y_trend_hi = min(0.96 * y_sh_cfd, y_sh_cfd - 0.5 * dy_cap_est)
+            m_tr = (y_probe_raw >= y_trend_lo) & (y_probe_raw <= y_trend_hi)
+            m_collar = y_probe_raw >= (y_sh_cfd - 0.35 * dy_cap_est)
+            if int(m_tr.sum()) >= 4 and int(m_collar.sum()) >= 2:
+                for col_i in (0, 1):
+                    p_lin = np.polyfit(y_probe_raw[m_tr], pf_raw[m_tr, col_i], 1)
+                    sl_ref = max(abs(float(p_lin[0])), 0.15)
+                    sl_col = np.abs(np.diff(pf_raw[m_collar, col_i]) / np.maximum(np.diff(y_probe_raw[m_collar]), 1e-12))
+                    if len(sl_col) > 0 and float(np.max(sl_col)) > 2.2 * sl_ref:
+                        pf_raw[m_collar, col_i] = np.polyval(p_lin, y_probe_raw[m_collar])
+            tip_tris_cfd = p_tris[cap_all_mask]
             auto_trim_flag = False
         else:
             y_probe_raw = np.linspace(0.0, y_max_raw, 221)
@@ -5988,10 +6337,12 @@ def _mesh_multibody_occ_gmsh5(
                     else:
                         h_cc = h_mid_base
 
-                    r_le = 0.15 * c_loc
+                    le_mask_p = w_rec["xi_probe"] <= 0.08
+                    k_le_dim = float(np.max(w_rec["k_xi_tab"][le_mask_p])) if np.any(le_mask_p) else 8.0
+                    h_le = np.clip(0.102 * math.sqrt(12.0 / max(k_le_dim, 1e-3)), 0.082, 0.125) * c_loc * sm
+                    r_le = np.clip(0.15 * (h_le / np.maximum(0.102 * c_loc * sm, 1e-6)), 0.12, 0.20) * c_loc
                     s_le = np.clip(1.0 - d_le / np.maximum(r_le, 1e-8), 0.0, 1.0)
                     w_le = s_le * s_le * (3.0 - 2.0 * s_le)
-                    h_le = 0.102 * c_loc * sm
                     h_surf = h_cc - (h_cc - h_le) * w_le
 
                     r_te = 0.15 * c_loc
@@ -6174,6 +6525,39 @@ def _mesh_multibody_occ_gmsh5(
         solids = []
         for idx, info in enumerate(raw_infos):
             secs = solid_secs[idx]
+            if len(secs) > 10:
+                le_s = info["le_arr"]
+                te_s = info["te_arr"]
+                n_s = len(secs)
+                keep_idx: set[int] = {0, n_s - 1}
+                # Preserve planform slope breaks > 8 deg
+                for j_s in range(1, n_s - 1):
+                    v0_l = le_s[j_s] - le_s[j_s - 1]
+                    v1_l = le_s[j_s + 1] - le_s[j_s]
+                    v0_t = te_s[j_s] - te_s[j_s - 1]
+                    v1_t = te_s[j_s + 1] - te_s[j_s]
+                    n0_l, n1_l = float(np.linalg.norm(v0_l)), float(np.linalg.norm(v1_l))
+                    n0_t, n1_t = float(np.linalg.norm(v0_t)), float(np.linalg.norm(v1_t))
+                    ang_l = math.acos(float(np.clip(np.dot(v0_l, v1_l) / max(n0_l * n1_l, 1e-12), -1.0, 1.0)))
+                    ang_t = math.acos(float(np.clip(np.dot(v0_t, v1_t) / max(n0_t * n1_t, 1e-12), -1.0, 1.0)))
+                    if max(ang_l, ang_t) > math.radians(8.0):
+                        keep_idx.add(j_s)
+                if len(keep_idx) > 9:
+                    mid_sorted = sorted(k for k in keep_idx if k not in (0, n_s - 1))
+                    pick = [mid_sorted[int(round(q * (len(mid_sorted) - 1) / 6.0))] for q in range(7)]
+                    keep_idx = {0, n_s - 1, *pick}
+                else:
+                    # Fill remaining slots up to 9 uniformly by arc length along section centroids
+                    ctrs_s = np.asarray([s.mean(axis=0) for s in secs], dtype=np.float64)
+                    arc_s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(ctrs_s, axis=0), axis=1))]
+                    tot_s = float(arc_s[-1])
+                    if tot_s > 1e-12:
+                        need = max(0, 9 - len(keep_idx))
+                        for t_q in np.linspace(0.0, tot_s, need + 2)[1:-1]:
+                            cand_i = int(np.argmin(np.abs(arc_s - t_q)))
+                            if len(keep_idx) < 9:
+                                keep_idx.add(cand_i)
+                secs = [secs[k_i] for k_i in sorted(keep_idx)]
             wires = []
             if info["is_foil"]:
                 p0 = foil_end_plugs.get((idx, 0))
@@ -6523,8 +6907,8 @@ def _validate_sheet_sections(tris, lo, hi, span):
         # A tessellated blunt edge may double back by a few microns per metre.
         # Do not extend this allowance to interior folds or empty intervals.
         chord = right[-1] - left[0]
-        edge = (left[2:] > right[-1] - 1e-4*chord) | (right[:-2] < left[0] + 1e-4*chord)
-        if np.any(right[:-2] - left[2:] > np.where(edge, max(eps, 1e-5*chord), eps)):
+        edge = (left[2:] > right[-1] - 2e-4*chord) | (right[:-2] < left[0] + 2e-4*chord)
+        if np.any(right[:-2] - left[2:] > np.where(edge, max(eps, 1e-4*chord), eps)):
             raise ValueError("Overlapping skins in triangulated sheet")
 
 

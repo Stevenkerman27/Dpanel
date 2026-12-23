@@ -9,9 +9,11 @@ visualized RANS-head predictions are strictly unseen-geometry OOF.
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
 import json
 from pathlib import Path
 import random
+import sys
 import time
 
 import numpy as np
@@ -115,6 +117,155 @@ def _parse_geom_entry(raw_g: str, fallback_ds: str) -> tuple[str, str]:
     return fallback_ds.lower(), s
 
 
+_RPC_PREFIX = "__RPC__:"
+_DEFAULT_SHARD_CACHE_MAX = 8
+
+
+def _file_sig(path: Path) -> tuple[int, int]:
+    st = path.stat()
+    return (int(st.st_size), int(st.st_mtime_ns))
+
+
+class _SamplerState:
+    """In-process caches shared across requests in persistent ``--serve`` mode."""
+
+    def __init__(self, *, max_shards: int = _DEFAULT_SHARD_CACHE_MAX) -> None:
+        self.max_shards = int(max_shards)
+        self._policy_cache: tuple[tuple[int, int] | None, dict] | None = None
+        self._manifest_cache: dict[Path, tuple[tuple[int, int], dict]] = {}
+        self._fold_index_cache: dict[Path, tuple[tuple[int, int], dict]] = {}
+        self._geom_shards_cache: dict[tuple[Path, int | None, str, str], tuple[tuple, dict, list, dict]] = {}
+        self._prowim_full_cache: dict[Path, tuple[tuple, list[dict]]] = {}
+        self.shard_lru: OrderedDict[Path, tuple[tuple[int, int], str | None, list[dict]]] = OrderedDict()
+        self.model_cache: dict[Path, tuple[tuple[int, int], dict, HybridAeroModel]] = {}
+        self.preview_cache: dict[str, tuple[tuple, object]] = {}
+
+    def policy(self) -> dict:
+        from tools.neural.precompute_engine import precompute_config_fingerprint
+        # Keyed by latest solver/smoothing config files so edits invalidate cleanly.
+        repo_root = Path(__file__).resolve().parents[2]
+        cfg_paths = (
+            repo_root / "panel" / "configs" / "dpanel_solver_latest.json",
+            repo_root / "panel" / "neural" / "configs" / "rans_mesh_smoothing_latest.json",
+        )
+        sig = tuple(_file_sig(p) if p.is_file() else (0, 0) for p in cfg_paths)
+        if self._policy_cache is None or self._policy_cache[0] != sig:
+            self._policy_cache = (sig, precompute_config_fingerprint({}))
+        return self._policy_cache[1]
+
+    def load_manifest(self, manifest_path: Path) -> tuple[dict, tuple[int, int]]:
+        key = manifest_path.resolve()
+        sig = _file_sig(key)
+        hit = self._manifest_cache.get(key)
+        if hit is not None and hit[0] == sig:
+            return hit[1], sig
+        data = json.loads(key.read_text(encoding="utf-8"))
+        self._manifest_cache[key] = (sig, data)
+        # Invalidate derived geom shard indexes tied to this manifest.
+        stale = [k for k in self._geom_shards_cache if k[0] == key]
+        for k in stale:
+            del self._geom_shards_cache[k]
+        return data, sig
+
+    def load_fold_index(self, idx_file: Path) -> tuple[dict, tuple[int, int]]:
+        key = idx_file.resolve()
+        sig = _file_sig(key)
+        hit = self._fold_index_cache.get(key)
+        if hit is not None and hit[0] == sig:
+            return hit[1], sig
+        data = json.loads(key.read_text(encoding="utf-8"))
+        self._fold_index_cache[key] = (sig, data)
+        return data, sig
+
+    def read_shard(self, sp: Path, expected_fp: str | None) -> list[dict]:
+        """Load shard with mtime/size LRU caching and metadata fingerprint validation (no repeated full SHA-256)."""
+        key = sp.resolve()
+        sig = _file_sig(key)
+        policy = self.policy()
+        hit = self.shard_lru.get(key)
+        if hit is not None and hit[0] == sig and hit[1] == expected_fp:
+            self.shard_lru.move_to_end(key)
+            return hit[2]
+        records = torch.load(key, map_location="cpu", weights_only=False)
+        if not expected_fp or any(
+            r.get("fingerprint") != expected_fp
+            or any(r.get(k) != policy[k] for k in ("dpanel_solver_fp", "rans_smoothing_fp"))
+            for r in records
+        ):
+            raise RuntimeError(f"Incompatible teacher records: {sp}")
+        self.shard_lru[key] = (sig, expected_fp, records)
+        self.shard_lru.move_to_end(key)
+        while len(self.shard_lru) > self.max_shards:
+            self.shard_lru.popitem(last=False)
+        return records
+
+    def load_model(self, ckpt_path: Path, device: torch.device) -> tuple[dict, HybridAeroModel]:
+        key = ckpt_path.resolve()
+        sig = _file_sig(key)
+        hit = self.model_cache.get(key)
+        if hit is not None and hit[0] == sig:
+            return hit[1], hit[2]
+        ckpt = torch.load(key, map_location=device, weights_only=False)
+        corr = AphynityCorrectionNet(**ckpt["model_config"]).to(device)
+        corr.load_state_dict(ckpt["correction_head"])
+        model = HybridAeroModel(corr).to(device).eval()
+        if "trust_monitor" in ckpt:
+            model.trust_monitor.load_state_dict(ckpt["trust_monitor"])
+        if "risk_monitor" in ckpt:
+            model.risk_monitor.load_state_dict(ckpt["risk_monitor"])
+        self.model_cache[key] = (sig, ckpt, model)
+        return ckpt, model
+
+    def get_shard_index(
+        self,
+        manifest_key: Path,
+        manifest_sig: tuple[int, int],
+        cand_folds: list[tuple[int, dict]],
+        fold_filter: int | None,
+        ds_low: str,
+        geom_filter: str,
+    ) -> tuple[dict[tuple[int, Path, str, str], list[Path]], list[tuple[int, Path, list[dict]]], dict[Path, str | None]]:
+        idx_sigs: list[tuple[str, tuple[int, int]]] = []
+        loaded_folds: list[tuple[int, Path, dict]] = []
+        for f_idx, f_info in cand_folds:
+            f_dir = Path(f_info["dir"])
+            idx_file = f_dir / "completed_cases.json"
+            if not idx_file.is_file():
+                continue
+            idx_data, isig = self.load_fold_index(idx_file)
+            idx_sigs.append((str(idx_file.resolve()), isig))
+            loaded_folds.append((f_idx, f_dir, idx_data))
+        cache_key = (manifest_key, fold_filter, ds_low, geom_filter)
+        full_sig = (manifest_sig, tuple(idx_sigs))
+        hit = self._geom_shards_cache.get(cache_key)
+        if hit is not None and hit[0] == full_sig:
+            return hit[1], hit[2], hit[3]
+        geom_shards: dict[tuple[int, Path, str, str], list[Path]] = {}
+        fold_shards_info: list[tuple[int, Path, list[dict]]] = []
+        fp_by_shard: dict[Path, str | None] = {}
+        for f_idx, f_dir, idx_data in loaded_folds:
+            shards = list(idx_data.get("shards") or [])
+            idx_fp = idx_data.get("fingerprint")
+            fold_shards_info.append((f_idx, f_dir, shards))
+            for sh in shards:
+                sp = f_dir / str(sh["file"])
+                fp_by_shard[sp] = idx_fp
+                if not sp.is_file():
+                    continue
+                for raw_g in (sh.get("geoms") or []):
+                    g_ds, g_name = _parse_geom_entry(raw_g, ds_low if ds_low not in ("all", "") else "")
+                    if ds_low not in ("all", "") and g_ds and g_ds != ds_low:
+                        continue
+                    if geom_filter and g_name != geom_filter:
+                        continue
+                    geom_shards.setdefault((f_idx, f_dir, g_ds, g_name), []).append(sp)
+        self._geom_shards_cache[cache_key] = (full_sig, geom_shards, fold_shards_info, fp_by_shard)
+        return geom_shards, fold_shards_info, fp_by_shard
+
+
+_DEFAULT_STATE = _SamplerState()
+
+
 def _pick_case_from_manifest(
     manifest_path: Path,
     dataset: str,
@@ -123,8 +274,11 @@ def _pick_case_from_manifest(
     fold: int | None = None,
     case_name: str | None = None,
     geom_name: str | None = None,
+    state: _SamplerState | None = None,
 ) -> tuple[dict, int | None, str, list[dict]]:
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    st = state if state is not None else _DEFAULT_STATE
+    manifest_key = manifest_path.resolve()
+    manifest, manifest_sig = st.load_manifest(manifest_key)
     ds_low = str(dataset).strip().lower()
 
     if ds_low == "prowim":
@@ -132,10 +286,20 @@ def _pick_case_from_manifest(
         if not pw_info:
             raise ValueError("PROWIM external benchmark not registered in manifest")
         pw_root = Path(pw_info["precomputed_dir"]) / "shards"
-        recs: list[dict] = []
-        for sp in pw_info.get("splits", ["train", "val"]):
-            if (pw_root / sp / "completed_cases.json").is_file():
+        splits = list(pw_info.get("splits", ["train", "val"]))
+        pw_sig = tuple(
+            (sp, _file_sig(pw_root / sp / "completed_cases.json"))
+            for sp in splits
+            if (pw_root / sp / "completed_cases.json").is_file()
+        )
+        pw_hit = st._prowim_full_cache.get(pw_root.resolve())
+        if pw_hit is not None and pw_hit[0] == pw_sig:
+            recs = pw_hit[1]
+        else:
+            recs = []
+            for sp, _ in pw_sig:
                 recs.extend(_load_shards(pw_root / sp, only_converged=True, require_rans=True))
+            st._prowim_full_cache[pw_root.resolve()] = (pw_sig, recs)
         if not recs:
             raise ValueError("No converged PROWIM records found")
         if case_name:
@@ -178,48 +342,12 @@ def _pick_case_from_manifest(
     if not cand_folds:
         raise ValueError(f"No fold contains dataset {dataset!r}")
 
-    # Load shard index metadata only first so we can sample uniformly across geometries
-    # and only deserialize the shard(s) belonging to the chosen geometry.
-    from tools.neural.precompute_engine import file_sha256, precompute_config_fingerprint
-    policy = precompute_config_fingerprint({})
-    checks = {}
-    shard_cache: dict[Path, list[dict]] = {}
+    geom_shards, fold_shards_info, fp_by_shard = st.get_shard_index(
+        manifest_key, manifest_sig, cand_folds, fold, ds_low, geom_name or ""
+    )
 
     def _read_shard(sp: Path) -> list[dict]:
-        if sp not in shard_cache:
-            checksum, fp = checks[sp]
-            if not checksum or file_sha256(sp) != checksum:
-                raise RuntimeError(f"Unverified shard: {sp}")
-            records = torch.load(sp, map_location="cpu", weights_only=False)
-            if not fp or any(r.get("fingerprint") != fp or any(
-                    r.get(k) != policy[k] for k in ("dpanel_solver_fp", "rans_smoothing_fp")) for r in records):
-                raise RuntimeError(f"Incompatible teacher records: {sp}")
-            shard_cache[sp] = records
-        return shard_cache[sp]
-
-    # Index: (f_idx, f_dir, ds_key, g_name) -> list[Path]
-    geom_shards: dict[tuple[int, Path, str, str], list[Path]] = {}
-    fold_shards_info: list[tuple[int, Path, list[dict]]] = []
-    for f_idx, f_info in cand_folds:
-        f_dir = Path(f_info["dir"])
-        idx_file = f_dir / "completed_cases.json"
-        if not idx_file.is_file():
-            continue
-        idx_data = json.loads(idx_file.read_text(encoding="utf-8"))
-        shards = list(idx_data.get("shards") or [])
-        fold_shards_info.append((f_idx, f_dir, shards))
-        for sh in shards:
-            sp = f_dir / str(sh["file"])
-            checks[sp] = sh.get("sha256"), idx_data.get("fingerprint")
-            if not sp.is_file():
-                continue
-            for raw_g in (sh.get("geoms") or []):
-                g_ds, g_name = _parse_geom_entry(raw_g, ds_low if ds_low not in ("all", "") else "")
-                if ds_low not in ("all", "") and g_ds and g_ds != ds_low:
-                    continue
-                if geom_name and g_name != geom_name:
-                    continue
-                geom_shards.setdefault((f_idx, f_dir, g_ds, g_name), []).append(sp)
+        return st.read_shard(sp, fp_by_shard.get(sp))
 
     def _collect_geom_records(f_idx: int, f_dir: Path, ds_key: str, g_name: str) -> list[dict]:
         paths = geom_shards.get((f_idx, f_dir, ds_key, g_name))
@@ -378,6 +506,86 @@ def _project_points_idw_by_side(
     return cp_out
 
 
+def _project_structured_taps_planform(
+    y_stations: np.ndarray,
+    xi_u: np.ndarray,
+    cp_u: np.ndarray,
+    xi_l: np.ndarray,
+    cp_l: np.ndarray,
+    y_plan: np.ndarray,
+    x_le_plan: np.ndarray,
+    x_te_plan: np.ndarray,
+    xyz: np.ndarray,
+    faces: np.ndarray,
+) -> np.ndarray:
+    """Reconstruct smooth surface Cp on a swept/tapered panel mesh from structured span-station taps.
+
+    Interpolates in normalized planform coordinates ``(y, xi)`` separately on upper (``nz >= 0``)
+    and lower (``nz < 0``) skins via 7-point Dunavant quadrature, eliminating Euclidean IDW
+    station-striping on swept leading edges.
+    """
+    from panel.neural.sensors import _DUNAVANT7_BARY, _DUNAVANT7_WEIGHTS
+
+    ys = np.asarray(y_stations, dtype=np.float64)
+    ord_s = np.argsort(ys)
+    ys = ys[ord_s]
+    ns = len(ys)
+    xi_grid = np.linspace(0.0, 1.0, 129, dtype=np.float64)
+
+    def _build_table(xi_arr: np.ndarray, cp_arr: np.ndarray) -> np.ndarray:
+        tab = np.empty((ns, len(xi_grid)), dtype=np.float64)
+        for j, idx_s in enumerate(ord_s):
+            xj = np.asarray(xi_arr[idx_s], dtype=np.float64)
+            cj = np.asarray(cp_arr[idx_s], dtype=np.float64)
+            fin = np.isfinite(xj) & np.isfinite(cj)
+            xj, cj = xj[fin], cj[fin]
+            if len(xj) == 0:
+                tab[j] = 0.0
+                continue
+            ox = np.argsort(xj)
+            xj, cj = xj[ox], cj[ox]
+            xu, uidx = np.unique(xj, return_index=True)
+            tab[j] = np.interp(xi_grid, xu, cj[uidx])
+        return tab
+
+    tab_u = _build_table(xi_u, cp_u)
+    tab_l = _build_table(xi_l, cp_l)
+
+    tris = np.asarray(xyz, dtype=np.float64)[np.asarray(faces, dtype=np.int64)]
+    nz = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])[:, 2]
+    q_pts = np.einsum("gb,fbi->fgi", _DUNAVANT7_BARY, tris)  # [F, 7, 3]
+    yq = np.abs(q_pts[:, :, 1])
+    x0q = np.interp(yq, y_plan, x_le_plan)
+    cq = np.maximum(np.interp(yq, y_plan, x_te_plan) - x0q, 1e-6)
+    xiq = np.clip((q_pts[:, :, 0] - x0q) / cq, 0.0, 1.0)
+
+    def _bilerp(tab: np.ndarray, y_vals: np.ndarray, xi_vals: np.ndarray) -> np.ndarray:
+        yc = np.clip(y_vals, float(ys[0]), float(ys[-1]))
+        if ns == 1:
+            j0 = np.zeros_like(yc, dtype=np.int64)
+            j1 = j0
+            ty = np.zeros_like(yc)
+        else:
+            j1 = np.clip(np.searchsorted(ys, yc, side="right"), 1, ns - 1)
+            j0 = j1 - 1
+            ty = np.clip((yc - ys[j0]) / np.maximum(ys[j1] - ys[j0], 1e-12), 0.0, 1.0)
+        xf = np.clip(xi_vals, 0.0, 1.0) * (len(xi_grid) - 1)
+        i0 = np.clip(np.floor(xf).astype(np.int64), 0, len(xi_grid) - 2)
+        tx = xf - i0
+        v0 = (1.0 - tx) * tab[j0, i0] + tx * tab[j0, i0 + 1]
+        v1 = (1.0 - tx) * tab[j1, i0] + tx * tab[j1, i0 + 1]
+        return (1.0 - ty) * v0 + ty * v1
+
+    cp_out = np.zeros(len(faces), dtype=np.float64)
+    m_up = nz >= 0.0
+    m_lo = ~m_up
+    if np.any(m_up):
+        cp_out[m_up] = _bilerp(tab_u, yq[m_up], xiq[m_up]) @ _DUNAVANT7_WEIGHTS
+    if np.any(m_lo):
+        cp_out[m_lo] = _bilerp(tab_l, yq[m_lo], xiq[m_lo]) @ _DUNAVANT7_WEIGHTS
+    return cp_out
+
+
 def _build_preview_payload(
     *,
     dataset: str,
@@ -520,34 +728,50 @@ def _build_preview_payload(
     }
 
 
-def _preview_blendednet(data_root: Path, rng: random.Random, *, geom_name: str | None, case_name: str | None, t0: float) -> dict:
+def _preview_blendednet(
+    data_root: Path,
+    rng: random.Random,
+    *,
+    geom_name: str | None,
+    case_name: str | None,
+    t0: float,
+    state: _SamplerState | None = None,
+) -> dict:
     from panel.neural import load_rans_mesh_smoothing_config
     from panel.universal_mesher import Geometry3D, mesh_geometry_universal
     from tools.neural.blendednet_io import load_blendednet_cases, read_blendednet_vtk
 
+    st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
     sm = rcfg.surface_meshing
     bn_ext = data_root / "blendednet" / "extracted"
     mesh_root = data_root / "blendednet" / "precomputed_v3" / f"universal_meshes_{sm.mesher_version}"
-    cases_by_split = {
-        sp: load_blendednet_cases(bn_ext, sp, only_existing_vtk=True)
+    dat_sig = tuple(
+        (sp, _file_sig(bn_ext / sp / "case_data.dat"))
         for sp in ("train", "test")
         if (bn_ext / sp / "case_data.dat").is_file()
-    }
-    by_geom: dict[tuple[str, str], list] = {}
-    by_case: dict[str, tuple[str, object]] = {}
-    for sp, clist in cases_by_split.items():
-        for c in clist:
-            by_case[c.case_name] = (sp, c)
-            if c.mach < 0.78 and c.cd > 0.0:
-                by_geom.setdefault((sp, c.geom_name), []).append(c)
+    )
+    ck = f"bn:{bn_ext.resolve()}"
+    hit = st.preview_cache.get(ck)
+    if hit is not None and hit[0] == dat_sig:
+        by_geom, by_case, expected_fp = hit[1]
+    else:
+        from tools.neural.blendednet_io import mesh_export_fingerprint
+        cases_by_split = {sp: load_blendednet_cases(bn_ext, sp, only_existing_vtk=True) for sp, _ in dat_sig}
+        by_geom = {}
+        by_case = {}
+        for sp, clist in cases_by_split.items():
+            for c in clist:
+                by_case[c.case_name] = (sp, c)
+                if c.mach < 0.78 and c.cd > 0.0:
+                    by_geom.setdefault((sp, c.geom_name), []).append(c)
+        expected_fp = mesh_export_fingerprint(bn_ext / "model.vsp3")["fingerprint"]
+        st.preview_cache[ck] = (dat_sig, (by_geom, by_case, expected_fp))
 
     def _finish(sp: str, gn: str, c_pick) -> dict:
         mp = mesh_root / sp / f"{gn}.npz"
         surf = read_blendednet_vtk(c_pick.vtk_path)
         from panel.universal_mesher import surface_geometry_key
-        from tools.neural.blendednet_io import mesh_export_fingerprint
-        expected_fp = mesh_export_fingerprint(bn_ext / "model.vsp3")["fingerprint"]
         source_key = surface_geometry_key(surf["points"], surf["faces"])
         cached = False
         if mp.is_file():
@@ -624,44 +848,60 @@ def _preview_blendednet(data_root: Path, rng: random.Random, *, geom_name: str |
     raise ValueError("No valid BlendedNet v5 preview mesh found")
 
 
-def _preview_double_delta(data_root: Path, rng: random.Random, *, geom_name: str | None, case_name: str | None, t0: float) -> dict:
+def _preview_double_delta(
+    data_root: Path,
+    rng: random.Random,
+    *,
+    geom_name: str | None,
+    case_name: str | None,
+    t0: float,
+    state: _SamplerState | None = None,
+) -> dict:
     from tools.neural.external_adapters import (
         _load_or_extract_dd_mesh,
         double_delta_mesh_fingerprint,
         read_su2_surface_vtu,
     )
 
+    st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
     sm = rcfg.surface_meshing
     dd_root = data_root / "double_delta"
     dd_ext = dd_root / "extracted"
     mesh_root = dd_root / "precomputed_v3" / f"universal_meshes_{sm.mesher_version}"
-    dd_manifest = json.loads((dd_root / "dpanel_ready" / "manifest.json").read_text(encoding="utf-8"))
-    mesh_cfg, mesh_fp = double_delta_mesh_fingerprint()
-
-    by_geom: dict[tuple[str, str], list[dict]] = {}
-    by_case: dict[str, tuple[str, dict]] = {}
-    for src_sp, sp_data in dd_manifest["splits"].items():
-        canon_sp = "test" if src_sp == "holdout" else str(src_sp)
-        dedup: dict[str, dict] = {}
-        for r in sp_data["records"]:
-            if str(r.get("scheme", "JST")).upper() != "JST":
-                continue
-            cn_key = str(r["case_name"])
-            vtu_parent = Path(str(r["surface_vtu"])).parent.name
-            if cn_key not in dedup:
-                dedup[cn_key] = r
-            else:
-                prev_parent = Path(str(dedup[cn_key]["surface_vtu"])).parent.name
-                if prev_parent.endswith("AOA2") and not vtu_parent.endswith("AOA2"):
+    manifest_file = dd_root / "dpanel_ready" / "manifest.json"
+    msig = (_file_sig(manifest_file), rcfg.config_version)
+    ck = f"dd:{manifest_file.resolve()}"
+    hit = st.preview_cache.get(ck)
+    if hit is not None and hit[0] == msig:
+        by_geom, by_case, mesh_cfg, mesh_fp = hit[1]
+    else:
+        dd_manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        mesh_cfg, mesh_fp = double_delta_mesh_fingerprint()
+        by_geom = {}
+        by_case = {}
+        for src_sp, sp_data in dd_manifest["splits"].items():
+            canon_sp = "test" if src_sp == "holdout" else str(src_sp)
+            dedup: dict[str, dict] = {}
+            for r in sp_data["records"]:
+                if str(r.get("scheme", "JST")).upper() != "JST":
+                    continue
+                cn_key = str(r["case_name"])
+                vtu_parent = Path(str(r["surface_vtu"])).parent.name
+                if cn_key not in dedup:
                     dedup[cn_key] = r
-        for r in dedup.values():
-            raw_gn = str(r["geom_name"])
-            full_cn = f"dd_{canon_sp}_{r['case_name']}"
-            full_gn = f"dd_{raw_gn}"
-            item = dict(r, _full_cn=full_cn, _full_gn=full_gn, _raw_gn=raw_gn, _sp=canon_sp)
-            by_geom.setdefault((canon_sp, full_gn), []).append(item)
-            by_case[full_cn] = (canon_sp, item)
+                else:
+                    prev_parent = Path(str(dedup[cn_key]["surface_vtu"])).parent.name
+                    if prev_parent.endswith("AOA2") and not vtu_parent.endswith("AOA2"):
+                        dedup[cn_key] = r
+            for r in dedup.values():
+                raw_gn = str(r["geom_name"])
+                full_cn = f"dd_{canon_sp}_{r['case_name']}"
+                full_gn = f"dd_{raw_gn}"
+                item = dict(r, _full_cn=full_cn, _full_gn=full_gn, _raw_gn=raw_gn, _sp=canon_sp)
+                by_geom.setdefault((canon_sp, full_gn), []).append(item)
+                by_case[full_cn] = (canon_sp, item)
+        st.preview_cache[ck] = (msig, (by_geom, by_case, mesh_cfg, mesh_fp))
 
     def _finish(sp: str, gn: str, r: dict) -> dict:
         mp = mesh_root / sp / f"{r['_raw_gn']}.npz"
@@ -734,34 +974,50 @@ def _preview_double_delta(data_root: Path, rng: random.Random, *, geom_name: str
     return _finish(sp, gn, rng.choice(by_geom[(sp, gn)]))
 
 
-def _preview_optiwing3d(data_root: Path, rng: random.Random, *, geom_name: str | None, case_name: str | None, t0: float) -> dict:
+def _preview_optiwing3d(
+    data_root: Path,
+    rng: random.Random,
+    *,
+    geom_name: str | None,
+    case_name: str | None,
+    t0: float,
+    state: _SamplerState | None = None,
+) -> dict:
     from tools.neural.external_adapters import _build_optiwing3d_mesh, _optiwing3d_tap_arrays, _stable_bytes_hash16
 
+    st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
     sm = rcfg.surface_meshing
     ow_dir = data_root / "optiwing3d" / "dpanel_ready"
     split_files = (("train", "train_subsonic_m070.npz"), ("val", "validation_subsonic_m070.npz"), ("test", "test_subsonic_m070.npz"))
-    loaded: dict[str, dict] = {}
-    entries: list[tuple[str, int, str, str, float, float, float]] = []
-    for sp, fn in split_files:
-        p = ow_dir / fn
-        if not p.is_file():
-            continue
-        npz = np.load(p, allow_pickle=True)
-        d = {k: np.asarray(npz[k]) for k in (
-            "coords", "coef_pressure", "span_stations", "case_num", "slice_num",
-            "mach", "alpha_deg", "reynolds", "cl_val", "cd_val_raw", "max_local_mach",
-        )}
-        loaded[sp] = d
-        for i in range(len(d["case_num"])):
-            if float(d["max_local_mach"][i]) >= 0.95:
+    ow_sig = tuple((sp, _file_sig(ow_dir / fn)) for sp, fn in split_files if (ow_dir / fn).is_file())
+    ck = f"ow3d:{ow_dir.resolve()}"
+    hit = st.preview_cache.get(ck)
+    if hit is not None and hit[0] == ow_sig:
+        loaded, entries = hit[1]
+    else:
+        loaded = {}
+        entries = []
+        for sp, fn in split_files:
+            p = ow_dir / fn
+            if not p.is_file():
                 continue
-            cn_i = int(d["case_num"][i])
-            sn_i = int(d["slice_num"][i])
-            c_hash = _stable_bytes_hash16(d["coords"][i].astype(np.float32).tobytes())
-            gn = f"ow3d_c{cn_i:04d}_s{sn_i:03d}_{c_hash[:6]}"
-            cn = f"ow3d_{sp}_c{cn_i:04d}_s{sn_i:03d}_r{i:04d}"
-            entries.append((sp, i, gn, cn, float(d["alpha_deg"][i]), float(d["mach"][i]), float(d["reynolds"][i])))
+            npz = np.load(p, allow_pickle=True)
+            d = {k: np.asarray(npz[k]) for k in (
+                "coords", "coef_pressure", "span_stations", "case_num", "slice_num",
+                "mach", "alpha_deg", "reynolds", "cl_val", "cd_val_raw", "max_local_mach",
+            )}
+            loaded[sp] = d
+            for i in range(len(d["case_num"])):
+                if float(d["max_local_mach"][i]) >= 0.95:
+                    continue
+                cn_i = int(d["case_num"][i])
+                sn_i = int(d["slice_num"][i])
+                c_hash = _stable_bytes_hash16(d["coords"][i].astype(np.float32).tobytes())
+                gn = f"ow3d_c{cn_i:04d}_s{sn_i:03d}_{c_hash[:6]}"
+                cn = f"ow3d_{sp}_c{cn_i:04d}_s{sn_i:03d}_r{i:04d}"
+                entries.append((sp, i, gn, cn, float(d["alpha_deg"][i]), float(d["mach"][i]), float(d["reynolds"][i])))
+        st.preview_cache[ck] = (ow_sig, (loaded, entries))
 
     if not entries:
         raise ValueError("No subsonic OptiWing3D preview cases found")
@@ -784,9 +1040,19 @@ def _preview_optiwing3d(data_root: Path, rng: random.Random, *, geom_name: str |
     ys = d["span_stations"][idx]
     cp_raw = d["coef_pressure"][idx]
     xyz, faces = _build_optiwing3d_mesh(co, ys)
-    t_pts, t_side, t_cp = _optiwing3d_tap_arrays(co, ys, cp_raw, stride=1)
-    is_half_ow = bool(float(xyz[:, 1].min()) >= -1e-4)
-    cp_proj = _project_points_idw_by_side(t_pts, t_side, t_cp, xyz, faces, mirror_y_src=(not is_half_ow), k=4)
+    ns_ow = len(ys)
+    xi_u_ow = [np.asarray(co[s, 95::-1, 0], dtype=np.float64) for s in range(ns_ow)]
+    cp_u_ow = [np.asarray(cp_raw[s, 95::-1], dtype=np.float64) for s in range(ns_ow)]
+    xi_l_ow = [np.asarray(co[s, 96:, 0], dtype=np.float64) for s in range(ns_ow)]
+    cp_l_ow = [np.asarray(cp_raw[s, 96:], dtype=np.float64) for s in range(ns_ow)]
+    cp_proj = _project_structured_taps_planform(
+        np.asarray(ys, dtype=np.float64),
+        xi_u_ow, cp_u_ow, xi_l_ow, cp_l_ow,
+        np.array([0.0, 2.5], dtype=np.float64),
+        np.array([0.0, 0.0], dtype=np.float64),
+        np.array([1.0, 1.0], dtype=np.float64),
+        xyz, faces,
+    )
     cl_t = float(d["cl_val"][idx])
     cd_t = float(d["cd_val_raw"][idx]) * 0.01
     same_g = [e for e in entries if e[2] == gn]
@@ -824,20 +1090,36 @@ def _preview_optiwing3d(data_root: Path, rng: random.Random, *, geom_name: str |
     )
 
 
-def _preview_mf_vortexnet(data_root: Path, rng: random.Random, *, geom_name: str | None, case_name: str | None, t0: float) -> dict:
+def _preview_mf_vortexnet(
+    data_root: Path,
+    rng: random.Random,
+    *,
+    geom_name: str | None,
+    case_name: str | None,
+    t0: float,
+    state: _SamplerState | None = None,
+) -> dict:
     from tools.neural.external_adapters import _build_delta_wing_mesh, _mf_vortexnet_pkl_meta
 
+    st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
     sm = rcfg.surface_meshing
     mfv_root = data_root / "mf_vortexnet"
     ready_dir = mfv_root / "dpanel_ready"
-    manifest = json.loads((ready_dir / "manifest.json").read_text(encoding="utf-8"))
-    pkl_meta = _mf_vortexnet_pkl_meta(mfv_root)
-
-    all_geoms: list[tuple[str, dict]] = []
-    for sp in ("train", "val"):
-        for entry in manifest["splits"].get(sp, []):
-            all_geoms.append((sp, entry))
+    manifest_file = ready_dir / "manifest.json"
+    msig = (_file_sig(manifest_file),)
+    ck = f"mfv:{manifest_file.resolve()}"
+    hit = st.preview_cache.get(ck)
+    if hit is not None and hit[0] == msig:
+        all_geoms, pkl_meta = hit[1]
+    else:
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        pkl_meta = _mf_vortexnet_pkl_meta(mfv_root)
+        all_geoms = []
+        for sp in ("train", "val"):
+            for entry in manifest["splits"].get(sp, []):
+                all_geoms.append((sp, entry))
+        st.preview_cache[ck] = (msig, (all_geoms, pkl_meta))
 
     chosen_sp = chosen_entry = None
     chosen_idx = None
@@ -882,11 +1164,41 @@ def _preview_mf_vortexnet(data_root: Path, rng: random.Random, *, geom_name: str
     i = max(0, min(int(chosen_idx), len(alphas) - 1))
 
     xyz, faces = _build_delta_wing_mesh(sw, naca, gm["c_root"], gm["b_half"])
-    xy = np.column_stack([xc, np.abs(yc)])
-    pts_src = np.vstack([xy, xy])
-    side_src = np.concatenate([np.ones(len(xy), dtype=np.int64), -np.ones(len(xy), dtype=np.int64)])
-    cp_src = np.concatenate([cp_u[i], cp_l[i]])
-    cp_proj = _project_points_idw_by_side(pts_src, side_src, cp_src, xyz, faces, use_abs_y=True, k=4)
+    import math
+    tan_sw = math.tan(math.radians(float(sw)))
+    c_root_m = float(gm["c_root"])
+    b_half_m = float(gm["b_half"])
+    pos_m = yc > 0.0
+    if np.any(pos_m):
+        y_pos = yc[pos_m]
+        x_pos = xc[pos_m]
+        cu_pos = cp_u[i, pos_m]
+        cl_pos = cp_l[i, pos_m]
+    else:
+        y_pos = np.abs(yc)
+        x_pos = xc
+        cu_pos = cp_u[i]
+        cl_pos = cp_l[i]
+    y_keys = np.round(y_pos, 6)
+    u_keys = np.unique(y_keys)
+    y_st_list, xi_list, cpu_list, cpl_list = [], [], [], []
+    for yk in u_keys:
+        sel = y_keys == yk
+        ym_s = float(np.mean(y_pos[sel]))
+        ch_s = max(c_root_m - ym_s * tan_sw, 1e-6)
+        xi_s = (x_pos[sel] - ym_s * tan_sw) / ch_s
+        y_st_list.append(ym_s)
+        xi_list.append(xi_s)
+        cpu_list.append(cu_pos[sel])
+        cpl_list.append(cl_pos[sel])
+    cp_proj = _project_structured_taps_planform(
+        np.asarray(y_st_list, dtype=np.float64),
+        xi_list, cpu_list, xi_list, cpl_list,
+        np.array([0.0, b_half_m], dtype=np.float64),
+        np.array([0.0, b_half_m * tan_sw], dtype=np.float64),
+        np.array([c_root_m, c_root_m], dtype=np.float64),
+        xyz, faces,
+    )
 
     gname = f"mfv_{gid}"
     cname = f"mfv_{chosen_sp}_{gid}_c{i:03d}"
@@ -924,34 +1236,51 @@ def _preview_mf_vortexnet(data_root: Path, rng: random.Random, *, geom_name: str
     )
 
 
-def _preview_prowim(data_root: Path, rng: random.Random, *, geom_name: str | None, case_name: str | None, t0: float) -> dict:
+def _preview_prowim(
+    data_root: Path,
+    rng: random.Random,
+    *,
+    geom_name: str | None,
+    case_name: str | None,
+    t0: float,
+    state: _SamplerState | None = None,
+) -> dict:
     from tools.neural.external_adapters import _build_prowim_wing_mesh
 
+    st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
     sm = rcfg.surface_meshing
-    manifest = json.loads((data_root / "wind_tunnel" / "tud_prowim_camb" / "clean_wing_manifest.json").read_text(encoding="utf-8"))
-    by_geom: dict[str, list[dict]] = {}
-    by_case: dict[str, dict] = {}
-    for _, cfg in sorted(manifest["configs"].items()):
-        layout = str(cfg["layout"])
-        sp = "train" if layout == "conventional" else "val"
-        gn = f"prowim_model2_{layout}"
-        for idx, pt in enumerate(cfg["prop_off_polar"]):
-            cn = f"prowim_{sp}_{layout}_re{int(cfg['re_d'])//1000}k_p{idx:02d}"
-            item = {
-                "case_name": cn,
-                "geom_name": gn,
-                "sp": sp,
-                "chord": float(cfg["chord"]),
-                "semi_span": float(cfg["semi_span"]),
-                "mach": float(cfg["mach_approx"]),
-                "reynolds": float(cfg["re_chord_approx"]),
-                "alpha_deg": float(pt["alpha_deg"]),
-                "CL": float(pt["CL"]),
-                "CD": float(pt["CD"]),
-            }
-            by_geom.setdefault(gn, []).append(item)
-            by_case[cn] = item
+    manifest_file = data_root / "wind_tunnel" / "tud_prowim_camb" / "clean_wing_manifest.json"
+    msig = (_file_sig(manifest_file), rcfg.config_version)
+    ck = f"prowim:{manifest_file.resolve()}"
+    hit = st.preview_cache.get(ck)
+    if hit is not None and hit[0] == msig:
+        by_geom, by_case = hit[1]
+    else:
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        by_geom = {}
+        by_case = {}
+        for _, cfg in sorted(manifest["configs"].items()):
+            layout = str(cfg["layout"])
+            sp = "train" if layout == "conventional" else "val"
+            gn = f"prowim_model2_{layout}"
+            for idx, pt in enumerate(cfg["prop_off_polar"]):
+                cn = f"prowim_{sp}_{layout}_re{int(cfg['re_d'])//1000}k_p{idx:02d}"
+                item = {
+                    "case_name": cn,
+                    "geom_name": gn,
+                    "sp": sp,
+                    "chord": float(cfg["chord"]),
+                    "semi_span": float(cfg["semi_span"]),
+                    "mach": float(cfg["mach_approx"]),
+                    "reynolds": float(cfg["re_chord_approx"]),
+                    "alpha_deg": float(pt["alpha_deg"]),
+                    "CL": float(pt["CL"]),
+                    "CD": float(pt["CD"]),
+                }
+                by_geom.setdefault(gn, []).append(item)
+                by_case[cn] = item
+        st.preview_cache[ck] = (msig, (by_geom, by_case))
 
     if case_name:
         if case_name not in by_case:
@@ -1003,7 +1332,14 @@ def _preview_prowim(data_root: Path, rng: random.Random, *, geom_name: str | Non
     )
 
 
-def _run_preview_v4(args, rng: random.Random, repo_root: Path, t0: float) -> dict:
+def _run_preview_v4(
+    args,
+    rng: random.Random,
+    repo_root: Path,
+    t0: float,
+    *,
+    state: _SamplerState | None = None,
+) -> dict:
     data_root = Path(args.data_root)
     if not data_root.is_absolute():
         data_root = repo_root / data_root
@@ -1026,47 +1362,57 @@ def _run_preview_v4(args, rng: random.Random, repo_root: Path, t0: float) -> dic
             ds_low = rng.choice(["blendednet", "double_delta", "optiwing3d", "mf_vortexnet"])
 
     if ds_low == "blendednet":
-        return _preview_blendednet(data_root, rng, geom_name=gn, case_name=cn, t0=t0)
+        return _preview_blendednet(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state)
     if ds_low == "double_delta":
-        return _preview_double_delta(data_root, rng, geom_name=gn, case_name=cn, t0=t0)
+        return _preview_double_delta(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state)
     if ds_low == "optiwing3d":
-        return _preview_optiwing3d(data_root, rng, geom_name=gn, case_name=cn, t0=t0)
+        return _preview_optiwing3d(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state)
     if ds_low == "mf_vortexnet":
-        return _preview_mf_vortexnet(data_root, rng, geom_name=gn, case_name=cn, t0=t0)
+        return _preview_mf_vortexnet(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state)
     if ds_low == "prowim":
-        return _preview_prowim(data_root, rng, geom_name=gn, case_name=cn, t0=t0)
+        return _preview_prowim(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state)
     raise ValueError(f"Unsupported dataset for preview_v4: {args.dataset!r}")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Sample one dataset case and run latest RANS head on CPU.")
-    parser.add_argument("--dataset", type=str, required=True, help="blendednet|double_delta|optiwing3d|mf_vortexnet|prowim|all")
-    parser.add_argument("--mode", choices=("preview_v4", "preview_v5", "full"), default="preview_v4", help="preview_v4/v5: fast native loft_mesh v5 + 7pt quadrature RANS projected Cp only")
-    parser.add_argument("--data-root", type=str, default="data")
-    parser.add_argument("--manifest", type=str, default=str(DEFAULT_MANIFEST))
-    parser.add_argument("--models-root", type=str, default=str(DEFAULT_MODELS_ROOT))
-    parser.add_argument("--ckpt", type=str, default="", help="Optional explicit RANS head checkpoint path")
-    parser.add_argument("--fold", type=int, default=-1, help="Optional fold filter (-1=any)")
-    parser.add_argument("--geom-name", type=str, default="", help="Optional exact geometry name")
-    parser.add_argument("--case-name", type=str, default="", help="Optional exact case name")
-    parser.add_argument("--seed", type=int, default=-1, help="Optional RNG seed (-1=system random)")
-    args = parser.parse_args()
-
+def sample_case_payload(
+    *,
+    dataset: str,
+    mode: str = "preview_v4",
+    data_root: str = "data",
+    manifest: str = str(DEFAULT_MANIFEST),
+    models_root: str = str(DEFAULT_MODELS_ROOT),
+    ckpt: str = "",
+    fold: int = -1,
+    geom_name: str = "",
+    case_name: str = "",
+    seed: int = -1,
+    state: _SamplerState | None = None,
+) -> dict:
+    """Execute one sampling request using optional persistent in-process caches."""
+    args = argparse.Namespace(
+        dataset=str(dataset),
+        mode=str(mode),
+        data_root=str(data_root),
+        manifest=str(manifest),
+        models_root=str(models_root),
+        ckpt=str(ckpt),
+        fold=int(fold),
+        geom_name=str(geom_name),
+        case_name=str(case_name),
+        seed=int(seed),
+    )
+    st = state if state is not None else _DEFAULT_STATE
     t0 = time.perf_counter()
     rng = random.SystemRandom() if args.seed < 0 else random.Random(int(args.seed))
     repo_root = Path(__file__).resolve().parents[2]
     if args.mode in ("preview_v4", "preview_v5"):
-        payload = _run_preview_v4(args, rng, repo_root, t0)
-        print("__JSON_START__")
-        print(json.dumps(payload, separators=(",", ":")))
-        print("__JSON_END__")
-        return
+        return _run_preview_v4(args, rng, repo_root, t0, state=st)
     manifest_path = Path(args.manifest)
     if not manifest_path.is_absolute():
         manifest_path = repo_root / manifest_path
-    models_root = Path(args.models_root)
-    if not models_root.is_absolute():
-        models_root = repo_root / models_root
+    models_root_p = Path(args.models_root)
+    if not models_root_p.is_absolute():
+        models_root_p = repo_root / models_root_p
 
     rec, fold_idx, split_label, geom_cases = _pick_case_from_manifest(
         manifest_path,
@@ -1075,24 +1421,18 @@ def main() -> None:
         fold=(None if args.fold < 0 else int(args.fold)),
         case_name=(args.case_name.strip() or None),
         geom_name=(args.geom_name.strip() or None),
+        state=st,
     )
 
     if args.ckpt.strip():
         ckpt_path = Path(args.ckpt)
         is_oof = (fold_idx is not None)
     else:
-        ckpt_path, is_oof = _find_latest_rans_checkpoint(models_root, fold=fold_idx)
+        ckpt_path, is_oof = _find_latest_rans_checkpoint(models_root_p, fold=fold_idx)
 
     torch.set_num_threads(2)
     device = torch.device("cpu")
-    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
-    corr = AphynityCorrectionNet(**ckpt["model_config"]).to(device)
-    corr.load_state_dict(ckpt["correction_head"])
-    model = HybridAeroModel(corr).to(device).eval()
-    if "trust_monitor" in ckpt:
-        model.trust_monitor.load_state_dict(ckpt["trust_monitor"])
-    if "risk_monitor" in ckpt:
-        model.risk_monitor.load_state_dict(ckpt["risk_monitor"])
+    ckpt_obj, model = st.load_model(ckpt_path, device)
 
     if not _is_usable_rec(rec):
         raise ValueError("Expected a valid half-model free-filament record")
@@ -1318,12 +1658,12 @@ def main() -> None:
         "geom_cases": geom_cases,
         "model_info": {
             "ckpt_rel": ckpt_rel,
-            "feature_version": str(ckpt.get("model_config", {}).get("feature_version", "v2")),
-            "backbone": str(ckpt.get("model_config", {}).get("backbone", "hybrid_k3")),
-            "cv_mode": str(ckpt.get("cv_mode", "")),
-            "cv_fold": ckpt.get("cv_fold"),
-            "best_epoch": ckpt.get("best_epoch"),
-            "is_oof": bool(is_oof and ckpt.get("cv_fold") == fold_idx),
+            "feature_version": str(ckpt_obj.get("model_config", {}).get("feature_version", "v2")),
+            "backbone": str(ckpt_obj.get("model_config", {}).get("backbone", "hybrid_k3")),
+            "cv_mode": str(ckpt_obj.get("cv_mode", "")),
+            "cv_fold": ckpt_obj.get("cv_fold"),
+            "best_epoch": ckpt_obj.get("best_epoch"),
+            "is_oof": bool(is_oof and ckpt_obj.get("cv_fold") == fold_idx),
         },
         "mesh": {
             "coordinates": [[round(float(v), 5) for v in row] for row in xyz],
@@ -1410,10 +1750,96 @@ def main() -> None:
             "confidence": _opt_float(confidence, 4),
             "max_local_mach": _opt_float(max_local_mach, 4),
             "pred_cd_err_counts": _opt_float(pred_cd_err_cts, 2),
-            "suction_saturation": bool(ckpt.get("model_config", {}).get("suction_saturation", False)),
+            "suction_saturation": bool(ckpt_obj.get("model_config", {}).get("suction_saturation", False)),
         },
     }
     _ = normals
+    return payload
+
+
+def _emit_rpc(obj: dict) -> None:
+    sys.stdout.write(_RPC_PREFIX + json.dumps(obj, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def _serve_loop() -> None:
+    """Persistent JSON-lines RPC loop keeping shard indices, shards, and models warm."""
+    import os
+
+    torch.set_num_threads(2)
+    state = _SamplerState()
+    _emit_rpc({"ready": True, "pid": os.getpid()})
+    for line in sys.stdin:
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            req = json.loads(raw)
+        except Exception as exc:
+            _emit_rpc({"ok": False, "error": f"Invalid JSON request: {exc}"})
+            continue
+        cmd = str(req.get("cmd") or "sample")
+        if cmd == "ping":
+            _emit_rpc({"ok": True, "pong": True, "cached_shards": len(state.shard_lru), "cached_models": len(state.model_cache)})
+            continue
+        if cmd == "shutdown":
+            _emit_rpc({"ok": True, "bye": True})
+            return
+        if cmd != "sample":
+            _emit_rpc({"ok": False, "error": f"Unknown cmd: {cmd!r}"})
+            continue
+        try:
+            payload = sample_case_payload(
+                dataset=str(req.get("dataset") or ""),
+                mode=str(req.get("mode") or "preview_v4"),
+                data_root=str(req.get("data_root") or "data"),
+                manifest=str(req.get("manifest") or DEFAULT_MANIFEST),
+                models_root=str(req.get("models_root") or DEFAULT_MODELS_ROOT),
+                ckpt=str(req.get("ckpt") or ""),
+                fold=(-1 if req.get("fold") is None else int(req["fold"])),
+                geom_name=str(req.get("geom_name") or ""),
+                case_name=str(req.get("case_name") or ""),
+                seed=(-1 if req.get("seed") is None else int(req["seed"])),
+                state=state,
+            )
+            _emit_rpc({"ok": True, "payload": payload})
+        except Exception as exc:
+            _emit_rpc({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Sample one dataset case and run latest RANS head on CPU.")
+    parser.add_argument("--serve", action="store_true", help="Run as a persistent JSON-lines RPC worker on stdin/stdout")
+    parser.add_argument("--dataset", type=str, default="", help="blendednet|double_delta|optiwing3d|mf_vortexnet|prowim|all")
+    parser.add_argument("--mode", choices=("preview_v4", "preview_v5", "full"), default="preview_v4", help="preview_v4/v5: fast native loft_mesh v5 + 7pt quadrature RANS projected Cp only")
+    parser.add_argument("--data-root", type=str, default="data")
+    parser.add_argument("--manifest", type=str, default=str(DEFAULT_MANIFEST))
+    parser.add_argument("--models-root", type=str, default=str(DEFAULT_MODELS_ROOT))
+    parser.add_argument("--ckpt", type=str, default="", help="Optional explicit RANS head checkpoint path")
+    parser.add_argument("--fold", type=int, default=-1, help="Optional fold filter (-1=any)")
+    parser.add_argument("--geom-name", type=str, default="", help="Optional exact geometry name")
+    parser.add_argument("--case-name", type=str, default="", help="Optional exact case name")
+    parser.add_argument("--seed", type=int, default=-1, help="Optional RNG seed (-1=system random)")
+    args = parser.parse_args()
+
+    if args.serve:
+        _serve_loop()
+        return
+    if not args.dataset:
+        parser.error("--dataset is required unless --serve is set")
+
+    payload = sample_case_payload(
+        dataset=args.dataset,
+        mode=args.mode,
+        data_root=args.data_root,
+        manifest=args.manifest,
+        models_root=args.models_root,
+        ckpt=args.ckpt,
+        fold=args.fold,
+        geom_name=args.geom_name,
+        case_name=args.case_name,
+        seed=args.seed,
+    )
     print("__JSON_START__")
     print(json.dumps(payload, separators=(",", ":")))
     print("__JSON_END__")

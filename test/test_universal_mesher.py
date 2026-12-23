@@ -543,3 +543,100 @@ def test_step2_seam_comp_id_budget_and_stub_filtering():
             assert len(pm.groups) == expected_groups, (
                 f"{fam} tf={tf}: expected {expected_groups} wake groups, got {len(pm.groups)}"
             )
+
+
+def test_v11_low_ar_thick_delta_adaptive_collar_tip_and_tap_preview():
+    """Regression coverage for v11: ultra-low-AR thick delta, adaptive LE layers, swept CFD tip cap, and swept tap preview."""
+    from panel.universal_mesher import Geometry3D, _is_single_horizontal_lifting_body, mesh_geometry_universal
+    from tools.neural.external_adapters import naca4_section
+    from tools.neural.sample_dataset_case import _project_structured_taps_planform
+
+    # 1. Ultra-low-AR thick delta (sw=75 deg, NACA 0024): routes to single-sheet collar mesher with clean AR and adaptive LE rows.
+    c_root = 0.6536
+    sw = 75.0
+    tan75 = math.tan(math.radians(sw))
+    b_half = c_root / tan75
+    yp = np.linspace(0.0, b_half, 201)
+    g_thick_delta = Geometry3D.from_planform(
+        yp, yp * tan75, np.full_like(yp, c_root), lambda u: naca4_section("0024", u)
+    )
+    assert _is_single_horizontal_lifting_body(g_thick_delta) is True
+    xd, fd, md = mesh_geometry_universal(g_thick_delta, target_faces=1350, half_model=True, return_meta=True)
+    assert md["half_stats"]["watertight"] is True
+    qd = compute_mesh_quality_metrics(xd, fd)
+    assert qd["p95_ar"] < 4.5, f"sw75 NACA0024 p95_ar={qd['p95_ar']:.2f}"
+    assert qd["pct_ar_gt_15"] == 0.0, f"sw75 NACA0024 pct_ar_gt_15={qd['pct_ar_gt_15']:.2f}%"
+    le_lo, le_hi = md["le_rows_range"]
+    assert le_hi >= 3 and le_hi > le_lo, f"Expected adaptive LE collar tapering on delta, got {md['le_rows_range']}"
+
+    # 2. Adaptive LE layer count: thick blunt NACA 0024 uses >= as many (and strictly more) root LE rows than razor-thin NACA 0004.
+    y_rect = np.linspace(0.0, 1.5, 81)
+    g_thick = Geometry3D.from_planform(y_rect, np.zeros_like(y_rect), np.ones_like(y_rect), lambda u: naca4_section("0024", u))
+    g_thin = Geometry3D.from_planform(y_rect, np.zeros_like(y_rect), np.ones_like(y_rect), lambda u: naca4_section("0004", u))
+    xt, ft, mt = mesh_geometry_universal(g_thick, target_faces=1200, half_model=True, return_meta=True)
+    xn, fn, mn = mesh_geometry_universal(g_thin, target_faces=1200, half_model=True, return_meta=True)
+    assert mt["half_stats"]["watertight"] is True and mn["half_stats"]["watertight"] is True
+    assert mt["le_rows_range"][1] > mn["le_rows_range"][1], (
+        f"Expected thick NACA0024 LE rows ({mt['le_rows_range']}) > thin NACA0004 ({mn['le_rows_range']})"
+    )
+
+    # 3. Swept 65-deg CFD TriSurface3D with revolved semicircular tip cap: zero unswept wingtip protrusion.
+    y_sh = 1.0
+    tan65 = math.tan(math.radians(65.0))
+    c_sh_0 = 1.0
+    c_sh_1 = 0.45
+    ns_w = 24
+    nc_w = 28
+    u_c = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, nc_w + 1)))
+    ys_w = np.linspace(0.0, y_sh, ns_w + 1)
+    zu_w, zl_w = naca4_section("0012", u_c)
+    ch_w = c_sh_0 + (c_sh_1 - c_sh_0) * (ys_w / y_sh)
+    xl_w = ys_w * tan65
+    xu_arr = xl_w[:, None] + ch_w[:, None] * u_c[None, :]
+    zu_arr = ch_w[:, None] * zu_w[None, :]
+    zl_arr = ch_w[:, None] * zl_w[None, :]
+    # Build closed swept wing with a revolved semicircular tip cap extending to y_max = y_sh + ht_max
+    from tools.neural.external_adapters import loft_symmetric_wing
+    x_raw, f_raw = loft_symmetric_wing(ys_w, xu_arr, zu_arr, xu_arr, zl_arr, cap_panels=6)
+    y_max_raw = float(x_raw[:, 1].max())
+    assert y_max_raw > y_sh + 0.01
+    x_sw, f_sw, m_sw = mesh_geometry_universal(Geometry3D.from_surface(x_raw, f_raw), target_faces=1200, half_model=True, return_meta=True)
+    assert m_sw["half_stats"]["watertight"] is True
+    q_sw = compute_mesh_quality_metrics(x_sw, f_sw)
+    assert q_sw["p95_ar"] < 5.5, f"Swept CFD cap wing p95_ar={q_sw['p95_ar']:.2f}"
+    assert q_sw["pct_ar_gt_15"] < 1.0, f"Swept CFD cap wing pct_ar_gt_15={q_sw['pct_ar_gt_15']:.2f}%"
+    assert q_sw["max_ar"] < 16.0, f"Swept CFD cap wing max_ar={q_sw['max_ar']:.2f}"
+    # Check point-wise LE alignment across [0.95*y_max, 0.99*y_max] follows swept leading edge.
+    band_tip = (x_sw[:, 1] >= 0.95 * y_max_raw) & (x_sw[:, 1] <= 0.99 * y_max_raw)
+    assert np.any(band_tip), "Missing vertices in [0.95*y_max, 0.99*y_max] (tip gap/jump detected)"
+    dx_le = x_sw[band_tip, 0] - x_sw[band_tip, 1] * tan65
+    assert -0.02 * c_sh_1 <= float(dx_le.min()) <= 0.04 * c_sh_1, (
+        f"Swept tip LE deviated: min_dx_le={float(dx_le.min()):.4f} (c_tip={c_sh_1:.4f})"
+    )
+
+    # 4. Planform-normalized (y, xi) structured tap preview projection on 55-deg swept delta eliminates sawtooth.
+    sw55 = 55.0
+    tan55 = math.tan(math.radians(sw55))
+    b55 = c_root / tan55
+    yp55 = np.linspace(0.0, b55, 201)
+    g55 = Geometry3D.from_planform(yp55, yp55 * tan55, np.full_like(yp55, c_root), lambda u: naca4_section("0010", u))
+    x55, f55, _ = mesh_geometry_universal(g55, target_faces=1350, half_model=True, return_meta=True)
+    y_taps = np.linspace(0.024, 0.96 * b55, 15)
+    xi_taps = np.linspace(0.025, 0.975, 30)
+    # Smooth vortex-like suction peak along LE: Cp(y, xi) = -3.8 * sin(pi * y / b)^2 * exp(-18 * xi) - 0.4
+    cpu_t = [-3.8 * math.sin(math.pi * float(yv) / b55) ** 2 * np.exp(-18.0 * xi_taps) - 0.4 for yv in y_taps]
+    cpl_t = [0.4 * np.exp(-6.0 * xi_taps) for _ in y_taps]
+    xi_l = [xi_taps for _ in y_taps]
+    cp_p = _project_structured_taps_planform(
+        y_taps, xi_l, cpu_t, xi_l, cpl_t,
+        np.array([0.0, b55]), np.array([0.0, b55 * tan55]), np.array([c_root, c_root]),
+        x55, f55,
+    )
+    tris55 = x55[f55]
+    ctrs55 = tris55.mean(axis=1)
+    nrms55 = np.cross(tris55[:, 1] - tris55[:, 0], tris55[:, 2] - tris55[:, 0])
+    on_le_v = np.isclose(x55[:, 0], x55[:, 1] * tan55, atol=1e-4) & (np.abs(x55[:, 2]) < 1e-5)
+    row1_up = np.where((nrms55[:, 2] > 0) & (on_le_v[f55].sum(axis=1) == 2) & (ctrs55[:, 1] < 0.85 * b55))[0]
+    row1_up = row1_up[np.argsort(ctrs55[row1_up, 1])]
+    d2_rms = float(np.sqrt(np.mean(np.diff(cp_p[row1_up], 2) ** 2)))
+    assert d2_rms < 0.03, f"Expected smooth LE preview Cp (d2_rms < 0.03), got {d2_rms:.4f}"

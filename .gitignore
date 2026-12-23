@@ -38,6 +38,7 @@ models/**/*.npz
 models/**/*.npy
 models/**/*.png
 models/**/*.json
+models/**/*.jsonl
 models/**/*.log
 **/results/**
 **/meshes/
