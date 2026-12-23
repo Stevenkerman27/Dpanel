@@ -12,6 +12,8 @@
 
 ## 实验总览
 
+- **20261223_geom_review**：[v9 独立复审与制标预算](../../verification/neural/README.md#v9-review)。本地反例与近壁对照见 `contracts.json`、`geometry.json`、`clearance.json`；.58 同目录 `probe.jsonl` 记录 RTX PRO 6000 自由尾迹与三载荷伴随尝试（共享 GPU，含失败）。未训练或发布权重。
+
 - **20261222_half_review**：[v8 半模独立审计](../../verification/neural/README.md)。仅 CPU 重放与解析对照，无训练。出口 6/6 与直接积分一致；设备路径 5/5 样本压力载荷减半；复制目标开启 VJP 后虚报 CDp 179.73 counts。历史 9.98 counts 属双路线打分放行子集，不能与 20% 回退成本合报。
 - **20261222_half_efficiency**：[半模效率复核](../../verification/neural/README.md)。第 0 折配对权重含护栏，RTX 5060，等长 B64 前向 0.89 ms/例；单次共享展向统计的 B1 前向省 16.9%。只测成本，不重新训练或验收精度。
 

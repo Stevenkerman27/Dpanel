@@ -148,6 +148,113 @@ def projection(src, dst):
                 max_cp_difference=float(np.max(abs(direct-unified))))
 
 
+def topology():
+    """Stress geometry dispatch, ownership and half-model preservation without a solve."""
+    from panel.adaptive_mesh import bisect_wall
+    from panel.universal_mesher import TriSurface3D, freeass_spec_to_geometry3d
+    from tools.neural.study_unified_mesher_robustness import _make_prowim_geom
+
+    def generate(geom):
+        return mesh_geometry_universal(geom, target_faces=500, half_model=True, return_meta=True)
+
+    def area(x, f):
+        tri = x[f]
+        nz = np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])[:, 2]
+        return float(nz.clip(min=0).sum()/2)
+
+    def counts(pm):
+        return dict(half=pm.half_model, faces=len(pm.faces), vertices=len(pm.xyz),
+                    half_faces=pm.n_half_faces, half_vertices=pm.n_half_vertices)
+
+    result = {}
+    if gmsh.isInitialized():
+        raise RuntimeError("Run this probe in a fresh process")
+    gmsh.initialize([], readConfigFiles=False, interruptible=False)
+    try:
+        gmsh.model.add("caller")
+        gmsh.option.setNumber("General.Terminal", 1)
+        gmsh.option.setNumber("Mesh.Algorithm", 5)
+        wing, s, c, rp, _, _ = _make_prowim_geom()
+        x, f, meta = generate(wing)
+        result["session"] = dict(model=gmsh.model.getCurrent(),
+                                 terminal=gmsh.option.getNumber("General.Terminal"),
+                                 algorithm=gmsh.option.getNumber("Mesh.Algorithm"))
+    finally:
+        gmsh.finalize()
+    pm = build_panel_mesh(x, f, ref_area=s, ref_chord=c, ref_point=rp,
+                          component_id=meta.get("face_component_id"))
+    result["before"] = counts(pm)
+    result["after"] = counts(bisect_wall(pm, np.ones(len(pm.faces)), .2))
+
+    # Two non-intersecting +y skins, one chord of empty space between them.
+    both = np.vstack((x, x + [2*c, 0, 0]))
+    faces = np.vstack((f, f+len(x)))
+    try:
+        z, t, h = generate(Geometry3D.from_surface(both, faces))
+        xc = z[t].mean(1)[:, 0]
+        result["tandem"] = dict(original=area(both, faces), new=area(z, t),
+                                gap_faces=int(((xc > c) & (xc < 2*c)).sum()),
+                                watertight=h["half_stats"]["watertight"])
+    except ValueError as exc:
+        result["tandem"] = dict(rejected=str(exc))
+
+    spec = json.loads((ROOT/"cases/freeass_showcase/canard_layout.json").read_text(encoding="utf8"))
+    aircraft = freeass_spec_to_geometry3d(spec)
+    z, t, _ = generate(aircraft)
+    extra = x + [z[:, 0].max()+1., 0., 0.]
+    try:
+        z2, t2, _ = generate(Geometry3D((*aircraft.bodies, TriSurface3D(extra, f))))
+        result["mixed"] = dict(before=len(t), after=len(t2), old_max_x=float(z[:, 0].max()),
+                               new_max_x=float(z2[:, 0].max()), input_max_x=float(extra[:, 0].max()),
+                               identical=bool(np.array_equal(t, t2) and np.array_equal(z, z2)))
+    except ValueError as exc:
+        result["mixed"] = dict(rejected=str(exc))
+    result["reference"] = {}
+    for name in ("canard_layout", "box_joined_wing", "t_tail_layout"):
+        spec = json.loads((ROOT/"cases/freeass_showcase"/(name+".json")).read_text(encoding="utf8"))
+        x, f, meta = mesh_geometry_universal(freeass_spec_to_geometry3d(spec), target_faces=800,
+                                              return_meta=True, half_model=True)
+        rows = []
+        for factor in (1., 4.):
+            pm = build_panel_mesh(x, f, ref_area=spec["reference_area"],
+                                  ref_chord=factor*spec["reference_chord"], ref_point=spec["reference_point"])
+            rows.append(dict(factor=factor, faces=len(f), parts=len(np.unique(meta["face_component_id"])),
+                             attachment_counts=[len(g.wake_attachment_nodes) for g in pm.groups]))
+        result["reference"][name] = rows
+    return result
+
+
+def clearance(samples):
+    """Isolate wall steering on cached geometry. Always retain the intersection guard."""
+    from panel.neural import load_dpanel_solver_config
+    from panel.p1_filament_free_wake import structured_wake
+
+    rows = []
+    cfg = load_dpanel_solver_config()
+    for item in json.loads(samples.read_text(encoding="utf8"))["blendednet"][:2]:
+        raw = item["v7_full"]
+        geom = Geometry3D.from_surface(np.asarray(raw["xyz"]), np.asarray(raw["faces"]))
+        x, f = mesh_geometry_universal(geom, target_faces=500, half_model=True)
+        pm = build_panel_mesh(x, f)
+        lengths = [float(np.median(np.linalg.norm(np.diff(g.wake_xyz[structured_wake(g)],
+                                                         axis=0), axis=2))) for g in pm.groups]
+        for steering in (cfg.free_wake.wall_clearance, 0.):
+            _, state, _, _ = solve_exact_panel_outlet(
+                pm, 6., mach=.2, wake_mode="free_filament", wall_clearance=steering,
+                intersection_guard=True, compute_l2_diagnostics=False,
+                assembly_device="cuda", solve_device="auto")
+            ok, status, _ = panel_state_acceptance(state, "free_filament")
+            hist = state["history"]
+            rows.append(dict(name=item["geom_name"], faces=len(f), initial_lengths=lengths,
+                             clearance=steering, accepted=ok, status=status,
+                             iterations=state["free_wake_iterations"],
+                             checks={k: bool(v) for k, v in hist[-1]["engineering_checks"].items()},
+                             map_rms=[float(h["map_rms"]) for h in hist],
+                             hits=[int(h["wall_avoidance_hits"]) for h in hist],
+                             loads=[float(state[k]) for k in ("CL", "CD_pressure", "CM_y")]))
+    return dict(input_sha=digest(samples), rows=rows)
+
+
 def solve(x, f, mode):
     started = perf_counter()
     pm = build_panel_mesh(x, f, ref_area=2., ref_chord=1., ref_point=(0.25, 0., 0.), symmetry=True)
@@ -164,7 +271,7 @@ def solve(x, f, mode):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--case", choices=("contracts", "solve", "all"), default="contracts")
+    ap.add_argument("--case", choices=("contracts", "topology", "clearance", "solve", "all"), default="contracts")
     ap.add_argument("--samples", type=Path, help="Optional cached v8 half sample JSON")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
@@ -179,6 +286,12 @@ def main():
              "panel/neural/configs/rans_mesh_smoothing_latest.json", "panel/neural/exact_bridge.py"]
     report = dict(gmsh=gmsh.__version__, torch=str(torch.__version__),
                   sources={k: digest(ROOT/k) for k in files})
+    if args.case == "clearance":
+        if not args.samples:
+            ap.error("clearance requires --samples and CUDA")
+        report["clearance"] = clearance(args.samples)
+    if args.case in ("all", "topology"):
+        report["topology"] = topology()
     if args.case in ("all", "contracts"):
         meshes = {(s, t): make_mesh(s, t) for s in ("rect", "delta65") for t in (400, 1050, 1800)}
         report["meshes"] = [m[2] for m in meshes.values()]
