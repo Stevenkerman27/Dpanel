@@ -20,15 +20,25 @@ class Anderson:
     def mix(self, x, y):
         if not self.m:
             return None
-        self.history.append((y.ravel(), (y - x).ravel()))
+        y_flat = y.ravel()
+        r_last = (y - x).ravel()
+        self.history.append((y_flat, r_last))
         self.history = self.history[-(self.m + 1):]
         if len(self.history) < 2:
             return None
         dy, dr = np.diff(np.array(self.history), axis=0).transpose(1, 2, 0)
         gram = dr.T @ dr
-        ridge = max(np.trace(gram) * 1e-10, 1e-30)
-        coef = np.linalg.solve(gram + ridge * np.eye(len(gram)), dr.T @ self.history[-1][1])
-        return y - (dy @ coef).reshape(y.shape)
+        r_norm2 = float(r_last @ r_last)
+        ridge = max(float(np.trace(gram)) * 1e-8, r_norm2 * 1e-6, 1e-30)
+        coef = np.linalg.solve(gram + ridge * np.eye(len(gram)), dr.T @ r_last)
+        x_aa = y - (dy @ coef).reshape(y.shape)
+        plain_step = float(np.sqrt(r_norm2))
+        if plain_step > 0.0:
+            aa_step = float(np.linalg.norm((x_aa - x).ravel()))
+            if not np.isfinite(aa_step) or aa_step < 0.15 * plain_step or aa_step > 25.0 * plain_step:
+                self.history = [(y_flat, r_last)]
+                return None
+        return x_aa
 
     def propose(self, mesh, targets, mirror=None):
         current = np.vstack([g.wake_xyz for g in mesh.groups])

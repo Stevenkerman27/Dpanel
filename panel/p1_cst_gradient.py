@@ -125,22 +125,29 @@ def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None, assemb
     bary, weights = _duffy_rule(order)
     bary = torch.as_tensor(bary, dtype=xyz.dtype, device=work_dev)
     weights = torch.as_tensor(weights, dtype=xyz.dtype, device=work_dev)
-    points = torch.einsum("qk,fkj->fqj", bary, mesh["triangles"])
-    areas = mesh["areas"]
+    points_all = torch.einsum("qk,fkj->fqj", bary, mesh["triangles"])
+    areas_all = mesh["areas"]
     if half_tests:
-        # Same +y test functions and full-area weighting as assemble_galerkin_multi.
-        mask = torch.arange(len(areas), device=work_dev) < wing.n_half_faces
-        areas = 2 * areas * mask
-    quadrature = 2 * areas[:, None] * weights[None, :]
+        # Slice strictly to +y target faces so weak_doublet_matrix halves nf in both fwd and bwd.
+        f_half = int(wing.n_half_faces)
+        points = points_all[:f_half]
+        areas_t = 2.0 * areas_all[:f_half]
+        dofs_t = dofs[:f_half]
+    else:
+        points = points_all
+        areas_t = areas_all
+        dofs_t = dofs
+    quadrature = 2 * areas_t[:, None] * weights[None, :]
     test_weights = quadrature[:, :, None] * bary[None, :, :]
     checkpoint_blocks = recompute is not False
     face_chunk, target_chunk = cuda_assembly_chunks(
         asm_dev, for_grad=(saved_weak is not None or (torch.is_grad_enabled() and xyz.requires_grad))
     )
-    A = weak_doublet_matrix(mesh["triangles"], points, test_weights, dofs, dofs,
+    A = weak_doublet_matrix(mesh["triangles"], points, test_weights, dofs, dofs_t,
                             wing.ndof_mu, wing.ndof_mu, self_faces=True,
                             face_chunk=face_chunk, target_chunk=target_chunk,
                             checkpoint_blocks=checkpoint_blocks, device=asm_dev,
+                            target_face_offset=0,
                             cached_matrix=None if saved_weak is None else saved_weak[0])
     if isinstance(wing, MultiLiftingMesh):
         if wake_xyz is None:
@@ -157,7 +164,7 @@ def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None, assemb
         wake_faces = torch.as_tensor(wing.wake_faces, dtype=torch.long, device=work_dev)
         basis = torch.as_tensor(wing.gamma_hat, dtype=xyz.dtype, device=work_dev)
     W = weak_doublet_matrix(
-        wake_xyz[wake_faces], points, test_weights, wake_faces, dofs,
+        wake_xyz[wake_faces], points, test_weights, wake_faces, dofs_t,
         len(wake_xyz), wing.ndof_mu,
         face_chunk=face_chunk, target_chunk=target_chunk,
         checkpoint_blocks=checkpoint_blocks,
@@ -168,15 +175,15 @@ def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None, assemb
     b = torch.zeros((wing.ndof_mu, 3), dtype=xyz.dtype, device=work_dev)
     for k in range(3):
         w = test_weights[:, :, k]
-        b = b.index_add(0, dofs[:, k], -torch.einsum("fq,fqj->fj", w, points))
+        b = b.index_add(0, dofs_t[:, k], -torch.einsum("fq,fqj->fj", w, points))
     mass = torch.zeros_like(A)
     local = torch.tensor([[2., 1., 1.], [1., 2., 1.], [1., 1., 2.]],
                          dtype=xyz.dtype, device=work_dev)
     for i in range(3):
         for j in range(3):
-            indices = dofs[:, i] * wing.ndof_mu + dofs[:, j]
+            indices = dofs_t[:, i] * wing.ndof_mu + dofs_t[:, j]
             mass = mass.reshape(-1).index_add(
-                0, indices, areas * local[i, j] / 12).reshape_as(mass)
+                0, indices, areas_t * local[i, j] / 12).reshape_as(mass)
     grad = (gradient_map(faces, dofs, mesh["basis_gradients"], ndof=wing.ndof_mu, device=work_dev)
             if build_grad else None)
     return model, base, mesh, A, W, b, mass, grad
@@ -652,6 +659,19 @@ class _FixedWakeImplicit(torch.autograd.Function):
             meta["sink"]["info"]["cp_field"] = _surface_cp(
                 state_phys, mesh, v_disk_tan=v_disk_tan, dcp0_face=dcp0_face,
             ).detach().to(device=xyz.device)
+        if meta.get("capture_adjoint_ctx"):
+            meta["sink"]["adjoint_ctx"] = dict(
+                xyz_w=xyz_w.detach(),
+                wake_w=wake_w.detach(),
+                area_w=area_w.detach(),
+                state=state.detach(),
+                state_phys=state_phys.detach(),
+                adjoint_basis=adjoint_basis.detach(),
+                factor=factor.detach(),
+                Q=Q.detach(),
+                saved_weak=tuple(t.detach() for t in saved_weak),
+                meta=meta,
+            )
         out = torch.cat((coefficients, state_phys)) if meta.get("include_state") else coefficients
         return out.to(device=xyz.device)
 
@@ -819,13 +839,163 @@ class _PotentialJumpImplicit(torch.autograd.Function):
                                         grad_outputs=(grad_coef_w, -lam), allow_unused=True)
         return _unpack_implicit_grads(grads, wg, nd, ctx.input_devices)
 
+def batched_fixed_wake_state_vjp(adjoint_ctx, state_seeds, *, include_wake_grad=True):
+    """Exact multi-RHS frozen-wake pressure-Kutta adjoint ``state_seeds [K, n_state] -> (d_xyz, d_wake)``.
+
+    Shares one whitened assembly, one batched ``torch.cholesky_solve(DZ, factor)``,
+    and one batched ``batched_weak_doublet_vjp`` sweep over A and W across all K RHS.
+    """
+    from .p1_assembly_torch import batched_weak_doublet_vjp
+
+    xyz_w = adjoint_ctx["xyz_w"]
+    wake_w = adjoint_ctx["wake_w"]
+    state = adjoint_ctx["state"]
+    adjoint_basis = adjoint_ctx["adjoint_basis"]
+    factor = adjoint_ctx["factor"]
+    Q = adjoint_ctx["Q"]
+    saved_weak = adjoint_ctx["saved_weak"]
+    meta = adjoint_ctx["meta"]
+    wing = meta["wing"]
+    work_dev = xyz_w.device
+    asm_dev = work_dev if meta["assembly_device"] is None else torch.device(meta["assembly_device"])
+    if meta.get("disks"):
+        raise ValueError("batched_fixed_wake_state_vjp currently supports disk-free solves")
+    if len(saved_weak) != 2:
+        raise ValueError("batched_fixed_wake_state_vjp requires saved_weak=(A_raw, W_raw) from forward")
+
+    seeds_w = state_seeds.detach().to(device=work_dev, dtype=xyz_w.dtype)
+    k_rhs = int(seeds_w.shape[0])
+    L_ref = _length_scale(wing)
+    inv_L = 1.0 / L_ref
+    inv_L2 = inv_L * inv_L
+    half_tests = bool(getattr(wing, "half_model", False) and wing.symmetry)
+
+    # 1. Batched Cholesky solve across all K RHS
+    DZ = adjoint_basis.T @ (L_ref * seeds_w.T)  # [N_red, K]
+    LAM = torch.cholesky_solve(DZ, factor)  # [N_red, K]
+    q_lams = -(Q @ LAM)  # [n_res, K]
+    n_lams = -(adjoint_basis @ LAM)  # [n_state, K]
+
+    # 2. Single lightweight O(N^2) / O(F) autograd graph with detached A_leaf, W_leaf (zero integral kernels!)
+    with torch.enable_grad():
+        xg = xyz_w.detach().clone().requires_grad_(True)
+        wg = wake_w.detach().clone().requires_grad_(True) if (include_wake_grad and wake_w.numel()) else wake_w.detach()
+        A_leaf = saved_weak[0].detach().to(device=work_dev).requires_grad_(True)
+        W_leaf = saved_weak[1].detach().to(device=work_dev).requires_grad_(True)
+        faces = torch.as_tensor(wing.faces, dtype=torch.long, device=work_dev)
+        dofs = torch.as_tensor(wing.dof_face, dtype=torch.long, device=work_dev)
+        mesh = mesh_kernel(xg, faces)
+        mesh["dofs"] = dofs
+        bary_np, weights_np = _duffy_rule(3)
+        bary = torch.as_tensor(bary_np, dtype=xg.dtype, device=work_dev)
+        weights = torch.as_tensor(weights_np, dtype=xg.dtype, device=work_dev)
+        if half_tests:
+            f_half = int(wing.n_half_faces)
+            points = torch.einsum("qk,fkj->fqj", bary, mesh["triangles"][:f_half])
+            areas_t = 2.0 * mesh["areas"][:f_half]
+            dofs_t = dofs[:f_half]
+        else:
+            points = torch.einsum("qk,fkj->fqj", bary, mesh["triangles"])
+            areas_t = mesh["areas"]
+            dofs_t = dofs
+        test_weights = (2.0 * areas_t[:, None] * weights[None, :])[:, :, None] * bary[None, :, :]
+        b = torch.zeros((wing.ndof_mu, 3), dtype=xg.dtype, device=work_dev)
+        for c_ax in range(3):
+            b = b.index_add(0, dofs_t[:, c_ax], -torch.einsum("fq,fqj->fj", test_weights[:, :, c_ax], points))
+        mass = torch.zeros_like(A_leaf)
+        local_m = torch.tensor([[2., 1., 1.], [1., 2., 1.], [1., 1., 2.]], dtype=xg.dtype, device=work_dev)
+        for i in range(3):
+            for j in range(3):
+                indices = dofs_t[:, i] * wing.ndof_mu + dofs_t[:, j]
+                mass = mass.reshape(-1).index_add(0, indices, areas_t * local_m[i, j] / 12.0).reshape_as(mass)
+
+        angle = torch.tensor(float(meta["alpha_deg"]) * np.pi / 180.0, dtype=xg.dtype, device=work_dev)
+        U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
+        A_sys, W_sys, b_sys, m_sys = A_leaf, W_leaf, b, mass
+        if half_tests:
+            from .p1_symmetry import symmetry_maps
+            index, gamma = symmetry_maps(wing)
+            ix = torch.as_tensor(index, device=work_dev, dtype=torch.long)
+            P = torch.nn.functional.one_hot(ix, int(index.max()) + 1).to(xg.dtype)
+            A_sys, W_sys, b_sys, m_sys = P.T @ A_leaf, P.T @ W_leaf, P.T @ b, P.T @ mass @ P
+        L_chol = torch.linalg.cholesky(m_sys)
+        B = torch.linalg.solve_triangular(L_chol, torch.cat((A_sys, W_sys), dim=1), upper=False) * inv_L
+        rhs = torch.linalg.solve_triangular(L_chol, (b_sys @ U)[:, None], upper=False)[:, 0] * inv_L2
+        model = wing if isinstance(wing, MultiLiftingMesh) else combine_wings([wing])
+        pressure = _pressure_model(model, xg, B.shape[1], meta["pressure_recovery"], length_scale=L_ref)
+        wall_r = B @ state - rhs
+        residual = torch.cat((wall_r, 5.0 * pressure(state)))
+        stat_r = residual.detach() - Q @ (Q.T @ residual.detach())
+        res_jac_term = B.T @ stat_r[:len(wall_r)] + 5.0 * (pressure.jacobian(state).T @ stat_r[len(wall_r):])
+
+        d_xyz_list, d_A_list, d_W_list = [], [], []
+        for k in range(k_rhs):
+            gx, gA, gW = torch.autograd.grad(
+                (residual, res_jac_term),
+                (xg, A_leaf, W_leaf),
+                grad_outputs=(q_lams[:, k], n_lams[:, k]),
+                retain_graph=True,
+                allow_unused=True,
+            )
+            d_xyz_list.append(torch.zeros_like(xg) if gx is None else gx)
+            d_A_list.append(torch.zeros_like(A_leaf) if gA is None else gA)
+            d_W_list.append(torch.zeros_like(W_leaf) if gW is None else gW)
+
+        d_A_batch = torch.stack(d_A_list, dim=0)
+        d_W_batch = torch.stack(d_W_list, dim=0)
+        fc, tc = cuda_assembly_chunks(asm_dev, for_grad=True)
+        d_tri_A, d_pts_A, d_wts_A = batched_weak_doublet_vjp(
+            mesh["triangles"], points, test_weights, dofs, dofs_t, d_A_batch,
+            self_faces=True, face_chunk=fc, target_chunk=tc, device=asm_dev, target_face_offset=0,
+        )
+        has_wake = (not isinstance(wing, MultiLiftingMesh)) or bool(wing.groups)
+        if has_wake and wg.numel():
+            if isinstance(wing, MultiLiftingMesh):
+                offsets = np.cumsum([0] + [len(g.wake_xyz) for g in wing.groups])
+                wake_faces = torch.as_tensor(
+                    np.concatenate([g.wake_faces + off for g, off in zip(wing.groups, offsets)]),
+                    dtype=torch.long, device=work_dev,
+                )
+                basis = torch.block_diag(*(torch.as_tensor(g.gamma_hat, dtype=xg.dtype, device=work_dev) for g in wing.groups))
+            else:
+                wake_faces = torch.as_tensor(wing.wake_faces, dtype=torch.long, device=work_dev)
+                basis = torch.as_tensor(wing.gamma_hat, dtype=xg.dtype, device=work_dev)
+            d_tri_W, d_pts_W, d_wts_W = batched_weak_doublet_vjp(
+                wg[wake_faces], points, test_weights, wake_faces, dofs_t, d_W_batch,
+                self_faces=False, face_chunk=fc, target_chunk=tc, device=asm_dev, source_basis=basis,
+            )
+            d_pts_tot = d_pts_A + d_pts_W
+            d_wts_tot = d_wts_A + d_wts_W
+        else:
+            d_tri_W = None
+            d_pts_tot = d_pts_A
+            d_wts_tot = d_wts_A
+        out_xyz, out_wake = [], []
+        for k in range(k_rhs):
+            if d_tri_W is not None:
+                outs = (mesh["triangles"], points, test_weights, wg[wake_faces])
+                gouts = (d_tri_A[k], d_pts_tot[k], d_wts_tot[k], d_tri_W[k])
+                inps = (xg, wg) if (include_wake_grad and wg.requires_grad) else (xg,)
+            else:
+                outs = (mesh["triangles"], points, test_weights)
+                gouts = (d_tri_A[k], d_pts_tot[k], d_wts_tot[k])
+                inps = (xg,)
+            g_pair = torch.autograd.grad(
+                outs, inps, grad_outputs=gouts, retain_graph=(k < k_rhs - 1), allow_unused=True,
+            )
+            out_xyz.append(d_xyz_list[k] + (torch.zeros_like(xg) if g_pair[0] is None else g_pair[0]))
+            if include_wake_grad and d_tri_W is not None and wg.requires_grad:
+                out_wake.append(torch.zeros_like(wg) if g_pair[1] is None else g_pair[1])
+    return torch.stack(out_xyz, dim=0), (torch.stack(out_wake, dim=0) if out_wake else None)
+
+
 def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
                         include_ideal_drag=False, include_circulation_lift=False,
                         ideal_drag="quadrature", recompute=None, kutta=None,
                         pressure_recovery="area", assembly_device=None, capture_cp=False,
                         include_state=False, solve_device=None,
                         disks=(), disk_params=None, disk_inflows=None,
-                        initial_state=None):
+                        initial_state=None, capture_adjoint_ctx=False):
     """Kutta-closed coefficients and the implicit gradient, at the cost of one assembly.
 
     kutta=None takes the production closure (PRODUCTION_KUTTA); pass
@@ -886,6 +1056,7 @@ def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
                 pressure_recovery=pressure_recovery, assembly_device=assembly_device,
                 solve_device=solve_device,
                 capture_cp=bool(capture_cp), include_state=include_state,
+                capture_adjoint_ctx=bool(capture_adjoint_ctx),
                 disks=disk_tuple, disk_param_keys=tuple(disk_param_keys),
                 disk_inflows=inflows_t, initial_state=initial_state)
     if kutta == "potential_jump":
@@ -896,4 +1067,7 @@ def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
             xyz, wake, reference_area, meta, *flat_disk_tensors)
     else:
         raise ValueError("unknown kutta closure %r" % (kutta,))
-    return coefficients, sink["info"]
+    info = sink["info"]
+    if capture_adjoint_ctx and "adjoint_ctx" in sink:
+        info = dict(info, _adjoint_ctx=sink["adjoint_ctx"])
+    return coefficients, info

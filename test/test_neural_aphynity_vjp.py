@@ -585,3 +585,54 @@ def test_zero_leakage_group_oob_mahalanobis_and_calibrated_risk_monitor():
     assert torch.isfinite(xyz.grad).all()
     assert float(xyz.grad.abs().sum()) > 0.0
 
+
+@pytest.mark.parametrize("mach", [0.0, 0.25])
+def test_batched_3rhs_vjp_and_half_target_galerkin_parity(mach):
+    import math
+    import numpy as np
+    from panel.neural import build_panel_mesh, compute_exact_panel_load_gradients, integrate_surface_loads
+    from panel.p1_cst_gradient import galerkin_operators
+    from panel.universal_mesher import mesh_sections_universal
+
+    ys_s = np.array([0.0, 0.8, 1.6], dtype=np.float64)
+    u_s = np.linspace(0.0, 1.0, 25)
+    yt_s = 0.55 * (0.2969 * np.sqrt(u_s) - 0.1260 * u_s - 0.3516 * u_s**2 + 0.2843 * u_s**3 - 0.1036 * u_s**4)
+    yt_s[0] = yt_s[-1] = 0.0
+    yc_s = 0.02 * np.sin(math.pi * u_s)
+    xu_stack = np.vstack([0.15 * y + u_s * (1.0 - 0.15 * y) for y in ys_s])
+    zu_stack = np.vstack([(yc_s + yt_s) * (1.0 - 0.15 * y) for y in ys_s])
+    zl_stack = np.vstack([(yc_s - yt_s) * (1.0 - 0.15 * y) for y in ys_s])
+    xh, fh = mesh_sections_universal(
+        ys_s, xu_stack, zu_stack, xu_stack, zl_stack, target_faces=180, half_model=True
+    )
+    pm = build_panel_mesh(xh, fh, ref_area=2.8, ref_chord=0.9, ref_point=(0.25, 0.0, 0.0), symmetry=True)
+
+    # 1. Verify half_tests=True sliced target Galerkin matches masked full-span reference to < 1e-13
+    xyz_full = torch.tensor(pm.xyz, dtype=torch.float64)
+    wake_full = torch.tensor(np.concatenate([g.wake_xyz for g in pm.groups]), dtype=torch.float64)
+    _, _, _, A_h, W_h, b_h, m_h, _ = galerkin_operators(pm, xyz_full, wake_xyz=wake_full, build_grad=False, half_tests=True)
+    _, _, _, A_f, W_f, b_f, m_f, _ = galerkin_operators(pm, xyz_full, wake_xyz=wake_full, build_grad=False, half_tests=False)
+    from panel.p1_symmetry import symmetry_maps
+    idx_s, gam_s = symmetry_maps(pm)
+    P = torch.nn.functional.one_hot(torch.as_tensor(idx_s, dtype=torch.long), int(idx_s.max()) + 1).double()
+    G = torch.as_tensor(gam_s, dtype=torch.float64)
+    assert torch.allclose(P.T @ A_h @ P, P.T @ A_f @ P, atol=1e-12, rtol=1e-12)
+    assert torch.allclose(P.T @ W_h @ G, P.T @ W_f @ G, atol=1e-12, rtol=1e-12)
+    # Column 1 (y-axis) cancels across y <-> -y for beta=0 symmetric flow; columns [0, 2] match exactly.
+    assert torch.allclose(P.T @ b_h[:, [0, 2]], P.T @ b_f[:, [0, 2]], atol=1e-12, rtol=1e-12)
+    assert torch.allclose(P.T @ m_h @ P, P.T @ m_f @ P, atol=1e-12, rtol=1e-12)
+
+    # 2. Verify batched 3-RHS compute_exact_panel_load_gradients matches 3-loop autograd.grad to < 1e-12
+    loads_bat, grads_bat, _ = compute_exact_panel_load_gradients(pm, alpha_deg=5.0, mach=mach, wake_mode="fixed")
+    xyz_ref = torch.tensor(pm.xyz[: len(xh)], dtype=torch.float64, requires_grad=True)
+    geom_ref, out_ref, _ = differentiable_exact_panel_outlet(pm, xyz_ref, alpha_deg=5.0, mach=mach, wake_mode="fixed")
+    loads_ref = integrate_surface_loads(out_ref.cp, torch.zeros_like(out_ref.u_e), geom_ref, 5.0)["loads"][0]
+    grads_ref = torch.stack(
+        [torch.autograd.grad(loads_ref[k], xyz_ref, retain_graph=(k < 2))[0].detach() for k in range(3)],
+        dim=0,
+    )
+    assert torch.allclose(loads_bat, loads_ref.detach(), atol=1e-12, rtol=1e-12)
+    max_diff = float((grads_bat - grads_ref).abs().max())
+    assert max_diff < 1e-12, f"M={mach} batched 3-RHS VJP mismatch: max_diff={max_diff:.3e}"
+
+

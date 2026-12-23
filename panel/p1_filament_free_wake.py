@@ -406,14 +406,14 @@ def _query_wall_distance(points, wall_data, margin, *, excluded_mask=None, gpu_w
 
 def avoid_wall_velocity(points, velocity, wall_data, clearance, *, excluded_mask=None, protect_mask=None,
                         gpu_wall=None, mask_key=None):
-    """Damp inward normal velocity and add gentle outward tangential slip near solid walls."""
+    """Smoothly damp inward normal velocity near solid walls (zero discontinuous kick)."""
     if wall_data is None or clearance <= 0.0:
         return velocity, 0
     pts = np.asarray(points, float)
     vel = np.asarray(velocity, float)
     flat_pts = pts.reshape(-1, 3)
     flat_vel = vel.reshape(-1, 3).copy()
-    margin = 2.5 * clearance
+    margin = 2.0 * clearance
     if protect_mask is not None:
         prot = np.asarray(protect_mask, dtype=bool).reshape(-1)
         query_idx = np.flatnonzero(~prot)
@@ -438,11 +438,6 @@ def avoid_wall_velocity(points, velocity, wall_data, clearance, *, excluded_mask
     inward = vn < 0.0
     if np.any(inward):
         v_loc[inward] -= (w[inward] * vn[inward])[:, None] * n_out[inward]
-    inside = sd < clearance
-    if np.any(inside):
-        speed = np.maximum(np.linalg.norm(v_loc[inside], axis=1), 1e-6)
-        push = np.clip((clearance - sd[inside]) / clearance, 0.0, 1.5) * speed
-        v_loc[inside] += push[:, None] * n_out[inside]
     flat_vel[idx] = v_loc
     return flat_vel.reshape(vel.shape), hits
 
@@ -516,49 +511,59 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
             excluded_mask=excluded_mask, protect_mask=prot, gpu_wall=gpu_wall, mask_key=mask_key,
         )
         hits += seg_hits
-        # Also check spanwise edge midpoints and quad centers of row k -> k+1 to prevent
-        # coarse wake triangles from straddling/slicing a downstream wing tip or trailing edge.
+        # Idempotent face-probe projection (exact scale=1.0, up to 3 passes) so sd >= clearance is a fixed point.
         if out.shape[1] > 1:
             span_prot = (
                 (prot[:-1] | prot[1:]) if prot is not None else np.zeros(out.shape[1] - 1, dtype=bool)
             )
             sq = np.flatnonzero(~span_prot)
             if len(sq):
-                span_mid = 0.5 * (out[k + 1, sq] + out[k + 1, sq + 1])
-                quad_ctr = 0.25 * (out[k, sq] + out[k, sq + 1] + out[k + 1, sq] + out[k + 1, sq + 1])
-                diag1_mid = 0.5 * (out[k, sq] + out[k + 1, sq + 1])
-                diag2_mid = 0.5 * (out[k, sq + 1] + out[k + 1, sq])
-                pushed = np.zeros(out.shape[1], dtype=bool)
-                both = np.concatenate((span_mid, quad_ctr, diag1_mid, diag2_mid), axis=0)
-                act_b, sd_b, n_b, _ = _query_wall_distance(
-                    both, wall_data, clearance,
-                    excluded_mask=excluded_mask, gpu_wall=gpu_wall, mask_key=mask_key,
-                )
                 n_sq = len(sq)
-                v_push = np.zeros_like(out[k + 1])
-                v_cnt = np.zeros(out.shape[1], dtype=float)
-                for sl_idx, scale in (
-                    (slice(0, n_sq), 1.0),
-                    (slice(n_sq, 2 * n_sq), 1.25),
-                    (slice(2 * n_sq, 3 * n_sq), 1.35),
-                    (slice(3 * n_sq, 4 * n_sq), 1.35),
-                ):
-                    active = act_b[sl_idx]
-                    sd = sd_b[sl_idx]
-                    n_out = n_b[sl_idx]
-                    need = active & (sd < clearance)
-                    if np.any(need):
+                for _proj_pass in range(3):
+                    span_mid = 0.5 * (out[k + 1, sq] + out[k + 1, sq + 1])
+                    quad_ctr = 0.25 * (out[k, sq] + out[k, sq + 1] + out[k + 1, sq] + out[k + 1, sq + 1])
+                    diag1_mid = 0.5 * (out[k, sq] + out[k + 1, sq + 1])
+                    diag2_mid = 0.5 * (out[k, sq + 1] + out[k + 1, sq])
+                    both = np.concatenate((span_mid, quad_ctr, diag1_mid, diag2_mid), axis=0)
+                    act_b, sd_b, n_b, _ = _query_wall_distance(
+                        both, wall_data, clearance,
+                        excluded_mask=excluded_mask, gpu_wall=gpu_wall, mask_key=mask_key,
+                    )
+                    need_all = act_b & (sd_b < clearance)
+                    if not np.any(need_all):
+                        break
+                    # Per-vertex worst (largest deficit) push without overshooting past clearance
+                    best_mag = np.zeros(out.shape[1], dtype=float)
+                    best_vec = np.zeros_like(out[k + 1])
+                    pushed = np.zeros(out.shape[1], dtype=bool)
+                    for sl_idx in (
+                        slice(0, n_sq),
+                        slice(n_sq, 2 * n_sq),
+                        slice(2 * n_sq, 3 * n_sq),
+                        slice(3 * n_sq, 4 * n_sq),
+                    ):
+                        need = need_all[sl_idx]
+                        if not np.any(need):
+                            continue
                         js = sq[need]
-                        lift = (scale * (clearance - sd[need]))[:, None] * n_out[need]
-                        np.add.at(v_push, js, lift)
-                        np.add.at(v_push, js + 1, lift)
-                        np.add.at(v_cnt, js, 1.0)
-                        np.add.at(v_cnt, js + 1, 1.0)
-                        pushed[js] = True
-                        pushed[js + 1] = True
+                        deficits = clearance - sd_b[sl_idx][need]
+                        n_need = n_b[sl_idx][need]
                         hits += int(np.count_nonzero(need))
-                if np.any(pushed):
-                    out[k + 1, pushed] += v_push[pushed] / np.maximum(v_cnt[pushed, None], 1.0)
+                        for idx_n in range(len(js)):
+                            j0 = int(js[idx_n])
+                            mag = float(deficits[idx_n])
+                            vec = mag * n_need[idx_n]
+                            if mag > best_mag[j0]:
+                                best_mag[j0] = mag
+                                best_vec[j0] = vec
+                                pushed[j0] = True
+                            if mag > best_mag[j0 + 1]:
+                                best_mag[j0 + 1] = mag
+                                best_vec[j0 + 1] = vec
+                                pushed[j0 + 1] = True
+                    if not np.any(pushed):
+                        break
+                    out[k + 1, pushed] += best_vec[pushed]
                     seg = out[k + 1, pushed] - out[k, pushed]
                     seg_len = np.linalg.norm(seg, axis=1)
                     good = seg_len > 1e-12
@@ -767,6 +772,7 @@ def _untwist_ribbon_folds(current, candidate, audit_res, grids, lengths, mirror=
         gxyz = candidate[gname][grid].copy()
         seg_lens = lengths[gname]
         ax_sp = 2 if float(np.ptp(gxyz[0, :, 2])) > 2.0 * max(float(np.ptp(gxyz[0, :, 1])), 1e-12) else 1
+        ax_orth = 3 - ax_sp
         s_te = gxyz[0, :, ax_sp]
         asc = float(s_te[-1] - s_te[0]) >= 0.0
         d_te = np.abs(np.diff(s_te))
@@ -774,19 +780,25 @@ def _untwist_ribbon_folds(current, candidate, audit_res, grids, lengths, mirror=
         nxt = gxyz.copy()
         for r in range(r_start, n_rows):
             w_r = 0.35 * min(1.0, 0.5 * (r - r_start + 1))
-            for cc in range(max(1, c_lo), min(n_cols - 1, c_hi + 1)):
-                avg_nb = 0.5 * (gxyz[r, cc - 1] + gxyz[r, cc + 1])
-                nxt[r, cc] = (1.0 - w_r) * gxyz[r, cc] + w_r * avg_nb
-            if c_lo == 0 and n_cols >= 2:
-                par_0 = nxt[r, 1] + (gxyz[0, 0] - gxyz[0, 1])
-                nxt[r, 0] = (1.0 - w_r) * gxyz[r, 0] + w_r * par_0
-            if c_hi == n_cols - 1 and n_cols >= 2:
-                par_e = nxt[r, -2] + (gxyz[0, -1] - gxyz[0, -2])
-                nxt[r, -1] = (1.0 - w_r) * gxyz[r, -1] + w_r * par_e
+            cur_r = nxt[r].copy()
+            for _jac in range(2):
+                tmp_r = cur_r.copy()
+                for cc in range(max(1, c_lo), min(n_cols - 1, c_hi + 1)):
+                    avg_nb = 0.5 * (cur_r[cc - 1] + cur_r[cc + 1])
+                    tmp_r[cc] = (1.0 - w_r) * cur_r[cc] + w_r * avg_nb
+                if c_lo == 0 and n_cols >= 2:
+                    par_0 = tmp_r[1] + (gxyz[0, 0] - gxyz[0, 1])
+                    tmp_r[0] = (1.0 - w_r) * cur_r[0] + w_r * par_0
+                if c_hi == n_cols - 1 and n_cols >= 2:
+                    par_e = tmp_r[-2] + (gxyz[0, -1] - gxyz[0, -2])
+                    tmp_r[-1] = (1.0 - w_r) * cur_r[-1] + w_r * par_e
+                cur_r = tmp_r
+            nxt[r] = cur_r
 
-            # Symmetrized monotone spanwise uncrossing across [c_lo..c_hi] (fixes steep-swept junction crossings)
+            # Symmetrized monotone spanwise uncrossing across [c_lo..c_hi] + orthogonal transverse smoothing
             if c_hi > c_lo:
-                vals = nxt[r, c_lo : c_hi + 1, ax_sp].copy()
+                vals_orig = nxt[r, c_lo : c_hi + 1, ax_sp].copy()
+                vals = vals_orig.copy()
                 gaps = 0.25 * np.maximum(d_te[c_lo:c_hi], 1e-6 * current.numerical_chord)
                 if not asc:
                     vals = -vals
@@ -801,7 +813,15 @@ def _untwist_ribbon_folds(current, candidate, audit_res, grids, lengths, mirror=
                 fixed_v = 0.5 * (fwd + bwd)
                 if not asc:
                     fixed_v = -fixed_v
+                crossed = np.abs(fixed_v - vals_orig) > 1e-12 * current.numerical_chord
                 nxt[r, c_lo : c_hi + 1, ax_sp] = fixed_v
+                if np.any(crossed):
+                    orth_row = nxt[r, :, ax_orth].copy()
+                    for off_c in np.flatnonzero(crossed):
+                        cc = c_lo + int(off_c)
+                        if 0 < cc < n_cols - 1:
+                            orth_row[cc] = 0.5 * (nxt[r, cc - 1, ax_orth] + nxt[r, cc + 1, ax_orth])
+                    nxt[r, :, ax_orth] = orth_row
         gxyz = nxt
         for k in range(max(0, r_start - 1), n_rows - 1):
             seg = gxyz[k + 1] - gxyz[k]
@@ -1249,6 +1269,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     current=mesh;history=[];status="completed"
     stop = None
     physical_state = None
+    prev_plain_vec = None
+    consecutive_collapsed_steps = 0
     for iteration in range(iterations+1):
         ops=static if iteration==0 else reassemble_wake_only(wall(current),static)
         state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,
@@ -1296,6 +1318,37 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             if bridge_w is not None:
                 weight = bridge_w[..., None]
                 v = v*weight+(1-weight)*[1.,0.,0.]
+            # Coherent swirl advection across adjacent sub-core stations on coarse far-wake rows
+            if grid.shape[1] >= 3:
+                rc_st = core_radius * (
+                    np.asarray(local_chords[group.name], dtype=float)
+                    if local_chords is not None
+                    else np.full(grid.shape[1], float(mesh.numerical_chord), dtype=float)
+                )
+                same_half = (xyz[0, :-1, 1] * xyz[0, 1:, 1]) >= (-1e-9 * mesh.numerical_chord)
+                db_pair = np.linalg.norm(xyz[0, 1:, 1:] - xyz[0, :-1, 1:], axis=1)
+                rc_pair = 0.5 * (rc_st[:-1] + rc_st[1:])
+                subcore = same_half & (db_pair < 1.25 * rc_pair)
+                if np.any(subcore):
+                    g_lens = lengths[group.name]
+                    ds_pair = 0.5 * (g_lens[:, :-1] + g_lens[:, 1:])
+                    scale_ref = np.maximum(np.minimum(db_pair, rc_pair), 1e-6 * mesh.numerical_chord)
+                    w_sp = np.clip(1.0 - db_pair / np.maximum(1.25 * rc_pair, 1e-12), 0.0, 1.0) * subcore
+                    w_row = np.clip((ds_pair / scale_ref[None, :] - 2.0) / 3.0, 0.0, 1.0)
+                    w_couple = 0.45 * w_sp[None, :] * w_row
+                    if bridge_w is not None:
+                        free_pair = (bridge_w[:, :-1] > 0.5) & (bridge_w[:, 1:] > 0.5)
+                        w_couple = np.where(free_pair, w_couple, 0.0)
+                    if np.any(w_couple > 0.0):
+                        v_yz = v[:, :, 1:].copy()
+                        for _jac in range(2):
+                            nxt_yz = v_yz.copy()
+                            dv_yz = w_couple[:, :, None] * (v_yz[:, 1:, :] - v_yz[:, :-1, :])
+                            nxt_yz[:, :-1, :] += 0.5 * dv_yz
+                            nxt_yz[:, 1:, :] -= 0.5 * dv_yz
+                            v_yz = nxt_yz
+                        v = v.copy()
+                        v[:, :, 1:] = v_yz
             if wall_data is not None:
                 c_g = group_clearance[group.name]
                 prot = (bridge_w < 0.5) if bridge_w is not None else None
@@ -1381,9 +1434,9 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         if iteration==iterations or iteration == stop:
             break
         factor=1.
-        if prev_record.get("wall_avoidance_hits", 0) != wall_avoidance_hits:
-            # Projection changed its active set. Old secants need not approximate
-            # the projected map; do not extrapolate across this transition.
+        prev_hits = int(prev_record.get("wall_avoidance_hits", 0))
+        if (prev_hits == 0) != (wall_avoidance_hits == 0) or abs(wall_avoidance_hits - prev_hits) > max(6, int(0.30 * max(prev_hits, 1))):
+            # Major contact-regime transition: old secants may cross the contact boundary.
             aa.history.clear()
         if wall_avoidance_hits > 0 and map_rms > 0.085:
             # While the wake is still sliding past a downstream wall with large updates,
@@ -1393,10 +1446,21 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             aa.history.clear()
         else:
             plain, mixed = aa.propose(current, targets, mirror)
+        cur_plain_vec = np.concatenate([(plain[g.name] - g.wake_xyz).ravel() for g in current.groups])
+        if mixed is None and prev_plain_vec is not None and len(cur_plain_vec) == len(prev_plain_vec):
+            n_cur = float(np.linalg.norm(cur_plain_vec))
+            n_prv = float(np.linalg.norm(prev_plain_vec))
+            if n_cur > 0.0 and n_prv > 0.0 and float(np.dot(cur_plain_vec, prev_plain_vec)) / (n_cur * n_prv) < -0.5:
+                plain = {g.name: g.wake_xyz + 0.5 * (plain[g.name] - g.wake_xyz) for g in current.groups}
+                cur_plain_vec = 0.5 * cur_plain_vec
+        prev_plain_vec = cur_plain_vec
         targets = mixed or plain
         record["accelerated"] = mixed is not None
         reason="geometry"
-        for attempt in range(20):
+        max_attempts = 8
+        local_clip_tried = False
+        audit = None
+        for attempt in range(max_attempts):
             candidate={};valid=True
             for group in current.groups:
                 xyz=group.wake_xyz+factor*(targets[group.name]-group.wake_xyz)
@@ -1502,11 +1566,75 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 record["accelerated"] = False
                 aa.history.clear()
                 continue
-            if attempt<19:
-                factor*=.5
-        record["backtracking_factor"]=factor
+            if factor < min_backtrack_factor and not local_clip_tried and audit is not None:
+                local_clip_tried = True
+                # Try one localized column-damped step around offending wake faces before giving up
+                hit_cols: dict[str, set[int]] = {}
+                c_det_loc = audit.get("detail", {}).get("contacts", {}) or {}
+                ip_loc = c_det_loc.get("intersection_pair") or ()
+                for gn_l, wf_l in ip_loc:
+                    if gn_l in grids:
+                        gr_l = grids[gn_l]
+                        g_l = next((gg for gg in current.groups if gg.name == gn_l), None)
+                        if g_l is not None and 0 <= int(wf_l) < len(g_l.wake_faces):
+                            v2c = {int(gr_l[r, c]): c for c in range(gr_l.shape[1]) for r in range(gr_l.shape[0])}
+                            for nid in g_l.wake_faces[int(wf_l)]:
+                                if int(nid) in v2c:
+                                    c0 = v2c[int(nid)]
+                                    for cc in range(max(0, c0 - 3), min(gr_l.shape[1], c0 + 4)):
+                                        hit_cols.setdefault(gn_l, set()).add(cc)
+                for vp in (c_det_loc.get("violations") or ()):
+                    gn_l, wf_l = vp.get("group"), vp.get("wake_face")
+                    if gn_l in grids and wf_l is not None:
+                        gr_l = grids[gn_l]
+                        g_l = next((gg for gg in current.groups if gg.name == gn_l), None)
+                        if g_l is not None and 0 <= int(wf_l) < len(g_l.wake_faces):
+                            v2c = {int(gr_l[r, c]): c for c in range(gr_l.shape[1]) for r in range(gr_l.shape[0])}
+                            for nid in g_l.wake_faces[int(wf_l)]:
+                                if int(nid) in v2c:
+                                    c0 = v2c[int(nid)]
+                                    for cc in range(max(0, c0 - 3), min(gr_l.shape[1], c0 + 4)):
+                                        hit_cols.setdefault(gn_l, set()).add(cc)
+                if hit_cols:
+                    loc_c = {}
+                    for g_l in current.groups:
+                        gr_l = grids[g_l.name]
+                        gxyz_l = (g_l.wake_xyz + max(factor, 0.25) * (plain[g_l.name] - g_l.wake_xyz))[gr_l].copy()
+                        if g_l.name in hit_cols:
+                            orig_l = g_l.wake_xyz[gr_l]
+                            cols_l = sorted(hit_cols[g_l.name])
+                            gxyz_l[:, cols_l, :] = 0.5 * orig_l[:, cols_l, :] + 0.5 * gxyz_l[:, cols_l, :]
+                        sl_l = lengths[g_l.name]
+                        for rk in range(len(gxyz_l) - 1):
+                            sg = gxyz_l[rk + 1] - gxyz_l[rk]
+                            nm = np.linalg.norm(sg, axis=1)
+                            gd = nm > 1e-12
+                            gxyz_l[rk + 1, gd] = gxyz_l[rk, gd] + (sl_l[rk, gd] / nm[gd])[:, None] * sg[gd]
+                        arr_l = g_l.wake_xyz.copy()
+                        arr_l[gr_l] = gxyz_l
+                        arr_l[g_l.wake_attachment_nodes] = g_l.wake_xyz[g_l.wake_attachment_nodes]
+                        loc_c[g_l.name] = arr_l
+                    loc_aud = geometry_audit(current, loc_c, materials, gates, declared=declared,
+                                             allow_inter_group_crossing=allow_inter_wake_crossing) if intersection_guard else {"reason": None, "detail": {"contacts": {}}}
+                    if loc_aud["reason"] is None:
+                        candidate = loc_c
+                        valid = True
+                        if intersection_guard:
+                            record["geometry_contacts"] = loc_aud["detail"]["contacts"]
+                            record["geometry_reason"] = None
+                        break
+            if attempt < max_attempts - 1:
+                factor *= 0.5
+        record["backtracking_factor"] = factor
+        if factor < min_backtrack_factor:
+            consecutive_collapsed_steps += 1
+        else:
+            consecutive_collapsed_steps = 0
         if not valid:
-            status="blocked_"+reason
+            status = "blocked_" + str(reason or "step_collapse")
+            break
+        if consecutive_collapsed_steps >= 2:
+            status = "blocked_" + str(reason or "step_collapse")
             break
         record["proposed_geometry_change"] = max(
             float(np.linalg.norm(candidate[g.name]-g.wake_xyz, axis=1).max()/mesh.numerical_chord)

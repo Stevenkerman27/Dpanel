@@ -376,6 +376,123 @@ class _CachedWeakDoublet(torch.autograd.Function):
         )
 
 
+def batched_weak_doublet_vjp(
+    triangles,
+    points,
+    test_weights,
+    source_dofs,
+    target_dofs,
+    matrix_grads,
+    *,
+    self_faces=False,
+    face_chunk=64,
+    target_chunk=512,
+    device=None,
+    target_face_offset=0,
+    source_basis=None,
+):
+    """Compute weak_doublet_matrix VJPs for K RHS matrices in a single tile/invariant sweep.
+
+    Returns ``(tri_grads [K, F_s, 3, 3], pts_grads [K, F_t, Q, 3], wts_grads [K, F_t, Q, 3])``.
+    """
+    dev = triangles.device if device is None else torch.device(device)
+    tri = triangles.detach().to(device=dev)
+    pts_3d = points.detach().to(device=dev)
+    tw_3d = test_weights.detach().to(device=dev)
+    source_dofs_t = source_dofs.to(device=dev)
+    target_dofs_t = target_dofs.to(device=dev).reshape(-1)
+    mg = matrix_grads.detach().to(device=dev)
+    k_rhs = int(mg.shape[0])
+    n_face, n_quad = pts_3d.shape[:2]
+    has_basis = source_basis is not None and source_basis.numel() > 0
+    basis_t = source_basis.detach().to(device=dev) if has_basis else None
+
+    if dev.type == "cuda" and tri.dtype == torch.float64 and n_quad <= 25:
+        from .p1_triton_kernels import triton_available, triton_weak_doublet_bwd
+        if triton_available(dev):
+            tri_grads, pts_grads, wts_grads = [], [], []
+            with torch.enable_grad():
+                tri_leaf = tri.detach().requires_grad_(True)
+                inv = _source_invariants_torch(tri_leaf, check=False)
+                inv_det = tuple(t.detach() for t in inv)
+                for k in range(k_rhs):
+                    d_t_dir, d_n, d_G, d_ctr, d_ll, d_out, d_pts, d_wts = triton_weak_doublet_bwd(
+                        inv_det, pts_3d, tw_3d,
+                        source_dofs_t, target_dofs_t, mg[k],
+                        source_basis=basis_t,
+                        self_faces=bool(self_faces),
+                        target_face_offset=int(target_face_offset),
+                    )
+                    (d_tri_inv,) = torch.autograd.grad(
+                        inv[1:], (tri_leaf,), (d_n, d_G, d_ctr, d_ll, d_out),
+                        retain_graph=(k < k_rhs - 1),
+                    )
+                    tri_grads.append((d_t_dir + d_tri_inv).to(device=triangles.device))
+                    pts_grads.append(d_pts.to(device=points.device))
+                    wts_grads.append(d_wts.to(device=test_weights.device))
+            return torch.stack(tri_grads, dim=0), torch.stack(pts_grads, dim=0), torch.stack(wts_grads, dim=0)
+
+    # PyTorch CPU/CUDA fallback: assemble each (t_chunk, face_chunk) _doublet_block tile ONCE for all K RHS.
+    X = pts_3d.reshape(-1, 3)
+    weights = tw_3d.transpose(1, 2).contiguous()
+    t_chunk = max(1, int(target_chunk)) if dev.type == "cuda" else max(n_face, 1)
+    source_faces = torch.arange(len(tri), device=dev)
+    target_faces = (
+        (torch.arange(n_face, device=dev) + int(target_face_offset)).repeat_interleave(n_quad)
+        if self_faces
+        else target_dofs_t[:0]
+    )
+    tri_acc = [None] * k_rhs
+    pts_chunks = [[] for _ in range(k_rhs)]
+    wts_chunks = [[] for _ in range(k_rhs)]
+    with torch.enable_grad():
+        for t0 in range(0, n_face, t_chunk):
+            t1 = min(t0 + t_chunk, n_face)
+            nf = t1 - t0
+            p0, p1 = t0 * n_quad, t1 * n_quad
+            pts_slice = X[p0:p1].detach().requires_grad_(True)
+            wts_slice = weights[t0:t1].detach().requires_grad_(True)
+            td_slice = target_dofs_t[t0 * 3:t1 * 3]
+            tf_slice = target_faces[p0:p1] if target_faces.numel() else target_faces
+            seed_rows_all = [mg[k].index_select(0, td_slice) for k in range(k_rhs)]
+            t_parts = [[] for _ in range(k_rhs)]
+            p_acc = [None] * k_rhs
+            w_acc = [None] * k_rhs
+            for start in range(0, len(tri), face_chunk):
+                stop = min(start + face_chunk, len(tri))
+                block = tri[start:stop].detach().requires_grad_(True)
+                mask = (
+                    tf_slice[:, None] == source_faces[None, start:stop]
+                    if tf_slice.numel()
+                    else None
+                )
+                rows = _doublet_block(block, pts_slice, mask, check=False).reshape(nf, n_quad, -1)
+                local = torch.bmm(wts_slice, rows).flatten(0, 1)
+                sd_flat = source_dofs_t[start:stop].reshape(-1)
+                b_sub = basis_t.index_select(0, sd_flat).t() if has_basis else None
+                for k in range(k_rhs):
+                    seed = (
+                        torch.matmul(seed_rows_all[k], b_sub)
+                        if has_basis
+                        else seed_rows_all[k].index_select(1, sd_flat)
+                    )
+                    dt, dx, dw = torch.autograd.grad(
+                        local, (block, pts_slice, wts_slice), seed, retain_graph=(k < k_rhs - 1)
+                    )
+                    t_parts[k].append(dt)
+                    p_acc[k] = dx if p_acc[k] is None else (p_acc[k] + dx)
+                    w_acc[k] = dw if w_acc[k] is None else (w_acc[k] + dw)
+            for k in range(k_rhs):
+                t_ck = torch.cat(t_parts[k], dim=0)
+                tri_acc[k] = t_ck if tri_acc[k] is None else (tri_acc[k] + t_ck)
+                pts_chunks[k].append(p_acc[k].reshape(nf, n_quad, 3))
+                wts_chunks[k].append(w_acc[k].transpose(1, 2))
+    tri_out = torch.stack([g.to(device=triangles.device) for g in tri_acc], dim=0)
+    pts_out = torch.stack([torch.cat(cs, dim=0).to(device=points.device) for cs in pts_chunks], dim=0)
+    wts_out = torch.stack([torch.cat(cs, dim=0).to(device=test_weights.device) for cs in wts_chunks], dim=0)
+    return tri_out, pts_out, wts_out
+
+
 def weak_doublet_matrix(triangles, points, test_weights, source_dofs, target_dofs,
                         source_size, target_size, *, self_faces=False,
                         face_chunk=64, target_chunk=512, checkpoint_blocks=True, device=None,

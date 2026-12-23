@@ -116,3 +116,50 @@ def test_evaluate_l1_checks_enforces_engineering_gates_decoupled_from_l2():
     )
     assert checks_bad["contacts"] is False
     assert load_window_span(bad_hist, 4)["ready"] is True
+
+
+def test_anderson_safeguard_rejects_kink_stagnation_and_projection_is_idempotent():
+    from panel.p1_filament_free_wake import _project_wake_grid_outside_wall, avoid_wall_velocity
+    from panel.p1_geometry_contact import outward_wall_normals
+
+    # 1. Safeguarded Anderson rejects fake stagnation across a non-smooth projection kink
+    aa = Anderson(4)
+    x0 = np.zeros(4)
+    y0 = np.array([1e-2, 0.0, 0.0, 0.0])
+    assert aa.mix(x0, y0) is None
+    # Tiny step crossing a kink yields a huge residual jump parallel to r0 -> unguarded AA collapses step -> ~0
+    x1 = np.array([1e-5, 0.0, 0.0, 0.0])
+    y1 = np.array([2e-2, 0.0, 0.0, 0.0])
+    mixed = aa.mix(x1, y1)
+    assert mixed is None, f"Expected kink stagnation rejection (None), got step={np.linalg.norm(mixed - x1):.3e}"
+    assert len(aa.history) == 1
+
+    # 2. Idempotent near-wall projection & smooth inward-normal damping (no outward kick)
+    wing_x = np.array([[0.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+                       [0.0, -1.0, -0.2], [1.0, -1.0, -0.2], [1.0, 1.0, -0.2], [0.0, 1.0, -0.2]])
+    wing_f = np.array([[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6],
+                       [0, 4, 5], [0, 5, 1], [1, 5, 6], [1, 6, 2],
+                       [2, 6, 7], [2, 7, 3], [3, 7, 4], [3, 4, 0]])
+    wall_data = outward_wall_normals(wing_x, wing_f)
+    clearance = 0.05
+    # Purely tangential/outward velocity slightly inside clearance must NOT receive a discontinuous kick
+    pts_in = np.array([[0.5, 0.0, 0.01]])
+    vel_out = np.array([[1.0, 0.0, 0.02]])
+    vel_mod, _ = avoid_wall_velocity(pts_in, vel_out, wall_data, clearance)
+    np.testing.assert_allclose(vel_mod, vel_out, atol=1e-14)
+    # Inward velocity IS smoothly damped
+    vel_in = np.array([[1.0, 0.0, -0.2]])
+    vel_damp, hits = avoid_wall_velocity(pts_in, vel_in, wall_data, clearance)
+    assert hits == 1 and vel_damp[0, 2] > vel_in[0, 2] and vel_damp[0, 2] <= 0.0
+
+    # Grid projection applied twice must be an exact fixed point (Pi(Pi(x)) == Pi(x))
+    # Row 0 sits above clearance (as on a TE-excluded anchor row); row 1 dips into the clearance band.
+    grid = np.array([
+        [[0.2, -0.3, 0.06], [0.2, 0.3, 0.06]],
+        [[0.8, -0.3, 0.01], [0.8, 0.3, 0.01]],
+    ])
+    lens = np.linalg.norm(np.diff(grid, axis=0), axis=2)
+    p1, _ = _project_wake_grid_outside_wall(grid, lens, wall_data, clearance)
+    p2, h2 = _project_wake_grid_outside_wall(p1, lens, wall_data, clearance)
+    assert h2 == 0, f"Expected second projection pass to have 0 hits, got {h2}"
+    np.testing.assert_allclose(p2, p1, atol=1e-12)

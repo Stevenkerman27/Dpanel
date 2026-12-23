@@ -498,6 +498,7 @@ def differentiable_exact_panel_outlet(
     forward_state: dict | None = None,
     component_id: np.ndarray | torch.Tensor | None = None,
     solver_config: DPanelSolverConfig | None = None,
+    capture_adjoint_ctx: bool = False,
 ) -> tuple[SurfaceGeometry, PanelOutlet, dict]:
     """Differentiable Exact-Mode bridge ``xyz [V, 3] -> (SurfaceGeometry, PanelOutlet, info)``.
 
@@ -615,6 +616,7 @@ def differentiable_exact_panel_outlet(
         assembly_device=assembly_device,
         solve_device=eff_solve_dev,
         initial_state=init_state_g,
+        capture_adjoint_ctx=bool(capture_adjoint_ctx),
     )
     state_phys = out_vec[2:]  # [mu; gamma] with exact implicit adjoint
 
@@ -662,38 +664,123 @@ def compute_exact_panel_load_gradients(
 ) -> tuple[torch.Tensor, torch.Tensor, dict]:
     """Compute exact frozen-wake DPanel geometry gradients ``d(CL, CDp, CMy)/dxyz``.
 
-    Shares one forward factorization across all three adjoint backpropagations
-    via ``retain_graph=True``. Returns ``(loads [3], load_grad_xyz [3, V, 3], info)``
-    on CPU float64.
+    Shares one forward factorization, one whitened assembly, one batched 3-RHS
+    Cholesky solve, and one batched weak-doublet VJP sweep across (CL, CDp, CMy).
+    Returns ``(loads [3], load_grad_xyz [3, V, 3], info)`` on CPU float64.
     """
+    from ..p1_cst_gradient import batched_fixed_wake_state_vjp
     from .sensors import integrate_surface_loads
 
+    if kutta != "pressure":
+        raise ValueError("compute_exact_panel_load_gradients requires kutta='pressure'")
+    scfg = solver_config if solver_config is not None else load_dpanel_solver_config()
+    eff_max_nfev = scfg.adjoint.max_nfev if max_nfev is None else int(max_nfev)
     model = _coerce_multi_mesh(mesh)
+    m_val, beta = validate_mach(mach)
     eff_solve_dev = _resolve_solve_device(assembly_device, solve_device) if (solve_device is not None or assembly_device is not None) else "cpu"
     work_dev = torch.device(eff_solve_dev)
-    v_in = (
-        int(model.n_half_vertices)
-        if (getattr(model, "half_model", False) and model.n_half_vertices is not None)
-        else len(model.xyz)
+    is_half_in = bool(
+        getattr(model, "half_model", False)
+        and model.n_half_vertices is not None
+        and model.n_half_faces is not None
     )
-    xyz = torch.tensor(model.xyz[:v_in], dtype=torch.float64, device=work_dev, requires_grad=True)
-    geom, outlet, info = differentiable_exact_panel_outlet(
-        model,
-        xyz,
-        alpha_deg,
-        mach=mach,
-        wake_mode=wake_mode,
-        kutta=kutta,
-        max_nfev=max_nfev,
-        assembly_device=assembly_device,
-        solve_device=eff_solve_dev,
-        forward_state=forward_state,
-        solver_config=solver_config,
+    v_in = int(model.n_half_vertices) if is_half_in else len(model.xyz)
+    f_cnt = int(model.n_half_faces) if is_half_in else len(model.faces)
+    sym_fac = 2.0 if is_half_in else 1.0
+
+    # 1. Forward solve with detached adjoint context (zero double graph)
+    xyz_in = torch.tensor(model.xyz[:v_in], dtype=torch.float64, device=work_dev)
+    with torch.no_grad():
+        _, _, info = differentiable_exact_panel_outlet(
+            model,
+            xyz_in,
+            alpha_deg,
+            mach=m_val,
+            wake_mode=wake_mode,
+            kutta="pressure",
+            max_nfev=eff_max_nfev,
+            assembly_device=assembly_device,
+            solve_device=eff_solve_dev,
+            forward_state=forward_state,
+            component_id=component_id,
+            solver_config=scfg,
+            capture_adjoint_ctx=True,
+        )
+    adj_ctx = info.pop("_adjoint_ctx")
+    model_g = adj_ctx["meta"]["wing"]
+    state_phys_det = adj_ctx["state_phys"]
+
+    # 2. Cheap O(F) explicit VJPs of loads(xyz_in, state_phys) w.r.t. (xyz_in, state_phys)
+    scale = torch.tensor([1.0, beta, beta], dtype=torch.float64, device=work_dev)
+    faces_out_np = model_g.faces[:f_cnt]
+    faces = torch.as_tensor(faces_out_np, dtype=torch.long, device=work_dev)
+    dofs = torch.as_tensor(model_g.dof_face[:f_cnt], dtype=torch.long, device=work_dev)
+    nbr, nmask = face_neighbors_k3(faces_out_np, model.xyz[:v_in])
+    comp_id = _resolve_mesh_component_id(model, f_cnt, nbr, nmask, component_id)
+
+    with torch.enable_grad():
+        xyz_leaf = xyz_in.detach().clone().requires_grad_(True)
+        state_leaf = state_phys_det.detach().clone().requires_grad_(True)
+        geom_l = surface_geometry_from_xyz(
+            xyz_leaf,
+            faces,
+            neighbors=nbr.to(device=work_dev, dtype=torch.long),
+            neighbor_mask=nmask.to(device=work_dev, dtype=torch.bool),
+            ref_area=float(model.reference_area),
+            ref_chord=float(model.reference_chord),
+            ref_length=float(model.reference_chord),
+            ref_point=tuple(float(v) for v in model.reference_point),
+            component_id=comp_id.to(device=work_dev, dtype=torch.long),
+            symmetry_factor=sym_fac,
+        )
+        mk_g = mesh_kernel(xyz_leaf * scale, faces, device=work_dev, dtype=torch.float64)
+        u_g = torch.einsum("fkj,fk->fj", mk_g["basis_gradients"], state_leaf[dofs])
+        cp_phys = (1.0 - (u_g * u_g).sum(dim=1)) / (beta * beta)
+        u_e_phys = _gothert_velocity_to_physical(u_g, geom_l.normals[0], alpha_deg, m_val)
+        loads = integrate_surface_loads(cp_phys.unsqueeze(0), torch.zeros_like(u_e_phys).unsqueeze(0), geom_l, alpha_deg)["loads"][0]
+        exp_grads, state_seeds = [], []
+        for k in range(3):
+            gx_k, gs_k = torch.autograd.grad(loads[k], (xyz_leaf, state_leaf), retain_graph=(k < 2), allow_unused=True)
+            exp_grads.append(torch.zeros_like(xyz_leaf) if gx_k is None else gx_k.detach())
+            state_seeds.append(torch.zeros_like(state_leaf) if gs_k is None else gs_k.detach())
+        exp_grads_t = torch.stack(exp_grads, dim=0)
+        state_seeds_t = torch.stack(state_seeds, dim=0)
+
+    # 3. Single batched 3-RHS frozen-wake adjoint sweep
+    d_full_g, d_wake_g = batched_fixed_wake_state_vjp(adj_ctx, state_seeds_t, include_wake_grad=bool(model_g.groups))
+
+    # 4. Pull back (xyz_full_g, wake_g(xyz_full_g)) -> xyz_in (handling half-model mirror + Gothert scaling)
+    other_np = (
+        np.flatnonzero(np.abs(model.xyz[:v_in, 1]) > 0.0)
+        if is_half_in
+        else None
     )
-    zero_cf = torch.zeros_like(outlet.u_e)
-    loads = integrate_surface_loads(outlet.cp, zero_cf, geom, alpha_deg)["loads"][0]  # [3]
-    grads = []
-    for k in range(3):
-        (g_k,) = torch.autograd.grad(loads[k], xyz, retain_graph=(k < 2))
-        grads.append(g_k.detach().cpu())
-    return loads.detach().cpu(), torch.stack(grads, dim=0), info
+    with torch.enable_grad():
+        xyz_in_pb = xyz_in.detach().clone().requires_grad_(True)
+        if is_half_in:
+            other_t = torch.as_tensor(other_np, dtype=torch.long, device=work_dev)
+            mir_vec = torch.tensor([1.0, -1.0, 1.0], dtype=torch.float64, device=work_dev)
+            xyz_full_pb = torch.cat((xyz_in_pb, xyz_in_pb[other_t] * mir_vec), dim=0)
+        else:
+            xyz_full_pb = xyz_in_pb
+        xyz_full_g_pb = xyz_full_pb * scale
+        if d_wake_g is not None and model_g.groups:
+            wake_pb = wall_coordinates(model_g, xyz_full_g_pb)
+            adj_grads = []
+            for k in range(3):
+                (g_k,) = torch.autograd.grad(
+                    (xyz_full_g_pb, wake_pb),
+                    xyz_in_pb,
+                    grad_outputs=(d_full_g[k], d_wake_g[k]),
+                    retain_graph=(k < 2),
+                )
+                adj_grads.append(g_k.detach())
+        else:
+            adj_grads = []
+            for k in range(3):
+                (g_k,) = torch.autograd.grad(
+                    xyz_full_g_pb, xyz_in_pb, grad_outputs=d_full_g[k], retain_graph=(k < 2)
+                )
+                adj_grads.append(g_k.detach())
+        total_grads = exp_grads_t + torch.stack(adj_grads, dim=0)
+    return loads.detach().cpu(), total_grads.detach().cpu(), info
