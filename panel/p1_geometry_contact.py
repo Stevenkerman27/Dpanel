@@ -1218,7 +1218,7 @@ def clip_step_update(old, target, caps, *, roots=None, reference=None,
 def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_scale=None,
                    allow_inter_group_crossing=False):
     """Validate the ENTIRE candidate atomically; return reason plus audit detail."""
-    tol = gates.tolerance_fraction*mesh.reference_chord
+    tol = gates.tolerance_fraction*mesh.numerical_chord
     detail = dict(tolerance=float(tol), groups={}, declared_pairs=len(declared or {}),
                   contacts=dict(tested=0, declared=0, undeclared=0, pairs_tested=0,
                                 kinds={}, violations=[], violations_count=0, worst_depth=0.,
@@ -1299,7 +1299,7 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
     # violation is detected so both mirror pairs appear in detail['contacts']['violations'].
     sym_half_only = bool(getattr(mesh, "symmetry", False)) and len(hulls) >= 8
     if sym_half_only:
-        sym_chk_tol = max(10.0 * tol, 1e-7 * float(mesh.reference_chord))
+        sym_chk_tol = max(10.0 * tol, 1e-7 * float(mesh.numerical_chord))
         for g in mesh.groups:
             for arr_chk in (np.asarray(g.wake_xyz, float), np.asarray(candidates[g.name], float)):
                 ys_c = arr_chk[:, 1]

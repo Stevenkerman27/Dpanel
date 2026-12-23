@@ -100,7 +100,7 @@ def structure_cad_wake(mesh, wake_panels=8):
         faces=np.asarray(group.wake_faces,int)
         used=np.unique(faces)
         triangles=xyz[faces]
-        scale=max(float(mesh.reference_chord),float(np.ptp(xyz[used],axis=0).max()),1.)
+        scale=max(float(mesh.numerical_chord),float(np.ptp(xyz[used],axis=0).max()),1.)
         tol=1e-9*scale
         edges=np.sort(np.concatenate([faces[:,[0,1]],faces[:,[1,2]],faces[:,[2,0]]]),axis=1)
         edges,counts=np.unique(edges,axis=0,return_counts=True)
@@ -255,12 +255,12 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
         raise ValueError("inter_group_core_scale must be >= 1.0")
     theta=np.deg2rad(state["alpha_deg"])
     direction=[np.cos(theta),0.,np.sin(theta)]
-    diffusion_phys = float(diffusion) * float(mesh.reference_chord)
+    diffusion_phys = float(diffusion) * float(mesh.numerical_chord)
     segments=[]
     index=0
     for group in mesh.groups:
         count=group.gamma_hat.shape[1]
-        chord = mesh.reference_chord if local_chords is None else np.asarray(local_chords[group.name])
+        chord = mesh.numerical_chord if local_chords is None else np.asarray(local_chords[group.name])
         a,b,gamma,radii,nrays=wake_ring_segments(group,state["gamma"][index:index+count],subdivisions,
                                            core=core_radius*chord, diffusion=diffusion_phys,
                                            direction=direction)
@@ -271,7 +271,7 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
         wall=_mesh(mesh) if cached_wall is None else cached_wall
         mu=np.asarray(state["mu"])[mesh.dof_face]
         velocity=np.broadcast_to(direction,eval_points.shape).copy()
-        step=step_fraction*mesh.reference_chord
+        step=step_fraction*mesh.numerical_chord
         if str(device).startswith("cuda"):
             from dataclasses import replace
             import torch
@@ -345,13 +345,13 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
     if use_sym:
         from .p1_steady_free_wake import _symmetric_evaluate
         if not use_inter_scale:
-            return _symmetric_evaluate(points, lambda ep: _eval_wall(ep) + _eval_wakes(ep) + _eval_disk(ep), mesh.reference_chord)
-        velocity = _symmetric_evaluate(points, lambda ep: _eval_wall(ep) + _eval_disk(ep), mesh.reference_chord)
+            return _symmetric_evaluate(points, lambda ep: _eval_wall(ep) + _eval_wakes(ep) + _eval_disk(ep), mesh.numerical_chord)
+        velocity = _symmetric_evaluate(points, lambda ep: _eval_wall(ep) + _eval_disk(ep), mesh.numerical_chord)
         pg = np.asarray(point_groups)
         for gname in dict.fromkeys(pg.tolist()):
             mask = pg == gname
             velocity[mask] += _symmetric_evaluate(
-                points[mask], lambda ep, gn=gname: _eval_wakes(ep, gn), mesh.reference_chord
+                points[mask], lambda ep, gn=gname: _eval_wakes(ep, gn), mesh.numerical_chord
             )
         return velocity
     if not use_inter_scale:
@@ -640,7 +640,7 @@ def _deflect_wall_violations(current, candidate, violations, grids, lengths, wal
     group_map = {g.name: g for g in current.groups}
     pushes = {}
     counts = {}
-    base_push = max(0.65 * clearance_len, 2.5e-3 * current.reference_chord)
+    base_push = max(0.65 * clearance_len, 2.5e-3 * current.numerical_chord)
     for v in violations:
         gname = v.get("group")
         wface = v.get("wake_face")
@@ -652,7 +652,7 @@ def _deflect_wall_violations(current, candidate, violations, grids, lengths, wal
         n_out = wall_unit[int(wall_f)]
         depth = max(float(v.get("depth", 0.0)), 0.0)
         # Cap single deflection to avoid jumping across an airfoil; iterate gently instead.
-        mag = min(max(depth + 0.25 * clearance_len, base_push), max(2.0 * clearance_len, 0.10 * current.reference_chord))
+        mag = min(max(depth + 0.25 * clearance_len, base_push), max(2.0 * clearance_len, 0.10 * current.numerical_chord))
         delta = mag * n_out
         for node in group.wake_faces[int(wface)]:
             node = int(node)
@@ -741,7 +741,7 @@ def _untwist_ribbon_folds(current, candidate, audit_res, grids, lengths, mirror=
             a1 = np.linalg.norm(n1, axis=1)
             n0 /= np.maximum(np.linalg.norm(n0, axis=1, keepdims=True), 1e-30)
             n1 /= np.maximum(a1[:, None], 1e-30)
-            bad_f = np.flatnonzero((np.einsum("fi,fi->f", n0, n1) < 0.30) | (a1 <= 1e-12 * current.reference_chord**2))
+            bad_f = np.flatnonzero((np.einsum("fi,fi->f", n0, n1) < 0.30) | (a1 <= 1e-12 * current.numerical_chord**2))
             for wf in bad_f:
                 for nid in g.wake_faces[int(wf)]:
                     rc = v2rc.get(int(nid))
@@ -787,7 +787,7 @@ def _untwist_ribbon_folds(current, candidate, audit_res, grids, lengths, mirror=
             # Symmetrized monotone spanwise uncrossing across [c_lo..c_hi] (fixes steep-swept junction crossings)
             if c_hi > c_lo:
                 vals = nxt[r, c_lo : c_hi + 1, ax_sp].copy()
-                gaps = 0.25 * np.maximum(d_te[c_lo:c_hi], 1e-6 * current.reference_chord)
+                gaps = 0.25 * np.maximum(d_te[c_lo:c_hi], 1e-6 * current.numerical_chord)
                 if not asc:
                     vals = -vals
                 fwd = vals.copy()
@@ -859,8 +859,8 @@ def compute_adaptive_wake_chords(
         raise ValueError("invalid adaptive vortex core bounds")
 
     w_mesh = physical_mesh if working_mesh is None else working_mesh
-    c_ref_phys = float(physical_mesh.reference_chord)
-    c_ref_work = float(w_mesh.reference_chord)
+    c_ref_phys = float(physical_mesh.numerical_chord)
+    c_ref_work = float(w_mesh.numerical_chord)
     eps_p = 1e-6 * c_ref_phys
     wall_xyz = np.asarray(physical_mesh.xyz, dtype=np.float64)
     all_faces = np.asarray(physical_mesh.faces, dtype=np.int64)
@@ -1100,8 +1100,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     if static_operators is not None and abs(float(static_operators.get("_mach", 0.0)) - mach_val) > 1e-12:
         raise ValueError("static_operators compressibility does not match requested mach")
     if mach_val > 0.0:
-        if warm_start:
-            raise ValueError("warm_start is not supported with mach > 0; pass physical mesh cold-started")
+        # Warm starts, including prolonged AMR wakes, are physical-space meshes.
+        # Transform their wake coordinates exactly once along with the wall.
         mesh = gothert_transform_mesh(physical_mesh, mach_val)
         alpha_deg = gothert_alpha_deg(physical_alpha, mach_val)
         if initial_alpha is not None:
@@ -1128,19 +1128,19 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             effective_symmetry = False
     aa = Anderson(anderson_m)
     mirror = mirror_indices(np.vstack([g.wake_xyz for g in mesh.groups]),
-                            mesh.reference_chord*1e-9) if effective_symmetry else None
+                            mesh.numerical_chord*1e-9) if effective_symmetry else None
     grids={g.name:structured_wake(g) for g in mesh.groups}
     lengths={g.name:np.linalg.norm(np.diff(g.wake_xyz[grids[g.name]],axis=0),axis=2)
              for g in mesh.groups}
     eff_bridge_width = 0.35 if (bridge_width is None and float(wall_clearance) > 0.0) else bridge_width
     release = {
-        g.name: bridge_release(g, grids[g.name], lengths[g.name], float(eff_bridge_width) * mesh.reference_chord)
+        g.name: bridge_release(g, grids[g.name], lengths[g.name], float(eff_bridge_width) * mesh.numerical_chord)
         for g in mesh.groups
         if eff_bridge_width
         and g.contact_pairs is not None
         and np.any(np.count_nonzero(g.gamma_hat[grids[g.name][0]], axis=1) > 1)
     }
-    base_clearance = float(wall_clearance) * float(mesh.reference_chord)
+    base_clearance = float(wall_clearance) * float(mesh.numerical_chord)
     asm_dev_key = str(assembly_device)
     wall_data = None
     gpu_wall = None
@@ -1159,13 +1159,15 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     attached_wall_masks = {}
     if base_clearance > 0.0:
         for g in mesh.groups:
-            # Adapt clearance to coarse wake segment sagitta so large wake triangles
-            # do not slice curved downstream wingtips, while fine wakes stay tight.
-            med_len = float(np.median(lengths[g.name])) if lengths[g.name].size else 0.0
-            c_g = min(max(base_clearance, 0.16 * med_len), 0.12 * float(mesh.reference_chord))
+            # Limit the soft contact band by the transverse ribbon scale. A long
+            # straight streamwise segment has zero sagitta. Actual penetrations
+            # still go through the full triangle audit and step rejection.
+            anchors = g.wake_xyz[grids[g.name][0]]
+            widths = np.linalg.norm(np.diff(anchors[:, 1:], axis=0), axis=1)
+            c_g = min(base_clearance, .5 * float(np.quantile(widths, .25)))
             group_clearance[g.name] = c_g
             attached_wall_masks[g.name] = _group_attached_wall_mask(
-                mesh, g, max(1e-6 * mesh.reference_chord, 0.25 * c_g)
+                mesh, g, 1e-7 * mesh.numerical_chord
             )
     audit_ctx = {}
 
@@ -1180,7 +1182,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             audit_ctx["geometry_audit"] = _geom_audit
             audit_ctx["materials"] = {g.name: prepare_wake_material(g) for g in mesh.groups}
             audit_ctx["gates"] = gates_local
-            audit_ctx["declared"] = wake_wall_attachments(mesh, gates_local.tolerance_fraction * mesh.reference_chord)
+            audit_ctx["declared"] = wake_wall_attachments(mesh, gates_local.tolerance_fraction * mesh.numerical_chord)
         return audit_ctx
 
     def _audit_current_state(mesh_state):
@@ -1311,14 +1313,14 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 wall_avoidance_hits += t_hits
             else:
                 target=line_target(xyz,v,lengths[group.name])
-            map_error=max(map_error,float(np.linalg.norm(target-xyz,axis=2).max()/mesh.reference_chord))
+            map_error=max(map_error,float(np.linalg.norm(target-xyz,axis=2).max()/mesh.numerical_chord))
             delta = np.zeros_like(group.wake_xyz)
             delta[grid] = target-xyz
-            map_rms = max(map_rms, residual(group, delta, mesh.reference_chord))
+            map_rms = max(map_rms, residual(group, delta, mesh.numerical_chord))
             new=group.wake_xyz.copy()
             new[grid]=(1-relaxation)*xyz+relaxation*target
             new[grid[0]]=group.wake_xyz[grid[0]]
-            updates=max(updates,float(np.linalg.norm(new-group.wake_xyz,axis=1).max()/mesh.reference_chord))
+            updates=max(updates,float(np.linalg.norm(new-group.wake_xyz,axis=1).max()/mesh.numerical_chord))
             targets[group.name]=new
             tri=group.wake_xyz[group.wake_faces]
             cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
@@ -1379,11 +1381,16 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         if iteration==iterations or iteration == stop:
             break
         factor=1.
+        if prev_record.get("wall_avoidance_hits", 0) != wall_avoidance_hits:
+            # Projection changed its active set. Old secants need not approximate
+            # the projected map; do not extrapolate across this transition.
+            aa.history.clear()
         if wall_avoidance_hits > 0 and map_rms > 0.085:
             # While the wake is still sliding past a downstream wall with large updates,
             # use damped fixed-point steps; re-enable Anderson once settled near the wall.
             aa.history.clear()
-            plain, mixed = targets, None
+            plain, mixed = aa.propose(current, targets, mirror)
+            aa.history.clear()
         else:
             plain, mixed = aa.propose(current, targets, mirror)
         targets = mixed or plain
@@ -1399,7 +1406,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 new=xyz[group.wake_faces]
                 old_n=np.cross(old[:,1]-old[:,0],old[:,2]-old[:,0])
                 new_n=np.cross(new[:,1]-new[:,0],new[:,2]-new[:,0])
-                valid &= bool(np.all(np.linalg.norm(new_n,axis=1)>1e-12*mesh.reference_chord**2)
+                valid &= bool(np.all(np.linalg.norm(new_n,axis=1)>1e-12*mesh.numerical_chord**2)
                               and np.all(np.einsum("fi,fi->f",old_n,new_n)>0))
                 candidate[group.name]=xyz
             reason="geometry"
@@ -1415,7 +1422,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                         new = trial_c[group.name][group.wake_faces]
                         old_n = np.cross(old[:, 1] - old[:, 0], old[:, 2] - old[:, 0])
                         new_n = np.cross(new[:, 1] - new[:, 0], new[:, 2] - new[:, 0])
-                        revalid &= bool(np.all(np.linalg.norm(new_n, axis=1) > 1e-12 * mesh.reference_chord**2)
+                        revalid &= bool(np.all(np.linalg.norm(new_n, axis=1) > 1e-12 * mesh.numerical_chord**2)
                                         and np.all(np.einsum("fi,fi->f", old_n, new_n) > 0))
                     if revalid:
                         candidate = trial_c
@@ -1442,7 +1449,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                             new = trial_c[group.name][group.wake_faces]
                             old_n = np.cross(old[:, 1] - old[:, 0], old[:, 2] - old[:, 0])
                             new_n = np.cross(new[:, 1] - new[:, 0], new[:, 2] - new[:, 0])
-                            revalid &= bool(np.all(np.linalg.norm(new_n, axis=1) > 1e-12 * mesh.reference_chord**2)
+                            revalid &= bool(np.all(np.linalg.norm(new_n, axis=1) > 1e-12 * mesh.numerical_chord**2)
                                             and np.all(np.einsum("fi,fi->f", old_n, new_n) > 0))
                         if not revalid:
                             break
@@ -1473,7 +1480,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                             new = trial_c[group.name][group.wake_faces]
                             old_n = np.cross(old[:, 1] - old[:, 0], old[:, 2] - old[:, 0])
                             new_n = np.cross(new[:, 1] - new[:, 0], new[:, 2] - new[:, 0])
-                            revalid &= bool(np.all(np.linalg.norm(new_n, axis=1) > 1e-12 * mesh.reference_chord**2)
+                            revalid &= bool(np.all(np.linalg.norm(new_n, axis=1) > 1e-12 * mesh.numerical_chord**2)
                                             and np.all(np.einsum("fi,fi->f", old_n, new_n) > 0))
                         if not revalid:
                             break
@@ -1502,9 +1509,9 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             status="blocked_"+reason
             break
         record["proposed_geometry_change"] = max(
-            float(np.linalg.norm(candidate[g.name]-g.wake_xyz, axis=1).max()/mesh.reference_chord)
+            float(np.linalg.norm(candidate[g.name]-g.wake_xyz, axis=1).max()/mesh.numerical_chord)
             for g in current.groups)
-        record["step_rms"] = max(residual(g, candidate[g.name]-g.wake_xyz, mesh.reference_chord)
+        record["step_rms"] = max(residual(g, candidate[g.name]-g.wake_xyz, mesh.numerical_chord)
                                  for g in current.groups)
         current=with_wake_xyz(current,candidate)
     if status == "completed":

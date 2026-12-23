@@ -612,6 +612,16 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
         raise ValueError("Invalid full wall mesh, reference, or wedge angle")
     used, compact = np.unique(f, return_inverse=True)
     x, f = x[used], compact.reshape(f.shape)
+    reporting_chord = reference_chord
+    if unstructured_auto_te:
+        # Mean projected chord (area of both skins / 2 / span). Evaluate before
+        # reflection: both integral and span double on a symmetric half wing.
+        tri0 = x[f]
+        av_z = np.cross(tri0[:, 1] - tri0[:, 0], tri0[:, 2] - tri0[:, 0])[:, 2]
+        span = float(np.ptp(x[:, 1]))
+        reference_chord = float(np.abs(av_z).sum()) / (4 * max(span, 1e-30))
+        if not np.isfinite(reference_chord) or reference_chord <= 0:
+            raise ValueError("Missing positive projected chord")
     is_half_input = False
     v_half_in: int | None = None
     f_half_in: int | None = None
@@ -1073,8 +1083,20 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     owner = np.full(len(f), -1, int)
     if not chains:
         return MultiLiftingMesh(x, f, bank, owner, f.copy(), len(x), (), reference_area,
-                                reference_chord, point, symmetry)
+                                reporting_chord, point, symmetry, half_model=is_half_input,
+                                n_half_vertices=v_half_in, n_half_faces=f_half_in,
+                                geometry_chord=reference_chord if unstructured_auto_te else None)
 
+    # For one continuous wing use its actual root chord for transport and
+    # core sizing. Averaging over the span shortens both on highly tapered
+    # wings. Never use the root envelope across several shedding surfaces.
+    if unstructured_auto_te and len(chains) == 1:
+        root = x[np.abs(x[:, 1]) <= tol]
+        line = x[chains[0]]
+        if len(root) and line[:, 1].min() < -tol and line[:, 1].max() > tol:
+            root_chord = float(np.ptp(root[:, 0]))
+            if abs(root[:, 0].max() - line[:, 0][np.abs(line[:, 1]).argmin()]) <= te_tol:
+                reference_chord = max(reference_chord, root_chord)
     wakes, cuts, rows = [], [], []
     extended = [x]
     offset = len(x)
@@ -1118,7 +1140,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 return candidate_mesh(
                     vertices, faces,
                     reference_area=reference_area,
-                    reference_chord=reference_chord,
+                    reference_chord=reporting_chord,
                     reference_point=reference_point,
                     max_wedge_deg=max_wedge_deg,
                     wake_chords=wake_chords,
@@ -1188,7 +1210,8 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             wake_attachment_nodes=np.searchsorted(wake_nodes, chain)))
     mesh = MultiLiftingMesh(
         x, f, bank, owner, trace["dof_face"], trace["ndof_mu"],
-        tuple(groups), reference_area, reference_chord, point, symmetry,
+        tuple(groups), reference_area, reporting_chord, point, symmetry,
+        geometry_chord=reference_chord if unstructured_auto_te else None,
         half_model=is_half_input,
         n_half_vertices=v_half_in,
         n_half_faces=f_half_in,
@@ -1224,7 +1247,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             return candidate_mesh(
                 vertices, faces,
                 reference_area=reference_area,
-                reference_chord=reference_chord,
+                reference_chord=reporting_chord,
                 reference_point=reference_point,
                 max_wedge_deg=max_wedge_deg,
                 wake_chords=wake_chords,
@@ -1240,7 +1263,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
         return candidate_mesh(
             vertices, faces,
             reference_area=reference_area,
-            reference_chord=reference_chord,
+            reference_chord=reporting_chord,
             reference_point=reference_point,
             max_wedge_deg=max_wedge_deg,
             wake_chords=wake_chords,
@@ -1264,7 +1287,7 @@ def freestream_wake(mesh, alpha_deg):
     from .p1_steady_free_wake import prepare_wake_material, with_wake_xyz
     a = np.radians(alpha_deg)
     direction = np.array([np.cos(a), 0., np.sin(a)])
-    cref_fw = float(mesh.reference_chord)
+    cref_fw = float(mesh.numerical_chord)
     targets = {}
     for g in mesh.groups:
         grid = structured_wake(g)
@@ -1285,7 +1308,7 @@ def freestream_wake(mesh, alpha_deg):
     tilted = with_wake_xyz(mesh, targets)
     if len(tilted.groups) >= 2 or any(g.contact_pairs is not None for g in tilted.groups):
         gates = GeometryGates(max_step_fraction=float("inf"), max_area_ratio=float("inf"))
-        cref = float(tilted.reference_chord)
+        cref = float(tilted.numerical_chord)
         audit = geometry_audit(
             tilted,
             {g.name: g.wake_xyz for g in tilted.groups},

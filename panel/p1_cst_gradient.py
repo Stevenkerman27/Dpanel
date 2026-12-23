@@ -112,7 +112,7 @@ def grass_section_geometry(geometry, chord_panels=4, span_panels_per_segment=2,
 
 
 def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None, assembly_device=None,
-                       saved_weak=None, save_weak=None, build_grad=True):
+                       saved_weak=None, save_weak=None, build_grad=True, half_tests=False):
     """Assemble the weak operators, optionally attaching a VJP to saved matrices."""
     model = wing if isinstance(wing, MultiLiftingMesh) else combine_wings([wing])
     base = assemble_te_constraints(model, model.xyz[model.faces].mean(axis=1))
@@ -126,7 +126,12 @@ def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None, assemb
     bary = torch.as_tensor(bary, dtype=xyz.dtype, device=work_dev)
     weights = torch.as_tensor(weights, dtype=xyz.dtype, device=work_dev)
     points = torch.einsum("qk,fkj->fqj", bary, mesh["triangles"])
-    quadrature = 2 * mesh["areas"][:, None] * weights[None, :]
+    areas = mesh["areas"]
+    if half_tests:
+        # Same +y test functions and full-area weighting as assemble_galerkin_multi.
+        mask = torch.arange(len(areas), device=work_dev) < wing.n_half_faces
+        areas = 2 * areas * mask
+    quadrature = 2 * areas[:, None] * weights[None, :]
     test_weights = quadrature[:, :, None] * bary[None, :, :]
     checkpoint_blocks = recompute is not False
     face_chunk, target_chunk = cuda_assembly_chunks(
@@ -171,7 +176,7 @@ def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None, assemb
         for j in range(3):
             indices = dofs[:, i] * wing.ndof_mu + dofs[:, j]
             mass = mass.reshape(-1).index_add(
-                0, indices, mesh["areas"] * local[i, j] / 12).reshape_as(mass)
+                0, indices, areas * local[i, j] / 12).reshape_as(mass)
     grad = (gradient_map(faces, dofs, mesh["basis_gradients"], ndof=wing.ndof_mu, device=work_dev)
             if build_grad else None)
     return model, base, mesh, A, W, b, mass, grad
@@ -328,7 +333,7 @@ def _stationarity(state, B, rhs, reduction, pressure):
 
 
 def _length_scale(wing) -> float:
-    scale = float(getattr(wing, "reference_chord", getattr(wing, "chord", 1.0)))
+    scale = float(getattr(wing, "numerical_chord", getattr(wing, "reference_chord", getattr(wing, "chord", 1.0))))
     if not (np.isfinite(scale) and scale > 0.0):
         raise ValueError("Positive finite reference chord is required")
     return scale
@@ -403,10 +408,11 @@ def _assemble_whitened_system(meta, xg, wg, disk_g, work_dev, *, save_weak=None,
     """Shared Galerkin + disk coupling + Cholesky whitening for implicit adjoint forward/backward."""
     wing = meta["wing"]
     alpha_deg = float(meta["alpha_deg"])
+    half_tests = bool(getattr(wing, "half_model", False) and wing.symmetry and not meta["disks"])
     model, base, mesh, A, W, b, mass, _ = galerkin_operators(
         wing, xg, wake_xyz=(wg if wg.numel() else None), recompute=meta["recompute"],
         assembly_device=meta["assembly_device"],
-        save_weak=save_weak, saved_weak=saved_weak, build_grad=False)
+        save_weak=save_weak, saved_weak=saved_weak, build_grad=False, half_tests=half_tests)
     angle = torch.tensor(alpha_deg * np.pi / 180., dtype=xg.dtype, device=work_dev)
     U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
     rhs_disk, v_disk_tan, dcp0_face, vel_bias, dcp0_diff = _disk_coupling_terms(
@@ -414,6 +420,15 @@ def _assemble_whitened_system(meta, xg, wg, disk_g, work_dev, *, save_weak=None,
     L_ref = _length_scale(wing)
     inv_L = 1.0 / L_ref
     inv_L2 = inv_L * inv_L
+    if half_tests:
+        from .p1_symmetry import symmetry_maps
+        index, gamma = symmetry_maps(wing)
+        ix = torch.as_tensor(index, device=work_dev, dtype=torch.long)
+        P = torch.nn.functional.one_hot(ix, int(index.max()) + 1).to(xg.dtype)
+        G = torch.as_tensor(gamma, device=work_dev, dtype=xg.dtype)
+        lift = torch.block_diag(P, G)
+        base["even_basis"] = lift / torch.linalg.vector_norm(lift, dim=0)
+        A, W, b, mass = P.T @ A, P.T @ W, P.T @ b, P.T @ mass @ P
     L = torch.linalg.cholesky(mass)
     B = torch.linalg.solve_triangular(L, torch.cat((A, W), dim=1), upper=False) * inv_L
     rhs_vec = b @ U if rhs_disk is None else (b @ U - rhs_disk)
@@ -424,11 +439,20 @@ def _assemble_whitened_system(meta, xg, wg, disk_g, work_dev, *, save_weak=None,
     return base, mesh, A, W, angle, B, rhs, pressure, v_disk_tan, dcp0_face
 
 
+def _feasible_basis(base, constraints, device):
+    # The half-model forward solve excludes antisymmetric perturbations. Apply
+    # exactly the same restriction before testing stationarity and curvature.
+    even = base.get("even_basis")
+    if even is None:
+        return null_space(constraints, rcond=1e-11, device=device)
+    return even @ null_space(constraints @ even, rcond=1e-11, device=device)
+
+
 def _linear_kutta_start(base, mesh, wing, B, rhs, J, ng, work_dev):
     L_ref = _length_scale(wing)
     pairs = [p for group in base["te_face_pairs"] for p in group]
     K = _linear_kutta_matrix(pairs, mesh["basis_gradients"], mesh["dofs"], wing.ndof_mu, ng) * L_ref
-    basis = null_space(torch.cat((J, K), dim=0), rcond=1e-11, device=work_dev)
+    basis = _feasible_basis(base, torch.cat((J, K), dim=0), work_dev)
     z0, _, _ = _fast_qr_or_lstsq(B @ basis, rhs, work_dev)
     return basis @ z0
 
@@ -486,14 +510,15 @@ class _FixedWakeImplicit(torch.autograd.Function):
                 meta, xyz_w, wake_w, disk_w, work_dev,
                 save_weak=saved_weak if recompute is None else None)
             J = torch.as_tensor(base["J"], dtype=xyz_w.dtype, device=work_dev)
-            reduction = None
+            reduction = _feasible_basis(base, J, work_dev) if "even_basis" in base else None
             start = None
             init_state_raw = meta.get("initial_state")
             if init_state_raw is not None:
                 L_ref_init = _length_scale(wing)
                 x0_cand = torch.as_tensor(init_state_raw, dtype=xyz_w.dtype, device=work_dev).reshape(-1) / L_ref_init
                 if x0_cand.shape == (B.shape[1],) and bool(torch.isfinite(x0_cand).all()):
-                    reduction = null_space(J, rcond=1e-11, device=work_dev, dtype=xyz_w.dtype)
+                    if reduction is None:
+                        reduction = _feasible_basis(base, J, work_dev)
                     x0_proj = reduction @ (reduction.mT @ x0_cand)
                     p_res0 = pressure(x0_proj)
                     p_rms0 = float(torch.linalg.vector_norm(p_res0)) / (max(int(p_res0.numel()), 1) ** 0.5)
@@ -515,14 +540,20 @@ class _FixedWakeImplicit(torch.autograd.Function):
                 # Compute the residual curvature separately in those coordinates.
                 Q_cur, R_cur = torch.linalg.qr(torch.cat((BN_cur, 5. * jac_cur)), mode="reduced")
                 ab_cur = torch.linalg.solve_triangular(R_cur.T, red_cur.T, upper=False).T
+                # Recover the pressure multiplier from the linearized least
+                # squares residual. At stationarity this is exactly p_r; unlike
+                # subtracting squared velocities it resolves tiny residuals on
+                # highly stretched trailing-edge elements.
+                residual = torch.cat((wall_r, 5. * p_r))
+                scaled = Q_cur.T @ residual
+                p_equil = p_r - (Q_cur[len(wall_r):] @ scaled) / 5.
                 H_cur = (torch.eye(len(z_cur), dtype=z_cur.dtype, device=z_cur.device)
-                         + 25. * pressure.reduced_curvature(p_r, ab_cur))
+                         + 25. * pressure.reduced_curvature(p_equil, ab_cur))
                 stat_inf_cur = float(torch.linalg.vector_norm(stat_cur, ord=float("inf")))
                 fac_cur, hstat_cur = torch.linalg.cholesky_ex(H_cur)
                 hstat_i = int(hstat_cur)
                 if hstat_i == 0 and bool(torch.isfinite(stat_cur).all()):
-                    scaled_residual = torch.linalg.solve_triangular(
-                        R_cur.T, stat_cur[:, None], upper=False)
+                    scaled_residual = scaled[:, None]
                     scaled_step = torch.cholesky_solve(scaled_residual, fac_cur)
                     step_cur = torch.linalg.solve_triangular(R_cur, scaled_step, upper=True)[:, 0]
                     rel_cur = float(step_cur.abs().max()) / max(float(z_cur.abs().max()), 1e-30)
@@ -577,7 +608,7 @@ class _FixedWakeImplicit(torch.autograd.Function):
                 )
                 return ok_l, res_loc, st_l, stat_l, stat_inf_l, Q_l, ab_l, fac_l, hstat_l, rel_l
 
-            # Under symmetry=True, half-domain warm start differs from full-domain wall weight by 2x;
+            # A converged forward state normally needs only a short polish;
             # cap Gauss-Newton at 8 evals so it immediately hands off to exact quadratic Newton polish.
             first_cap = min(max_nfev, 8) if used_warm_start else max_nfev
             (ok_stat, result, state, stationarity, stationarity_inf,
@@ -657,8 +688,10 @@ class _FixedWakeImplicit(torch.autograd.Function):
             residual = torch.cat((wall_r, 5. * pressure_r))
             # d(J.T @ r) = J.T @ dr + dJ.T @ r. In scaled coordinates
             # J = Q, so contract dr with Q directly instead of reconstructing J.
-            residual_jacobian_term = B.T @ wall_r.detach() + 25. * (
-                pressure.jacobian(state).T @ pressure_r.detach())
+            # Same stationary residual projection as the forward Hessian.
+            stationary_r = residual.detach() - Q @ (Q.T @ residual.detach())
+            residual_jacobian_term = B.T @ stationary_r[:len(wall_r)] + 5. * (
+                pressure.jacobian(state).T @ stationary_r[len(wall_r):])
             state_grad = state.detach().requires_grad_(True)
             mesh_det = dict(
                 basis_gradients=mesh["basis_gradients"].detach(),

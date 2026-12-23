@@ -60,6 +60,13 @@ class MultiLiftingMesh:
     half_model: bool = False
     n_half_vertices: int | None = None
     n_half_faces: int | None = None
+    geometry_chord: float | None = None
+    face_component_id: np.ndarray | None = None
+
+    @property
+    def numerical_chord(self):
+        """Frozen physical length for discretization; reporting chord only for legacy meshes."""
+        return self.reference_chord if self.geometry_chord is None else self.geometry_chord
 
 
 def from_grouped_half_surface(data, reference=None):

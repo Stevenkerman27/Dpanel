@@ -62,8 +62,8 @@ def _scale_mesh(mesh, scale: float):
 def test_dpanel_solver_config_schema_validation_and_fingerprint(tmp_path: Path):
     cfg = load_dpanel_solver_config()
     assert cfg.schema == DPANEL_SOLVER_SCHEMA_ID
-    assert cfg.config_version == "dpanel_solver_v3"
-    assert cfg.solver_code_version == "p1_galerkin_v3"
+    assert cfg.config_version == "dpanel_solver_v4"
+    assert cfg.solver_code_version == "p1_galerkin_v4"
     assert cfg.vortex_core.core_mode == "local_chord_te_floor"
     assert cfg.free_wake.intersection_guard is True
     assert cfg.free_wake.relaxation == pytest.approx(0.5)
@@ -302,7 +302,7 @@ def test_merge_worker_splits_zero_copy_and_shard_verification(tmp_path: Path):
         AeroCaseSpec(
             dataset="probe", split="train_w0", case_name="g0_a4", geom_name="g0",
             alpha_deg=4.0, mach=0.0, reynolds=1e6,
-            mesh_loader=lambda: (wing.xyz, wing.faces),
+            mesh_loader=lambda: (wing.xyz, wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0]),
             ref_area=float(wing.reference_area), ref_chord=float(wing.chord),
         )
     ]
@@ -310,13 +310,13 @@ def test_merge_worker_splits_zero_copy_and_shard_verification(tmp_path: Path):
         AeroCaseSpec(
             dataset="probe", split="train_w1", case_name="g1_a6", geom_name="g1",
             alpha_deg=6.0, mach=0.0, reynolds=1e6,
-            mesh_loader=lambda: (wing.xyz, wing.faces),
+            mesh_loader=lambda: (wing.xyz, wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0]),
             ref_area=float(wing.reference_area), ref_chord=float(wing.chord),
         )
     ]
     out_dir = tmp_path / "merged_test"
-    precompute_cases(specs_0, out_dir, "train_w0", dataset_config={"k": 1}, device="cpu", wake_mode="fixed", prefetch_workers=0)
-    precompute_cases(specs_1, out_dir, "train_w1", dataset_config={"k": 1}, device="cpu", wake_mode="fixed", prefetch_workers=0)
+    precompute_cases(specs_0, out_dir, "train_w0", dataset_config={"k": 1}, device="cpu", wake_mode="free_filament", prefetch_workers=0)
+    precompute_cases(specs_1, out_dir, "train_w1", dataset_config={"k": 1}, device="cpu", wake_mode="free_filament", prefetch_workers=0)
 
     summary = merge_worker_splits(out_dir, "train", 2)
     assert summary["merged_from_workers"] == 2

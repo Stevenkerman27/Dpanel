@@ -71,3 +71,28 @@ def test_adaptive_round(mode):
     if mode!="fixed":
         assert r["history"][0]["map_rms"]<.2
 
+
+def test_half_refinement_keeps_wake_and_dual_transfer():
+    from panel.adaptive_mesh import bisect_wall
+    from panel.neural import build_panel_mesh
+    from panel.p1_lifting_g1 import make_wing
+    w = make_wing(chord_panels=5, span_panels=6)
+    f = w.faces[w.xyz[w.faces, 1].mean(1) > 0]
+    ids, idx = np.unique(f, return_inverse=True)
+    x, f = w.xyz[ids], idx.reshape(f.shape)
+    parts = np.arange(len(f)) % 2
+    mesh = build_panel_mesh(x, f, ref_chord=1., component_id=parts)
+    other = build_panel_mesh(x, f, ref_chord=4., component_id=parts)
+    assert mesh.groups and mesh.numerical_chord == other.numerical_chord
+    for g, h in zip(mesh.groups, other.groups, strict=True):
+        np.testing.assert_array_equal(g.wake_wall_indices, h.wake_wall_indices)
+        np.testing.assert_allclose(g.wake_xyz, h.wake_xyz)
+    refined, P, parent = bisect_wall(mesh, np.arange(len(f)), .25, return_transfer=True)
+    assert refined.half_model and refined.n_half_faces == len(parent) > len(f)
+    np.testing.assert_array_equal(refined.face_component_id, parts[parent])
+    np.testing.assert_allclose(P @ x, refined.xyz[:refined.n_half_vertices])
+    for g, h in zip(mesh.groups, refined.groups, strict=True):
+        np.testing.assert_allclose(mesh.xyz[g.wake_wall_indices], refined.xyz[h.wake_wall_indices])
+    rng = np.random.default_rng(9)
+    u, v = rng.normal(size=x.shape), rng.normal(size=(P.shape[0], 3))
+    np.testing.assert_allclose((v * (P @ u)).sum(), (u * (P.T @ v)).sum())

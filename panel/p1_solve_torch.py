@@ -264,7 +264,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         rhs = dstatic["b_xyz"] @ U - rhs_disk
     else:
         rhs = dstatic["b_xyz"] @ U
-    L_ref = float(mesh.reference_chord)
+    L_ref = float(mesh.numerical_chord)
     if not (math.isfinite(L_ref) and L_ref > 0.0):
         raise ValueError("mesh.reference_chord must be positive and finite")
     inv_L = 1.0 / L_ref

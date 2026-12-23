@@ -43,7 +43,7 @@ def stations(g):
 def wall_extension(mesh, alpha_deg):
     """W-only strip. Keep the original mesh for material transport and contact."""
     t = np.radians(alpha_deg)
-    shift = EXTENSION*mesh.reference_chord*np.array([np.cos(t), 0., np.sin(t)])
+    shift = EXTENSION*getattr(mesh, "numerical_chord", mesh.reference_chord)*np.array([np.cos(t), 0., np.sin(t)])
     groups = []
     for g in mesh.groups:
         edges, _ = outlet(g)

@@ -74,7 +74,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=("all", "single", "showcase"), default="all")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--targets", type=int, nargs="+", default=[500, 800, 0], help="0 uses v9 defaults")
+    parser.add_argument("--targets", type=int, nargs="+", default=[500, 800, 0], help="0 uses current defaults")
     parser.add_argument("--angles", type=float, nargs="+", default=[6., 12.])
     parser.add_argument("--mach", type=float, default=.2)
     args = parser.parse_args()
@@ -85,7 +85,9 @@ def main():
     torch.set_num_threads(2)
     files = ["panel/universal_mesher.py", "panel/automatic_wake.py", "panel/neural/exact_bridge.py",
              "panel/configs/dpanel_solver_latest.json", "panel/neural/configs/rans_mesh_smoothing_latest.json",
-             "tools/neural/external_adapters.py"]
+             "panel/p1_cst_gradient.py", "panel/p1_filament_free_wake.py", "panel/p1_geometry_contact.py",
+             "panel/p1_symmetry.py", "panel/p1_lifting_g2.py", "panel/p1_solve_torch.py",
+             "panel/wake_far_field.py", "tools/neural/external_adapters.py"]
     with args.out.open("x", encoding="utf8") as out:
         def emit(row):
             print(json.dumps(row, allow_nan=False), file=out, flush=True)

@@ -1,7 +1,7 @@
 {
   "schema": "dpanel.solver.v1",
-  "config_version": "dpanel_solver_v3",
-  "solver_code_version": "p1_galerkin_v3",
+  "config_version": "dpanel_solver_v4",
+  "solver_code_version": "p1_galerkin_v4",
   "wake_mesh": {
     "wake_panels": 4,
     "wake_chords": 4.0,

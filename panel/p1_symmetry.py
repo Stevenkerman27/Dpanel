@@ -22,7 +22,7 @@ def mirror_faces(xyz, faces, tol=1e-10):
 
 def symmetry_maps(mesh):
     """Pair split traces by incident faces, including side swaps on fins."""
-    tol = mesh.reference_chord * 1e-9
+    tol = getattr(mesh, "numerical_chord", mesh.reference_chord) * 1e-9
     mirror = mirror_indices(mesh.xyz, tol)
     faces, dofs = mesh.faces, mesh.dof_face
     lookup = {tuple(sorted(f)): dict(zip(f, d)) for f, d in zip(faces, dofs)}
