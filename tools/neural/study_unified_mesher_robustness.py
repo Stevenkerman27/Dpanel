@@ -586,11 +586,19 @@ def main() -> None:
         cl_ref = rows[-1]["fixed"]["CL"]
         for r in rows:
             r["fixed_cl_err_pct"] = round(100.0 * abs(r["fixed"]["CL"] - cl_ref) / max(abs(cl_ref), 1e-4), 3)
+        # Never substitute the finest *successful* row for a failed fine reference.
+        probe = [r for r in rows if "free" in r]
+        ref = probe[-1]["free"]
+        for r in probe:
+            fw = r["free"]
+            r["free_delta_vs_fine"] = (
+                {k: fw[k] - ref[k] for k in ("CL", "CDp", "CMy")}
+                if fw["accepted"] and ref["accepted"] else None)
         conv_results[name] = rows
         d_r = next(r for r in rows if r["mesh_scale"] == 1.00)
         print(
             f"  {name:15s} sc=1.0: F={d_r['n_half_faces']:4d} grp={[r['wake_groups'] for r in rows]} "
-            f"CL={d_r['fixed']['CL']:.4f} (err_vs_064={d_r['fixed_cl_err_pct']:.2f}%) "
+            f"CL={d_r['fixed']['CL']:.4f} (fixed_err_vs_064={d_r['fixed_cl_err_pct']:.2f}%) "
             f"p95_AR={d_r['quality']['p95_ar']:.2f} ar>15={d_r['quality']['pct_ar_gt_15']:.2f}% "
             f"fix_ok={d_r['fixed']['accepted']}",
             flush=True,
@@ -765,14 +773,14 @@ def main() -> None:
         fs = [r["n_half_faces"] for r in rows]
         cls = [r["fixed"]["CL"] for r in rows]
         ax.plot(fs, cls, "o-", lw=1.6, ms=4.5, color="#2b6cb0", label="v9 fixed CL")
-        fw_rows = [r for r in rows if "free" in r and np.isfinite(r["free"]["CL"])]
+        fw_rows = [r for r in rows if r.get("free", {}).get("accepted") and np.isfinite(r["free"]["CL"])]
         if fw_rows:
             ax.plot([r["n_half_faces"] for r in fw_rows], [r["free"]["CL"] for r in fw_rows], "s--", lw=1.2, ms=4.0, color="#dd6b20", label="v9 free CL")
         if nm == "PROWIM":
             ax.axhline(0.72751, color="#e53e3e", ls=":", lw=1.1, label="v8 @1638f (0.728)")
         grp_set = sorted({r["wake_groups"] for r in rows})
         d_r = next(r for r in rows if r["mesh_scale"] == 1.00)
-        ax.set_title(f"{nm} (grps={grp_set})\n@1.0: err={d_r['fixed_cl_err_pct']:.2f}%", fontsize=8.6)
+        ax.set_title(f"{nm} (grps={grp_set})\n@1.0: fixed err={d_r['fixed_cl_err_pct']:.2f}%", fontsize=8.6)
         ax.set_xlabel("Half faces", fontsize=7.5)
         ax.set_ylabel("CL", fontsize=7.5)
         ax.grid(True, alpha=0.3)
@@ -802,9 +810,10 @@ def main() -> None:
     ax = axes4[0, 1]
     for nm, col in (("PROWIM", "#1f77b4"), ("OptiWing3D", "#17becf"), ("BWB_geom_033", "#2ca02c"), ("Delta_65", "#ff7f0e"), ("freeAss_canard", "#d62728")):
         rows = conv_results[nm]
-        ax.plot([r["n_half_faces"] for r in rows], [r["fixed_cl_err_pct"] for r in rows], "o-", lw=1.5, color=col, label=nm)
-    ax.grid(True, alpha=0.3); ax.set_xlabel("Half-Model Faces"); ax.set_ylabel("|CL - CL_fine| / |CL_fine| (%)")
-    ax.set_title("Metric ② Fixed-Wake Grid-Refinement Error vs Fine Reference", fontsize=9.4)
+        probe = [r for r in rows if "free" in r]
+        ax.plot([r["n_half_faces"] for r in probe], [abs((r["free_delta_vs_fine"] or {}).get("CL", np.nan)) for r in probe], "o-", lw=1.5, color=col, label=nm)
+    ax.grid(True, alpha=0.3); ax.set_xlabel("Half-Model Faces"); ax.set_ylabel("|CL - CL_fine|")
+    ax.set_title("Metric ② Free-wake CL change vs finest probe (L1 pairs only)", fontsize=9.4)
     ax.legend(fontsize=7.8)
 
     ax = axes4[1, 0]
@@ -828,7 +837,7 @@ def main() -> None:
     ax = axes4[1, 1]
     fx_c = [r["fixed"]["CL"] for r in fw_39]
     fw_c = [r["free"]["CL"] for r in fw_39]
-    ax.scatter(fx_c, fw_c, s=46, c="#dd6b20", edgecolors="#1a202c", zorder=3, label=f"{len(fw_39)} freeAss Aircraft (13 Families, α=6°)")
+    ax.scatter(fx_c, fw_c, s=46, c="#dd6b20", edgecolors="#1a202c", zorder=3, label=f"{len(fw_39)} freeAss Aircraft (L1 pairs, α=6°)")
     if fx_c and fw_c:
         lo_c = min(min(fx_c), min(fw_c)) - 0.05
         hi_c = max(max(fx_c), max(fw_c)) + 0.05

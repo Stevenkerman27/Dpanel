@@ -160,15 +160,20 @@ def _load_freeass_cache_payload(
     )
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    proc = subprocess.run(
-        [sys.executable, "-B", "-c", script],
-        cwd=str(ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=180,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", script],
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"freeAss {family} (seed={used_seed}) 半模建网或自由尾迹计算超过 {exc.timeout}s，未得到可用解"
+        ) from None
     if proc.returncode != 0:
         raise RuntimeError(
             f"freeAss 构型 {family} (seed={used_seed}) 半模网格/自由尾迹构建失败："
