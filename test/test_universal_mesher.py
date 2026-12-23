@@ -524,3 +524,22 @@ def test_step2_seam_comp_id_budget_and_stub_filtering():
         assert meta["half_stats"]["watertight"] is True
         q = compute_mesh_quality_metrics(xh, fh)
         assert q["max_ar"] < 30.0, f"twin_fuselage seed={sd} max_ar={q['max_ar']:.2f}"
+
+    # 5. Showcase layouts across target_faces in (500, 800): zero dorsal fin-junction collar stubs
+    for fam, expected_groups in (("canard_layout", 4), ("box_joined_wing", 3), ("t_tail_layout", 3)):
+        sp_sc = json.loads((SHOWCASE_DIR / f"{fam}.json").read_text(encoding="utf-8"))
+        g_sc = freeass_spec_to_geometry3d(sp_sc)
+        for tf in (500, 800):
+            xh, fh, meta = mesh_geometry_universal(g_sc, target_faces=tf, half_model=True, return_meta=True)
+            assert meta["half_stats"]["watertight"] is True
+            pm = build_panel_mesh(
+                xh, fh,
+                ref_area=float(sp_sc["reference_area"]),
+                ref_chord=float(sp_sc["reference_chord"]),
+                ref_point=tuple(float(v) for v in sp_sc["reference_point"]),
+                symmetry=True,
+                component_id=meta["face_component_id"],
+            )
+            assert len(pm.groups) == expected_groups, (
+                f"{fam} tf={tf}: expected {expected_groups} wake groups, got {len(pm.groups)}"
+            )

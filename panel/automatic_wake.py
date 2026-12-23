@@ -810,12 +810,11 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                                 ny_adj.append(abs(float(normals[f_i, 1])))
                         if ny_adj and float(np.mean(ny_adj)) > 0.65:
                             continue
-                    # Prune off-centerline corner-fillet micro-stubs
+                    # Prune corner-fillet and dorsal fin-junction collar micro-stubs
                     if (
-                        float(x[ch_arr[0], 1]) > tol
-                        and len(ch_arr) <= 4
-                        and dy_c < 0.12 * float(reference_chord)
-                        and arc_c < 0.18 * float(reference_chord)
+                        len(ch_arr) <= 5
+                        and dy_c < min(0.12 * float(reference_chord), 0.08 * span_half)
+                        and arc_c < 0.32 * float(reference_chord)
                     ):
                         continue
                     filtered_pos.append(ch_arr)

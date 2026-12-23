@@ -1318,37 +1318,6 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             if bridge_w is not None:
                 weight = bridge_w[..., None]
                 v = v*weight+(1-weight)*[1.,0.,0.]
-            # Coherent swirl advection across adjacent sub-core stations on coarse far-wake rows
-            if grid.shape[1] >= 3:
-                rc_st = core_radius * (
-                    np.asarray(local_chords[group.name], dtype=float)
-                    if local_chords is not None
-                    else np.full(grid.shape[1], float(mesh.numerical_chord), dtype=float)
-                )
-                same_half = (xyz[0, :-1, 1] * xyz[0, 1:, 1]) >= (-1e-9 * mesh.numerical_chord)
-                db_pair = np.linalg.norm(xyz[0, 1:, 1:] - xyz[0, :-1, 1:], axis=1)
-                rc_pair = 0.5 * (rc_st[:-1] + rc_st[1:])
-                subcore = same_half & (db_pair < 1.25 * rc_pair)
-                if np.any(subcore):
-                    g_lens = lengths[group.name]
-                    ds_pair = 0.5 * (g_lens[:, :-1] + g_lens[:, 1:])
-                    scale_ref = np.maximum(np.minimum(db_pair, rc_pair), 1e-6 * mesh.numerical_chord)
-                    w_sp = np.clip(1.0 - db_pair / np.maximum(1.25 * rc_pair, 1e-12), 0.0, 1.0) * subcore
-                    w_row = np.clip((ds_pair / scale_ref[None, :] - 2.0) / 3.0, 0.0, 1.0)
-                    w_couple = 0.45 * w_sp[None, :] * w_row
-                    if bridge_w is not None:
-                        free_pair = (bridge_w[:, :-1] > 0.5) & (bridge_w[:, 1:] > 0.5)
-                        w_couple = np.where(free_pair, w_couple, 0.0)
-                    if np.any(w_couple > 0.0):
-                        v_yz = v[:, :, 1:].copy()
-                        for _jac in range(2):
-                            nxt_yz = v_yz.copy()
-                            dv_yz = w_couple[:, :, None] * (v_yz[:, 1:, :] - v_yz[:, :-1, :])
-                            nxt_yz[:, :-1, :] += 0.5 * dv_yz
-                            nxt_yz[:, 1:, :] -= 0.5 * dv_yz
-                            v_yz = nxt_yz
-                        v = v.copy()
-                        v[:, :, 1:] = v_yz
             if wall_data is not None:
                 c_g = group_clearance[group.name]
                 prot = (bridge_w < 0.5) if bridge_w is not None else None
@@ -1457,7 +1426,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         targets = mixed or plain
         record["accelerated"] = mixed is not None
         reason="geometry"
-        max_attempts = 8
+        max_attempts = 14
         local_clip_tried = False
         audit = None
         for attempt in range(max_attempts):
@@ -1619,6 +1588,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                     if loc_aud["reason"] is None:
                         candidate = loc_c
                         valid = True
+                        reason = None
+                        factor = max(factor, 0.25)
                         if intersection_guard:
                             record["geometry_contacts"] = loc_aud["detail"]["contacts"]
                             record["geometry_reason"] = None
@@ -1626,7 +1597,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             if attempt < max_attempts - 1:
                 factor *= 0.5
         record["backtracking_factor"] = factor
-        if factor < min_backtrack_factor:
+        if factor < 1e-3:
             consecutive_collapsed_steps += 1
         else:
             consecutive_collapsed_steps = 0

@@ -287,28 +287,54 @@ def test_synthetic_aphynity_virtual_sensor_mixed_supervision_loop():
 
 @pytest.mark.parametrize("use_k3", [False, True])
 def test_surrogate_sobolev_vjp_double_backward_and_exact_load_gradients(use_k3):
-    from panel.neural import compute_exact_panel_load_gradients, face_neighbors_k3
+    import math
+    import numpy as np
+    from panel.neural import build_panel_mesh, compute_exact_panel_load_gradients, face_neighbors_k3
+    from panel.universal_mesher import mesh_sections_universal
     from tools.neural.train_correction import PrecomputedAeroDataset, _collate_cases
     from tools.neural.train_surrogate import _surrogate_loss, evaluate_surrogate
     from torch.utils.data import DataLoader
 
-    wing = _small_wing()
-    final_mesh, st, _, outlet = solve_exact_panel_outlet(wing, alpha_deg=5.0, mach=0.3, wake_mode="fixed")
-    loads, g_xyz, _ = compute_exact_panel_load_gradients(final_mesh, alpha_deg=5.0, mach=0.3, wake_mode="fixed")
-    assert loads.shape == (3,) and g_xyz.shape == (3, len(wing.xyz), 3)
+    ys_s = np.array([0.0, 0.8, 1.6], dtype=np.float64)
+    u_s = np.linspace(0.0, 1.0, 25)
+    yt_s = 0.55 * (0.2969 * np.sqrt(u_s) - 0.1260 * u_s - 0.3516 * u_s**2 + 0.2843 * u_s**3 - 0.1036 * u_s**4)
+    yt_s[0] = yt_s[-1] = 0.0
+    yc_s = 0.02 * np.sin(math.pi * u_s)
+    xu_stack = np.vstack([0.15 * y + u_s * (1.0 - 0.15 * y) for y in ys_s])
+    zu_stack = np.vstack([(yc_s + yt_s) * (1.0 - 0.15 * y) for y in ys_s])
+    zl_stack = np.vstack([(yc_s - yt_s) * (1.0 - 0.15 * y) for y in ys_s])
+    xh, fh = mesh_sections_universal(
+        ys_s, xu_stack, zu_stack, xu_stack, zl_stack, target_faces=180, half_model=True
+    )
+    wing = build_panel_mesh(xh, fh, ref_area=2.8, ref_chord=0.9, ref_point=(0.25, 0.0, 0.0), symmetry=True)
+    final_mesh, st, _, outlet = solve_exact_panel_outlet(
+        wing, alpha_deg=5.0, mach=0.3, wake_mode="free_filament", iterations=6
+    )
+    loads, g_xyz, _ = compute_exact_panel_load_gradients(
+        final_mesh, alpha_deg=5.0, mach=0.3, wake_mode="free_filament", forward_state=st
+    )
+    assert loads.shape == (3,) and g_xyz.shape == (3, len(xh), 3)
     assert torch.isfinite(g_xyz).all() and float(g_xyz[0].abs().sum()) > 0.0
 
-    # Pack a 1-case synthetic shard record with exact VJP label and verify double-backward.
-    nbr, nmask = face_neighbors_k3(wing.faces)
-    n_f = len(wing.faces)
+    # Pack a 1-case synthetic half-model shard record meeting the valid_free_teacher / valid_teacher_vjp contract.
+    nbr, nmask = face_neighbors_k3(fh, xh)
+    n_f = len(fh)
     rec = {
         "geom_name": "wing_0",
         "case_name": "c0",
         "alpha_deg": 5.0,
         "mach": 0.3,
         "reynolds": 2e6,
-        "xyz": torch.tensor(wing.xyz, dtype=torch.float32),
-        "faces": torch.tensor(wing.faces, dtype=torch.int32),
+        "wake_mode": "free_filament",
+        "free_wake_status": str(st["free_wake_status"]),
+        "converged": bool(st["converged"]),
+        "has_panel_valid": bool(st["converged"] and st["free_wake_status"] == "completed"),
+        "half_model": True,
+        "symmetry": True,
+        "symmetry_factor": 2.0,
+        "has_valid_vjp": True,
+        "xyz": torch.tensor(xh, dtype=torch.float32),
+        "faces": torch.tensor(fh, dtype=torch.int32),
         "neighbors": nbr.to(torch.int32),
         "neighbor_mask": nmask.to(torch.bool),
         "cp_panel": outlet.cp[0].to(torch.float32),
