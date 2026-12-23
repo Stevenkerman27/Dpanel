@@ -57,7 +57,7 @@ def test_p0_1_fixed_wake_failure_rejected_and_missing_status_rejected(tmp_path: 
         alpha_deg=18.0,
         mach=0.4,
         reynolds=2e6,
-        mesh_loader=lambda: (wing.xyz, wing.faces),
+        mesh_loader=lambda: (wing.xyz, wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0]),
         ref_area=float(wing.reference_area),
         ref_chord=float(wing.chord),
         loads_rans=(0.0, 0.0, 0.0),
@@ -90,7 +90,7 @@ def test_p0_1_fixed_wake_failure_rejected_and_missing_status_rejected(tmp_path: 
     batch_dbg = _collate_cases([PrecomputedAeroDataset(recs_dbg)[0]])
     assert not bool(batch_dbg["has_vjp"].any())
 
-    # 2. Normal converged fixed-wake control passes cleanly.
+    # 2. A successful fixed solve is still diagnostic only.
     out_ok = tmp_path / "ok_pre"
     sum_ok = precompute_cases(
         [ok_spec],
@@ -104,7 +104,9 @@ def test_p0_1_fixed_wake_failure_rejected_and_missing_status_rejected(tmp_path: 
     )
     assert sum_ok["converged_this_run"] == 1 and sum_ok["valid_vjp_this_run"] == 1
     recs_ok, st_ok = _load_shards(out_ok / "shards/train", only_converged=True, return_stats=True)
-    assert len(recs_ok) == 1 and st_ok["valid_vjp"] == 1
+    assert not recs_ok and st_ok["rejected_status"] == 1
+    recs_ok = _load_shards(out_ok / "shards/train", only_converged=False)
+    assert len(recs_ok) == 1
 
     # 3. Record missing free_wake_status must be rejected (never defaulted to "completed").
     bad_dir = tmp_path / "missing_status"
@@ -138,13 +140,13 @@ def test_p0_2_resume_content_validation_manifests_orphans_and_vjp_backfill(tmp_p
         alpha_deg=4.0,
         mach=0.25,
         reynolds=2e6,
-        mesh_loader=lambda: (wing.xyz, wing.faces),
+        mesh_loader=lambda: (wing.xyz, wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0]),
         ref_area=float(wing.reference_area),
         ref_chord=float(wing.chord),
         loads_rans=(0.3, 0.02, -0.05),
     )
     out_dir = tmp_path / "pre"
-    opts = dict(dataset_config={"k": "v"}, device="cpu", wake_mode="fixed", max_nfev=160)
+    opts = dict(dataset_config={"k": "v"}, device="cpu", wake_mode="free_filament")
     precompute_cases([spec], out_dir, "train", compute_vjp=False, **opts)
 
     # 1. Same case_name with changed alpha_deg must be rejected (no silent stale reuse).
@@ -201,6 +203,7 @@ def test_p0_2_resume_content_validation_manifests_orphans_and_vjp_backfill(tmp_p
             {
                 "schema": "dpanel_p3_precompute_v2",
                 "fingerprint": rec_a["fingerprint"],
+                "config": json.loads((shard_dir / "completed_cases.json").read_text())["config"],
                 "shards": [{"file": "shard_0000.pt", "sha256": file_sha256(sf)}],
             }
         ),
@@ -391,17 +394,18 @@ def test_p0_5_multi_wing_components_isolated_vertices_and_trust_monitor_isolatio
         alpha_deg=4.0,
         mach=0.2,
         reynolds=2e6,
-        mesh_loader=lambda: (xyz_iso, wing.faces),
+        mesh_loader=lambda: (xyz_iso, wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0]),
         ref_area=float(wing.reference_area),
         ref_chord=float(wing.chord),
         loads_rans=(0.3, 0.02, -0.05),
     )
     precompute_cases(
-        [spec_iso], tmp_path / "iso_pre", "train", dataset_config={"iso": True}, device="cpu", wake_mode="fixed", compute_vjp=True
+        [spec_iso], tmp_path / "iso_pre", "train", dataset_config={"iso": True}, device="cpu", wake_mode="free_filament", compute_vjp=True
     )
     iso_recs = _load_shards(tmp_path / "iso_pre/shards/train")
-    assert iso_recs[0]["xyz"].shape[0] == len(wing.xyz)
-    assert tuple(iso_recs[0]["load_grad_xyz"].shape) == (3, len(wing.xyz), 3)
+    nv = int((wing.xyz[:, 1] >= 0).sum())
+    assert iso_recs[0]["xyz"].shape[0] == nv
+    assert tuple(iso_recs[0]["load_grad_xyz"].shape) == (3, nv, 3)
 
     # Fast mode must NEVER silently borrow the Exact trust monitor when fast_trust_monitor is unfitted.
     corr = AphynityCorrectionNet(backbone="no_token", width=16, heads=2, layers=1, slices=(4,))
@@ -478,13 +482,13 @@ def test_audit_windows_path_parsing_and_teacher_mismatch_guard(tmp_path: Path):
         alpha_deg=4.0,
         mach=0.2,
         reynolds=2e6,
-        mesh_loader=lambda: (wing.xyz, wing.faces),
+        mesh_loader=lambda: (wing.xyz, wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0]),
         ref_area=float(wing.reference_area),
         ref_chord=float(wing.chord),
         loads_rans=(0.3, 0.02, -0.05),
     )
     pre_t = tmp_path / "pre_eval"
-    precompute_cases([spec], pre_t, "test", dataset_config={"t": 1}, device="cpu", wake_mode="fixed")
+    precompute_cases([spec], pre_t, "test", dataset_config={"t": 1}, device="cpu", wake_mode="free_filament")
     out_eval = tmp_path / "eval_out"
     al = AphynityAugmentedLagrangian(tolerances={"integral": 1e-4})
     torch.save({"model_config": corr.config, "correction_head": corr.state_dict(), "al_state": al.state_dict()}, cp)

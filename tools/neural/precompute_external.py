@@ -13,7 +13,7 @@ Examples on .58 GPU 0:
     python -u -m tools.neural.precompute_external --dataset mf_vortexnet \\
         --data-root /mnt/sda/zyx/Dpanel/data/mf_vortexnet \\
         --out /mnt/sda/zyx/Dpanel/data/mf_vortexnet/precomputed_v2 \\
-        --splits train val --iterations 30 --core-radius 0.10 --compute-vjp --device cuda
+        --splits train val --compute-vjp --device cuda
 
     python -u -m tools.neural.precompute_external --dataset optiwing3d \\
         --data-root /mnt/sda/zyx/Dpanel/data/optiwing3d \\
@@ -23,7 +23,7 @@ Examples on .58 GPU 0:
     python -u -m tools.neural.precompute_external --dataset double_delta \\
         --data-root /mnt/sda/zyx/Dpanel/data/double_delta \\
         --out /mnt/sda/zyx/Dpanel/data/double_delta/precomputed_v2 \\
-        --splits train test --iterations 35 --core-radius 0.15 --compute-vjp --device cuda
+        --splits train test --compute-vjp --device cuda
 """
 from __future__ import annotations
 
@@ -92,6 +92,8 @@ def precompute_external_dataset(
     num_workers: int = 1,
     worker_rank: int = 0,
 ) -> dict[str, object]:
+    if wake_mode not in (None, "free_filament"):
+        raise ValueError("Production labels require free_filament")
     preset = DEFAULT_DATASET_SPLITS[dataset]
     eff_shard = int(preset["shard_size"] if shard_size is None else shard_size)
 
@@ -178,7 +180,7 @@ def main() -> None:
     parser.add_argument("--out", type=str, required=True)
     parser.add_argument("--splits", nargs="+", default=None)
     parser.add_argument("--device", type=str, default="cuda")
-    parser.add_argument("--wake-mode", choices=("free_filament", "fixed"), default=None)
+    parser.add_argument("--wake-mode", choices=("free_filament",), default="free_filament")
     parser.add_argument("--iterations", type=int, default=None)
     parser.add_argument("--max-nfev", type=int, default=None)
     parser.add_argument("--core-radius", type=float, default=None)

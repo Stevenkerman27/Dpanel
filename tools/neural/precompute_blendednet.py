@@ -34,6 +34,7 @@ from tools.neural.blendednet_io import (
 from tools.neural.precompute_engine import (
     PRECOMPUTE_SCHEMA,
     AeroCaseSpec,
+    file_sha256,
     merge_worker_splits,
     precompute_cases,
     precompute_config_fingerprint as _generic_fingerprint,
@@ -70,9 +71,10 @@ def precompute_config_fingerprint(
     )
 
 
-def _load_npz_mesh(path: Path) -> tuple[np.ndarray, np.ndarray]:
-    npz = np.load(path)
-    return np.asarray(npz["xyz"], dtype=np.float64), np.asarray(npz["faces"], dtype=np.int64)
+def _load_npz_mesh(path: Path):
+    with np.load(path, allow_pickle=False) as npz:
+        return (np.asarray(npz["xyz"], dtype=np.float64), np.asarray(npz["faces"], dtype=np.int64),
+                {"face_component_id": npz["face_component_id"], "source_key": str(npz["source_key"])})
 
 
 def precompute_split(
@@ -104,6 +106,8 @@ def precompute_split(
     num_workers: int = 1,
     worker_rank: int = 0,
 ) -> dict[str, object]:
+    if wake_mode not in (None, "free_filament"):
+        raise ValueError("Production labels require free_filament")
     cases = load_blendednet_cases(data_root, split, only_existing_vtk=True)
     if max_geoms > 0:
         keep_geoms = set(sorted({c.geom_name for c in cases})[:max_geoms])
@@ -157,6 +161,7 @@ def precompute_split(
         out_cluster=out_cluster,
     )
 
+    loaders = {name: (lambda p=path: _load_npz_mesh(p)) for name, path in mesh_paths.items()}
     specs = [
         AeroCaseSpec(
             dataset="blendednet",
@@ -173,8 +178,9 @@ def precompute_split(
             symmetry=True,
             loads_rans=(c.cl, c.cd, c.cmy),
             integral_mask=(True, True, True),
-            mesh_loader=lambda p=mesh_paths[c.geom_name]: _load_npz_mesh(p),
+            mesh_loader=loaders[c.geom_name],
             surface_loader=lambda p=c.vtk_path: read_blendednet_vtk(p),
+            surface_content_hash=file_sha256(c.vtk_path),
         )
         for c in cases
     ]
@@ -204,7 +210,7 @@ def main() -> None:
     parser.add_argument("--out", type=str, required=True)
     parser.add_argument("--splits", nargs="+", default=["train", "test"])
     parser.add_argument("--device", type=str, default="cuda")
-    parser.add_argument("--wake-mode", choices=("free_filament", "fixed"), default=None)
+    parser.add_argument("--wake-mode", choices=("free_filament",), default="free_filament")
     parser.add_argument("--iterations", type=int, default=None)
     parser.add_argument("--max-nfev", type=int, default=None)
     parser.add_argument("--core-radius", type=float, default=None)

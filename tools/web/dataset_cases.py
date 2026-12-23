@@ -76,7 +76,9 @@ def _load_freeass_cache_payload(
 
     deterministic = seed is not None
     used_seed = int(seed) if deterministic else random.SystemRandom().randint(1, 2_147_483_646)
-    cache_path = FREEASS_CACHE_DIR / f"{family}_s{used_seed}_gmsh5_unified_geom_v9.json"
+    from panel.neural import load_dpanel_solver_config, load_rans_mesh_smoothing_config
+    key = load_rans_mesh_smoothing_config().meshing_fingerprint() + "_" + load_dpanel_solver_config().fingerprint()
+    cache_path = FREEASS_CACHE_DIR / f"{family}_s{used_seed}_{key}_free.json"
     if deterministic and cache_path.is_file():
         return json.loads(cache_path.read_text(encoding="utf-8")), "local-seed-cache"
 
@@ -102,26 +104,20 @@ def _load_freeass_cache_payload(
         "ref_chord=float(spec['reference_chord']), "
         "ref_point=tuple(float(v) for v in spec.get('reference_point', [0.0, 0.0, 0.0])), "
         "symmetry=True, solver_config=scfg, component_id=meta.get('face_component_id'))\n"
-        "_, res_fix, _, out_fix = solve_exact_panel_outlet(active_cm, 4.0, wake_mode='fixed', assembly_device=dev, solve_device=solve_dev, solver_config=scfg)\n"
-        "res = dict(res_fix, cp=out_fix.cp[0].detach().cpu().numpy())\n"
-        "wake_mode_used = 'fixed'\n"
-        "fw_conv = True\n"
-        "fw_iters = 0\n"
-        "if len(active_cm.groups) > 0:\n"
-        "    try:\n"
-        "        _, st_fw, _, out_fw = solve_exact_panel_outlet(\n"
-        "            active_cm, 4.0, wake_mode='free_filament', iterations=6, compute_l2_diagnostics=False,\n"
-        "            assembly_device=dev, solve_device=solve_dev, solver_config=scfg,\n"
-        "        )\n"
-        "        acc_fw, _, _ = panel_state_acceptance(st_fw, 'free_filament')\n"
-        "        cp_fw = out_fw.cp[0].detach().cpu().numpy()\n"
-        "        if np.all(np.isfinite(cp_fw)):\n"
-        "            res = dict(st_fw, cp=cp_fw)\n"
-        "            wake_mode_used = 'free_filament'\n"
-        "            fw_conv = bool(acc_fw)\n"
-        "            fw_iters = int(st_fw.get('free_wake_iterations', 0))\n"
-        "    except Exception:\n"
-        "        pass\n"
+        "wake_mode_used = 'free_filament'\n"
+        "final_cm, st_fw, _, out_fw = solve_exact_panel_outlet(\n"
+        "    active_cm, 4.0, wake_mode=wake_mode_used, compute_l2_diagnostics=False,\n"
+        "    assembly_device=dev, solve_device=solve_dev, solver_config=scfg,\n"
+        ")\n"
+        "fw_conv, fw_status, _ = panel_state_acceptance(st_fw, wake_mode_used)\n"
+        "fw_iters = int(st_fw['free_wake_iterations'])\n"
+        "if not fw_conv and fw_status == 'completed':\n"
+        "    failed = [k for k, ok in (st_fw.get('history') or [{}])[-1].get('engineering_checks', {'not_converged': False}).items() if not ok]\n"
+        "    fw_status = 'L1 failed: ' + ', '.join(failed)\n"
+        "cp_fw = out_fw.cp[0].detach().cpu().numpy()\n"
+        "if not np.all(np.isfinite(cp_fw)):\n"
+        "    raise ValueError('Nonfinite free wake Cp')\n"
+        "res = dict(st_fw, cp=cp_fw)\n"
         "n_hv = int(active_cm.n_half_vertices) if getattr(active_cm, 'half_model', False) and active_cm.n_half_vertices else len(xyz)\n"
         "n_hf = int(active_cm.n_half_faces) if getattr(active_cm, 'half_model', False) and active_cm.n_half_faces else len(faces)\n"
         "xyz_h = np.asarray(active_cm.xyz[:n_hv], dtype=float)\n"
@@ -145,6 +141,7 @@ def _load_freeass_cache_payload(
         "    wake_mode=wake_mode_used,\n"
         "    fw_converged=fw_conv,\n"
         "    fw_iterations=fw_iters,\n"
+        "    fw_status=fw_status,\n"
         "    device_used=dev,\n"
         "    wake_groups=int(len(active_cm.groups)),\n"
         "    watertight=bool(meta['half_stats']['watertight']),\n"
@@ -213,8 +210,10 @@ def _load_freeass_case_record(
     alpha_deg = float(payload.get("alpha_deg", 4.0))
     mq = payload.get("mesh_quality") or {}
     lds_raw = payload.get("loads") or {}
-    wake_mode = str(payload.get("wake_mode") or "free_filament")
-    fw_conv = bool(payload.get("fw_converged", True))
+    wake_mode = str(payload.get("wake_mode") or "unknown")
+    if wake_mode != "free_filament" or payload.get("half_model") is not True:
+        raise ValueError("Expected a half-domain free_filament result")
+    fw_conv = payload.get("fw_converged") is True
     fw_iters = int(payload.get("fw_iterations", 0))
     counts = payload.get("counts") or {}
     load_trip = dict(
@@ -295,6 +294,7 @@ def _load_freeass_case_record(
         CM=load_trip["CM_y"],
         converged=fw_conv,
         engineering_converged=fw_conv,
+        status=payload.get("fw_status"),
         panels=len(faces),
         wake_panels=0,
         reference_area=ref_area,
@@ -536,7 +536,7 @@ def load_dataset_case_record(
         )
 
     result_dict = dict(
-        mode="fixed",
+        mode="preview" if preview_only else str(ci.get("wake_mode") or "unknown"),
         benchmark_id=bench_id,
         benchmark_title=f"{ds_label} · {ci['geom_name']} ({ci['split_label']})",
         readonly=True,
@@ -566,7 +566,7 @@ def load_dataset_case_record(
         options=dict(
             alpha=round(float(ci["alpha_deg"]), 3),
             mach=round(float(ci["mach"]), 3),
-            wake="fixed",
+            wake="none" if preview_only else str(ci.get("wake_mode") or "unknown"),
             device_used=source_host,
         ),
         note=note_text,

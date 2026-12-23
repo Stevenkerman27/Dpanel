@@ -182,7 +182,7 @@ def _run_pilot_failures(args) -> dict:
     dd_ok = dd_vjp = 0
     t_dd_tot = 0.0
     for c in dd_high:
-        xyz, faces = c.mesh_loader()
+        xyz, faces = c.mesh_loader()[:2]
         pm = build_panel_mesh(
             xyz, faces, ref_area=c.ref_area, ref_chord=c.ref_chord,
             ref_point=c.ref_point, symmetry=c.symmetry, solver_config=scfg,

@@ -362,13 +362,11 @@ def main() -> None:
 
     if args.refresh_campaign3 and out_json.is_file():
         report = json.loads(out_json.read_text(encoding="utf-8"))
-        prev_c3 = report["campaign3_freeass_39_stress"]["families"]
-        print("=== Refreshing Campaign 3: 39-Aircraft freeAss 13-Family Stress Test (fixed-wake) ===", flush=True)
+        print("=== Refreshing Campaign 3: 39-Aircraft freeAss 13-Family Stress Test (fresh solves) ===", flush=True)
         fa_stress: dict[str, list[dict[str, Any]]] = {}
         all_39_rows: list[dict[str, Any]] = []
         for fi, fam in enumerate(ALL_FREEASS_FAMILIES):
             seeds = (101 + fi * 10, 202 + fi * 10, 303 + fi * 10)
-            prev_fam_by_sd = {int(r["seed"]): r for r in prev_c3.get(fam, [])}
             fam_list: list[dict[str, Any]] = []
             for si, sd in enumerate(seeds):
                 sp = sample_freeass_aircraft_spec(fam, seed=sd)
@@ -392,17 +390,18 @@ def main() -> None:
                     "quality": qh,
                     "wing_panels_per_chord": w_res,
                 }
-                prev_row = prev_fam_by_sd.get(sd, {})
                 try:
                     pm = _build_panel_model(xh, fh, sp["reference_area"], sp["reference_chord"], sp["reference_point"], cid=cid)
-                    sol = _solve_pair(pm, alpha_deg=6.0, mach=0.20, run_fixed=True, run_free=False, keep_cp=False, device=args.device)
+                    sol = _solve_pair(pm, alpha_deg=6.0, mach=0.20, run_fixed=True, run_free=(si == 0), keep_cp=False, device=args.device)
+                    if "free" in sol:
+                        rec["free"] = sol["free"]
                     rec["wake_groups"] = sol["wake_groups"]
                     rec["fixed"] = {k: v for k, v in sol["fixed"].items() if k != "cp"}
                 except Exception as exc:
                     rec["panel_error"] = f"{type(exc).__name__}: {exc}"
                     rec["fixed"] = {"accepted": False, "status": "panel_error", "CL": float("nan")}
-                if si == 0 and "free" in prev_row:
-                    rec["free"] = prev_row["free"]
+                if si == 0 and "free" not in rec:
+                    rec["free"] = {"accepted": False, "status": "no_result"}
                 fam_list.append(rec)
                 all_39_rows.append(rec)
                 print(
@@ -428,8 +427,11 @@ def main() -> None:
         m3["median_freeass_mesh_sec"] = round(float(np.median([r["mesh_sec"] for r in all_39_rows])), 3)
         fx_secs = [r["fixed"]["sec"] for r in all_39_rows if "sec" in r["fixed"]]
         m3["median_freeass_fixed_sec"] = round(float(np.median(fx_secs)), 3) if fx_secs else None
-        fw_39 = [r for r in all_39_rows if "free" in r and np.isfinite(r["fixed"]["CL"]) and np.isfinite(r["free"]["CL"])]
+        fw_39 = [r for r in all_39_rows if r.get("free", {}).get("accepted") and r["fixed"].get("accepted")
+                 and np.isfinite(r["fixed"]["CL"]) and np.isfinite(r["free"]["CL"])]
         cl_corr = float(np.corrcoef([r["fixed"]["CL"] for r in fw_39], [r["free"]["CL"] for r in fw_39])[0, 1]) if len(fw_39) >= 2 else float("nan")
+        fw_secs = [r["free"]["sec"] for r in all_39_rows if "sec" in r.get("free", {})]
+        m3["median_freeass_free_sec"] = round(float(np.median(fw_secs)), 3) if fw_secs else None
         report["campaign4_freewake_4metrics"]["metric4_fixed_vs_free_CL_corr_13fam"] = round(cl_corr, 4) if np.isfinite(cl_corr) else None
         report["campaign3_refreshed_wall_sec"] = round(time.perf_counter() - t_wall0, 2)
         out_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -644,6 +646,8 @@ def main() -> None:
                 rec["panel_error"] = f"{type(exc).__name__}: {exc}"
                 rec["fixed"] = {"accepted": False, "status": "panel_error", "CL": float("nan")}
                 cp_show = None
+            if si == 0 and "free" not in rec:
+                rec["free"] = {"accepted": False, "status": "no_result"}
             fam_list.append(rec)
             all_39_rows.append(rec)
             if si == 0:
@@ -700,7 +704,8 @@ def main() -> None:
             c_rows.append({"core_radius": rc, **sol["free"]})
         core_sens[nm] = c_rows
 
-    fw_39 = [r for r in all_39_rows if "free" in r and np.isfinite(r["fixed"]["CL"]) and np.isfinite(r["free"]["CL"])]
+    fw_39 = [r for r in all_39_rows if r.get("free", {}).get("accepted") and r["fixed"].get("accepted")
+                 and np.isfinite(r["fixed"]["CL"]) and np.isfinite(r["free"]["CL"])]
     cl_corr = float(np.corrcoef([r["fixed"]["CL"] for r in fw_39], [r["free"]["CL"] for r in fw_39])[0, 1]) if len(fw_39) >= 2 else float("nan")
     report["campaign4_freewake_4metrics"] = {
         "metric1_high_alpha": {"alphas_deg": list(alphas), "total": n_p_tot, "converged": n_p_ok, "success_rate": round(n_p_ok / max(n_p_tot, 1), 4), "polars": polars},
@@ -708,7 +713,7 @@ def main() -> None:
         "metric3_efficiency": {
             "median_freeass_mesh_sec": round(float(np.median([r["mesh_sec"] for r in all_39_rows])), 3),
             "median_freeass_fixed_sec": round(float(np.median([r["fixed"]["sec"] for r in all_39_rows if "sec" in r["fixed"]])), 3),
-            "median_freeass_free_sec": round(float(np.median([r["free"]["sec"] for r in fw_39])), 3) if fw_39 else None,
+            "median_freeass_free_sec": round(float(np.median(fw_secs)), 3) if (fw_secs := [r["free"]["sec"] for r in all_39_rows if "sec" in r.get("free", {})]) else None,
         },
         "metric4_fixed_vs_free_CL_corr_13fam": round(cl_corr, 4) if np.isfinite(cl_corr) else None,
     }

@@ -147,13 +147,12 @@ def test_case_content_signature_backward_compat_and_meta_sensitivity():
 
 
 def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path: Path):
-    # Precompute two tiny heterogeneous datasets (fixed wake for fast unit test on CPU):
-    # ds_taps: real taps + (CL, CD) only + shock_free metadata
-    # ds_int: pure integral (CL, CD) only
-    xyz1, f1 = _build_delta_wing_mesh(55.0, "0012", c_root=1.0, b_half=0.70, nc=6, ns_half=4, tip_clip=0.82)
-    xyz2, f2 = _build_delta_wing_mesh(65.0, "2416", c_root=1.0, b_half=0.466, nc=6, ns_half=4, tip_clip=0.82)
-    xyz3, f3 = _build_delta_wing_mesh(50.0, "0015", c_root=1.0, b_half=0.839, nc=6, ns_half=4, tip_clip=0.82)
-    xyz4, f4 = _build_delta_wing_mesh(70.0, "0010", c_root=1.0, b_half=0.364, nc=6, ns_half=4, tip_clip=0.82)
+    # Exercise the real free-wake data path on four distinct small half meshes.
+    from panel.p1_lifting_g1 import make_wing
+    def half(span):
+        w = make_wing(chord_panels=4, span_panels=4, span=span)
+        return w.xyz, w.faces[w.xyz[w.faces, 1].mean(1) > 0]
+    (xyz1, f1), (xyz2, f2), (xyz3, f3), (xyz4, f4) = map(half, (4., 4.2, 4.4, 4.6))
 
     def _tap_fn(cp_val: float):
         def _load(xyz: np.ndarray, faces: np.ndarray):
@@ -182,7 +181,7 @@ def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path:
                 extra_meta={"geom_entity": "ent_tr1", "max_local_mach": 1.12, "shock_free_max095": False},
             ),
         ],
-        ds1_dir, "train", dataset_config={"ds": "ds_taps"}, device="cpu", wake_mode="fixed",
+        ds1_dir, "train", dataset_config={"ds": "ds_taps"}, device="cpu", wake_mode="free_filament",
     )
     precompute_cases(
         [
@@ -194,7 +193,7 @@ def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path:
                 extra_meta={"geom_entity": "ent_va1", "max_local_mach": 0.70, "shock_free_max095": True},
             ),
         ],
-        ds1_dir, "val", dataset_config={"ds": "ds_taps"}, device="cpu", wake_mode="fixed",
+        ds1_dir, "val", dataset_config={"ds": "ds_taps"}, device="cpu", wake_mode="free_filament",
     )
 
     ds2_dir = tmp_path / "ds_int"
@@ -208,7 +207,7 @@ def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path:
                 extra_meta={"geom_entity": "ent_tr2"},
             ),
         ],
-        ds2_dir, "train", dataset_config={"ds": "ds_int"}, device="cpu", wake_mode="fixed",
+        ds2_dir, "train", dataset_config={"ds": "ds_int"}, device="cpu", wake_mode="free_filament",
     )
     precompute_cases(
         [
@@ -220,7 +219,7 @@ def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path:
                 extra_meta={"geom_entity": "ent_va2"},
             ),
         ],
-        ds2_dir, "val", dataset_config={"ds": "ds_int"}, device="cpu", wake_mode="fixed",
+        ds2_dir, "val", dataset_config={"ds": "ds_int"}, device="cpu", wake_mode="free_filament",
     )
 
     manifest_p = tmp_path / "joint_manifest.json"

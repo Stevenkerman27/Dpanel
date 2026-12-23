@@ -31,9 +31,10 @@ from panel.neural import (
     surface_geometry_from_xyz,
     surface_h1_norm,
 )
-from tools.neural.precompute_engine import file_sha256, mesh_content_sha16
+from tools.neural.precompute_engine import (file_sha256, mesh_content_sha16, valid_free_teacher,
+    valid_teacher_vjp, precompute_config_fingerprint, PRECOMPUTE_SCHEMA)
 
-VALID_PANEL_STATUSES = {"completed", "fixed", "fixed_completed"}
+VALID_PANEL_STATUSES = {"completed"}
 
 
 def _asinh_mse(pred: torch.Tensor, target: torch.Tensor, scale: float = 1.0) -> torch.Tensor:
@@ -54,13 +55,7 @@ def restore_al_from_ckpt(ckpt: dict) -> AphynityAugmentedLagrangian | None:
 
 def _record_panel_valid(rec: dict) -> tuple[bool, bool]:
     """Return ``(converged_flag, status_and_panel_valid)`` with strict no-default checks."""
-    if "free_wake_status" not in rec or rec["free_wake_status"] is None:
-        return bool(rec.get("converged", False)), False
-    status = str(rec["free_wake_status"])
-    conv = bool(rec.get("converged", False))
-    status_ok = status in VALID_PANEL_STATUSES
-    explicit_valid = bool(rec.get("has_panel_valid", True))
-    return conv, bool(conv and status_ok and explicit_valid)
+    return rec.get("converged") is True, valid_free_teacher(rec)
 
 
 def _record_has_real_taps(rec: dict) -> bool:
@@ -87,6 +82,7 @@ def _load_shards(
     """Load precomputed shards with strict manifest, checksum, orphan, uniqueness & status checks."""
     shard_dir = Path(shard_dir)
     index_path = shard_dir / "completed_cases.json"
+    current = precompute_config_fingerprint({})
     manifest_fp: str | None = None
     manifest_schema: str | None = None
 
@@ -94,6 +90,11 @@ def _load_shards(
         saved = json.loads(index_path.read_text(encoding="utf-8"))
         manifest_fp = saved.get("fingerprint")
         manifest_schema = saved.get("schema")
+        if only_converged and manifest_schema == PRECOMPUTE_SCHEMA and "config" in saved:
+            cfg = saved["config"]
+            expected = precompute_config_fingerprint(cfg["dataset_config"])
+            if cfg["wake_mode"] == "free_filament" and (cfg != expected or manifest_fp != expected["fingerprint"]):
+                raise RuntimeError(f"Incompatible production teacher policy: {index_path}")
         indexed_entries = list(saved.get("shards", []))
         indexed_names = [str(sh["file"]) for sh in indexed_entries]
         if len(set(indexed_names)) != len(indexed_names):
@@ -110,6 +111,8 @@ def _load_shards(
             sp = shard_dir / str(sh["file"])
             if not sp.exists():
                 raise RuntimeError(f"Manifest-listed shard is missing: {sp}")
+            if only_converged and not sh.get("sha256"):
+                raise RuntimeError(f"Missing shard checksum for {sp}")
             if sh.get("sha256"):
                 actual_sha = file_sha256(sp)
                 if actual_sha != str(sh["sha256"]):
@@ -177,11 +180,14 @@ def _load_shards(
                 if not conv:
                     stats["rejected_unconverged"] = int(stats["rejected_unconverged"]) + 1
                     continue
-                if not panel_valid:
+                if (not panel_valid or not rec_fp or not rec_schema
+                        or any(rec.get(k) != current[k] for k in ("dpanel_solver_fp", "rans_smoothing_fp"))
+                        or (require_manifest and (not manifest_fp or not manifest_schema))
+                        or (rec_schema == PRECOMPUTE_SCHEMA and require_manifest and not saved.get("config"))):
                     stats["rejected_status"] = int(stats["rejected_status"]) + 1
                     continue
 
-            req_keys = ["cp_panel", "u_e_panel"]
+            req_keys = ["cp_panel", "u_e_panel", "loads_panel"]
             if require_rans:
                 has_any_rans = (
                     ("cp_rans" in rec)
@@ -207,8 +213,7 @@ def _load_shards(
                 continue
 
             stats["kept"] = int(stats["kept"]) + 1
-            vjp_flag = bool(rec.get("has_valid_vjp", True))
-            if panel_valid and vjp_flag and ("load_grad_xyz" in rec) and bool(torch.isfinite(rec["load_grad_xyz"]).all()):
+            if valid_teacher_vjp(rec):
                 stats["valid_vjp"] = int(stats["valid_vjp"]) + 1
             records.append(rec)
 
@@ -978,8 +983,7 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         xyz_pad[b, :n_v] = item["xyz"].to(torch.float32)
         faces_pad[b, :n_f] = item["faces"].to(torch.long)
         vert_valid[b, :n_v] = True
-        vjp_allowed = bool(item.get("has_valid_vjp", item.get("has_panel_valid", item.get("converged", True))))
-        if vjp_allowed and "load_grad_xyz" in item and bool(torch.isfinite(item["load_grad_xyz"]).all()):
+        if valid_teacher_vjp(item):
             load_grad_xyz[b, :, :n_v] = item["load_grad_xyz"].to(torch.float32)
             has_vjp[b] = True
         ref_area[b] = float(item.get("ref_area", 1.0))

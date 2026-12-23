@@ -204,8 +204,10 @@ def test_quadrature_projection_prevents_thin_le_bleed_and_reduces_jump():
 
 def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
     wing = make_wing(chord_panels=4, span_panels=4, span=4.0, wake_panels=2)
-    xyz = wing.xyz.astype(np.float32)
-    faces = wing.faces.astype(np.int32)
+    half = wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0]
+    ids, idx = np.unique(half, return_inverse=True)
+    xyz = wing.xyz[ids].astype(np.float32)
+    faces = idx.reshape(half.shape).astype(np.int32)
     nbr, nmask = face_neighbors_k3(faces)
     nf = len(faces)
     mh = mesh_content_sha16(xyz, faces)
@@ -249,8 +251,11 @@ def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
     assert picked == ckpt_path and is_oof is True
 
     # Build minimal unified manifest with 1 dense case and 1 tap-only case
+    policy = precompute_config_fingerprint({})
     def _base_rec(cname: str, ds: str) -> dict:
         return {
+            "fingerprint": "fixture",
+            **{k: policy[k] for k in ("dpanel_solver_fp", "rans_smoothing_fp")},
             "dataset": ds,
             "split": "fold_0",
             "case_name": cname,
@@ -273,6 +278,7 @@ def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
             "converged": True,
             "has_panel_valid": True,
             "free_wake_status": "completed",
+            "wake_mode": "free_filament", "half_model": True, "symmetry": True, "symmetry_factor": 2.0,
         }
 
     rec_dense = _base_rec("dense_c0", "blendednet")
@@ -296,7 +302,7 @@ def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
         json.dumps(
             {
                 "schema": UNIFIED_SCHEMA,
-                "fold": 0,
+                "fold": 0, "fingerprint": "fixture",
                 "shards": [
                     {
                         "file": "shard_0000.pt",

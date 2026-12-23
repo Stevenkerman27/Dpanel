@@ -133,7 +133,12 @@ def test_defect_classifier_flags_all_five_categories():
 
 def _write_dummy_unified_db(tmp_path: Path) -> Path:
     datasets = ("blendednet", "double_delta", "optiwing3d", "mf_vortexnet")
-    xyz, faces = _make_box_wing_mesh(4, 3)
+    from tools.neural.precompute_engine import precompute_config_fingerprint
+    cfg = precompute_config_fingerprint({})
+    xyz, faces = _make_box_wing_mesh(4, 6)
+    half = faces[xyz[faces, 1].mean(1) > 0]
+    ids, idx = np.unique(half, return_inverse=True)
+    xyz, faces = xyz[ids], idx.reshape(half.shape)
     nbr, nmask = face_neighbors_k3(faces)
     nf = len(faces)
     m_sha = mesh_content_sha16(xyz, faces)
@@ -173,8 +178,10 @@ def _write_dummy_unified_db(tmp_path: Path) -> Path:
                         "loads_rans": torch.tensor([0.2, 0.02, -0.05]),
                         "integral_mask": torch.tensor([True, True, True]),
                         "converged": True,
-                        "has_panel_valid": True,
+                        "has_panel_valid": True, "loads_panel": torch.zeros(3),
+                        **{k: cfg[k] for k in ("dpanel_solver_fp", "rans_smoothing_fp")},
                         "free_wake_status": "completed",
+                        "wake_mode": "free_filament", "half_model": True, "symmetry": True, "symmetry_factor": 2.0,
                         "has_valid_vjp": False,
                         "schema": UNIFIED_SCHEMA,
                         "fingerprint": "deadbeefdeadbeef",

@@ -17,7 +17,7 @@ import uuid
 
 import numpy as np
 
-from panel.universal_mesher import Geometry3D, mesh_geometry_universal
+from panel.universal_mesher import Geometry3D, mesh_geometry_universal, surface_geometry_key
 from panel.neural import (
     build_panel_mesh,
     compact_surface_mesh,
@@ -275,13 +275,14 @@ def mesh_export_fingerprint(
     if target_faces is not None:
         eff_tf = int(target_faces)
     elif chord is not None or span is not None:
-        eff_tf = max(120, 4 * int(chord or 22) * int(span or 36))
+        eff_tf = max(120, 4 * int(chord or 18) * int(span or 18))
     else:
-        eff_tf = int(sm.target_faces_single)
+        eff_tf = int(sm.base_target_faces)
     eff_mht = sm.min_half_thickness_ratio if min_half_thickness_ratio is None else float(min_half_thickness_ratio)
     eff_method = sm.engine if meshing_method is None else str(meshing_method)
     payload: dict[str, object] = {
         "schema": sm.mesher_version,
+        "meshing_fp": load_rans_mesh_smoothing_config().meshing_fingerprint(),
         "engine": eff_method,
         "target_faces": eff_tf,
         "min_panels_per_chord": int(sm.min_panels_per_chord),
@@ -323,13 +324,15 @@ def _check_panel_mesh_ok(x_chk: np.ndarray, f_chk: np.ndarray) -> bool:
         return False
 
 
-def _save_bwb_npz_atomic(npz_path: Path, xyz: np.ndarray, faces: np.ndarray, sha16: str, mode_tag: str) -> None:
+def _save_bwb_npz_atomic(npz_path: Path, xyz: np.ndarray, faces: np.ndarray, sha16: str, mode_tag: str,
+                         *, mesh_fp: str, source_key: str, components: np.ndarray) -> None:
     tmp = npz_path.with_name(f"{npz_path.stem}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}.npz")
     np.savez(
         tmp,
         xyz=xyz,
         faces=faces,
-        geom_param_sha16=np.array(sha16),
+        geom_param_sha16=np.array(sha16), mesh_fp=mesh_fp, source_key=source_key,
+        face_component_id=components,
         export_mode=np.array(mode_tag),
     )
     os.replace(tmp, npz_path)
@@ -341,14 +344,16 @@ def _export_one_blendednet_loft(task: dict[str, object]) -> tuple[str, str]:
     out_path = Path(str(task["out_path"]))
     sha16 = str(task["sha16"])
     surf = read_blendednet_vtk(vtk_path)
-    xyz, faces = mesh_geometry_universal(
-        Geometry3D.from_surface(surf["points"], surf["faces"]),
+    xyz, faces, meta = mesh_geometry_universal(
+        Geometry3D.from_surface(surf["points"], surf["faces"]), return_meta=True,
         target_faces=int(task["target_faces"]),
         min_half_thickness_ratio=float(task["min_half_thickness_ratio"]),
     )
     sm = load_rans_mesh_smoothing_config().surface_meshing
     mode_tag = sm.mesher_version if _check_panel_mesh_ok(xyz, faces) else f"{sm.mesher_version}_unverified"
-    _save_bwb_npz_atomic(out_path, xyz, faces, sha16, mode_tag)
+    _save_bwb_npz_atomic(out_path, xyz, faces, sha16, mode_tag, mesh_fp=str(task["mesh_fp"]),
+                         source_key=surface_geometry_key(surf["points"], surf["faces"]),
+                         components=meta["face_component_id"])
     return gname, mode_tag
 
 
@@ -375,9 +380,9 @@ def export_blendednet_loft_meshes(
     if target_faces is not None:
         eff_tf = int(target_faces)
     elif chord is not None or span is not None:
-        eff_tf = max(120, 4 * int(chord or 22) * int(span or 36))
+        eff_tf = max(120, 4 * int(chord or 18) * int(span or 18))
     else:
-        eff_tf = int(sm.target_faces_single)
+        eff_tf = int(sm.base_target_faces)
     eff_mht = sm.min_half_thickness_ratio if min_half_thickness_ratio is None else float(min_half_thickness_ratio)
 
     cache_p = Path(cache_dir)
@@ -445,24 +450,31 @@ def export_blendednet_loft_meshes(
         tmp_fp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         os.replace(tmp_fp, fp_path)
 
-    if not missing:
-        if not fp_path.exists() or any(saved_geom_hashes.get(g) != h for g, h in req_hashes.items()):
-            _write_fp_atomic()
-        return out_paths
-
-    # Resolve one reference VTK per missing geometry only AFTER cache fingerprint validation passes.
+    # Resolve one reference VTK per geometry only AFTER cache fingerprint validation passes.
     ref_vtks: dict[str, Path] = {str(k): Path(v) for k, v in (vtk_paths or {}).items()}
-    if any(g not in ref_vtks for g in missing):
+    if any(g not in ref_vtks for g in geom_params):
         if data_root is not None:
             eff_split = split or cache_p.name
             for c in load_blendednet_cases(data_root, eff_split, only_existing_vtk=True):
                 ref_vtks.setdefault(c.geom_name, c.vtk_path)
-    unresolved = [g for g in missing if g not in ref_vtks or not ref_vtks[g].is_file()]
+    unresolved = [g for g in geom_params if g not in ref_vtks or not ref_vtks[g].is_file()]
     if unresolved:
         raise FileNotFoundError(
             f"Missing reference VTK surface(s) for BlendedNet native loft slicing: {unresolved[:5]} "
             f"(count={len(unresolved)})"
         )
+
+    for g, path in out_paths.items():
+        if not path.exists():
+            continue
+        surf = read_blendednet_vtk(ref_vtks[g])
+        key = surface_geometry_key(surf["points"], surf["faces"])
+        with np.load(path, allow_pickle=False) as cached:
+            if (str(cached.get("mesh_fp", "")) != expected_fp["fingerprint"]
+                    or str(cached.get("source_key", "")) != key or "face_component_id" not in cached):
+                missing.append(g)
+    if not missing:
+        return out_paths
 
     tasks = [
         {
@@ -470,6 +482,7 @@ def export_blendednet_loft_meshes(
             "vtk_path": str(ref_vtks[gname]),
             "out_path": str(out_paths[gname]),
             "sha16": req_hashes[gname],
+            "mesh_fp": expected_fp["fingerprint"],
             "meshing_method": sm.engine,
             "target_faces": eff_tf,
             "min_half_thickness_ratio": eff_mht,

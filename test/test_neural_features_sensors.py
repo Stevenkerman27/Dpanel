@@ -450,22 +450,29 @@ def test_shard_loader_filtering_taps_mask_and_cache_fingerprint(tmp_path):
     from tools.neural.train_correction import PrecomputedAeroDataset, _collate_cases, _load_shards
 
     wing = _small_wing()
-    nbr, nmask = face_neighbors_k3(wing.faces)
-    n_f = len(wing.faces)
+    from tools.neural.precompute_engine import precompute_config_fingerprint
+    cfg = precompute_config_fingerprint({"unit_test": True})
+    half = wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0]
+    ids, idx = np.unique(half, return_inverse=True)
+    xyz, faces = wing.xyz[ids], idx.reshape(half.shape)
+    nbr, nmask = face_neighbors_k3(faces)
+    n_f = len(faces)
     base_rec = {
         "geom_name": "g0",
-        "case_name": "c_ok",
+        "case_name": "c_ok", "loads_panel": torch.zeros(3),
+        **{k: cfg[k] for k in ("dpanel_solver_fp", "rans_smoothing_fp", "fingerprint", "schema")},
         "alpha_deg": 4.0,
         "mach": 0.2,
         "reynolds": 2e6,
-        "xyz": torch.tensor(wing.xyz, dtype=torch.float32),
-        "faces": torch.tensor(wing.faces, dtype=torch.int32),
+        "xyz": torch.tensor(xyz, dtype=torch.float32),
+        "faces": torch.tensor(faces, dtype=torch.int32),
         "neighbors": nbr.to(torch.int32),
         "neighbor_mask": nmask.to(torch.bool),
         "cp_panel": torch.zeros(n_f, dtype=torch.float32),
         "u_e_panel": torch.zeros((n_f, 3), dtype=torch.float32),
-        "converged": True,
+        "converged": True, "has_panel_valid": True,
         "free_wake_status": "completed",
+        "wake_mode": "free_filament", "half_model": True, "symmetry": True, "symmetry_factor": 2.0,
     }
     rec_unconv = {**base_rec, "case_name": "c_unconv", "converged": False}
     rec_selfint = {**base_rec, "case_name": "c_selfint", "converged": True, "free_wake_status": "invalid_self_intersection"}
@@ -492,7 +499,7 @@ def test_shard_loader_filtering_taps_mask_and_cache_fingerprint(tmp_path):
         json.dumps(
             {
                 "schema": "dpanel_p3_precompute_v2",
-                "fingerprint": "unit_test_fp",
+                "fingerprint": cfg["fingerprint"], "config": cfg,
                 "shards": [{"file": "shard_0000.pt", "sha256": file_sha256(shard_file)}],
             }
         ),

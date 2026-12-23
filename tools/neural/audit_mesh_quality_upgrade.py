@@ -377,7 +377,7 @@ def main() -> None:
             m2["panel_mesh_ok"] = _check_build_ok(x2, f2, ref_area=s.ref_area, ref_chord=s.ref_chord, ref_point=s.ref_point)
             mfv_rows_v2.append(m2)
 
-            x5, f5 = s.mesh_loader()
+            x5, f5 = s.mesh_loader()[:2]
             m5 = compute_mesh_quality_metrics(x5, f5)
             m5["panel_mesh_ok"] = _check_build_ok(x5, f5, ref_area=s.ref_area, ref_chord=s.ref_chord, ref_point=s.ref_point)
             mfv_rows_v5.append(m5)
@@ -393,7 +393,7 @@ def main() -> None:
             if s.geom_name in seen_g or len(seen_g) >= 15:
                 continue
             seen_g.add(s.geom_name)
-            x5, f5 = s.mesh_loader()
+            x5, f5 = s.mesh_loader()[:2]
             m5 = compute_mesh_quality_metrics(x5, f5)
             m5["panel_mesh_ok"] = _check_build_ok(x5, f5, ref_area=s.ref_area, ref_chord=s.ref_chord, ref_point=s.ref_point)
             ow_rows_v5.append(m5)
@@ -436,7 +436,7 @@ def main() -> None:
             m2["panel_mesh_ok"] = _check_build_ok(x2, f2, ref_area=s.ref_area, ref_chord=s.ref_chord, ref_point=s.ref_point)
             pw_rows_v2.append(m2)
 
-            x5, f5 = s.mesh_loader()
+            x5, f5 = s.mesh_loader()[:2]
             m5 = compute_mesh_quality_metrics(x5, f5)
             m5["panel_mesh_ok"] = _check_build_ok(x5, f5, ref_area=s.ref_area, ref_chord=s.ref_chord, ref_point=s.ref_point)
             pw_rows_v5.append(m5)

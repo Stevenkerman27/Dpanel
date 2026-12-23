@@ -6279,6 +6279,21 @@ def _mesh_multibody_occ_gmsh5(
     return xyz_full, faces_full
 
 
+def surface_geometry_key(points, faces):
+    """Hash indexed surface geometry, independent of field data and record order."""
+    import hashlib
+    x, inv = np.unique(np.asarray(points, dtype="<f8"), axis=0, return_inverse=True)
+    x[x == 0] = 0.  # normalize negative zero
+    f = inv.reshape(-1)[np.asarray(faces, dtype=np.int64)]
+    # Keep orientation, canonicalize cyclic permutations and triangle order.
+    f = np.take_along_axis(f, (f.argmin(1)[:, None] + np.arange(3)) % 3, axis=1)
+    f = f[np.lexsort(f.T[::-1])].astype("<i8")
+    h = hashlib.sha256(f"{x.shape}:{f.shape}".encode())
+    h.update(x.tobytes())
+    h.update(f.tobytes())
+    return h.hexdigest()
+
+
 def _surface_parts(body):
     """Partition by shared vertices after welding exact duplicates (e.g. STL seams)."""
     from scipy.sparse import coo_matrix

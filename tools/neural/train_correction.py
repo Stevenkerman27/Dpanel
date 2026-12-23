@@ -146,7 +146,6 @@ def main() -> None:
     parser.add_argument("--split-file", type=str, default="", help="Optional locked JSON with train_geoms/val_geoms")
     parser.add_argument("--no-test", action="store_true", help="Do not load or evaluate test split (default behavior)")
     parser.add_argument("--eval-test", action="store_true", help="Explicitly opt-in to load/evaluate test split")
-    parser.add_argument("--allow-unconverged", action="store_true", help="Include unconverged free-wake cases (debug only)")
     parser.add_argument("--overfit", action="store_true", help="Train and evaluate on exact same subset to verify capacity")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--num-threads", type=int, default=2)
@@ -165,7 +164,7 @@ def main() -> None:
             Path(args.unified_manifest),
             cv_mode=args.cv_mode,
             fold=args.fold,
-            only_converged=(not args.allow_unconverged),
+            only_converged=True,
             require_rans=True,
             analysis_only_dataset=args.analysis_only_dataset.strip(),
         )
@@ -174,7 +173,7 @@ def main() -> None:
             raise ValueError("Pass --unified-manifest (preferred) or --allow-legacy-single-dataset for legacy --dataset-manifest")
         loaded = load_multi_dataset_records(
             Path(args.dataset_manifest),
-            only_converged=(not args.allow_unconverged),
+            only_converged=True,
             require_rans=True,
             seed=args.seed,
             overfit=args.overfit,
@@ -190,7 +189,7 @@ def main() -> None:
         split_path = Path(args.split_file) if args.split_file.strip() else None
         loaded = load_split_records(
             Path(args.precomputed),
-            only_converged=(not args.allow_unconverged),
+            only_converged=True,
             require_rans=True,
             max_cases=args.max_cases,
             split_file=split_path,

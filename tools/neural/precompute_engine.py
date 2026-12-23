@@ -60,7 +60,7 @@ class AeroCaseSpec:
     alpha_deg: float
     mach: float
     reynolds: float
-    mesh_loader: Callable[[], tuple[np.ndarray, np.ndarray]]
+    mesh_loader: Callable[[], tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, dict]]
     alt_kft: float = 0.0
     ref_area: float = 1.0
     ref_chord: float = 1.0
@@ -77,6 +77,23 @@ class AeroCaseSpec:
     tap_loader: Callable[[np.ndarray, np.ndarray], dict[str, np.ndarray]] | None = None
     tap_content_hash: str | None = None
     extra_meta: dict[str, object] | None = None
+
+
+def valid_free_teacher(rec: dict) -> bool:
+    """A failed/missing teacher never invalidates independent RANS observations."""
+    xyz = rec.get("xyz")
+    return (rec.get("wake_mode") == "free_filament" and rec.get("free_wake_status") == "completed"
+            and rec.get("converged") is True and rec.get("has_panel_valid") is True
+            and rec.get("half_model") is True and rec.get("symmetry") is True
+            and rec.get("symmetry_factor") == 2.0
+            and xyz is not None and len(xyz) > 0 and bool((torch.as_tensor(xyz)[:, 1] >= -1e-7).all()))
+
+
+def valid_teacher_vjp(rec: dict) -> bool:
+    grad = rec.get("load_grad_xyz")
+    return (valid_free_teacher(rec) and rec.get("has_valid_vjp") is True
+            and torch.is_tensor(grad) and tuple(grad.shape) == (3, len(rec["xyz"]), 3)
+            and bool(torch.isfinite(grad).all()))
 
 
 def file_sha256(path: Path) -> str:
@@ -106,7 +123,15 @@ def _array_hash(arr: np.ndarray | None) -> str | None:
     return hashlib.sha256(f"{a.dtype}|{a.shape}|".encode("utf-8") + a.tobytes()).hexdigest()[:16]
 
 
-def case_content_signature(c: AeroCaseSpec, mesh_sha16: str) -> str:
+def _mesh_identity(xyz, faces, metadata):
+    mesh_sha = mesh_content_sha16(xyz, faces)
+    if not metadata:
+        return mesh_sha, None
+    part_sha = _array_hash(metadata[0].get("face_component_id"))
+    return mesh_sha, (metadata[0].get("source_key"), part_sha)
+
+
+def case_content_signature(c: AeroCaseSpec, mesh_sha16: str, provenance=None) -> str:
     """Deterministic per-case content hash binding flow, ref frame, mesh, and label inputs."""
     payload = {
         "dataset": str(c.dataset),
@@ -122,6 +147,7 @@ def case_content_signature(c: AeroCaseSpec, mesh_sha16: str) -> str:
         "ref_point": [round(float(v), 9) for v in c.ref_point],
         "symmetry": bool(c.symmetry),
         "mesh_sha16": str(mesh_sha16),
+        "mesh_provenance": provenance,
         "loads_rans": [round(float(v), 9) for v in c.loads_rans] if c.loads_rans is not None else None,
         "integral_mask": [bool(v) for v in c.integral_mask] if c.loads_rans is not None else None,
         "has_surface_loader": bool(c.surface_loader is not None),
@@ -393,11 +419,11 @@ def precompute_cases(
     geom_cache: OrderedDict[str, tuple[np.ndarray, np.ndarray, str, torch.Tensor, torch.Tensor, torch.Tensor, object]] = (
         OrderedDict()
     )
-    mesh_sha_cache: dict[str, str] = {}
+    mesh_sha_cache: dict[str, tuple] = {}
     op_cache_by_geom: OrderedDict[str, OrderedDict[tuple, dict]] = OrderedDict()
 
     def _geom_key(spec: AeroCaseSpec) -> str:
-        return f"{spec.geom_name}|{spec.ref_area:.6g}|{spec.ref_chord:.6g}|{spec.ref_point}|{spec.symmetry}"
+        return f"{spec.geom_name}|{spec.ref_area!r}|{spec.ref_chord!r}|{spec.ref_point}|{spec.symmetry}|{id(spec.mesh_loader)}"
 
     def _get_op_cache(spec: AeroCaseSpec) -> dict:
         key = _geom_key(spec)
@@ -432,11 +458,13 @@ def precompute_cases(
                 if key in geom_cache:
                     geom_cache.move_to_end(key)
                     return geom_cache[key]
-            xyz_raw, faces_raw = spec.mesh_loader()
+            xyz_raw, faces_raw, *metadata = spec.mesh_loader()
             xyz, faces, _ = compact_surface_mesh(xyz_raw, faces_raw)
-            m_sha = mesh_content_sha16(xyz, faces)
+            m_sha, provenance = _mesh_identity(xyz, faces, metadata)
             nbr, nmask = face_neighbors_k3(faces, xyz)
-            comp_id = face_connected_components(nbr, nmask)
+            components = metadata[0].get("face_component_id") if metadata else None
+            comp_id = (torch.as_tensor(components, dtype=torch.long).reshape(-1) if components is not None
+                       else face_connected_components(nbr, nmask))
             pmesh = build_panel_mesh(
                 xyz,
                 faces,
@@ -444,19 +472,22 @@ def precompute_cases(
                 ref_chord=spec.ref_chord,
                 ref_point=spec.ref_point,
                 symmetry=spec.symmetry,
+                component_id=comp_id,
                 wake_panels=eff_wake_panels,
                 wake_chords=eff_wake_chords,
                 solver_config=scfg,
             )
-            bundle = (xyz, faces, m_sha, nbr, nmask, comp_id, pmesh)
+            if eff_wake_mode == "free_filament" and not pmesh.half_model:
+                raise ValueError("Production labels require a symmetric positive-y half mesh")
+            bundle = (xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, provenance)
             with geom_lock:
-                mesh_sha_cache[key] = m_sha
+                mesh_sha_cache[key] = m_sha, provenance
                 geom_cache[key] = bundle
                 while len(geom_cache) > max(1, int(max_geom_cache)):
                     geom_cache.popitem(last=False)
             return bundle
 
-    def _get_mesh_sha16_only(spec: AeroCaseSpec) -> str:
+    def _get_mesh_identity(spec: AeroCaseSpec) -> tuple:
         key = _geom_key(spec)
         with geom_lock:
             if key in mesh_sha_cache:
@@ -465,20 +496,20 @@ def precompute_cases(
             with geom_lock:
                 if key in mesh_sha_cache:
                     return mesh_sha_cache[key]
-            xyz_raw, faces_raw = spec.mesh_loader()
+            xyz_raw, faces_raw, *metadata = spec.mesh_loader()
             xyz, faces, _ = compact_surface_mesh(xyz_raw, faces_raw)
-            m_sha = mesh_content_sha16(xyz, faces)
+            m_sha, provenance = _mesh_identity(xyz, faces, metadata)
             with geom_lock:
-                mesh_sha_cache[key] = m_sha
-            return m_sha
+                mesh_sha_cache[key] = m_sha, provenance
+            return m_sha, provenance
 
     # Strictly validate content signatures for every already-completed case before skipping!
     pending: list[AeroCaseSpec] = []
     case_by_name = {c.case_name: c for c in cases}
     for c in cases:
         if c.case_name in done_cases:
-            m_sha = _get_mesh_sha16_only(c)
-            cur_sig = case_content_signature(c, m_sha)
+            m_sha, provenance = _get_mesh_identity(c)
+            cur_sig = case_content_signature(c, m_sha, provenance)
             saved_sig = case_signatures.get(c.case_name)
             if saved_sig is None or saved_sig != cur_sig:
                 raise RuntimeError(
@@ -505,7 +536,7 @@ def precompute_cases(
                 spec = case_by_name.get(cname)
                 if spec is None:
                     continue
-                _, _, _, _, _, _, pmesh = _get_geom_bundle(spec)
+                _, _, _, _, _, _, pmesh, provenance = _get_geom_bundle(spec)
                 final_mesh, st_bf, _, _ = solve_exact_panel_outlet(
                     pmesh,
                     spec.alpha_deg,
@@ -536,7 +567,9 @@ def precompute_cases(
                         forward_state=st_bf,
                         solver_config=scfg,
                     )
-                    if bool(torch.isfinite(g_xyz).all()):
+                    if bool(torch.isfinite(g_xyz.float()).all()):
+                        if tuple(g_xyz.shape) != (3, len(rec["xyz"]), 3):
+                            raise ValueError("Backfill VJP shape mismatch")
                         rec["load_grad_xyz"] = g_xyz.to(torch.float32)
                         rec["has_valid_vjp"] = True
                         rec["vjp_seconds"] = float(time.perf_counter() - t_vjp)
@@ -619,12 +652,16 @@ def precompute_cases(
         buffer = []
 
     def _prepare_case_cpu(spec: AeroCaseSpec):
-        xyz, faces, m_sha, nbr, nmask, comp_id, pmesh = _get_geom_bundle(spec)
-        cur_sig = case_content_signature(spec, m_sha)
+        xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, provenance = _get_geom_bundle(spec)
+        cur_sig = case_content_signature(spec, m_sha, provenance)
         cp_rans = cf_rans = proj_diag = None
         vtk_loads_vec = proj_loads_vec = None
         if spec.surface_loader is not None:
             surf = spec.surface_loader()
+            if provenance and provenance[0]:
+                from panel.universal_mesher import surface_geometry_key
+                if surface_geometry_key(surf["points"], surf["faces"]) != provenance[0]:
+                    raise ValueError(f"{spec.case_name}: source topology differs from cached geometry")
             sc_s = surf["face_centers"]
             sn_s = surf["face_normals"]
             sa_s = surf["face_areas"]
@@ -724,7 +761,8 @@ def precompute_cases(
 
             panel_valid, fw_status, acc_details = panel_state_acceptance(st, eff_wake_mode)
             conv = bool(panel_valid)
-            status_counts[fw_status] = status_counts.get(fw_status, 0) + 1
+            outcome = "unconverged" if fw_status == "completed" and not conv else fw_status
+            status_counts[outcome] = status_counts.get(outcome, 0) + 1
 
             load_grad_xyz = None
             has_valid_vjp = False
@@ -744,7 +782,7 @@ def precompute_cases(
                         solver_config=scfg,
                     )
                     vjp_s = time.perf_counter() - t_vjp
-                    if bool(torch.isfinite(g_xyz).all()):
+                    if bool(torch.isfinite(g_xyz.float()).all()):
                         if tuple(g_xyz.shape) != (3, len(xyz), 3):
                             raise RuntimeError(
                                 f"VJP shape mismatch: got {tuple(g_xyz.shape)} vs expected (3, {len(xyz)}, 3)"
@@ -770,11 +808,12 @@ def precompute_cases(
                 "solver_version": scfg.solver_code_version,
                 "dpanel_solver_version": scfg.config_version,
                 "dpanel_solver_fp": scfg.fingerprint(),
+                "rans_smoothing_fp": expected_fp["rans_smoothing_fp"],
                 "core_mode": str(scfg.vortex_core.core_mode),
                 "case_signature": cur_sig,
                 "mesh_sha16": m_sha,
                 "dataset": c.dataset,
-                "split": split,
+                "split": c.split,
                 "case_name": c.case_name,
                 "geom_name": c.geom_name,
                 "wake_mode": eff_wake_mode,

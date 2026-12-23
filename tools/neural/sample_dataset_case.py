@@ -82,64 +82,9 @@ def _find_latest_rans_checkpoint(models_root: Path, *, fold: int | None = None) 
     raise FileNotFoundError(f"No usable RANS head checkpoint found under {models_root}")
 
 
-def _ensure_half_model_record(rec: dict) -> dict:
-    """Ensure any loaded shard record (including legacy full-span v2 shards) is strictly a y >= 0 half-model."""
-    from scipy.spatial import cKDTree
-
-    xyz = rec["xyz"].detach().cpu().numpy().astype(np.float64) if torch.is_tensor(rec["xyz"]) else np.asarray(rec["xyz"], dtype=np.float64)
-    faces = rec["faces"].detach().cpu().numpy().astype(np.int64) if torch.is_tensor(rec["faces"]) else np.asarray(rec["faces"], dtype=np.int64)
-    ctrs = xyz[faces].mean(axis=1)
-    scale = max(float(np.ptp(xyz, axis=0).max()), 1e-6)
-    if len(ctrs) == 0 or float(ctrs[:, 1].min()) >= -1e-4 * scale:
-        return rec
-
-    keep_f = np.flatnonzero(ctrs[:, 1] >= -1e-6 * scale)
-    if len(keep_f) == 0 or len(keep_f) == len(faces):
-        return rec
-
-    f_sub = faces[keep_f]
-    used_v, inv_v = np.unique(f_sub, return_inverse=True)
-    xyz_h = xyz[used_v].copy()
-    xyz_h[np.abs(xyz_h[:, 1]) <= 1e-5 * scale, 1] = 0.0
-    faces_h = inv_v.reshape(f_sub.shape).astype(np.int64)
-    nbr_h, nmask_h = face_neighbors_k3(faces_h, xyz_h)
-    comp_h = face_connected_components(nbr_h, nmask_h)
-
-    out = dict(rec)
-    out["half_model"] = True
-    out["xyz"] = torch.from_numpy(xyz_h.astype(np.float32))
-    out["faces"] = torch.from_numpy(faces_h.astype(np.int32))
-    out["neighbors"] = nbr_h.to(torch.int32)
-    out["neighbor_mask"] = nmask_h.to(torch.bool)
-    out["component_id"] = comp_h.to(torch.int16)
-    keep_t = torch.as_tensor(keep_f, dtype=torch.long)
-    for fkey in ("cp_panel", "u_e_panel", "cp_rans", "cf_rans"):
-        if fkey in out and out[fkey] is not None:
-            v = out[fkey]
-            out[fkey] = v[keep_t] if torch.is_tensor(v) else np.asarray(v)[keep_f]
-    if "load_grad_xyz" in out and out["load_grad_xyz"] is not None:
-        gv = out["load_grad_xyz"]
-        used_t = torch.as_tensor(used_v, dtype=torch.long)
-        out["load_grad_xyz"] = gv[:, used_t] if torch.is_tensor(gv) else np.asarray(gv)[:, used_v]
-    if "tap_face_idx" in out and out["tap_face_idx"] is not None:
-        old_to_new = np.full(len(faces), -1, dtype=np.int64)
-        old_to_new[keep_f] = np.arange(len(keep_f), dtype=np.int64)
-        ctrs_h = xyz_h[faces_h].mean(axis=1)
-        tree_h = cKDTree(ctrs_h)
-        mir_ctrs = ctrs * np.array([1.0, -1.0, 1.0])
-        neg_f = np.flatnonzero(old_to_new < 0)
-        if len(neg_f) > 0:
-            _, nn_h = tree_h.query(mir_ctrs[neg_f], k=1)
-            old_to_new[neg_f] = nn_h
-        t_raw = out["tap_face_idx"].detach().cpu().numpy() if torch.is_tensor(out["tap_face_idx"]) else np.asarray(out["tap_face_idx"])
-        t_mapped = old_to_new[np.clip(t_raw, 0, len(faces) - 1)]
-        out["tap_face_idx"] = torch.from_numpy(t_mapped.astype(np.int64))
-    out.pop("mesh_sha16", None)
-    return out
-
-
 def _is_usable_rec(r: dict) -> bool:
-    return bool(r.get("converged", False)) and bool(r.get("has_panel_valid", True))
+    from tools.neural.precompute_engine import valid_free_teacher
+    return valid_free_teacher(r)
 
 
 def _case_summary(r: dict, *, fold_idx: int | None, split_label: str, default_ds: str) -> dict:
@@ -235,11 +180,21 @@ def _pick_case_from_manifest(
 
     # Load shard index metadata only first so we can sample uniformly across geometries
     # and only deserialize the shard(s) belonging to the chosen geometry.
+    from tools.neural.precompute_engine import file_sha256, precompute_config_fingerprint
+    policy = precompute_config_fingerprint({})
+    checks = {}
     shard_cache: dict[Path, list[dict]] = {}
 
     def _read_shard(sp: Path) -> list[dict]:
         if sp not in shard_cache:
-            shard_cache[sp] = torch.load(sp, map_location="cpu", weights_only=False)
+            checksum, fp = checks[sp]
+            if not checksum or file_sha256(sp) != checksum:
+                raise RuntimeError(f"Unverified shard: {sp}")
+            records = torch.load(sp, map_location="cpu", weights_only=False)
+            if not fp or any(r.get("fingerprint") != fp or any(
+                    r.get(k) != policy[k] for k in ("dpanel_solver_fp", "rans_smoothing_fp")) for r in records):
+                raise RuntimeError(f"Incompatible teacher records: {sp}")
+            shard_cache[sp] = records
         return shard_cache[sp]
 
     # Index: (f_idx, f_dir, ds_key, g_name) -> list[Path]
@@ -255,6 +210,7 @@ def _pick_case_from_manifest(
         fold_shards_info.append((f_idx, f_dir, shards))
         for sh in shards:
             sp = f_dir / str(sh["file"])
+            checks[sp] = sh.get("sha256"), idx_data.get("fingerprint")
             if not sp.is_file():
                 continue
             for raw_g in (sh.get("geoms") or []):
@@ -588,17 +544,20 @@ def _preview_blendednet(data_root: Path, rng: random.Random, *, geom_name: str |
     def _finish(sp: str, gn: str, c_pick) -> dict:
         mp = mesh_root / sp / f"{gn}.npz"
         surf = read_blendednet_vtk(c_pick.vtk_path)
+        from panel.universal_mesher import surface_geometry_key
+        from tools.neural.blendednet_io import mesh_export_fingerprint
+        expected_fp = mesh_export_fingerprint(bn_ext / "model.vsp3")["fingerprint"]
+        source_key = surface_geometry_key(surf["points"], surf["faces"])
+        cached = False
         if mp.is_file():
-            d = np.load(mp, allow_pickle=True)
-            xyz = np.asarray(d["xyz"], dtype=np.float64)
-            faces = np.asarray(d["faces"], dtype=np.int64)
-            export_mode = str(d["export_mode"].item()) if "export_mode" in d else "gmsh5_universal_v7"
-        else:
-            xyz, faces = mesh_geometry_universal(
-                Geometry3D.from_surface(surf["points"], surf["faces"]),
-                target_faces=sm.base_target_faces,
-                min_half_thickness_ratio=sm.min_half_thickness_ratio,
-            )
+            with np.load(mp, allow_pickle=False) as d:
+                cached = (str(d.get("mesh_fp", "")) == expected_fp
+                          and str(d.get("source_key", "")) == source_key)
+                if cached:
+                    xyz, faces = d["xyz"], d["faces"]
+                    export_mode = str(d.get("export_mode", sm.mesher_version))
+        if not cached:
+            xyz, faces = mesh_geometry_universal(Geometry3D.from_surface(surf["points"], surf["faces"]))
             export_mode = f"{sm.mesher_version}_live"
         cp_proj, _ = project_surface_rans_to_panel(
             surf["face_centers"], surf["face_normals"], surf["face_areas"],
@@ -1127,7 +1086,8 @@ def main() -> None:
     if "risk_monitor" in ckpt:
         model.risk_monitor.load_state_dict(ckpt["risk_monitor"])
 
-    rec = _ensure_half_model_record(rec)
+    if not _is_usable_rec(rec):
+        raise ValueError("Expected a valid half-model free-filament record")
     ds_item = PrecomputedAeroDataset([rec])[0]
     batch = _collate_cases([ds_item])
     t_inf0 = time.perf_counter()
@@ -1344,6 +1304,7 @@ def main() -> None:
             "n_taps": n_taps,
             "has_surface_cp": has_cp_true,
             "has_surface_cf": has_cf_true,
+            "wake_mode": rec.get("wake_mode"),
             "free_wake_status": str(rec.get("free_wake_status", "")),
         },
         "geom_cases": geom_cases,

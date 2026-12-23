@@ -40,7 +40,7 @@ from panel.loft_mesh import (
 )
 from panel.universal_mesher import (
     Geometry3D,
-    mesh_geometry_universal,
+    mesh_geometry_universal, surface_geometry_key,
 )
 from panel.neural import (
     load_rans_mesh_smoothing_config,
@@ -359,10 +359,6 @@ def _build_optiwing3d_mesh(
         z_te = 0.5 * (zu_s[-1] + zl_s[-1])
         zu_s[0] = zl_s[0] = z_le
         zu_s[-1] = zl_s[-1] = z_te
-        zm = 0.5 * (zu_s[1:-1] + zl_s[1:-1])
-        ht = np.maximum(0.5 * (zu_s[1:-1] - zl_s[1:-1]), min_ht)
-        zu_s[1:-1] = zm + ht
-        zl_s[1:-1] = zm - ht
         zu_9.append(zu_s)
         zl_9.append(zl_s)
 
@@ -560,7 +556,7 @@ def _build_delta_wing_mesh(
 
     tan_sw = math.tan(math.radians(float(sweep_deg)))
     cr = float(c_root)
-    y_end = float(b_half) if tip_clip is None else float(tip_clip) * float(b_half)
+    y_end = float(b_half)  # tip_clip is a legacy tap-selection option only
     y_probe = np.linspace(0.0, y_end, 201)
     x_le_p = y_probe * tan_sw
     x_te_p = np.full_like(y_probe, cr)
@@ -786,6 +782,14 @@ def read_su2_surface_vtu(path: str | Path) -> dict[str, np.ndarray]:
     }
 
 
+def _surface_budget(target_faces, chord, span, sm):
+    if target_faces is not None:
+        return int(target_faces)
+    if chord is not None or span is not None:
+        return max(120, 4 * int(chord or 18) * int(span or 18))
+    return int(sm.base_target_faces)
+
+
 def extract_double_delta_mesh_from_vtu(
     pts: np.ndarray,
     faces: np.ndarray,
@@ -796,8 +800,9 @@ def extract_double_delta_mesh_from_vtu(
     span: int | None = None,
     tip_clip: float | None = None,
     min_half_thickness_ratio: float | None = None,
+    return_meta: bool = False,
     **_: object,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, dict]:
     """Extract a watertight symmetric Double-Delta wing via unified pure-geometry ``mesh_geometry_universal``.
 
     ``bw2_frac`` and ``tip_clip`` are ignored for default ``v9`` meshing; planform kinks are
@@ -805,15 +810,10 @@ def extract_double_delta_mesh_from_vtu(
     """
     del bw2_frac, tip_clip
     sm = load_rans_mesh_smoothing_config().surface_meshing
-    if target_faces is not None:
-        eff_tf: int | None = int(target_faces)
-    elif chord is not None or span is not None:
-        eff_tf = max(120, 4 * int(chord or 22) * int(span or 20))
-    else:
-        eff_tf = int(sm.base_target_faces)
+    eff_tf = _surface_budget(target_faces, chord, span, sm)
     eff_mht = sm.min_half_thickness_ratio if min_half_thickness_ratio is None else float(min_half_thickness_ratio)
     return mesh_geometry_universal(
-        Geometry3D.from_surface(pts, faces),
+        Geometry3D.from_surface(pts, faces), return_meta=bool(return_meta),
         target_faces=eff_tf,
         min_half_thickness_ratio=eff_mht,
     )
@@ -830,12 +830,7 @@ def double_delta_mesh_fingerprint(
 ) -> tuple[dict[str, object], str]:
     rcfg = load_rans_mesh_smoothing_config()
     sm = rcfg.surface_meshing
-    if target_faces is not None:
-        eff_tf = int(target_faces)
-    elif chord is not None or span is not None:
-        eff_tf = max(120, 4 * int(chord or 22) * int(span or 20))
-    else:
-        eff_tf = int(sm.target_faces_single)
+    eff_tf = _surface_budget(target_faces, chord, span, sm)
     eff_mht = sm.min_half_thickness_ratio if min_half_thickness_ratio is None else float(min_half_thickness_ratio)
     mesh_cfg: dict[str, object] = {
         "adapter": ADAPTER_VERSION,
@@ -862,28 +857,30 @@ def _load_or_extract_dd_mesh(
     span: int | None = None,
     tip_clip: float | None = None,
     min_half_thickness_ratio: float | None = None,
+    return_meta: bool = False,
     **_: object,
-) -> tuple[np.ndarray, np.ndarray]:
-    if cache_path.exists():
-        d = np.load(cache_path, allow_pickle=True)
-        if str(d.get("mesh_fp", "")) == mesh_fp:
-            return np.asarray(d["xyz"], dtype=np.float64), np.asarray(d["faces"], dtype=np.int64)
+) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, dict]:
     surf = read_su2_surface_vtu(vtu_path)
-    xyz, faces = extract_double_delta_mesh_from_vtu(
-        surf["points"],
-        surf["faces"],
-        bw2_frac=bw2_frac,
-        target_faces=target_faces,
-        chord=chord,
-        span=span,
-        tip_clip=tip_clip,
-        min_half_thickness_ratio=min_half_thickness_ratio,
+    key = surface_geometry_key(surf["points"], surf["faces"])
+    if cache_path.exists():
+        with np.load(cache_path, allow_pickle=False) as d:
+            if str(d.get("mesh_fp", "")) == mesh_fp and str(d.get("source_key", "")) == key:
+                result = d["xyz"], d["faces"]
+                if return_meta:
+                    return *result, {"face_component_id": d["face_component_id"], "source_key": key}
+                return result
+    xyz, faces, meta = extract_double_delta_mesh_from_vtu(
+        surf["points"], surf["faces"], bw2_frac=bw2_frac, target_faces=target_faces,
+        chord=chord, span=span, tip_clip=tip_clip, min_half_thickness_ratio=min_half_thickness_ratio,
+        return_meta=True,
     )
+    meta["source_key"] = key
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = cache_path.with_name(f"{cache_path.stem}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}.npz")
-    np.savez_compressed(tmp_path, xyz=xyz.astype(np.float64), faces=faces.astype(np.int64), mesh_fp=mesh_fp)
+    np.savez_compressed(tmp_path, xyz=xyz.astype(np.float64), faces=faces.astype(np.int64), mesh_fp=mesh_fp,
+                        source_key=key, face_component_id=meta["face_component_id"])
     os.replace(tmp_path, cache_path)
-    return xyz, faces
+    return (xyz, faces, meta) if return_meta else (xyz, faces)
 
 
 def build_double_delta_specs(
@@ -958,6 +955,7 @@ def build_double_delta_specs(
     records = dedup_records
 
     specs: list[AeroCaseSpec] = []
+    loaders = {}
     for r in records:
         raw_gn = str(r["geom_name"])
         gname = f"dd_{raw_gn}"
@@ -971,7 +969,7 @@ def build_double_delta_specs(
                 cp,
                 rv,
                 bw,
-                mesh_fp=mesh_fp,
+                mesh_fp=mesh_fp, return_meta=True,
                 target_faces=int(mesh_cfg["target_faces"]),
                 tip_clip=tip_clip,
                 min_half_thickness_ratio=float(mesh_cfg["min_half_thickness_ratio"]),
@@ -995,8 +993,9 @@ def build_double_delta_specs(
                 symmetry=True,
                 loads_rans=(float(lr["CL"]), float(lr["CD"]), float(lr["CMy"])),
                 integral_mask=(True, True, True),
-                mesh_loader=_make_mesh_loader(),
+                mesh_loader=loaders.setdefault(gname, _make_mesh_loader()),
                 surface_loader=_make_surf_loader(),
+                surface_content_hash=file_sha256(vtu_path),
                 extra_meta={
                     "geom_entity": gname,
                     "scheme": str(r.get("scheme", "JST")),
@@ -1060,7 +1059,7 @@ def _build_prowim_wing_mesh(
     if target_faces is not None:
         eff_tf: int | None = int(target_faces)
     elif chord_panels is not None or span_panels is not None:
-        eff_tf = max(120, 4 * int(chord_panels or 16) * int(span_panels or 36))
+        eff_tf = max(120, 4 * int(chord_panels or 18) * int(span_panels or 18))
     else:
         eff_tf = None
     ch = float(chord)

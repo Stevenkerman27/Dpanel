@@ -43,13 +43,13 @@ from panel.neural import (
 )
 from tools.neural.blendednet_io import load_blendednet_cases, read_blendednet_vtk
 from tools.neural.external_adapters import read_su2_surface_vtu
-from tools.neural.precompute_engine import file_sha256, mesh_content_sha16
+from tools.neural.precompute_engine import (file_sha256, mesh_content_sha16, _verify_existing_shards,
+                                            precompute_config_fingerprint, valid_free_teacher, valid_teacher_vjp)
 
 _DEFAULT_SMOOTHING = load_rans_mesh_smoothing_config()
 UNIFIED_SCHEMA = "dpanel_p3_unified_cv5_v1"
 PROJECTION_VERSION_V3 = _DEFAULT_SMOOTHING.projection.projection_version
 RANS_DATASETS = ("blendednet", "double_delta", "optiwing3d", "mf_vortexnet")
-VALID_PANEL_STATUSES = {"completed", "fixed", "fixed_completed"}
 GAMMA_AIR = 1.4
 
 
@@ -442,6 +442,37 @@ def _build_raw_surface_lookup(data_root: Path) -> dict[str, dict[str, object]]:
     return lookup
 
 
+def _verified_inputs(split_dir: Path, dataset: str, sources: dict):
+    """Require exact effective policy, shard bytes and per-case provenance."""
+    index = split_dir / "completed_cases.json"
+    saved = json.loads(index.read_text(encoding="utf8"))
+    cfg = saved["config"]
+    expected = precompute_config_fingerprint(cfg["dataset_config"])
+    if (cfg != expected or saved["fingerprint"] != expected["fingerprint"]
+            or saved["schema"] != expected["schema"] or cfg["wake_mode"] != "free_filament"):
+        raise ValueError(f"Stale or non-production teacher configuration: {index}")
+    entries = _verify_existing_shards(split_dir, saved)
+    if not entries or any(not sh.get("sha256") for sh in entries):
+        raise ValueError(f"Missing checksummed shards: {index}")
+    sources[f"{dataset}/{split_dir.name}"] = file_sha256(index)
+    seen = set()
+    for sh in entries:
+        path = split_dir / sh["file"]
+        items = torch.load(path, map_location="cpu", weights_only=False)
+        for rec in items:
+            name = rec["case_name"]
+            if (name in seen or rec["dataset"] != dataset or rec["split"] != split_dir.name
+                    or any(rec.get(k) != expected[k] for k in
+                           ("fingerprint", "schema", "dpanel_solver_fp", "rans_smoothing_fp", "wake_mode"))
+                    or not rec.get("case_signature")
+                    or rec["case_signature"] != saved["case_signatures"].get(name)):
+                raise ValueError(f"Duplicate or incompatible record {path}: {name}")
+            seen.add(name)
+            yield rec
+    if seen != set(saved["completed"]):
+        raise ValueError(f"Manifest and loaded cases differ: {index}")
+
+
 def calibrate_surface_projection(
     data_root: Path,
     raw_lookup: dict[str, dict[str, object]],
@@ -449,24 +480,22 @@ def calibrate_surface_projection(
     k_grid: tuple[int, ...] = (1, 4, 8),
     nw_grid: tuple[float, ...] = (0.08, 0.15, 0.25),
     n_samples_per_ds: int = 12,
+    subdir: str = "precomputed_v3",
     seed: int = 42,
 ) -> tuple[dict[str, object], dict[str, object]]:
     """Sweep ``(k_nearest, normal_weight)`` on representative BlendedNet & Double-Delta cases."""
     rng = random.Random(seed)
     samples: list[dict[str, object]] = []
     for ds in ("blendednet", "double_delta"):
-        shard_paths = sorted(glob.glob(str(data_root / ds / "precomputed_v2" / "shards" / "train" / "*.pt")))
         cand = []
-        for sp in shard_paths:
-            items = torch.load(sp, map_location="cpu", weights_only=False)
-            for rec in items:
-                if not bool(rec.get("has_panel_valid", rec.get("converged", False))):
-                    continue
-                if ds == "double_delta" and str((rec.get("meta") or {}).get("scheme", "JST")).upper() == "AUSM":
-                    continue
-                key = f"{rec['split']}:{rec['case_name']}"
-                if key in raw_lookup[ds]:
-                    cand.append(rec)
+        for rec in _verified_inputs(data_root / ds / subdir / "shards" / "train", ds, {}):
+            if not valid_free_teacher(rec):
+                continue
+            if ds == "double_delta" and str((rec.get("meta") or {}).get("scheme", "JST")).upper() == "AUSM":
+                continue
+            key = f"{rec['split']}:{rec['case_name']}"
+            if key in raw_lookup[ds]:
+                cand.append(rec)
         # Pick spread across alpha_deg (attached, moderate, high-alpha).
         cand.sort(key=lambda r: float(r["alpha_deg"]))
         if len(cand) > n_samples_per_ds:
@@ -753,11 +782,7 @@ def _verify_cross_fold_isolation(folds_recs: list[list[dict]]) -> None:
 
 
 def _panel_l1_valid(rec: dict) -> tuple[bool, str]:
-    conv = bool(rec.get("converged", False))
-    status = str(rec.get("free_wake_status", ""))
-    exp_ok = bool(rec.get("has_panel_valid", True))
-    ok = conv and (status in VALID_PANEL_STATUSES) and exp_ok
-    return ok, (status if status else ("converged" if conv else "unconverged"))
+    return valid_free_teacher(rec), str(rec.get("free_wake_status") or "missing")
 
 
 def build_unified_rans_db(
@@ -783,10 +808,7 @@ def build_unified_rans_db(
     scfg = load_dpanel_solver_config()
 
     eff_subdir = str(precomputed_subdir).strip() or "precomputed_v3"
-    if not any((data_root / ds / eff_subdir / "shards").exists() for ds in RANS_DATASETS):
-        if eff_subdir == "precomputed_v3" and any((data_root / ds / "precomputed_v2" / "shards").exists() for ds in RANS_DATASETS):
-            eff_subdir = "precomputed_v2"
-            print("[unified_db] precomputed_v3 not found; falling back to precomputed_v2", flush=True)
+    sources = {}
 
     # 1. Load latest validated schema projection config by default; sweep only when explicitly requested.
     rcfg = load_rans_mesh_smoothing_config()
@@ -803,7 +825,7 @@ def build_unified_rans_db(
         }
         cal_report: dict[str, object] = {"selected": proj_cfg, "sweep": []}
     elif recalibrate_projection:
-        proj_cfg, cal_report = calibrate_surface_projection(data_root, raw_lookup, seed=seed)
+        proj_cfg, cal_report = calibrate_surface_projection(data_root, raw_lookup, seed=seed, subdir=eff_subdir)
         proj_cfg["rans_smoothing_version"] = rcfg.config_version
         proj_cfg["rans_smoothing_fp"] = rcfg.fingerprint()
         proj_cfg["source"] = "recalibrated"
@@ -831,10 +853,13 @@ def build_unified_rans_db(
     for ds in RANS_DATASETS:
         sp_root = data_root / ds / eff_subdir / "shards"
         ds_recs: list[dict] = []
-        for p in sorted(glob.glob(str(sp_root / "*" / "shard_*.pt"))):
-            items = torch.load(p, map_location="cpu", weights_only=False)
-            for rec in items:
-                orig_sp = str(rec.get("split", Path(p).parent.name))
+        dirs = sorted(d for d in sp_root.iterdir() if d.is_dir() and (
+            (d / "completed_cases.json").is_file() or any(d.glob("shard_*.pt"))))
+        if not dirs:
+            raise FileNotFoundError(f"No production shards in {sp_root}")
+        for directory in dirs:
+            for rec in _verified_inputs(directory, ds, sources):
+                orig_sp = directory.name
                 orig_cn = str(rec["case_name"])
                 meta = dict(rec.get("meta") or {})
                 meta["orig_split"] = orig_sp
@@ -967,7 +992,10 @@ def build_unified_rans_db(
         meta["rans_reject_reasons"] = reasons
 
         l1_ok, l1_status = _panel_l1_valid(rec)
-        vjp_ok = bool(l1_ok and rec.get("has_valid_vjp", True) and "load_grad_xyz" in rec and bool(torch.isfinite(rec["load_grad_xyz"]).all()))
+        vjp_ok = valid_teacher_vjp(rec)
+        rec["has_valid_vjp"] = vjp_ok
+        if not vjp_ok:
+            rec.pop("load_grad_xyz", None)
 
         if reasons:
             stats_by_ds[ds]["quarantined_total"] = int(stats_by_ds[ds]["quarantined_total"]) + 1
@@ -1039,18 +1067,22 @@ def build_unified_rans_db(
     # 5. Stratified 5-fold partition over connected (entity_uid, mesh_sha16) clusters.
     ent_to_fold = _assign_stratified_5folds(clean_l1_recs, n_folds=5, seed=seed)
     folds_recs: list[list[dict]] = [[] for _ in range(5)]
+    if not clean_l1_recs:
+        raise ValueError("No usable free-filament teachers")
+    unified_fp = hashlib.sha256(json.dumps({
+        "proj": proj_cfg, "seed": seed, "schema": UNIFIED_SCHEMA, "sources": sources,
+        "solver": scfg.fingerprint(), "folds": ent_to_fold,
+    }, sort_keys=True).encode()).hexdigest()[:16]
     for rec in clean_l1_recs:
         ent_uid = f"{rec['dataset']}:{rec['meta']['geom_entity']}"
         f_idx = ent_to_fold[ent_uid]
         rec["split"] = f"fold_{f_idx}"
         rec["schema"] = UNIFIED_SCHEMA
-        rec["fingerprint"] = hashlib.sha256(
-            json.dumps({"proj": proj_cfg, "seed": seed, "schema": UNIFIED_SCHEMA}, sort_keys=True).encode("utf-8")
-        ).hexdigest()[:16]
+        rec["fingerprint"] = unified_fp
         folds_recs[f_idx].append(rec)
 
     _verify_cross_fold_isolation(folds_recs)
-    unified_fp = folds_recs[0][0]["fingerprint"]
+
 
     # 6. Write per-fold shards atomically with SHA-256 manifests.
     shards_root = out_dir / "shards"
@@ -1088,7 +1120,7 @@ def build_unified_rans_db(
                     "geoms": sorted({f"{item['dataset']}:{item['geom_name']}" for item in chunk}),
                     "converged": sum(1 for item in chunk if item.get("converged", False)),
                     "valid_vjp": sum(
-                        1 for item in chunk if item.get("has_valid_vjp", True) and "load_grad_xyz" in item
+                        1 for item in chunk if item.get("has_valid_vjp", False) and "load_grad_xyz" in item
                     ),
                 }
             )
@@ -1146,7 +1178,7 @@ def build_unified_rans_db(
     )
 
     split_hash = hashlib.sha256(json.dumps(fold_geoms_map, sort_keys=True).encode("utf-8")).hexdigest()[:16]
-    prowim_sub = eff_subdir if (data_root / "wind_tunnel" / "tud_prowim_camb" / eff_subdir / "shards").exists() else "precomputed_v2"
+    prowim_sub = eff_subdir
     manifest = {
         "schema": UNIFIED_SCHEMA,
         "dataset_fingerprint": unified_fp,
@@ -1154,6 +1186,7 @@ def build_unified_rans_db(
         "seed": int(seed),
         "n_folds": 5,
         "precomputed_subdir": eff_subdir,
+        "source_indices": sources,
         "dpanel_solver_version": scfg.config_version,
         "dpanel_solver_fp": scfg.fingerprint(),
         "datasets": list(RANS_DATASETS),
@@ -1209,7 +1242,7 @@ def main() -> None:
     parser.add_argument("--k-nearest", type=int, default=0)
     parser.add_argument("--normal-weight", type=float, default=0.0)
     parser.add_argument("--recalibrate-projection", action="store_true", help="Re-run (k, normal_weight) sweep instead of loading schema default")
-    parser.add_argument("--precomputed-subdir", type=str, default="precomputed_v3", help="Dataset precomputed subdir (default precomputed_v3, fallback precomputed_v2)")
+    parser.add_argument("--precomputed-subdir", type=str, default="precomputed_v3", help="Dataset precomputed subdir (default precomputed_v3; no fallback)")
     parser.add_argument("--strict-abort-pct", type=float, default=3.0)
     parser.add_argument("--force-exclude-high-defect", action="store_true")
     args = parser.parse_args()

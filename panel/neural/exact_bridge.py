@@ -398,7 +398,18 @@ def solve_exact_panel_outlet(
     if eff_wake_mode == "free_filament":
         from ..p1_filament_free_wake import solve_filament_free_wake
 
-        cache_key = (round(m_val, 9), str(assembly_device), bool(model.symmetry))
+        # Cache the wall operator across angles only for the same discretization.
+        cache_key = None
+        if operator_cache is not None:
+            import hashlib
+            h = hashlib.blake2b(digest_size=16)
+            for arr in (model.xyz, model.faces, model.dof_face, model.face_bank,
+                        *(group.te_pairs for group in model.groups)):
+                a = np.ascontiguousarray(arr)
+                h.update(str((a.shape, a.dtype.str)).encode())
+                h.update(a.tobytes())
+            cache_key = (h.digest(), m_val, str(assembly_device), str(eff_solve_dev),
+                         model.symmetry, model.half_model, fw_cfg.galerkin_order, model.numerical_chord)
         cached_ops = operator_cache.get(cache_key) if operator_cache is not None else None
         fw_res = solve_filament_free_wake(
             model,

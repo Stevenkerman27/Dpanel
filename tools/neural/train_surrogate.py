@@ -37,6 +37,7 @@ from panel.neural import (
     project_tangential,
     surface_gradient_k3,
 )
+from tools.neural.precompute_engine import valid_teacher_vjp
 from tools.neural.training_common import (
     PrecomputedAeroDataset,
     _asinh_mse,
@@ -433,7 +434,6 @@ def main() -> None:
     parser.add_argument("--split-file", type=str, default="", help="Optional locked JSON with train_geoms/val_geoms")
     parser.add_argument("--no-test", action="store_true", help="Do not load or evaluate test split (default behavior)")
     parser.add_argument("--eval-test", action="store_true", help="Explicitly opt-in to load/evaluate test split")
-    parser.add_argument("--allow-unconverged", action="store_true", help="Include unconverged free-wake cases (debug only)")
     parser.add_argument("--overfit", action="store_true", help="Train and evaluate on exact same subset for capacity check")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--num-threads", type=int, default=2)
@@ -456,7 +456,7 @@ def main() -> None:
             Path(args.unified_manifest),
             cv_mode=args.cv_mode,
             fold=args.fold,
-            only_converged=(not args.allow_unconverged),
+            only_converged=True,
             require_rans=False,
             analysis_only_dataset=args.analysis_only_dataset.strip(),
         )
@@ -465,7 +465,7 @@ def main() -> None:
             raise ValueError("Pass --unified-manifest (preferred) or --allow-legacy-single-dataset for legacy --dataset-manifest")
         loaded = load_multi_dataset_records(
             Path(args.dataset_manifest),
-            only_converged=(not args.allow_unconverged),
+            only_converged=True,
             require_rans=False,
             seed=args.seed,
             overfit=args.overfit,
@@ -481,7 +481,7 @@ def main() -> None:
         split_path = Path(args.split_file) if args.split_file.strip() else None
         loaded = load_split_records(
             Path(args.precomputed),
-            only_converged=(not args.allow_unconverged),
+            only_converged=True,
             require_rans=False,
             max_cases=args.max_cases,
             split_file=split_path,
@@ -561,7 +561,7 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     n_vjp_train = sum(
         1 for r in train_recs
-        if r.get("has_valid_vjp", r.get("has_panel_valid", r.get("converged", False))) and "load_grad_xyz" in r
+        if valid_teacher_vjp(r)
     )
     if args.vjp_weight > 0.0 and n_vjp_train == 0:
         raise ValueError(

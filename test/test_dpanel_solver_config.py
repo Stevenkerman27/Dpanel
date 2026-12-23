@@ -222,6 +222,11 @@ def test_speedups_l2_skip_operator_cache_and_warm_vjp_accuracy():
         pmesh, 8.0, mach=0.3, iterations=8, operator_cache=None, compute_l2_diagnostics=False
     )
     assert len(op_cache) == 1
+    stretched = wing.xyz * [1., 1.3, 1.]
+    other = build_panel_mesh(stretched, wing.faces, ref_area=wing.reference_area, ref_chord=wing.chord)
+    solve_exact_panel_outlet(other, 4., mach=.3, iterations=4, operator_cache=op_cache,
+                             compute_l2_diagnostics=False)
+    assert len(op_cache) == 2
     assert st2["CL"] == pytest.approx(st2_cold["CL"], abs=1e-11)
     assert st2["CD_pressure"] == pytest.approx(st2_cold["CD_pressure"], abs=1e-11)
     assert st2["CM_y"] == pytest.approx(st2_cold["CM_y"], abs=1e-11)
@@ -300,7 +305,7 @@ def test_merge_worker_splits_zero_copy_and_shard_verification(tmp_path: Path):
     wing = make_wing(chord_panels=3, span_panels=4, span=4.0, wake_panels=2, wake_length=3.0)
     specs_0 = [
         AeroCaseSpec(
-            dataset="probe", split="train_w0", case_name="g0_a4", geom_name="g0",
+            dataset="probe", split="train", case_name="g0_a4", geom_name="g0",
             alpha_deg=4.0, mach=0.0, reynolds=1e6,
             mesh_loader=lambda: (wing.xyz, wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0]),
             ref_area=float(wing.reference_area), ref_chord=float(wing.chord),
@@ -308,7 +313,7 @@ def test_merge_worker_splits_zero_copy_and_shard_verification(tmp_path: Path):
     ]
     specs_1 = [
         AeroCaseSpec(
-            dataset="probe", split="train_w1", case_name="g1_a6", geom_name="g1",
+            dataset="probe", split="train", case_name="g1_a6", geom_name="g1",
             alpha_deg=6.0, mach=0.0, reynolds=1e6,
             mesh_loader=lambda: (wing.xyz, wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0]),
             ref_area=float(wing.reference_area), ref_chord=float(wing.chord),
@@ -328,3 +333,14 @@ def test_merge_worker_splits_zero_copy_and_shard_verification(tmp_path: Path):
     assert len(recs) == 2
     assert sorted(r["case_name"] for r in recs) == ["g0_a4", "g1_a6"]
     assert st["kept"] == 2
+    from tools.neural.unified_db import _verified_inputs
+    directory = out_dir / "shards" / "train"
+    assert len(list(_verified_inputs(directory, "probe", {}))) == 2
+    idx = directory / "completed_cases.json"
+    data = json.loads(idx.read_text())
+    data["config"]["iterations"] += 1
+    idx.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Stale"):
+        list(_verified_inputs(directory, "probe", {}))
+    with pytest.raises(RuntimeError, match="policy"):
+        _load_shards(directory)
