@@ -2,6 +2,10 @@
 
 更新：2026-12-23。本目录存放 `AphynityCorrectionNet` 与对照基线 `DirectAeroNet` 的所有训练实验权重（`best.pt`）、指标（`metrics.json`）、日志（`train.log`）与可视化图表（`*.png`）。
 
+## 20261223_free_geometry · 制标工程复验
+
+[完整分母、配置及复现](../../verification/neural/README.md#free-geometry)。10 个构型 × 4 角，L1 及有限 VJP 各 27/40；三架 BWB 8/12，多翼整机 3/12。未训练，未生成新权重。
+
 ## 当前正式选型（Stage C 物理真空饱和 + 零泄露风险护栏五折已锁定）
 
 - **正式修正头主干（Route C `v3-Sat`）**：`Arm B (hybrid_k3)` + **v3 零侧滑 24 通道正交物理特征** + **Kirchhoff 物理真空/吸力平滑饱和（`suction_saturation=True`）** + **零泄露组外 `MahalanobisTrustMonitor` 与 `CalibratedRiskMonitor`**（`width=96, edge_width=24, heads=4, layers=2, slices=[16, 8]`，`170,436` 参数，FP32；旧权重 `suction_saturation=False` 完全向后兼容）。
