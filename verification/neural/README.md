@@ -367,3 +367,45 @@ CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=
 本机几何复核结果见 `models/rans_head/20261223_free_geometry/geometry.json`。白盒相关 43 项和新增半模 AMR 检查、数据链 44 项通过；Web 6 个数据集预览重新通过。另有随机三翼面 `three_surface_layout`、seed 1301094575 在本机两次超时（180 s），已明确报错，**未解决耗时**。
 
 远端 .58 相同实验目录内 `engineering.jsonl`、`stability.jsonl`、`budget200.jsonl` 分别记录扫角、稳健性、粗网反例。使用进程内加载的工作区代码（核心见 `cac14e4`），远端 JSON 仍是旧版本号、求解与网格参数相同，见首行源哈希。后续缓存键加固和 Web 改动不在该次计时内。这些文件是诊断记录，不是可入库的生产分片。按 §8 末尾命令加 `--targets 500 --angles -5 6 12 20`，指定新输出文件复测；改为 `--case single --targets 200 --angles 6` 复测粗网。相同硬件负载和完全相同时间不可保证。
+
+<a id="stability-codesign"></a>
+## 10. 稳定性与 DRY 协同优化复验（2026-12-23）
+
+对应 commits `1da3de9`（正 $y$ 半模规范入 `AGENTS.md` + Web 动态配置版本）、`68dc5cb`（纯几何翼型/管状分类 `med_turn > 75°` 达成 **398/398**、`y=0` 共面根截面、拓扑 `face_component_id`、预算校准、垂尾/残桩裁剪）、`65da733`（`Anderson` 相对正则与 `[0.15, 25]` 验收窗、无阶跃 `avoid_wall_velocity`、幂等 `scale=1.0` 近壁投影、半目标 `galerkin_operators` + 批量 3-RHS `batched_fixed_wake_state_vjp`）、`95bdf78`（移除副作用亚核横向速度平均、放宽回溯尝试至 14 与瞬态坍缩终止阈至 `1e-3` 但不改任何 L1 判定阈、并裁剪 `y=0` 垂尾根交线短残桩）。
+
+### 10.1 `.58` RTX PRO 6000 同口径全分母对比（`M=0.2`，10 构型 × 4 角 = 40 例/档）
+
+| 指标（含失败重试与建网） | `v10` (`target=500`) | 协同修复后 (`target=500`) | 协同修复后 (`target=800`) |
+|---|---:|---:|---:|
+| 常规四翼 L1（PROWIM、Delta65、Opti0、双三角） | 16/16 | **16/16**（`860–1,250` 面） | 14/16（`1,190–1,636` 面） |
+| BWB 三例 L1（033、949、152） | 8/12 | **8/12**（`1,394–1,502` 面） | 7/12（`1,988–2,140` 面） |
+| 多翼三例 L1（鸭翼、盒翼、T 尾） | 3/12 | **6/12**（`902–1,120` 面） | 5/12（`1,173–1,404` 面） |
+| **合计 L1 / 有效有限 VJP** | **27/40 (27/27)** | **30/40 (30/30)** | **26/40 (26/26)** |
+| 建网 + 初始化 (s) | 28.39 | **21.97** | 21.67 |
+| 前向求解 (s) | 584.43 | **361.80**（−38.1%） | 661.19 |
+| 批量 3-RHS VJP (s) | 25.01（均值 `0.93 s/例`） | **15.41**（均值 `0.51 s/例`，中位 `0.50 s`） | 18.33（中位 `0.67 s`） |
+| **总耗时 (s) / 每有效样本折算 (s)** | **637.83 / 23.62** | **399.19 / 13.31（−43.6%）** | **701.20 / 26.97** |
+
+`target=500` 逐构型变化：`t_tail_layout` **`0/4 → 4/4`**（`1,706 → 1,120` 半面，3 组，`20.32 s`）、`box_joined_wing` **`1/4 → 2/4`**（`1,329 → 911` 半面，3 组，`32.72 s`）、`canard_layout` **`2/4 → 0/4`**（`1,439 → 902` 半面，4 组，`61.58 s`）、`geom_033` `4/4`、`geom_152` `4/4`、`geom_949` 仍 `0/4`（`134.34 s`，前 2 步完成未达 L1、1 步相交、1 步坍缩）。按迎角分布：`target=500` 为 `8/10, 8/10, 7/10, 7/10`；`target=800` 为 `8/10, 8/10, 6/10, 4/10`（注：PRO 6000 `target=800` 上 `box_joined_wing` 为 `2/4`，本机 `verify_multiwing_vspaero` 上为 `3/4`）。另注：在 `95bdf78` 前对 `three_surface_layout`（`seed=1301094575`）的实测已将其从 `3,755` 半面与 `2×180 s` 超时降至 `2,154` 半面（`mesh=3.39 s, setup=2.23 s`, `6°: 63.71 s completed L1=False`, `12°: 57.18 s blocked_intersection`）。
+
+### 10.2 OpenVSP 3.57.1 / VSPAERO 多翼外部趋势对照（`target=800`, `-5°/0°/6°/12°`）
+
+| 构型（半面数 / 组数） | DPanel 固定 L1 | DPanel 涡线自由 L1 | `dCL/dα` (/rad)：固定 / 自由 / VSPAERO | `dCM_y/dα` (/rad)：固定 / 自由 / VSPAERO |
+|---|---:|---:|---|---|
+| `detached_tandem` (`772 / 2`) | 4/4 | **4/4** | `3.60 / 3.72 / 3.94`（厚面元 `wi5`） | `+0.015 / −0.020 / −0.038`（同号翻转） |
+| `box_joined_wing` (`1,184 / 3`) | 4/4 | **3/4** | `3.15 / 3.31 / 2.91`（VLM `wi5`） | `+0.522 / +0.510 / +0.860` |
+| `t_tail_layout` (`1,404 / 3`) | 4/4 | **3/4** | `3.86 / 3.75 / 4.08`（VLM `wi5`） | `+1.213 / +1.342 / +0.509`（含机身去稳项） |
+| `canard_layout` (`1,173 / 4`) | 4/4 | **0/4** | `4.11 / — / 4.50`（VLM `wi5`） | `−0.040 / — / −0.706` |
+
+### 10.3 物理审计、局部基准与诚实遗留边界
+
+- **`tools.panel_physics_audit --case all`**：**7/7 通过**（`symmetry` `max_cp_delta=4.41e-13`、`trefftz` 相对差 `4.88e-15`、`scale` `1 vs 1000` 载荷对齐 `~1e-15`、`mach_window` 收敛、`contact` 正确拒绝 `converged=False`、`frozen` `web_load_match=True`、`disk` 5 点散度 `|div| ≤ 4.26e-15`）。
+- **本机 RTX 5060 与单元测试**：`pytest` 核心回归 **`61 passed`**；`audit_half_rans` `6/6` 通过；`1,508` 半面 `fixed_warm=936.4 ms`、`free_cached=1,464.4 ms`、批量 3-RHS 三载荷 VJP 中位 **`13.38 s`**（此前逐 RHS 为 `21.71 s`）。
+- **诚实遗留边界**：① **`canard_layout` 自由尾迹**在 `500`/`800` 均 `0/4`（前翼尾迹直接撞击主翼前缘触发步长坍缩），需专门的尾迹-下游壁面绕流或面片裁切机制；② **`geom_949`** 仍 `0/4`（`3D t_hat` 流向截面诊断确认此前 26/30 站位涡核被误压至下限 `0.012`，该项尚未并入 `95bdf78`）；③ 当前含失败 `13.31 s/有效样本` 仍高于 `1.75 s/例` 的 24 h 单卡软参考，故**未启动任何 14k/25k 全量制标或训练**。
+
+### 10.4 复现命令与产物
+
+- 本地实验产物（gitignore）：`models/rans_head/20261223_stability_codesign/{panel_physics_audit.json,multiwing_vspaero.json,pro6000_engineering_v2.jsonl,local_half_rans.json,local_half_solver.json}`。
+- 远端基准：`CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 PYTHONPATH=/mnt/sda/zyx/Dpanel /home/ps/miniconda3/bin/python -B -u -m tools.neural.benchmark_free_labels --case all --targets 500 800 --angles -5 6 12 20 --out models/rans_head/20261223_stability_codesign/pro6000_engineering_v2.jsonl`
+- 多翼外部对照：`python -B -m tools.neural.verify_multiwing_vspaero --vsp-root D:/3D/Projects/OpenVSP-3.57.1-win64 --target-faces 800 --out models/rans_head/20261223_stability_codesign/multiwing_vspaero.json`
+- 物理审计：`python -B -m tools.panel_physics_audit --case all --out models/rans_head/20261223_stability_codesign/panel_physics_audit.json`

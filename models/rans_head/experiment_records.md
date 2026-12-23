@@ -2,6 +2,10 @@
 
 更新：2026-12-23。本目录存放 `AphynityCorrectionNet` 与对照基线 `DirectAeroNet` 的所有训练实验权重（`best.pt`）、指标（`metrics.json`）、日志（`train.log`）与可视化图表（`*.png`）。
 
+## 20261223_stability_codesign · 稳定性与 DRY 协同修复及多翼 VSPAERO 复验
+
+[完整分母、前后对比及复现](../../verification/neural/README.md#stability-codesign)。commits `1da3de9`、`68dc5cb`、`65da733`、`95bdf78`。`.58` RTX PRO 6000 GPU 0（`M=0.2`）：`target=500` L1 & VJP **`27/40 → 30/40`**（常规 `16/16`、BWB `8/12`、多翼 `3/12 → 6/12`、`t_tail_layout 0/4 → 4/4`），含建网/失败/VJP 总耗时 **`637.83 s → 399.19 s`**（`23.62 s → 13.31 s/有效样本`，中位 VJP `0.50 s/例`）；`target=800` 为 **`26/40`**（`701.20 s`）。`7/7` 物理审计与 OpenVSP 3.57.1 多翼 VSPAERO 对照已落盘于本目录（`panel_physics_audit.json`、`multiwing_vspaero.json`、`pro6000_engineering_v2.jsonl`、`local_half_rans.json`、`local_half_solver.json`）。`canard_layout` 自由尾迹（`0/4`）与 `geom_949`（`0/4`）诚实保留为未解项。未启动全量预计算或训练，未生成新权重。
+
 ## 20261223_free_geometry · 制标工程复验
 
 [完整分母、配置及复现](../../verification/neural/README.md#free-geometry)。10 个构型 × 4 角，L1 及有限 VJP 各 27/40；三架 BWB 8/12，多翼整机 3/12。未训练，未生成新权重。

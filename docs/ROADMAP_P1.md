@@ -224,7 +224,7 @@
 - [x] **半模效率定位**：[本机 Gmsh、白盒伴随、正式 Fast 权重与展向统计复用对照](../verification/neural/README.md)。
 - [x] **v9 纯几何半模复审**：[前次修复复验、拓扑反例、全自由尾迹与 PRO 6000 制标预算](../verification/neural/README.md#v9-review)。
 - [x] **半模几何与教师契约**：分离几何拓扑、报告弦与输运尺度，保留 AMR 分区及锚点，统一自由尾迹教师和缓存校验，见 [v10 工程复验](../verification/neural/README.md#free-geometry)。
-- [ ] **半模批量制标前验收**：改善近壁和多翼工程收敛，核对干扰载荷与外部真值，按含失败的全链路耗时验证 24 h。
+- [ ] **半模批量制标前验收**：已完成 [稳定性与 DRY 协同复验](../verification/neural/README.md#stability-codesign)（PRO 6000 `target=500` L1 `27/40 → 30/40`、总耗时 `637.83 → 399.19 s`、`t_tail_layout 4/4`、`detached_tandem` VSPAERO 趋势一致、`7/7` 物理审计全过）；仍待改善 `canard_layout` 自由尾迹撞主翼、`geom_949` 与按真实分布核算 24 h 软参考成本。
 - [x] **P3 全量训练复审**：[冻结模型验证集全分母重放、跨入口反例与协作建议](../verification/neural/README.md)。
 - [ ] **P3 数据与验收修复**：划分隔离、真实测点、交线部件归属、约束报告、独立评估及涡线面积门槛变更的四项对照。
 - [ ] **P3 物理+AI 混合增强**：按 [P3 路线图](ROADMAP_P3_NEURAL.md) 分别验收跨几何载荷、壁面场、梯度、吞吐与可信度。
