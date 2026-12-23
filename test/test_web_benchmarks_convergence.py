@@ -85,6 +85,10 @@ def test_load_benchmark_job_populates_geometry_mesh_cp_and_readonly(tmp_path, mo
         assert res["mode"] == ("preview" if ci.get("preview_only") else "free_filament")
     elif bench_id.startswith("freeass:"):
         assert res["mode"] == "free"
+        if res["mode"] == "free":
+            assert res["wake_method"] == "filament"
+            assert int(res.get("wake_panels") or 0) > 0
+            assert len(res["field"].get("wake_faces") or []) == int(res["wake_panels"])
     else:
         assert res["mode"] == "fixed"
     assert ("convergence" in res) or ("reference_polars" in res) or ("dataset_case" in res)

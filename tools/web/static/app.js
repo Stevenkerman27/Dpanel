@@ -524,10 +524,12 @@ function updateHint() {
       quad_mach: '左上: DPanel · 右上: RANS头 · 左下: 实际RANS · 右下: 误差（局部马赫数 M_loc）',
       quad_cd_density: '左上: DPanel · 右上: RANS头 · 左下: 实际RANS · 右下: 误差（局部阻力密度 dCD/dA）',
       quad_delta_cp: '左上: 吸力饱和修正 · 右上: RANS头ΔCp · 左下: 真实ΔCp · 右下: 误差',
-      cp: state.result?.dataset_case ? 'DPanel 壁面 Cp_panel' : '壁面 Cp',
+      cp: state.result?.dataset_case?.case_info?.dataset === 'freeass_showcase'
+        ? (state.result?.field?.wake_faces?.length ? '壁面 Cp · 3D 尾迹（左键旋转 · 滚轮缩放）' : '壁面 Cp')
+        : (state.result?.dataset_case ? 'DPanel 壁面 Cp_panel' : '壁面 Cp'),
       cp_rans_head: '最新 RANS 头预测 Cp',
       cp_delta: 'RANS 头修正 ΔCp（预测 − DPanel）',
-      cp_rans_true: isMeshPreview() ? ('RANS 投影 Cp + ' + (state.result?.dataset_case?.case_info?.mesh_version || 'v6') + ' 网格（左键旋转 · 滚轮缩放）') : 'RANS 真值 Cp（去锯齿投影）',
+      cp_rans_true: isMeshPreview() ? ('RANS 投影 Cp + ' + (state.result?.dataset_case?.case_info?.mesh_version || '当前网格配置') + ' 网格（左键旋转 · 滚轮缩放）') : 'RANS 真值 Cp（去锯齿投影）',
       cp_err_head: 'RANS 头误差（预测 − 真值）',
       cf_head: '最新 RANS 头壁面 |Cf|',
       cf_true: 'RANS 真值壁面 |Cf|',
@@ -808,6 +810,7 @@ function sceneGeometry() {
 function sceneMesh() {
   if (!state.mesh) return null;
   return toHalfModelScene({ vertices: state.mesh.coordinates, faces: state.mesh.faces,
+           wake: state.mesh.wake_faces || [],
            mode: 'mesh', mirror: false, fitFacesOnly: true });
 }
 function angles() {
@@ -3369,8 +3372,15 @@ function renderResult() {
     });
     state.resultViewMode = modes.value = f.cp_rans_true ? 'cp_rans_true' : 'cp';
   } else {
-    for (const key of ['dCL_dn','dCD_dn']) modes.querySelector('[value="'+key+'"]').disabled = !state.result?.field?.[key];
-    for (const key of ['lift','drag']) {
+    for (const key of ['dCL_dn','dCD_dn']) {
+      const opt = modes.querySelector('[value="'+key+'"]');
+      if (opt) {
+        const avail = Boolean(state.result?.field?.[key]);
+        opt.hidden = false;
+        opt.disabled = !avail;
+      }
+    }
+    for (const key of ['cp','lift','drag']) {
       const opt = modes.querySelector('[value="'+key+'"]');
       if (opt) opt.hidden = opt.disabled = false;
     }
@@ -3521,34 +3531,46 @@ function renderResult() {
     const mts = dc.metrics || {};
     const gds = dc.guards || {};
     const fmtTri = (obj) => obj ? ('CL ' + fmt(obj.CL, 4) + ' / CD ' + (obj.CD == null ? '-' : (Number(obj.CD) * 1e4).toFixed(1) + 'cts') + ' / CMy ' + fmt(obj.CM_y, 4)) : '-';
-    if (ci.preview_only) {
+    if (ci.dataset === 'freeass_showcase') {
+      const mq = ci.mesh_quality || {};
+      const cnt = ci.counts || {};
+      const compTxt = (cnt.fuselages != null || cnt.wings != null)
+        ? ('机身 ' + (cnt.fuselages ?? '-') + ' / 翼面 ' + (cnt.wings ?? '-') + ' / 推进 ' + (cnt.propulsors ?? '-')
+          + (ci.scale_m != null ? (' · 尺度 ' + ci.scale_m + ' m') : ''))
+        : '-';
+      setResultRow('构型 / 几何', (ci.geom_name || '-') + ' · ' + compTxt);
+      setResultRow('网格配置', (ci.mesh_version || '-') + ' · ' + (ci.n_faces ?? '-') + ' 壁面' + (ci.export_mode ? (' · ' + ci.export_mode) : ''));
+      setResultRow('网格长细比 AR', '中位 ' + fmt(mq.median_ar, 2) + ' · P95 ' + fmt(mq.p95_ar, 2) + ' · 最大 ' + fmt(mq.max_ar, 2) + ' · AR>15 占 ' + fmt(mq.pct_ar_gt_15, 2) + '%');
+      setResultRow('相邻面积跳变', 'P95 ' + fmt(mq.p95_area_jump, 2) + '× · P99 ' + fmt(mq.p99_area_jump, 2) + '× · 最大 ' + fmt(mq.max_area_jump, 2) + '×');
+    } else if (ci.preview_only) {
       const mq = ci.mesh_quality || {};
       setResultRow('数据集 / 几何 / 算例', (ci.dataset || '-') + ' / ' + (ci.geom_name || '-') + ' / ' + (ci.case_name || '-'));
       setResultRow('工况 (α / M / Re)', Number(ci.alpha_deg).toFixed(2) + '° / ' + Number(ci.mach).toFixed(3) + ' / ' + Number(ci.reynolds).toExponential(2));
-      setResultRow('网格配置', (ci.mesh_version || 'rans_smoothing_v6') + ' · ' + (ci.n_faces ?? '-') + ' 三角面元' + (ci.export_mode ? (' · ' + ci.export_mode) : ''));
+      setResultRow('网格配置', (ci.mesh_version || '-') + ' · ' + (ci.n_faces ?? '-') + ' 三角面元' + (ci.export_mode ? (' · ' + ci.export_mode) : ''));
       setResultRow('网格长细比 AR', '中位 ' + fmt(mq.median_ar, 2) + ' · P95 ' + fmt(mq.p95_ar, 2) + ' · 最大 ' + fmt(mq.max_ar, 2) + ' · AR>15 占 ' + fmt(mq.pct_ar_gt_15, 2) + '%');
       setResultRow('相邻面积跳变', 'P95 ' + fmt(mq.p95_area_jump, 2) + '× · P99 ' + fmt(mq.p99_area_jump, 2) + '× · 最大 ' + fmt(mq.max_area_jump, 2) + '×');
       setResultRow('RANS / 风洞真值载荷', fmtTri(lds.rans_true) + (ci.has_surface_cp ? '' : '（无壁面 Cp，仅展示网格）'));
       return;
-    }
-    setResultRow('数据集 / 几何 / 算例', (ci.dataset || '-') + ' / ' + (ci.geom_name || '-') + ' / ' + (ci.case_name || '-'));
-    setResultRow('工况 (α / M / Re)', Number(ci.alpha_deg).toFixed(2) + '° / ' + Number(ci.mach).toFixed(3) + ' / ' + Number(ci.reynolds).toExponential(2));
-    setResultRow('最新 RANS 头检查点', (mi.ckpt_rel || '-') + ' (' + (mi.feature_version || '-') + ', ep=' + (mi.best_epoch ?? '-') + (mi.is_oof ? ', 严格未见 OOF' : ', 外推') + ')');
-    setResultRow('无粘 DPanel', fmtTri(lds.panel_inviscid));
-    setResultRow('DPanel + 平板 Cf 基线', fmtTri(lds.panel_baseline));
-    setResultRow('最新 RANS 头预测', fmtTri(lds.rans_head));
-    setResultRow('RANS / 风洞真值', fmtTri(lds.rans_true));
-    if (mts.cp_rmse_head != null) {
-      setResultRow('壁面 Cp RMSE (DPanel → RANS头)', fmt(mts.cp_rmse_panel, 4) + ' → ' + fmt(mts.cp_rmse_head, 4));
-    }
-    if (mts.cf_rmse_head != null) {
-      setResultRow('壁面 Cf RMSE (基线 → RANS头)', fmt(mts.cf_rmse_base, 5) + ' → ' + fmt(mts.cf_rmse_head, 5));
-    }
-    if (mts.tap_rmse_head != null) {
-      setResultRow('真实测压点 Cp RMSE (DPanel → RANS头)', fmt(mts.tap_rmse_panel, 4) + ' → ' + fmt(mts.tap_rmse_head, 4) + ' (' + (ci.n_taps || 0) + ' 点)');
-    }
-    if (gds.ood_warning != null || gds.shock_onset_warning != null) {
-      setResultRow('护栏 (OOD / 激波)', (gds.ood_warning ? 'OOD告警' : '域内') + ' (conf=' + fmt(gds.confidence, 3) + ') / ' + (gds.shock_onset_warning ? '激波告警' : '无激波') + ' (max M_loc=' + fmt(gds.max_local_mach, 3) + ')', Boolean(gds.ood_warning || gds.shock_onset_warning));
+    } else {
+      setResultRow('数据集 / 几何 / 算例', (ci.dataset || '-') + ' / ' + (ci.geom_name || '-') + ' / ' + (ci.case_name || '-'));
+      setResultRow('工况 (α / M / Re)', Number(ci.alpha_deg).toFixed(2) + '° / ' + Number(ci.mach).toFixed(3) + ' / ' + Number(ci.reynolds).toExponential(2));
+      setResultRow('最新 RANS 头检查点', (mi.ckpt_rel || '-') + ' (' + (mi.feature_version || '-') + ', ep=' + (mi.best_epoch ?? '-') + (mi.is_oof ? ', 严格未见 OOF' : ', 外推') + ')');
+      setResultRow('无粘 DPanel', fmtTri(lds.panel_inviscid));
+      setResultRow('DPanel + 平板 Cf 基线', fmtTri(lds.panel_baseline));
+      setResultRow('最新 RANS 头预测', fmtTri(lds.rans_head));
+      setResultRow('RANS / 风洞真值', fmtTri(lds.rans_true));
+      if (mts.cp_rmse_head != null) {
+        setResultRow('壁面 Cp RMSE (DPanel → RANS头)', fmt(mts.cp_rmse_panel, 4) + ' → ' + fmt(mts.cp_rmse_head, 4));
+      }
+      if (mts.cf_rmse_head != null) {
+        setResultRow('壁面 Cf RMSE (基线 → RANS头)', fmt(mts.cf_rmse_base, 5) + ' → ' + fmt(mts.cf_rmse_head, 5));
+      }
+      if (mts.tap_rmse_head != null) {
+        setResultRow('真实测压点 Cp RMSE (DPanel → RANS头)', fmt(mts.tap_rmse_panel, 4) + ' → ' + fmt(mts.tap_rmse_head, 4) + ' (' + (ci.n_taps || 0) + ' 点)');
+      }
+      if (gds.ood_warning != null || gds.shock_onset_warning != null) {
+        setResultRow('护栏 (OOD / 激波)', (gds.ood_warning ? 'OOD告警' : '域内') + ' (conf=' + fmt(gds.confidence, 3) + ') / ' + (gds.shock_onset_warning ? '激波告警' : '无激波') + ' (max M_loc=' + fmt(gds.max_local_mach, 3) + ')', Boolean(gds.ood_warning || gds.shock_onset_warning));
+      }
     }
   }
   if (result.note) setResultRow('对照说明', result.note, false);

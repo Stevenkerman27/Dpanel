@@ -437,7 +437,7 @@ def _build_preview_payload(
         },
         "geom_cases": geom_cases,
         "model_info": {
-            "ckpt_rel": f"{rcfg.config_version} / {sm.mesher_version} (半模 + 平坦区曲率稀疏 + Dual-P1 投影 Cp)",
+            "ckpt_rel": f"{rcfg.config_version} / {sm.mesher_version} (统一纯几何半模 + 曲率稀疏 + Dual-P1 投影 Cp)",
             "feature_version": f"{sm.mesher_version}_preview",
             "backbone": "preview",
             "cv_mode": "preview",
@@ -525,7 +525,8 @@ def _preview_blendednet(data_root: Path, rng: random.Random, *, geom_name: str |
     from panel.universal_mesher import Geometry3D, mesh_geometry_universal
     from tools.neural.blendednet_io import load_blendednet_cases, read_blendednet_vtk
 
-    sm = load_rans_mesh_smoothing_config().surface_meshing
+    rcfg = load_rans_mesh_smoothing_config()
+    sm = rcfg.surface_meshing
     bn_ext = data_root / "blendednet" / "extracted"
     mesh_root = data_root / "blendednet" / "precomputed_v3" / f"universal_meshes_{sm.mesher_version}"
     cases_by_split = {
@@ -576,7 +577,7 @@ def _preview_blendednet(data_root: Path, rng: random.Random, *, geom_name: str |
                 "mach": round(float(gc.mach), 4),
                 "reynolds": float(gc.reynolds),
                 "fold": None,
-                "split_label": f"v5_{sp}",
+                "split_label": f"{rcfg.config_version}_{sp}",
             }
             for gc in glist
         ])
@@ -584,7 +585,7 @@ def _preview_blendednet(data_root: Path, rng: random.Random, *, geom_name: str |
             dataset="blendednet",
             geom_name=gn,
             case_name=str(c_pick.case_name),
-            split_label=f"v5_{sp}",
+            split_label=f"{rcfg.config_version}_{sp}",
             alpha_deg=float(c_pick.alpha_deg),
             mach=float(c_pick.mach),
             reynolds=float(c_pick.reynolds),
@@ -630,7 +631,8 @@ def _preview_double_delta(data_root: Path, rng: random.Random, *, geom_name: str
         read_su2_surface_vtu,
     )
 
-    sm = load_rans_mesh_smoothing_config().surface_meshing
+    rcfg = load_rans_mesh_smoothing_config()
+    sm = rcfg.surface_meshing
     dd_root = data_root / "double_delta"
     dd_ext = dd_root / "extracted"
     mesh_root = dd_root / "precomputed_v3" / f"universal_meshes_{sm.mesher_version}"
@@ -693,7 +695,7 @@ def _preview_double_delta(data_root: Path, rng: random.Random, *, geom_name: str
                 "mach": round(float(gr["mach"]), 4),
                 "reynolds": float(gr["reynolds"]),
                 "fold": None,
-                "split_label": f"v5_{sp}",
+                "split_label": f"{rcfg.config_version}_{sp}",
             }
             for gr in glist
         ])
@@ -701,7 +703,7 @@ def _preview_double_delta(data_root: Path, rng: random.Random, *, geom_name: str
             dataset="double_delta",
             geom_name=gn,
             case_name=str(r["_full_cn"]),
-            split_label=f"v5_{sp}",
+            split_label=f"{rcfg.config_version}_{sp}",
             alpha_deg=float(r["alpha_deg"]),
             mach=float(r["mach"]),
             reynolds=float(r["reynolds"]),
@@ -714,7 +716,7 @@ def _preview_double_delta(data_root: Path, rng: random.Random, *, geom_name: str
             loads_true=(float(lr["CL"]), float(lr["CD"]), float(lr["CMy"])),
             geom_cases=geom_cases,
             t0=t0,
-            export_mode="vtu_gmsh5_universal_v7",
+            export_mode=f"vtu_{sm.mesher_version}",
         )
 
     if case_name:
@@ -735,6 +737,8 @@ def _preview_double_delta(data_root: Path, rng: random.Random, *, geom_name: str
 def _preview_optiwing3d(data_root: Path, rng: random.Random, *, geom_name: str | None, case_name: str | None, t0: float) -> dict:
     from tools.neural.external_adapters import _build_optiwing3d_mesh, _optiwing3d_tap_arrays, _stable_bytes_hash16
 
+    rcfg = load_rans_mesh_smoothing_config()
+    sm = rcfg.surface_meshing
     ow_dir = data_root / "optiwing3d" / "dpanel_ready"
     split_files = (("train", "train_subsonic_m070.npz"), ("val", "validation_subsonic_m070.npz"), ("test", "test_subsonic_m070.npz"))
     loaded: dict[str, dict] = {}
@@ -795,7 +799,7 @@ def _preview_optiwing3d(data_root: Path, rng: random.Random, *, geom_name: str |
             "mach": round(e[5], 4),
             "reynolds": e[6],
             "fold": None,
-            "split_label": f"v4_{e[0]}",
+            "split_label": f"{rcfg.config_version}_{e[0]}",
         }
         for e in same_g
     ])
@@ -803,7 +807,7 @@ def _preview_optiwing3d(data_root: Path, rng: random.Random, *, geom_name: str |
         dataset="optiwing3d",
         geom_name=gn,
         case_name=cn,
-        split_label=f"v4_{sp}",
+        split_label=f"{rcfg.config_version}_{sp}",
         alpha_deg=alpha,
         mach=mach,
         reynolds=reyn,
@@ -816,13 +820,15 @@ def _preview_optiwing3d(data_root: Path, rng: random.Random, *, geom_name: str |
         loads_true=(cl_t, cd_t, None),
         geom_cases=geom_cases,
         t0=t0,
-        export_mode="optiwing3d_gmsh5_universal_v7",
+        export_mode=f"optiwing3d_{sm.mesher_version}",
     )
 
 
 def _preview_mf_vortexnet(data_root: Path, rng: random.Random, *, geom_name: str | None, case_name: str | None, t0: float) -> dict:
     from tools.neural.external_adapters import _build_delta_wing_mesh, _mf_vortexnet_pkl_meta
 
+    rcfg = load_rans_mesh_smoothing_config()
+    sm = rcfg.surface_meshing
     mfv_root = data_root / "mf_vortexnet"
     ready_dir = mfv_root / "dpanel_ready"
     manifest = json.loads((ready_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -893,7 +899,7 @@ def _preview_mf_vortexnet(data_root: Path, rng: random.Random, *, geom_name: str
             "mach": round(float(machs[j]), 4),
             "reynolds": float(reynolds[j]),
             "fold": None,
-            "split_label": f"v4_{chosen_sp}",
+            "split_label": f"{rcfg.config_version}_{chosen_sp}",
         }
         for j in range(len(alphas))
     ])
@@ -901,7 +907,7 @@ def _preview_mf_vortexnet(data_root: Path, rng: random.Random, *, geom_name: str
         dataset="mf_vortexnet",
         geom_name=gname,
         case_name=cname,
-        split_label=f"v4_{chosen_sp}",
+        split_label=f"{rcfg.config_version}_{chosen_sp}",
         alpha_deg=float(alphas[i]),
         mach=float(machs[i]),
         reynolds=float(reynolds[i]),
@@ -914,13 +920,15 @@ def _preview_mf_vortexnet(data_root: Path, rng: random.Random, *, geom_name: str
         loads_true=(float(loads_cfd[i, 0]), float(loads_cfd[i, 1]), float(loads_cfd[i, 2])),
         geom_cases=geom_cases,
         t0=t0,
-        export_mode="mf_vortexnet_gmsh5_universal_v7",
+        export_mode=f"mf_vortexnet_{sm.mesher_version}",
     )
 
 
 def _preview_prowim(data_root: Path, rng: random.Random, *, geom_name: str | None, case_name: str | None, t0: float) -> dict:
     from tools.neural.external_adapters import _build_prowim_wing_mesh
 
+    rcfg = load_rans_mesh_smoothing_config()
+    sm = rcfg.surface_meshing
     manifest = json.loads((data_root / "wind_tunnel" / "tud_prowim_camb" / "clean_wing_manifest.json").read_text(encoding="utf-8"))
     by_geom: dict[str, list[dict]] = {}
     by_case: dict[str, dict] = {}
@@ -970,7 +978,7 @@ def _preview_prowim(data_root: Path, rng: random.Random, *, geom_name: str | Non
             "mach": round(x["mach"], 4),
             "reynolds": x["reynolds"],
             "fold": None,
-            "split_label": f"v4_{x['sp']}",
+            "split_label": f"{rcfg.config_version}_{x['sp']}",
         }
         for x in by_geom[gn]
     ])
@@ -978,7 +986,7 @@ def _preview_prowim(data_root: Path, rng: random.Random, *, geom_name: str | Non
         dataset="prowim",
         geom_name=gn,
         case_name=item["case_name"],
-        split_label=f"v4_{item['sp']}",
+        split_label=f"{rcfg.config_version}_{item['sp']}",
         alpha_deg=item["alpha_deg"],
         mach=item["mach"],
         reynolds=item["reynolds"],
@@ -991,7 +999,7 @@ def _preview_prowim(data_root: Path, rng: random.Random, *, geom_name: str | Non
         loads_true=(item["CL"], item["CD"], None),
         geom_cases=geom_cases,
         t0=t0,
-        export_mode="prowim_gmsh5_universal_v7",
+        export_mode=f"prowim_{sm.mesher_version}",
     )
 
 

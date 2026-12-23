@@ -146,6 +146,7 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(surface.read_text(encoding="utf-8"))
             self._send(200, dict(coordinates=data.get("coordinates") or [],
                                  faces=data.get("faces") or [],
+                                 wake_faces=data.get("wake_faces") or [],
                                  wake_panels=len(data.get("wake_faces") or []),
                                  mirror=data.get("mirror", True),
                                  size=(job.mesh_options or {}).get("size"),

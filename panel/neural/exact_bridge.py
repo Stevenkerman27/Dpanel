@@ -452,6 +452,10 @@ def solve_exact_panel_outlet(
         final_mesh = fw_res["mesh"]
         state = dict(fw_res["state"])
         state["converged"] = bool(fw_res["converged"])
+        state["engineering_converged"] = bool(fw_res.get("engineering_converged", fw_res["converged"]))
+        state["physical_equilibrium"] = fw_res.get("physical_equilibrium")
+        state["balance_diagnostics"] = fw_res.get("balance_diagnostics")
+        state["history"] = fw_res.get("history")
         state["free_wake_iterations"] = int(fw_res["iterations"])
         state["free_wake_status"] = fw_res["status"]
         state["core_mode"] = fw_res.get("core_mode", eff_core_mode)

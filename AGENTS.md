@@ -23,6 +23,7 @@ git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:78
 2. **自由尾迹按四项工程指标验收。** 每次算法改动必须报告：① −5°~20° 大迎角工程收敛成功率；② 载荷稳定性及网格加密/核半径稳健性；③ 端到端求解耗时；④ 多翼干扰算例与固定尾迹及 VSPAERO/Euler 的趋势一致性。
 3. **范围冻结。** 未经用户明确指令，暂停投入工时于：二维钝后缘变分环量（Taha / `base_pressure`，`panel/base_pressure.py` 已移除）、全势流 P2（`potential/` 已移除）、高容差（`1e-9`）自由尾迹精确全耦合伴随（现存 `panel/material_adjoint.py` 仅保留既有引用）。
 4. **交付口径。** 固定尾迹引导使用 Trefftz `CDi` 评估诱导阻力、在 `design`/`check` 档位参考压力阻力；自由尾迹优化阶段优先复用冻结末次尾迹伴随。
+5. **全链路正 $y$ 对称半模规范（强制执行）。** 全项目仅考虑零侧滑对称构型：从通用表面网格器（输出 `y >= 0` 开边界水密半模，`y = 0` 对称切面不封盖、不计入湿壁）、DPanel 求解器与伴随、RANS 保载荷投影与测压点折叠、预计算分片与统一五折库、神经网络（$\hat{F}_p$、$F_a$、`DirectAeroNet`、`HybridAeroModel`）到 Web UI 可视化，**全链路统一只输入、存储和渲染 `y >= 0` 半模（`half_model=True, mirror=False`）**；气动力与力矩统一按整机参考量 $(S_{\mathrm{ref}}, c_{\mathrm{ref}}, \mathbf{x}_{\mathrm{ref}})$ 与显式 `symmetry_factor = 2.0` 归一（镜像后整机侧力 $F_y \equiv 0$），求解器内部施加精确 `y = 0` 镜像边界条件，严禁混用单侧力与整机力口径。
 
 ## 研发判断与自我审查原则
 
@@ -49,6 +50,7 @@ git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:78
    - **严禁将任何产物写到工作区之外**（本机落在当前仓根，远程训练节点落在 `.58:/mnt/sda/zyx/Dpanel` 等对应仓根内）；
    - 所有神经网络训练权重（`.pt`）、训练指标（`metrics.json`）、日志（`.log`）以及训练曲线和表面场/极曲线可视化图片（`.png`），必须按模型类别分别放入 **`models/panel_surrogate/`**（DPanel 面板代理 $\hat{F}_p$）与 **`models/rans_head/`**（Panel → RANS 修正预测头 $F_a$），每次实验独立建子目录，各自在根目录维护 `experiment_records.md` 记录调参、架构对比与测试过程（二进制权重、指标、日志与图片由 `.gitignore` 忽略，仅跟踪文档与记录）；
    - 训练脚本只输出结构化指标文件，可视化图片优先由独立绘图脚本读取产物生成（审计脚本如 `audit_stage3.py` 可直接出图），且一律落在对应 `models/` 实验目录内；`runs/` 仅用于白盒求解器复现、临时研究与 Web 运行。
+   - 保持web ui可视化内容符合最新代码情况，如求解结果，网格预览等
 
 ## CodeGraph 索引与查询（沙箱外运行，`codegraph sync .` 维护）
 

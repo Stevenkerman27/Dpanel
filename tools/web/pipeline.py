@@ -64,6 +64,7 @@ def load_run(run_id):
         if data["mesh"]:
             data["mesh"] = dict(coordinates=data["mesh"].get("coordinates") or [],
                                 faces=data["mesh"].get("faces") or [],
+                                wake_faces=data["mesh"].get("wake_faces") or [],
                                 wake_panels=len(data["mesh"].get("wake_faces") or []),
                                 mirror=data["mesh"].get("mirror", True),
                                 size=(data["mesh_options"] or {}).get("size"),
@@ -470,8 +471,8 @@ def load_benchmark(job, options):
         mesh_info = dict(
             panels=len(mesh_stub["faces"]),
             vertices=len(mesh_stub["coordinates"]),
-            wake_groups=0,
-            wake_panels=0,
+            wake_groups=int(result_dict.get("wake_groups") or 0),
+            wake_panels=int(result_dict.get("wake_panels") or len(surface_dict.get("wake_faces") or [])),
             reference_area=float(mesh_stub["reference_area"]),
             mesh_type="dataset",
             tag=meta.get("tag"),

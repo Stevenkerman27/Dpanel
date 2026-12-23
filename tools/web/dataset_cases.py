@@ -31,7 +31,7 @@ DATASET_CATALOG: tuple[dict[str, str], ...] = (
 )
 DATASET_LABELS = {d["key"]: d["label"].split("（", 1)[0] for d in DATASET_CATALOG}
 
-FREEASS_GROUP = "freeAss 多变构型半模随机实验（Gmsh5 曲率稀疏 + 自由尾迹）"
+FREEASS_GROUP = "freeAss 多变构型半模随机实验（统一纯几何 + 自由尾迹）"
 FREEASS_CACHE_DIR = ROOT / "runs" / "web" / "freeass_showcase_cache"
 FREEASS_FIXTURE_DIR = ROOT / "cases" / "freeass_showcase"
 FREEASS_CATALOG: tuple[dict[str, str], ...] = (
@@ -60,10 +60,19 @@ def is_dataset_bench_id(bench_id: str) -> bool:
 
 
 def list_dataset_benchmarks() -> list[dict[str, str]]:
+    cfg_ver, _ = _current_mesh_versions()
+    freeass_group = f"freeAss 多变构型半模随机实验（{cfg_ver} 统一纯几何 + 自由尾迹）"
     return (
         [dict(id=d["id"], group=DATASET_GROUP, label=d["label"]) for d in DATASET_CATALOG]
-        + [dict(id=d["id"], group=FREEASS_GROUP, label=d["label"]) for d in FREEASS_CATALOG]
+        + [dict(id=d["id"], group=freeass_group, label=d["label"]) for d in FREEASS_CATALOG]
     )
+
+
+def _current_mesh_versions() -> tuple[str, str]:
+    from panel.neural import load_rans_mesh_smoothing_config
+
+    rcfg = load_rans_mesh_smoothing_config()
+    return str(rcfg.config_version), str(rcfg.surface_meshing.mesher_version)
 
 
 def _load_freeass_cache_payload(
@@ -74,6 +83,7 @@ def _load_freeass_cache_payload(
     import os
     import random
 
+    cfg_ver, mesher_ver = _current_mesh_versions()
     deterministic = seed is not None
     used_seed = int(seed) if deterministic else random.SystemRandom().randint(1, 2_147_483_646)
     from panel.neural import load_dpanel_solver_config, load_rans_mesh_smoothing_config
@@ -88,12 +98,16 @@ def _load_freeass_cache_payload(
         "import sys; sys.dont_write_bytecode = True\n"
         "import json, time, numpy as np, torch\n"
         "from panel.universal_mesher import freeass_spec_to_geometry3d, mesh_geometry_universal\n"
-        "from panel.neural import build_panel_mesh, load_dpanel_solver_config, panel_state_acceptance, preferred_solve_device, solve_exact_panel_outlet\n"
+        "from panel.neural import build_panel_mesh, load_dpanel_solver_config, load_rans_mesh_smoothing_config, panel_state_acceptance, preferred_solve_device, solve_exact_panel_outlet\n"
         "from panel.mesh_quality import compute_mesh_quality_metrics\n"
+        "from panel.wake_far_field import EXTENSION\n"
         "from tools.neural.freeass_sampler import sample_freeass_aircraft_spec\n"
+        "from tools.web.params import plain as _plain\n"
+        "from tools.web.solve_runner import _format_group_rows, _format_history_row\n"
         "t0 = time.perf_counter()\n"
         f"fam = {family!r}\n"
         f"used_seed = {int(used_seed)}\n"
+        "rcfg = load_rans_mesh_smoothing_config()\n"
         "scfg = load_dpanel_solver_config()\n"
         "spec = sample_freeass_aircraft_spec(fam, seed=used_seed)\n"
         "xyz, faces, meta = mesh_geometry_universal(freeass_spec_to_geometry3d(spec), half_model=True, return_meta=True)\n"
@@ -118,12 +132,32 @@ def _load_freeass_cache_payload(
         "if not np.all(np.isfinite(cp_fw)):\n"
         "    raise ValueError('Nonfinite free wake Cp')\n"
         "res = dict(st_fw, cp=cp_fw)\n"
-        "n_hv = int(active_cm.n_half_vertices) if getattr(active_cm, 'half_model', False) and active_cm.n_half_vertices else len(xyz)\n"
-        "n_hf = int(active_cm.n_half_faces) if getattr(active_cm, 'half_model', False) and active_cm.n_half_faces else len(faces)\n"
-        "xyz_h = np.asarray(active_cm.xyz[:n_hv], dtype=float)\n"
-        "faces_h = np.asarray(active_cm.faces[:n_hf], dtype=int)\n"
+        "n_hv = int(final_cm.n_half_vertices) if getattr(final_cm, 'half_model', False) and final_cm.n_half_vertices else len(xyz)\n"
+        "n_hf = int(final_cm.n_half_faces) if getattr(final_cm, 'half_model', False) and final_cm.n_half_faces else len(faces)\n"
+        "xyz_h = np.asarray(final_cm.xyz[:n_hv], dtype=float)\n"
+        "faces_h = np.asarray(final_cm.faces[:n_hf], dtype=int)\n"
         "cp_wall = [round(float(v), 5) for v in np.asarray(res['cp'], dtype=float)[:n_hf]]\n"
-        "out = dict(\n"
+        "wake_verts = []\n"
+        "wake_faces = []\n"
+        "v_base = int(len(xyz_h))\n"
+        "for g in final_cm.groups:\n"
+        "    wxyz = np.asarray(g.wake_xyz, dtype=float)\n"
+        "    wf = np.asarray(g.wake_faces, dtype=int)\n"
+        "    if len(wf) == 0:\n"
+        "        continue\n"
+        "    y_avg = wxyz[wf, 1].mean(axis=1)\n"
+        "    keep = y_avg >= -1e-6\n"
+        "    if not np.any(keep):\n"
+        "        continue\n"
+        "    wf_k = wf[keep]\n"
+        "    u_v, inv_v = np.unique(wf_k, return_inverse=True)\n"
+        "    wake_verts.extend(np.round(wxyz[u_v], 5).tolist())\n"
+        "    wake_faces.extend((inv_v.reshape(wf_k.shape) + v_base).tolist())\n"
+        "    v_base += int(len(u_v))\n"
+        "hist_rows = [_format_history_row(r) for r in (res.get('history') or [])] if wake_mode_used == 'free_filament' else None\n"
+        "group_rows = _format_group_rows(res)\n"
+        "n_unknowns = int((len(res['mu']) if res.get('mu') is not None else 0) + (len(res['gamma']) if res.get('gamma') is not None else 0))\n"
+        "out = _plain(dict(\n"
         "    family=str(spec.get('family', fam)),\n"
         "    geom_id=str(spec.get('geom_id', f'{fam}_s{used_seed}')),\n"
         "    source_seed=int(used_seed),\n"
@@ -131,8 +165,13 @@ def _load_freeass_cache_payload(
         "    scale_m=round(float(spec.get('scale_m', 1.0)), 3),\n"
         "    counts=spec.get('counts', {}),\n"
         "    half_model=True,\n"
+        "    mesh_version=str(rcfg.config_version),\n"
+        "    mesher_version=str(rcfg.surface_meshing.mesher_version),\n"
         "    coordinates=np.round(xyz_h, 5).tolist(),\n"
         "    faces=faces_h.tolist(),\n"
+        "    wake_vertices=wake_verts,\n"
+        "    wake_faces=wake_faces,\n"
+        "    wake_panels=int(len(wake_faces)),\n"
         "    reference_area=float(spec['reference_area']),\n"
         "    reference_chord=float(spec['reference_chord']),\n"
         "    reference_point=[float(v) for v in spec.get('reference_point', [0.0, 0.0, 0.0])],\n"
@@ -142,18 +181,31 @@ def _load_freeass_cache_payload(
         "    fw_converged=fw_conv,\n"
         "    fw_iterations=fw_iters,\n"
         "    fw_status=fw_status,\n"
+        "    transport='arclength' if wake_mode_used == 'free_filament' else None,\n"
+        "    extension_chords=float(EXTENSION) if wake_mode_used == 'free_filament' else None,\n"
+        "    geometry_tol=float(scfg.free_wake.geometry_tol) if wake_mode_used == 'free_filament' else None,\n"
+        "    wall_formulation=str(res.get('wall_formulation', 'galerkin')),\n"
+        "    kutta=str(res.get('kutta', scfg.free_wake.kutta)),\n"
+        "    residual=float(res['wall_dual_rms']) if res.get('wall_dual_rms') is not None else None,\n"
+        "    unknowns=n_unknowns,\n"
+        "    group_rows=group_rows,\n"
+        "    history=hist_rows,\n"
+        "    balance_diagnostics=res.get('balance_diagnostics'),\n"
+        "    physical_equilibrium=res.get('physical_equilibrium'),\n"
         "    device_used=dev,\n"
-        "    wake_groups=int(len(active_cm.groups)),\n"
+        "    solve_device=solve_dev,\n"
+        "    wake_groups=int(len(final_cm.groups)),\n"
         "    watertight=bool(meta['half_stats']['watertight']),\n"
         "    mesh_quality=q,\n"
         "    seconds=round(time.perf_counter() - t0, 3),\n"
         "    loads=dict(\n"
         "        CL=float(res['CL']),\n"
+        "        CL_gamma=float(res['CL_gamma']) if res.get('CL_gamma') is not None else None,\n"
         "        CD_pressure=float(res.get('CD_pressure', 0.0)),\n"
         "        CDi=float(res.get('CDi', 0.0)),\n"
         "        CM_y=float(res.get('CM_y', 0.0)),\n"
         "    ),\n"
-        ")\n"
+        "))\n"
         "print('__JSON_START__')\n"
         "print(json.dumps(out))\n"
         "print('__JSON_END__')\n"
@@ -208,6 +260,9 @@ def _load_freeass_case_record(
     geom_id = str(payload.get("geom_id") or f"{actual_fam}_s{payload.get('source_seed', 0)}")
     coords = payload["coordinates"]
     faces = payload["faces"]
+    wake_verts = list(payload.get("wake_vertices") or [])
+    wake_faces = list(payload.get("wake_faces") or [])
+    combined_coords = coords + wake_verts
     cp_vals = payload["cp"][: len(faces)]
     ref_area = float(payload.get("reference_area", 1.0))
     ref_chord = float(payload.get("reference_chord", 1.0))
@@ -218,8 +273,10 @@ def _load_freeass_case_record(
     wake_mode = str(payload.get("wake_mode") or "unknown")
     if wake_mode != "free_filament" or payload.get("half_model") is not True:
         raise ValueError("Expected a half-domain free_filament result")
+    is_free = wake_mode.startswith("free")
     fw_conv = payload.get("fw_converged") is True
     fw_iters = int(payload.get("fw_iterations", 0))
+    fw_status = str(payload.get("fw_status") or ("converged" if fw_conv else "max_iterations"))
     counts = payload.get("counts") or {}
     load_trip = dict(
         CL=float(lds_raw.get("CL", 0.0)),
@@ -229,12 +286,15 @@ def _load_freeass_case_record(
         CDi=float(lds_raw.get("CDi", 0.0)),
         CM_y=float(lds_raw.get("CM_y", 0.0)),
     )
-    mesh_ver = "gmsh5_half_curv_v8 (y>=0 半模+平坦区曲率稀疏)"
+    cfg_ver_default, mesher_ver_default = _current_mesh_versions()
+    cfg_ver = str(payload.get("mesh_version") or cfg_ver_default)
+    mesher_ver = str(payload.get("mesher_version") or mesher_ver_default)
+    mesh_ver = f"{mesher_ver} ({cfg_ver} · y>=0 统一纯几何半模)"
     surface_dict = dict(
         schema="dpanel.freeass_showcase.v2_half",
-        coordinates=coords,
+        coordinates=combined_coords,
         faces=faces,
-        wake_faces=[],
+        wake_faces=wake_faces,
         mirror=False,
         half_model=True,
         reference_area=ref_area,
@@ -242,34 +302,36 @@ def _load_freeass_case_record(
         moment_reference=ref_point,
     )
     field_dict: dict[str, object] = dict(
-        vertices=coords,
+        vertices=combined_coords,
         faces=faces,
-        wake_faces=[],
+        wake_faces=wake_faces,
+        chord=ref_chord,
         mirror=False,
         half_model=True,
         cp=cp_vals,
-        cp_rans_true=cp_vals,
     )
-    wake_tag = f"自由尾迹({fw_iters}步,L1={fw_conv})" if wake_mode.startswith("free") else "固定尾迹"
+    wake_tag = f"自由尾迹({fw_iters}步,L1={fw_conv})" if is_free else "固定尾迹"
     ci = dict(
         dataset="freeass_showcase",
         geom_name=geom_id,
         case_name=f"{geom_id}_a{alpha_deg:.1f}",
-        split_label=f"半模 Gmsh5 曲率稀疏 + {wake_tag}",
+        split_label=f"统一纯几何半模 ({mesher_ver}) + {wake_tag}",
         alpha_deg=alpha_deg,
         mach=0.0,
         reynolds=1.0e6,
         n_faces=len(faces),
         half_model=True,
-        preview_only=True,
-        has_surface_cp=True,
-        mesh_version=mesh_ver,
-        export_mode=f"half_y>=0 · watertight={payload.get('watertight', True)} · groups={payload.get('wake_groups', 0)}",
+        preview_only=False,
+        has_surface_cp=False,
+        mesh_version=cfg_ver,
+        export_mode=f"{mesher_ver} · half_y>=0 · watertight={payload.get('watertight', True)} · groups={payload.get('wake_groups', 0)} · wake={len(wake_faces)}",
         mesh_quality=mq,
+        counts=counts,
+        scale_m=payload.get("scale_m"),
     )
     mi = dict(
         ckpt_rel=f"DPanel {wake_tag}",
-        feature_version="gmsh5_half_curv_v8",
+        feature_version=mesher_ver,
         cv_fold=-1,
         best_epoch=0,
         is_oof=False,
@@ -281,31 +343,47 @@ def _load_freeass_case_record(
     )
     note_text = (
         f"{geom_id} ({comp_summary}, scale={payload.get('scale_m', '-')}m) · {mesh_ver} · "
-        f"半模 {len(faces)} 三角面元 · 水密={payload.get('watertight', True)} · "
+        f"半模 {len(faces)} 壁面 / {len(wake_faces)} 尾迹面元（{payload.get('wake_groups', 0)} 尾迹组）· "
+        f"水密={payload.get('watertight', True)} · "
         f"AR 中位={mq.get('median_ar', 0.0):.2f} / P95={mq.get('p95_ar', 0.0):.2f} / "
         f"最大={mq.get('max_ar', 0.0):.2f} / >15占={mq.get('pct_ar_gt_15', 0.0):.2f}% · "
         f"{wake_tag} α={alpha_deg:.1f}° CL={load_trip['CL']:.4f}, CDi={load_trip['CDi']*1e4:.1f}cts。"
     )
     result_dict = dict(
-        mode="free" if wake_mode.startswith("free") else "fixed",
+        mode="free" if is_free else "fixed",
+        wake_method="filament" if is_free else None,
+        status=fw_status,
+        iterations=fw_iters if is_free else None,
+        transport=payload.get("transport"),
+        extension_chords=payload.get("extension_chords"),
+        geometry_tol=payload.get("geometry_tol"),
+        history=payload.get("history"),
+        balance_diagnostics=payload.get("balance_diagnostics"),
+        physical_equilibrium=payload.get("physical_equilibrium"),
+        group_rows=payload.get("group_rows") or [],
+        wall_formulation=payload.get("wall_formulation", "galerkin"),
+        kutta=payload.get("kutta", "pressure"),
+        residual=payload.get("residual"),
+        unknowns=payload.get("unknowns"),
         benchmark_id=bench_id,
         benchmark_title=f"{FREEASS_LABELS.get(actual_fam, actual_fam)} · {geom_id} · α={alpha_deg:.1f}°",
         readonly=True,
         alpha=round(alpha_deg, 3),
         mach=0.0,
         CL=load_trip["CL"],
+        CL_gamma=lds_raw.get("CL_gamma"),
         CD=load_trip["CD"],
         CDi=load_trip["CDi"],
         CM=load_trip["CM_y"],
         converged=fw_conv,
         engineering_converged=fw_conv,
-        status=payload.get("fw_status"),
         panels=len(faces),
-        wake_panels=0,
+        wake_panels=len(wake_faces),
+        wake_groups=int(payload.get("wake_groups", 0)),
         reference_area=ref_area,
         seconds=max(float(payload.get("seconds") or 0.05), 1e-3),
         device_label=source_host,
-        size_label=f"半模 {len(faces)} 面 · {mesh_ver}",
+        size_label=f"半模 {len(faces)} 壁面 / {len(wake_faces)} 尾迹 · {mesh_ver}",
         field=field_dict,
         dataset_case=dict(
             case_info=ci,
@@ -326,8 +404,9 @@ def _load_freeass_case_record(
         options=dict(
             alpha=round(alpha_deg, 3),
             mach=0.0,
-            wake="free" if wake_mode.startswith("free") else "fixed",
+            wake="free_filament" if is_free else "fixed",
             device_used=source_host,
+            solve_device=payload.get("solve_device"),
         ),
         note=note_text,
     )
@@ -344,7 +423,7 @@ def _load_freeass_case_record(
     )
     logs = [
         f"[freeAss 随机半模生成] {geom_id} ({comp_summary}, scale={payload.get('scale_m', '-')}m, 来源 {source_host})",
-        f"[v8 半模曲率稀疏网格] y>=0 面元={len(faces)}, 水密={payload.get('watertight', True)}, median_AR={mq.get('median_ar', 0.0):.2f}, p95_AR={mq.get('p95_ar', 0.0):.2f}, max_AR={mq.get('max_ar', 0.0):.2f}, AR>15={mq.get('pct_ar_gt_15', 0.0):.2f}%",
+        f"[{cfg_ver} / {mesher_ver} 统一纯几何半模] y>=0 壁面={len(faces)}, 尾迹={len(wake_faces)}, 水密={payload.get('watertight', True)}, median_AR={mq.get('median_ar', 0.0):.2f}, p95_AR={mq.get('p95_ar', 0.0):.2f}, max_AR={mq.get('max_ar', 0.0):.2f}, AR>15={mq.get('pct_ar_gt_15', 0.0):.2f}%",
         f"[DPanel {wake_tag} α={alpha_deg:.1f}°] 尾迹组={payload.get('wake_groups', 0)}, CL={load_trip['CL']:.4f}, CDi={load_trip.get('CDi', 0.0)*1e4:.1f} cts, CDp={load_trip['CD_pressure']*1e4:.1f} cts, CMy={load_trip['CM_y']:.4f}, 耗时={payload.get('seconds', 0.0):.2f}s",
     ]
     mesh_stub = dict(
@@ -513,8 +592,9 @@ def load_dataset_case_record(
 
     ds_label = DATASET_LABELS.get(ci["dataset"], ci["dataset"])
     preview_only = bool(ci.get("preview_only"))
-    mesh_ver = str(ci.get("mesh_version") or "rans_smoothing_v8")
-    oof_tag = "v8 半模Gmsh5曲率稀疏+Dual-P1 预览" if preview_only else ("严格未见 OOF 半模" if mi.get("is_oof") else "外推半模")
+    cfg_ver_default, _ = _current_mesh_versions()
+    mesh_ver = str(ci.get("mesh_version") or cfg_ver_default)
+    oof_tag = f"{mesh_ver} 统一纯几何半模+Dual-P1 预览" if preview_only else ("严格未见 OOF 半模" if mi.get("is_oof") else "外推半模")
     head_loads = lds["rans_head"]
     base_loads = lds["panel_baseline"]
     true_loads = lds["rans_true"]
@@ -593,7 +673,7 @@ def load_dataset_case_record(
     ]
     if preview_only:
         logs.append(
-            f"[v6 网格质量] median_AR={mq.get('median_ar', 0.0):.2f}, p95_AR={mq.get('p95_ar', 0.0):.2f}, "
+            f"[{mesh_ver} 网格质量] median_AR={mq.get('median_ar', 0.0):.2f}, p95_AR={mq.get('p95_ar', 0.0):.2f}, "
             f"max_AR={mq.get('max_ar', 0.0):.2f}, AR>15={mq.get('pct_ar_gt_15', 0.0):.2f}%, "
             f"p99_area_jump={mq.get('p99_area_jump', 0.0):.2f}x"
         )
@@ -602,7 +682,7 @@ def load_dataset_case_record(
                 f"[RANS/风洞真值] CL={true_loads['CL']}, CD={None if true_loads['CD'] is None else round(true_loads['CD']*1e4, 1)} cts, CMy={true_loads['CM_y']}"
             )
         if not ci.get("has_surface_cp"):
-            logs.append("[表面场] 风洞纯测力数据无壁面 Cp，仅展示 v6 网格。")
+            logs.append(f"[表面场] 风洞纯测力数据无壁面 Cp，仅展示 {mesh_ver} 网格。")
     else:
         if geom_cases:
             a_min = min(float(c["alpha_deg"]) for c in geom_cases)
