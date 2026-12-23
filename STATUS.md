@@ -102,7 +102,7 @@ Web 矩阵装配默认优先 CUDA，壁面 Cp 色标按当前迎角独立计算�
 
 | 文档 | 内容 |
 |---|---|
-| [AGENTS.md](AGENTS.md) | 协作规范、单一环境与工程优先准则 |
+| [AGENTS.md](AGENTS.md) | 协作规范、单一环境、工程优先准则与两条主线共用的[研发判断与自我审查原则](AGENTS.md#研发判断与自我审查原则) |
 | [docs/ROADMAP_P1.md](docs/ROADMAP_P1.md) | **P1 大迎角自由尾迹任务清单与 Astra 交接协议** |
 | [docs/ROADMAP_P3_NEURAL.md](docs/ROADMAP_P3_NEURAL.md) | **P3 智能增广气动求解器架构与分阶段实施计划（待审阅）** |
 | [docs/MODEL.md](docs/MODEL.md) | 数学模型、P1 离散、Kutta 闭合、力与 Trefftz、尾迹三轴架构、可微链 |
