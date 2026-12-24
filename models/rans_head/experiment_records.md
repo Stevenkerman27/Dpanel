@@ -107,3 +107,19 @@
   - 统一 `20%` 回退预算：`Exact Mahalanobis` `13.64 cts (rec25=24.2%, rec50=24.3%)` vs **`Exact CalibratedRisk` `8.87 cts (P95 30.6, rec25=64.6%, miss=35.4%, rec50=74.1%, miss=25.9%)`**；`Fast Mahalanobis` `15.58 cts (rec25=26.2%)` vs `Fast Risk` `10.57 cts (rec25=57.9%)` vs **`Fast Risk + |Fast-Exact|` `9.98 cts (P95 35.2, rec25=61.8%, rec50=75.8%)`**。
   - `Exact Risk @ 20%` 分集/分工况：`blendednet 10.93→5.57 cts (rec25=85.8%, rec50=95.9%)`、`optiwing3d 7.05→5.55 cts (rec25=65.4%)`、`double_delta 25.00→20.12 cts (rec25=34.9%)`、`mf_vortexnet 30.43→25.14 cts (rec25=36.6%)`、`high_subsonic_M35 13.98→8.81 cts (rec25=68.0%, rec50=79.1%)`、`high_alpha_12deg 29.17→25.65 cts (rec25=29.7%)`。
 - **RTX PRO 6000 GPU 实测回退延迟**：`Fast b32 = 0.524 ms/例`、`Fast b1 = 16.07 ms/例`、`F_a-only b1 = 13.42 ms/例`、现场 `Exact DPanel free-wake + F_a = 581.1 ms/例`（`blendednet 285.9 / double_delta 1007.0 / optiwing3d 410.4 ms`；预计算 `n=2,452` 实测 `mean 1082.4 / med 648.1 / P95 2947.7 ms`）。@20% 回退有效延迟为 **`116.8 ms/例` (b32) / `132.3 ms/例` (b1)**，较纯 Exact 提速 **~5×** 且将接受组误差降至 `8.87 cts`。
+
+### `20261224_fixed_v4_pilot`（固定尾迹 + 5 通道因果特征 `v4` 配对先导实验）
+- **配置与数据口径**（`.58` RTX PRO 6000 GPU 0，`dpanel_solver_v6`）：纯正 `y >= 0` 半模（`half_model=True, symmetry_factor=2.0`），抽取 `optiwing3d=15`、`mf_vortexnet=48`、`double_delta=48`（共 `111` 例单翼/三角翼）+ `14` 例零样本洁净 `freeAss` 多翼整机（6 族）；严格按几何 ID 划分 `train/val/test = 70/16/19`（`25/6/8` 构型）。注：`.58` 仅有旧版 `blendednet/vsp_meshes`、无预导出半模 `loft_meshes`，本先导未纳入 BlendedNet BWB；正式 14k/25k 数据集未启动。产物：[`metrics.json`](20261224_fixed_v4_pilot/metrics.json)。
+- **求解覆盖率与耗时**：
+  - 固定尾迹（`wake_mode="fixed"`）：**`105/111 (94.59%)`**，中位求解 **`0.909 s`**、中位 3-RHS VJP **`1.940 s`**；`14/14` `freeAss` 多翼整机固定尾迹全过。6 例失败全部为高后掠/大厚度 `mf_vortexnet` 三角翼 `fixed_kutta_failed`（`sw55_naca0024`, `sw65_naca0010`, `sw75_naca0010/0024/4416`）。
+  - 对照自由尾迹（高迎角 top-24）：**`24/24 (100.0%)`**，中位求解 **`17.782 s`**（固定尾迹提速 **19.6×**）。
+- **正交性与 VIF 审计（单翼 + 14 多翼混合池，28 活跃通道）**：`zero_var_channels = []`，`max|r| = 0.8125`（`g_cos_lam` vs `p_xi_stag`），`max_VIF = 4.707`（`< 12` 阈值；新增 `v4` 通道 VIF 均在 `1.02–2.27` 之间），无冗余特征。
+- **配对精度对比（测试集 `n=19`，`epochs=45, batch=16`）**：
+  - 基线（固定尾迹 Panel）：`CL=0.0750 | CD=528.2 cts | CMy=0.1332`；
+  - `Route C Fixed v3`（`80,820` 参数）：`CL=0.0567 | CD=221.9 cts (p=321.2/f=3.07) | CMy=0.0916 | Cp=0.2492 | Cf=0.00054 | taps=0.1832`；
+  - `Route C Fixed v4`（`82,486` 参数）：`CL=0.0504 (-11.1%) | CD=224.6 cts (+1.2%, p=324.7/f=3.13) | CMy=0.0686 (-25.2%) | Cp=0.2602 (+4.4%) | Cf=0.00056 | taps=0.1937`；
+  - `Surrogate v3`（4ch）：`cp=0.9008 | cp_main=0.3904 | u_e=0.1441 | CL=0.1327 | CDp=106.9 cts | CMy=0.0892`；
+  - `Surrogate v4`（5ch `phi` + `gamma_te`）：`cp=0.9024 | cp_main=0.3886 | u_e=0.1571 | CL=0.1184 (-10.8%) | CDp=101.3 cts (-5.2%) | CMy=0.1166 (+30.7%) | phi_rmse=0.0830 | gamma_te_rmse=0.0366 | gamma_te_corr=0.9321`。
+- **零样本多翼合理性与诚实局限**：
+  - `14/14` `freeAss` 多翼推理全部有限（`max|Cp|=1.14–12.23`），`canard_layout` 迎角单调（`0°→6°→12°→16°`：`v4_CL = 0.0044→0.0941→0.1574→0.1875`, `CD = 28.2→75.7→210.6→324.9 cts`, `max_w_cross = 0.269→1.341`）；
+  - 因训练集仅含单翼标签，跨部件全局门控权重停在近零 `[0.0136, -0.0155]`，符合零初始化设计；小样本（70 例）下 `Route C v4` 的 `CL/CMy` 显著改善但 `CD/Cp/taps` 与 `Surrogate v4` 的 `CMy` 呈中性/略退化，需在纳入多翼 `S-A RANS` 与全量五折库后正式评估。
