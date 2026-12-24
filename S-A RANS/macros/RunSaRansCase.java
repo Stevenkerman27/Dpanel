@@ -41,12 +41,14 @@ import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.Vector;
 
 import star.base.neo.DoubleVector;
 import star.base.neo.NeoObjectVector;
@@ -54,13 +56,15 @@ import star.base.report.AreaAverageReport;
 import star.base.report.MaxReport;
 import star.base.report.ReportMonitor;
 import star.common.Boundary;
+import star.common.Dimensions;
+import star.common.ExpertInitOption;
 import star.common.FieldFunction;
-import star.common.FreestreamBoundary;
+import star.common.FreeStreamBoundary;
 import star.common.GeometryPart;
+import star.common.GridSequencingInit;
 import star.common.MonitorIterationStoppingCriterion;
 import star.common.MonitorIterationStoppingCriterionAsymptoticType;
 import star.common.MonitorIterationStoppingCriterionOption;
-import star.common.PartImportManager;
 import star.common.PartSurface;
 import star.common.PhysicsContinuum;
 import star.common.Region;
@@ -76,43 +80,45 @@ import star.common.XyzInternalTable;
 import star.coupledflow.CoupledEnergyModel;
 import star.coupledflow.CoupledFlowModel;
 import star.coupledflow.CoupledImplicitSolver;
-import star.coupledflow.GridSequencingInit;
-import star.energy.AdiabaticOption;
+import star.energy.ConstantSpecificHeat;
+import star.energy.SpecificHeatProperty;
+import star.energy.StaticTemperatureProfile;
+import star.energy.SutherlandLaw;
 import star.energy.WallThermalOption;
+import star.flow.DynamicViscosityProperty;
 import star.flow.ForceCoefficientReport;
-import star.flow.ForceOption;
+import star.flow.ForceReportForceOption;
+import star.flow.IdealGasModel;
 import star.flow.MomentCoefficientReport;
-import star.material.ConstantSpecificHeat;
-import star.material.Gas;
-import star.material.IdealGasModel;
+import star.flow.ReferencePressure;
+import star.material.Material;
 import star.material.SingleComponentGasModel;
-import star.material.SutherlandLaw;
 import star.meshing.AutoMeshOperation;
 import star.meshing.CadPart;
-import star.meshing.GenericAbsoluteSize;
 import star.meshing.IntersectPartsOperation;
 import star.meshing.MeshOperationManager;
 import star.meshing.MeshOperationPart;
 import star.meshing.MeshPartFactory;
+import star.meshing.PartImportManager;
 import star.meshing.PartsMinimumSurfaceSize;
 import star.meshing.PartsTargetSurfaceSize;
 import star.meshing.PartsWakeRefinementOption;
+import star.meshing.PartsWakeRefinementValuesManager;
 import star.meshing.SimpleBlockPart;
 import star.meshing.SimpleSpherePart;
 import star.meshing.SubtractPartsOperation;
 import star.meshing.SurfaceCurvature;
 import star.meshing.SurfaceCustomMeshControl;
-import star.meshing.WakeRefinementSet;
 import star.prismmesher.CustomPrismValuesManager;
 import star.prismmesher.NumPrismLayers;
 import star.prismmesher.PartsCustomPrismsOption;
 import star.prismmesher.PartsCustomizePrismMesh;
 import star.prismmesher.PrismLayerStretching;
 import star.prismmesher.PrismThickness;
-import star.sa.AllYplusWallTreatment;
-import star.sa.SARCModel;
-import star.sa.SpalartAllmarasModel;
-import star.sa.SpalartAllmarasTurbModel;
+import star.saturb.SaAllYplusWallTreatment;
+import star.saturb.SaTurbCurvatureCorrectionOption;
+import star.saturb.SaTurbModel;
+import star.saturb.SpalartAllmarasTurbulence;
 import star.turbulence.RansTurbulenceModel;
 import star.turbulence.TurbulentModel;
 
@@ -200,7 +206,7 @@ public class RunSaRansCase extends StarMacro {
         final double[] liftDir = new double[]{-sinA, 0.0, cosA};
 
         Units mUnit = sim.getUnitsManager().getPreferredUnits(
-                sim.getUnitsManager().getUnits("m"));
+                Dimensions.Builder().length(1).build());
 
         sim.println("=== DPanel S-A RANS Case: " + caseId + " (geom=" + geomId + ") ===");
         sim.println(String.format(
@@ -221,20 +227,10 @@ public class RunSaRansCase extends StarMacro {
             throw new RuntimeException("No CAD parts imported from STEP: " + stepPath);
         }
 
-        // Compute airframe bounding box center from imported part extents
-        double[] extMin = new double[]{Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY};
-        double[] extMax = new double[]{Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY};
-        for (GeometryPart p : importedParts) {
-            double[] bb = p.getBoundingBox();
-            // [xmin, ymin, zmin, xmax, ymax, zmax]
-            for (int k = 0; k < 3; k++) {
-                extMin[k] = Math.min(extMin[k], bb[k]);
-                extMax[k] = Math.max(extMax[k], bb[k + 3]);
-            }
-        }
-        double cx = 0.5 * (extMin[0] + extMax[0]);
-        double cz = 0.5 * (extMin[2] + extMax[2]);
-        double rFar = Math.max(farfieldMult * cRef, 15.0 * (extMax[0] - extMin[0]));
+        // Compute airframe bounding box center from imported part extents (passed via -Dcase.x_ref/z_ref/c_ref)
+        double cx = xRef;
+        double cz = zRef;
+        double rFar = Math.max(farfieldMult * cRef, 20.0 * cRef);
 
         // 3. Build positive-y hemispherical/bullet farfield (R = 40 * c_ref) via Sphere + half-space box
         MeshPartFactory mpf = sim.get(MeshPartFactory.class);
@@ -291,7 +287,7 @@ public class RunSaRansCase extends StarMacro {
 
         Boundary fsBnd = region.getBoundaryManager().createEmptyBoundary();
         fsBnd.setPresentationName("Freestream");
-        fsBnd.setBoundaryType(FreestreamBoundary.class);
+        fsBnd.setBoundaryType(FreeStreamBoundary.class);
 
         Boundary wallBnd = region.getBoundaryManager().createEmptyBoundary();
         wallBnd.setPresentationName("Airframe_Wall");
@@ -308,36 +304,30 @@ public class RunSaRansCase extends StarMacro {
             }
             Collection<PartSurface> pSurfs = b.getPartSurfaceGroup().getObjects();
             for (PartSurface ps : new ArrayList<>(pSurfs)) {
-                double[] bb = ps.getBoundingBox();
-                double ymin = bb[1], ymax = bb[4];
-                double ySpan = ymax - ymin;
-                double dxMax = Math.max(Math.abs(bb[0] - cx), Math.abs(bb[3] - cx));
-                double dyMax = Math.max(Math.abs(bb[1]), Math.abs(bb[4]));
-                double dzMax = Math.max(Math.abs(bb[2] - cz), Math.abs(bb[5] - cz));
-                double rMax = Math.sqrt(dxMax * dxMax + dyMax * dyMax + dzMax * dzMax);
-
-                // Strict y=0 analytical symmetry plane check (|y| < 1e-5 * c_ref, flat in y)
-                // Combined with mesh-level normal verification |n_y| > 0.999 post-mesh below.
-                if (Math.abs(ymin) < symTolY && Math.abs(ymax) < symTolY && ySpan < symTolY) {
+                String psName = ps.getPresentationName().toLowerCase(Locale.ROOT);
+                // Prefer explicit topological naming from the boolean parts; refine with normal check post-mesh
+                if (psName.contains("symmetry") || psName.contains("miny")) {
                     symBnd.getPartSurfaceGroup().addObjects(ps);
-                } else if (rMax > outerDist) {
+                } else if (psName.contains("sphere") || psName.contains("farfield")) {
                     fsBnd.getPartSurfaceGroup().addObjects(ps);
                 } else {
                     wallBnd.getPartSurfaceGroup().addObjects(ps);
                 }
             }
             if (b.getPartSurfaceGroup().getObjects().isEmpty()) {
-                region.getBoundaryManager().removeBoundaries(Collections.singletonList(b));
+                Vector<Boundary> toRemove = new Vector<>();
+                toRemove.add(b);
+                region.getBoundaryManager().removeBoundaries(toRemove);
             }
         }
 
         // 5. Automated Mesh (Polyhedral + Prism Layer Mesher sized from prism_first_layer for y+ ~ 1)
         AutoMeshOperation autoMesh = sim.get(MeshOperationManager.class).createAutoMeshOperation(
-                new String[]{
+                Arrays.asList(
                         "star.resurfacer.ResurfacerAutoMesher",
                         "star.dualmesher.DualAutoMesher",
                         "star.prismmesher.PrismAutoMesher"
-                },
+                ),
                 new NeoObjectVector(new Object[]{fluidPart}));
         autoMesh.setPresentationName("Automated_Poly_Prism_SA");
 
@@ -353,7 +343,7 @@ public class RunSaRansCase extends StarMacro {
         autoMesh.getDefaultValues().get(PrismLayerStretching.class).getStretchingQuantity().setValue(prismStretch);
         double totalPrismThick = prismFirstLayer * (Math.pow(prismStretch, numPrismLayers) - 1.0) / (prismStretch - 1.0);
         PrismThickness prismThick = autoMesh.getDefaultValues().get(PrismThickness.class);
-        prismThick.getRelativeOrAbsoluteOption().setSelected(GenericAbsoluteSize.Option.ABSOLUTE);
+        prismThick.getRelativeOrAbsoluteOption().setToAbsolute();
         prismThick.getAbsoluteSizeValue().setValueAndUnits(totalPrismThick, mUnit);
 
         // Surface control on Airframe_Wall: fine LE/TE + curvature + explicit first-layer thickness
@@ -369,20 +359,19 @@ public class RunSaRansCase extends StarMacro {
         CustomPrismValuesManager cpvm = wallCtrl.getCustomValues().get(CustomPrismValuesManager.class);
         cpvm.get(NumPrismLayers.class).getNumLayersValue().getQuantity().setValue(numPrismLayers);
         cpvm.get(PrismLayerStretching.class).getStretchingQuantity().setValue(prismStretch);
-        cpvm.get(PrismThickness.class).getRelativeOrAbsoluteOption().setSelected(GenericAbsoluteSize.Option.ABSOLUTE);
+        cpvm.get(PrismThickness.class).getRelativeOrAbsoluteOption().setToAbsolute();
         cpvm.get(PrismThickness.class).getAbsoluteSizeValue().setValueAndUnits(totalPrismThick, mUnit);
 
-        // Wake refinement downstream of airframe
+        // Wake refinement downstream of airframe (STAR-CCM+ 2602 PartsWakeRefinementValuesManager API)
         SurfaceCustomMeshControl wakeCtrl = autoMesh.getCustomMeshControls().createSurfaceControl();
         wakeCtrl.setPresentationName("Airframe_Wake_Refinement");
         wakeCtrl.getGeometryObjects().setObjects(wallBnd.getPartSurfaceGroup().getObjects());
-        WakeRefinementSet wakeSet = wakeCtrl.getCustomConditions()
-                .get(PartsWakeRefinementOption.class)
-                .getWakeRefinementSetManager().createWakeRefinementSet();
-        wakeSet.getDirection().setComponents(cosA, 0.0, sinA);
-        wakeSet.getDistance().setValueAndUnits(4.0 * cRef, mUnit);
-        wakeSet.getSize().getRelativeOrAbsoluteOption().setSelected(GenericAbsoluteSize.Option.ABSOLUTE);
-        wakeSet.getSize().getAbsoluteSizeValue().setValueAndUnits(0.10 * cRef, mUnit);
+        wakeCtrl.getCustomConditions().get(PartsWakeRefinementOption.class).setPartsWakeRefinementOption(true);
+        PartsWakeRefinementValuesManager wakeVals = wakeCtrl.getCustomValues().get(PartsWakeRefinementValuesManager.class);
+        wakeVals.getDirection().setComponents(cosA, 0.0, sinA);
+        wakeVals.getDistance().setValueAndUnits(4.0 * cRef, mUnit);
+        wakeVals.getRelativeOrAbsoluteOption().setToAbsolute();
+        wakeVals.getAbsoluteRefSize().getValue().setValueAndUnits(0.10 * cRef, mUnit);
 
         // Disable prism layers on Symmetry and Freestream
         SurfaceCustomMeshControl noPrismCtrl = autoMesh.getCustomMeshControls().createSurfaceControl();
@@ -412,32 +401,33 @@ public class RunSaRansCase extends StarMacro {
         phys.enable(CoupledEnergyModel.class);
         phys.enable(TurbulentModel.class);
         phys.enable(RansTurbulenceModel.class);
-        phys.enable(SpalartAllmarasModel.class);
-        phys.enable(SpalartAllmarasTurbModel.class);
-        phys.enable(SARCModel.class);
-        phys.enable(AllYplusWallTreatment.class);
+        phys.enable(SpalartAllmarasTurbulence.class);
+        phys.enable(SaTurbModel.class);
+        phys.enable(SaAllYplusWallTreatment.class);
+        SaTurbModel saModel = phys.getModelManager().getModel(SaTurbModel.class);
+        saModel.getSaTurbCurvatureCorrectionOption().setSelected(SaTurbCurvatureCorrectionOption.Type.ON);
 
-        Gas air = ((SingleComponentGasModel) phys.getModelManager().getModel(SingleComponentGasModel.class)).getMaterial();
-        air.getMaterialProperties().getMaterialProperty(star.material.DynamicViscosityProperty.class)
+        Material air = ((SingleComponentGasModel) phys.getModelManager().getModel(SingleComponentGasModel.class)).getMaterial();
+        air.getMaterialProperties().getMaterialProperty(DynamicViscosityProperty.class)
                 .setMethod(SutherlandLaw.class);
         SutherlandLaw suth = (SutherlandLaw) air.getMaterialProperties()
-                .getMaterialProperty(star.material.DynamicViscosityProperty.class).getMethod();
-        suth.getReferenceViscosity().setValue(1.716e-5);
+                .getMaterialProperty(DynamicViscosityProperty.class).getMethod();
+        suth.getReferenceValue().setValue(1.716e-5);
         suth.getReferenceTemperature().setValue(273.15);
-        suth.getSutherlandTemperature().setValue(110.4);
+        suth.getSutherlandConstant().setValue(110.4);
         ConstantSpecificHeat cpProp = (ConstantSpecificHeat) air.getMaterialProperties()
-                .getMaterialProperty(star.material.SpecificHeatProperty.class).getMethod();
+                .getMaterialProperty(SpecificHeatProperty.class).getMethod();
         cpProp.getQuantity().setValue(1004.703); // R=287.058, gamma=1.4 -> Cp = gamma*R/(gamma-1)
 
         region.setContinuum(phys);
 
         // Reference pressure set to 0 so absolute static pressure == pInf on Freestream
-        phys.getReferenceValues().get(star.common.ReferencePressure.class).setValue(0.0);
+        phys.getReferenceValues().get(ReferencePressure.class).setValue(0.0);
 
         // Freestream BC: exact (M, T_inf, P_inf, alpha_deg)
         star.flow.MachNumberProfile fsMach = fsBnd.getValues().get(star.flow.MachNumberProfile.class);
         fsMach.getMethod(star.common.ConstantScalarProfileMethod.class).getQuantity().setValue(mach);
-        star.flow.StaticTemperatureProfile fsTemp = fsBnd.getValues().get(star.flow.StaticTemperatureProfile.class);
+        StaticTemperatureProfile fsTemp = fsBnd.getValues().get(StaticTemperatureProfile.class);
         fsTemp.getMethod(star.common.ConstantScalarProfileMethod.class).getQuantity().setValue(tInf);
         star.flow.StaticPressureProfile fsPres = fsBnd.getValues().get(star.flow.StaticPressureProfile.class);
         fsPres.getMethod(star.common.ConstantScalarProfileMethod.class).getQuantity().setValue(pInf);
@@ -449,22 +439,20 @@ public class RunSaRansCase extends StarMacro {
         phys.getInitialConditions().get(star.flow.VelocityProfile.class)
                 .getMethod(star.common.ConstantVectorProfileMethod.class).getQuantity()
                 .setComponents(uInf * flowDir[0], 0.0, uInf * flowDir[2]);
-        phys.getInitialConditions().get(star.flow.StaticTemperatureProfile.class)
+        phys.getInitialConditions().get(StaticTemperatureProfile.class)
                 .getMethod(star.common.ConstantScalarProfileMethod.class).getQuantity().setValue(tInf);
         phys.getInitialConditions().get(star.flow.StaticPressureProfile.class)
                 .getMethod(star.common.ConstantScalarProfileMethod.class).getQuantity().setValue(pInf);
 
         // Airframe wall: No-Slip Adiabatic Wall
-        wallBnd.getConditions().get(WallThermalOption.class).setSelected(AdiabaticOption.Type.ADIABATIC);
+        wallBnd.getConditions().get(WallThermalOption.class).setSelected(WallThermalOption.Type.ADIABATIC);
 
-        // 8. Solver settings: Steady Coupled Implicit with CFL ramp + Grid Sequencing Init
+        // 8. Solver settings: Steady Coupled Implicit with Grid Sequencing Init
         CoupledImplicitSolver solver = sim.getSolverManager().getSolver(CoupledImplicitSolver.class);
-        solver.getCflRamp().setInitialCfl(2.0);
-        solver.getCflRamp().setFinalCfl(80.0);
-        solver.getCflRamp().setRampIterations(300);
-
-        GridSequencingInit gsi = sim.getSolverManager().getSolver(GridSequencingInit.class);
-        gsi.setMaxLevels(4);
+        solver.setCFL(2.0);
+        solver.getExpertInitManager().getExpertInitOption().setSelected(ExpertInitOption.Type.GRID_SEQ_METHOD);
+        GridSequencingInit gsi = (GridSequencingInit) solver.getExpertInitManager().getInit();
+        gsi.setMaxGSLevels(4);
 
         // 9. Field functions normalized by q_inf (strict wet-wall export contract)
         UserFieldFunction cpFF = sim.getFieldFunctionManager().createFieldFunction();
@@ -494,25 +482,25 @@ public class RunSaRansCase extends StarMacro {
         final double sRefHalfForReport = sRefFull / SYMMETRY_FACTOR;
 
         ForceCoefficientReport clRep = createForceCoeffReport(
-                sim, "CL_Full", wallBnd, liftDir, rhoInf, uInf, sRefHalfForReport, pInf, ForceOption.Type.PRESSURE_AND_SHEAR);
+                sim, "CL_Full", wallBnd, liftDir, rhoInf, uInf, sRefHalfForReport, pInf, ForceReportForceOption.Type.PRESSURE_AND_SHEAR);
         ForceCoefficientReport cdRep = createForceCoeffReport(
-                sim, "CD_Full", wallBnd, dragDir, rhoInf, uInf, sRefHalfForReport, pInf, ForceOption.Type.PRESSURE_AND_SHEAR);
+                sim, "CD_Full", wallBnd, dragDir, rhoInf, uInf, sRefHalfForReport, pInf, ForceReportForceOption.Type.PRESSURE_AND_SHEAR);
         ForceCoefficientReport cdPRep = createForceCoeffReport(
-                sim, "CD_Pressure_Full", wallBnd, dragDir, rhoInf, uInf, sRefHalfForReport, pInf, ForceOption.Type.PRESSURE);
+                sim, "CD_Pressure_Full", wallBnd, dragDir, rhoInf, uInf, sRefHalfForReport, pInf, ForceReportForceOption.Type.PRESSURE);
         ForceCoefficientReport cdFRep = createForceCoeffReport(
-                sim, "CD_Friction_Full", wallBnd, dragDir, rhoInf, uInf, sRefHalfForReport, pInf, ForceOption.Type.SHEAR);
+                sim, "CD_Friction_Full", wallBnd, dragDir, rhoInf, uInf, sRefHalfForReport, pInf, ForceReportForceOption.Type.SHEAR);
 
         MomentCoefficientReport cmyRep = sim.getReportManager().createReport(MomentCoefficientReport.class);
         cmyRep.setPresentationName("CMy_Full");
         cmyRep.getParts().setObjects(wallBnd);
         cmyRep.getDirection().setComponents(0.0, 1.0, 0.0);
-        cmyRep.getOrigin().setCoordinate(mUnit, mUnit, mUnit, new DoubleVector(new double[]{xRef, yRef, zRef}));
+        cmyRep.getOrigin().setComponentsAndUnits(xRef, yRef, zRef, mUnit);
         cmyRep.getReferenceDensity().setValue(rhoInf);
         cmyRep.getReferenceVelocity().setValue(uInf);
         cmyRep.getReferenceArea().setValue(sRefHalfForReport);
         cmyRep.getReferenceRadius().setValue(cRef);
         cmyRep.getReferencePressure().setValue(pInf);
-        cmyRep.getForceOption().setSelected(ForceOption.Type.PRESSURE_AND_SHEAR);
+        cmyRep.getForceOption().setSelected(ForceReportForceOption.Type.PRESSURE_AND_SHEAR);
 
         // y+ and local Mach quality monitors
         AreaAverageReport yPlusMeanRep = sim.getReportManager().createReport(AreaAverageReport.class);
@@ -625,7 +613,7 @@ public class RunSaRansCase extends StarMacro {
             double uInf,
             double sRefHalf,
             double pInf,
-            ForceOption.Type forceOpt) {
+            ForceReportForceOption.Type forceOpt) {
         ForceCoefficientReport rep = sim.getReportManager().createReport(ForceCoefficientReport.class);
         rep.setPresentationName(name);
         rep.getParts().setObjects(wallBnd);

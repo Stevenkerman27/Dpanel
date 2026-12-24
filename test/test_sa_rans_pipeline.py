@@ -61,28 +61,23 @@ def test_manifest_counts_and_zero_leakage_split(manifest: dict) -> None:
         assert g["half_model"] is True
         assert g["symmetry_factor"] == 2.0
 
-    # Zero-leakage split strictly grouped by geom_id
-    test_geoms = {g["geom_id"] for g in geoms if g["split"] == "test"}
-    cv_geoms = {g["geom_id"] for g in geoms if g["split"] == "train_cv"}
-    assert len(test_geoms) == 5
-    assert len(cv_geoms) == 18
-    assert test_geoms.isdisjoint(cv_geoms)
-
-    test_regimes = {g["regime"] for g in geoms if g["split"] == "test"}
-    assert test_regimes == {"A", "B", "C", "D"}
-
+    # Zero-leakage pure 5-fold CV split strictly grouped by geom_id (zero separate test holdout)
     fold_sets = {k: {g["geom_id"] for g in geoms if g["cv_fold"] == k} for k in range(5)}
+    all_assigned = set()
     for k in range(5):
-        assert len(fold_sets[k]) >= 3
-        assert fold_sets[k].isdisjoint(test_geoms)
+        assert len(fold_sets[k]) >= 4
         for j in range(k + 1, 5):
             assert fold_sets[k].isdisjoint(fold_sets[j])
+        all_assigned |= fold_sets[k]
+    assert all_assigned == set(geom_ids)
 
-    # Every case matches its parent geometry's split & fold
+    # Every geometry & case uses split == f"fold_{cv_fold}"
     g_map = {g["geom_id"]: g for g in geoms}
+    for g in geoms:
+        assert g["split"] == f"fold_{g['cv_fold']}"
     for c in cases:
         parent = g_map[c["geom_id"]]
-        assert c["split"] == parent["split"]
+        assert c["split"] == parent["split"] == f"fold_{c['cv_fold']}"
         assert c["cv_fold"] == parent["cv_fold"]
         assert c["symmetry_factor"] == 2.0
         assert c["half_model"] is True
@@ -309,3 +304,30 @@ def test_ingest_mock_end_to_end_and_gates(manifest: dict, tmp_path: Path) -> Non
     assert rej_map[c3["case_id"]]["gates"]["cauchy_converged"]["passed"] is False
     assert rej_map[c3["case_id"]]["gates"]["subsonic_mach_q995"]["passed"] is False
     assert rej_map[c3["case_id"]]["gates"]["cf_tangency"]["passed"] is False
+
+
+def test_java_macro_compiles_with_local_starccm(tmp_path: Path) -> None:
+    import subprocess
+
+    siemens_root = Path(r"D:\Program Files\Siemens")
+    if not siemens_root.is_dir():
+        pytest.skip("Local STAR-CCM+ installation not present")
+    javacs = sorted(siemens_root.rglob("javac.exe"), reverse=True)
+    if not javacs:
+        pytest.skip("Bundled javac.exe not found under D:\\Program Files\\Siemens")
+    java_roots = sorted(siemens_root.rglob("star/lib/java/platform"), reverse=True)
+    if not java_roots:
+        pytest.skip("STAR-CCM+ Java API jars not found")
+    plat = java_roots[0]
+    cp = ";".join([str(plat / "modules" / "*"), str(plat / "lib" / "*"), str(plat / "core" / "*")])
+    macro = SA_DIR / "macros" / "RunSaRansCase.java"
+    out_cls = tmp_path / "cls"
+    out_cls.mkdir()
+    proc = subprocess.run(
+        [str(javacs[0]), "-proc:none", "-cp", cp, "-d", str(out_cls), str(macro)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"RunSaRansCase.java compile failed:\n{proc.stderr}\n{proc.stdout}"
+    assert (out_cls / "RunSaRansCase.class").is_file()

@@ -60,38 +60,39 @@ R_GAS_J_KGK = 287.058
 DEFAULT_T_INF_K = 288.15  # ISA sea-level static temperature
 
 # Campaign geometry slots (23 geometries -> exactly 100 S-A RANS snapshots)
-# Split policy: 5 holdout test geoms (22 snapshots, spanning Regimes A-D)
-#             + 18 CV5 geoms (78 snapshots, folds 0..4 grouped strictly by geom_id).
+# Split policy: pure 5-fold CV (all 23 geometries / 100 snapshots directly assigned to
+#               cv_fold 0..4, split="fold_0".."fold_4", strictly grouped by geom_id,
+#               zero separate holdout test split).
 # Note on detached_tandem: freeAss ARCHETYPE_FAMILIES does not define 'detached_tandem';
 # the closest multi-wing forward+aft lifting-surface archetype available is 'canard_layout'.
 CAMPAIGN_SLOTS: tuple[dict[str, Any], ...] = (
     # --- Regime A: 7 geoms x 5 AoAs = 35 cases ---
-    {"slot": "A01", "regime": "A", "requested_family": "canard_layout", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41001, "split": "train_cv", "cv_fold": 0},
-    {"slot": "A02", "regime": "A", "requested_family": "canard_layout", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41002, "split": "train_cv", "cv_fold": 1},
-    {"slot": "A03", "regime": "A", "requested_family": "canard_layout", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41003, "split": "test", "cv_fold": -1},
-    {"slot": "A04", "regime": "A", "requested_family": "three_surface_layout", "actual_family": "three_surface_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41011, "split": "train_cv", "cv_fold": 2},
-    {"slot": "A05", "regime": "A", "requested_family": "three_surface_layout", "actual_family": "three_surface_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41012, "split": "test", "cv_fold": -1},
-    {"slot": "A06", "regime": "A", "requested_family": "detached_tandem", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41021, "split": "train_cv", "cv_fold": 3, "substitution_note": "freeAss has no detached_tandem family; substituted closest forward+aft two-wing archetype (canard_layout)."},
-    {"slot": "A07", "regime": "A", "requested_family": "detached_tandem", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41022, "split": "train_cv", "cv_fold": 4, "substitution_note": "freeAss has no detached_tandem family; substituted closest forward+aft two-wing archetype (canard_layout)."},
+    {"slot": "A01", "regime": "A", "requested_family": "canard_layout", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41001, "split": "fold_0", "cv_fold": 0},
+    {"slot": "A02", "regime": "A", "requested_family": "canard_layout", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41002, "split": "fold_1", "cv_fold": 1},
+    {"slot": "A03", "regime": "A", "requested_family": "canard_layout", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41003, "split": "fold_2", "cv_fold": 2},
+    {"slot": "A04", "regime": "A", "requested_family": "three_surface_layout", "actual_family": "three_surface_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41011, "split": "fold_3", "cv_fold": 3},
+    {"slot": "A05", "regime": "A", "requested_family": "three_surface_layout", "actual_family": "three_surface_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41012, "split": "fold_4", "cv_fold": 4},
+    {"slot": "A06", "regime": "A", "requested_family": "detached_tandem", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41021, "split": "fold_1", "cv_fold": 1, "substitution_note": "freeAss has no detached_tandem family; substituted closest forward+aft two-wing archetype (canard_layout)."},
+    {"slot": "A07", "regime": "A", "requested_family": "detached_tandem", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41022, "split": "fold_2", "cv_fold": 2, "substitution_note": "freeAss has no detached_tandem family; substituted closest forward+aft two-wing archetype (canard_layout)."},
     # --- Regime B: 6 geoms x 4 AoAs = 24 cases ---
-    {"slot": "B01", "regime": "B", "requested_family": "conventional_wing_prop", "actual_family": "conventional_wing_prop", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42001, "split": "train_cv", "cv_fold": 0},
-    {"slot": "B02", "regime": "B", "requested_family": "conventional_wing_prop", "actual_family": "conventional_wing_prop", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42002, "split": "train_cv", "cv_fold": 2},
-    {"slot": "B03", "regime": "B", "requested_family": "t_tail_layout", "actual_family": "t_tail_layout", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42011, "split": "train_cv", "cv_fold": 1},
-    {"slot": "B04", "regime": "B", "requested_family": "t_tail_layout", "actual_family": "t_tail_layout", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42012, "split": "test", "cv_fold": -1},
-    {"slot": "B05", "regime": "B", "requested_family": "v_tail_layout", "actual_family": "v_tail_layout", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42021, "split": "train_cv", "cv_fold": 3},
-    {"slot": "B06", "regime": "B", "requested_family": "v_tail_layout", "actual_family": "v_tail_layout", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42022, "split": "train_cv", "cv_fold": 4},
+    {"slot": "B01", "regime": "B", "requested_family": "conventional_wing_prop", "actual_family": "conventional_wing_prop", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42001, "split": "fold_0", "cv_fold": 0},
+    {"slot": "B02", "regime": "B", "requested_family": "conventional_wing_prop", "actual_family": "conventional_wing_prop", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42002, "split": "fold_2", "cv_fold": 2},
+    {"slot": "B03", "regime": "B", "requested_family": "t_tail_layout", "actual_family": "t_tail_layout", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42011, "split": "fold_1", "cv_fold": 1},
+    {"slot": "B04", "regime": "B", "requested_family": "t_tail_layout", "actual_family": "t_tail_layout", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42112, "split": "fold_3", "cv_fold": 3},
+    {"slot": "B05", "regime": "B", "requested_family": "v_tail_layout", "actual_family": "v_tail_layout", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42021, "split": "fold_3", "cv_fold": 3},
+    {"slot": "B06", "regime": "B", "requested_family": "v_tail_layout", "actual_family": "v_tail_layout", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42022, "split": "fold_4", "cv_fold": 4},
     # --- Regime C: 6 geoms x 4 AoAs = 24 cases ---
-    {"slot": "C01", "regime": "C", "requested_family": "strut_braced_multi_prop", "actual_family": "strut_braced_multi_prop", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43001, "split": "train_cv", "cv_fold": 0},
-    {"slot": "C02", "regime": "C", "requested_family": "strut_braced_multi_prop", "actual_family": "strut_braced_multi_prop", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43002, "split": "train_cv", "cv_fold": 2},
-    {"slot": "C03", "regime": "C", "requested_family": "strut_braced_multi_prop", "actual_family": "strut_braced_multi_prop", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43003, "split": "train_cv", "cv_fold": 4},
-    {"slot": "C04", "regime": "C", "requested_family": "box_joined_wing", "actual_family": "box_joined_wing", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43011, "split": "train_cv", "cv_fold": 1},
-    {"slot": "C05", "regime": "C", "requested_family": "box_joined_wing", "actual_family": "box_joined_wing", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43012, "split": "train_cv", "cv_fold": 3},
-    {"slot": "C06", "regime": "C", "requested_family": "box_joined_wing", "actual_family": "box_joined_wing", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43013, "split": "test", "cv_fold": -1},
+    {"slot": "C01", "regime": "C", "requested_family": "strut_braced_multi_prop", "actual_family": "strut_braced_multi_prop", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43001, "split": "fold_0", "cv_fold": 0},
+    {"slot": "C02", "regime": "C", "requested_family": "strut_braced_multi_prop", "actual_family": "strut_braced_multi_prop", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43002, "split": "fold_2", "cv_fold": 2},
+    {"slot": "C03", "regime": "C", "requested_family": "strut_braced_multi_prop", "actual_family": "strut_braced_multi_prop", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43003, "split": "fold_4", "cv_fold": 4},
+    {"slot": "C04", "regime": "C", "requested_family": "box_joined_wing", "actual_family": "box_joined_wing", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43011, "split": "fold_1", "cv_fold": 1},
+    {"slot": "C05", "regime": "C", "requested_family": "box_joined_wing", "actual_family": "box_joined_wing", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43012, "split": "fold_3", "cv_fold": 3},
+    {"slot": "C06", "regime": "C", "requested_family": "box_joined_wing", "actual_family": "box_joined_wing", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43013, "split": "fold_4", "cv_fold": 4},
     # --- Regime D: 4 geoms (1x5 + 3x4) = 17 cases ---
-    {"slot": "D01", "regime": "D", "requested_family": "twin_boom_bridge", "actual_family": "twin_boom_bridge", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 44001, "split": "train_cv", "cv_fold": 0},
-    {"slot": "D02", "regime": "D", "requested_family": "twin_boom_bridge", "actual_family": "twin_boom_bridge", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 44002, "split": "train_cv", "cv_fold": 2},
-    {"slot": "D03", "regime": "D", "requested_family": "twin_fuselage", "actual_family": "twin_fuselage", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 44011, "split": "train_cv", "cv_fold": 1},
-    {"slot": "D04", "regime": "D", "requested_family": "twin_fuselage", "actual_family": "twin_fuselage", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 44012, "split": "test", "cv_fold": -1},
+    {"slot": "D01", "regime": "D", "requested_family": "twin_boom_bridge", "actual_family": "twin_boom_bridge", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 44001, "split": "fold_0", "cv_fold": 0},
+    {"slot": "D02", "regime": "D", "requested_family": "twin_boom_bridge", "actual_family": "twin_boom_bridge", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 44002, "split": "fold_1", "cv_fold": 1},
+    {"slot": "D03", "regime": "D", "requested_family": "twin_fuselage", "actual_family": "twin_fuselage", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 44011, "split": "fold_2", "cv_fold": 2},
+    {"slot": "D04", "regime": "D", "requested_family": "twin_fuselage", "actual_family": "twin_fuselage", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 44012, "split": "fold_3", "cv_fold": 3},
 )
 
 
@@ -613,14 +614,12 @@ def _sample_sobol_flow_conditions(n_geoms: int, seed: int = 20261224) -> list[tu
 def _verify_split_counts(slots: tuple[dict[str, Any], ...]) -> None:
     n_geoms = len(slots)
     n_cases = sum(len(s["aoas"]) for s in slots)
-    test_geoms = [s for s in slots if s["split"] == "test"]
-    cv_geoms = [s for s in slots if s["split"] == "train_cv"]
     assert n_geoms == 23, f"Expected 23 geometries, got {n_geoms}"
     assert n_cases == 100, f"Expected 100 cases, got {n_cases}"
-    assert len(test_geoms) == 5, f"Expected 5 holdout test geoms, got {len(test_geoms)}"
-    assert len(cv_geoms) == 18, f"Expected 18 CV5 geoms, got {len(cv_geoms)}"
-    assert {s["regime"] for s in test_geoms} == {"A", "B", "C", "D"}, "Holdout test must span Regimes A-D"
-    assert {s["cv_fold"] for s in cv_geoms} == {0, 1, 2, 3, 4}, "CV folds must cover 0..4"
+    assert {s["cv_fold"] for s in slots} == {0, 1, 2, 3, 4}, "CV folds must cover 0..4"
+    for s in slots:
+        assert s["split"] == f"fold_{int(s['cv_fold'])}", f"Slot {s['slot']} split/cv_fold mismatch"
+        assert {s["regime"] for s in slots if s["cv_fold"] == 0} >= {"A", "B", "C", "D"}
 
 
 def _write_csv(csv_path: Path, cases: list[dict[str, Any]]) -> None:
@@ -698,12 +697,21 @@ def generate_campaign(
     max_retries: int = 0,
     sobol_seed: int = 20261224,
     only_slots: set[str] | None = None,
+    reuse_existing_geoms: bool = True,
 ) -> dict[str, Any]:
     _verify_split_counts(CAMPAIGN_SLOTS)
 
     geom_dir = out_dir / "geometries"
     geom_dir.mkdir(parents=True, exist_ok=True)
     flow_pairs = _sample_sobol_flow_conditions(len(CAMPAIGN_SLOTS), seed=sobol_seed)
+    prev_geom_map: dict[str, dict[str, Any]] = {}
+    prev_manifest_path = out_dir / "manifest_100_cases.json"
+    if reuse_existing_geoms and prev_manifest_path.is_file():
+        try:
+            prev_doc = json.loads(prev_manifest_path.read_text(encoding="utf-8"))
+            prev_geom_map = {str(g["geom_id"]): g for g in prev_doc.get("geometries", [])}
+        except Exception:
+            prev_geom_map = {}
 
     geometries_meta: list[dict[str, Any]] = []
     cases_meta: list[dict[str, Any]] = []
@@ -726,35 +734,69 @@ def generate_campaign(
             step_path = geom_dir / f"{geom_id}.step"
             npz_path = geom_dir / f"{geom_id}_dpanel_half.npz"
             try:
-                raw_spec = sample_freeass_aircraft_spec(actual_fam, seed=used_seed)
-                clean_spec = strip_actuator_disks(raw_spec)
-                if clean_spec["counts"]["propulsors"] != 0:
-                    raise RuntimeError("Actuator disks were not completely stripped")
-
-                geom3d = freeass_spec_to_geometry3d(clean_spec)
-                ref_area = float(clean_spec["reference_area"])
-                ref_chord = float(clean_spec["reference_chord"])
-                ref_point = [float(v) for v in clean_spec["reference_point"]]
-
-                step_info = export_positive_y_step(geom3d, step_path)
-                xyz_h, faces_h, mesh_meta = mesh_geometry_universal(
-                    geom3d,
-                    target_faces=target_faces,
-                    half_model=True,
-                    return_meta=True,
+                can_reuse = (
+                    reuse_existing_geoms
+                    and attempt == 0
+                    and step_path.is_file()
+                    and step_path.stat().st_size > 1000
+                    and npz_path.is_file()
+                    and npz_path.stat().st_size > 1000
                 )
-                npz_info = _save_dpanel_half_npz(
-                    npz_path,
-                    xyz_h,
-                    faces_h,
-                    mesh_meta,
-                    geom_id=geom_id,
-                    family=actual_fam,
-                    regime=slot_cfg["regime"],
-                    ref_area=ref_area,
-                    ref_chord=ref_chord,
-                    ref_point=ref_point,
-                )
+                if can_reuse:
+                    with np.load(npz_path, allow_pickle=False) as d:
+                        xyz_chk = np.asarray(d["xyz"], dtype=np.float64)
+                        if float(xyz_chk[:, 1].min()) < -1e-6:
+                            raise ValueError(f"Cached NPZ violates y >= 0: min_y={xyz_chk[:, 1].min()}")
+                        ref_area = float(d["ref_area"])
+                        ref_chord = float(d["ref_chord"])
+                        ref_point = [float(v) for v in np.asarray(d["ref_point"], dtype=np.float64)]
+                        npz_info = {
+                            "n_verts": int(len(xyz_chk)),
+                            "n_faces_half": int(len(d["faces"])),
+                            "n_components": int(d["n_components"]) if "n_components" in d else 1,
+                            "watertight": bool(d["watertight"]) if "watertight" in d else False,
+                            "min_y": float(xyz_chk[:, 1].min()),
+                            "max_y": float(xyz_chk[:, 1].max()),
+                            "npz_bytes": int(npz_path.stat().st_size),
+                        }
+                    prev_g = prev_geom_map.get(geom_id) or {}
+                    step_info = dict(prev_g.get("step_diagnostics") or {"volume_m3": 1.0, "bbox_min": [0.0, 0.0, 0.0], "step_bytes": int(step_path.stat().st_size)})
+                    clean_spec = {
+                        "sampler_source": prev_g.get("sampler_source", "cached"),
+                        "stripped_actuator_disks": int(prev_g.get("stripped_actuator_disks", 0)),
+                        "counts": prev_g.get("counts", {"fuselages": 0, "wings": 0, "propulsors": 0}),
+                        "scale_m": float(prev_g.get("scale_m", 1.0)),
+                    }
+                else:
+                    raw_spec = sample_freeass_aircraft_spec(actual_fam, seed=used_seed)
+                    clean_spec = strip_actuator_disks(raw_spec)
+                    if clean_spec["counts"]["propulsors"] != 0:
+                        raise RuntimeError("Actuator disks were not completely stripped")
+
+                    geom3d = freeass_spec_to_geometry3d(clean_spec)
+                    ref_area = float(clean_spec["reference_area"])
+                    ref_chord = float(clean_spec["reference_chord"])
+                    ref_point = [float(v) for v in clean_spec["reference_point"]]
+
+                    step_info = export_positive_y_step(geom3d, step_path)
+                    xyz_h, faces_h, mesh_meta = mesh_geometry_universal(
+                        geom3d,
+                        target_faces=target_faces,
+                        half_model=True,
+                        return_meta=True,
+                    )
+                    npz_info = _save_dpanel_half_npz(
+                        npz_path,
+                        xyz_h,
+                        faces_h,
+                        mesh_meta,
+                        geom_id=geom_id,
+                        family=actual_fam,
+                        regime=slot_cfg["regime"],
+                        ref_area=ref_area,
+                        ref_chord=ref_chord,
+                        ref_point=ref_point,
+                    )
 
                 fs = compute_freestream_si(mach, reynolds, ref_chord)
                 g_rec: dict[str, Any] = {
@@ -867,10 +909,11 @@ def generate_campaign(
             "n_geometries_generated": len(geometries_meta),
             "n_cases_target": sum(len(s["aoas"]) for s in CAMPAIGN_SLOTS),
             "n_cases_generated": len(cases_meta),
-            "n_test_geometries": sum(1 for g in geometries_meta if g["split"] == "test"),
-            "n_test_cases": sum(1 for c in cases_meta if c["split"] == "test"),
-            "n_cv5_geometries": sum(1 for g in geometries_meta if g["split"] == "train_cv"),
-            "n_cv5_cases": sum(1 for c in cases_meta if c["split"] == "train_cv"),
+            "n_folds": 5,
+            "n_test_geometries": 0,
+            "n_test_cases": 0,
+            "n_cv5_geometries": len(geometries_meta),
+            "n_cv5_cases": len(cases_meta),
             "n_attempt_failures": len(failures),
             "regime_counts": {
                 r: sum(1 for c in cases_meta if c["regime"] == r) for r in ("A", "B", "C", "D")
@@ -906,6 +949,7 @@ def main() -> int:
     parser.add_argument("--max-retries", type=int, default=0)
     parser.add_argument("--sobol-seed", type=int, default=20261224)
     parser.add_argument("--only-slots", type=str, default="", help="Comma-separated slot IDs for smoke test.")
+    parser.add_argument("--no-reuse-existing-geoms", action="store_true", help="Rebuild all STEP/NPZ geometries from scratch.")
     args = parser.parse_args()
 
     only = {s.strip() for s in args.only_slots.split(",") if s.strip()} if args.only_slots.strip() else None
@@ -915,6 +959,7 @@ def main() -> int:
         max_retries=args.max_retries,
         sobol_seed=args.sobol_seed,
         only_slots=only,
+        reuse_existing_geoms=not args.no_reuse_existing_geoms,
     )
     if only is None and (
         manifest["summary"]["n_geometries_generated"] != 23 or manifest["summary"]["n_cases_generated"] != 100

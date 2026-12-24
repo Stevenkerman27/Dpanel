@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -42,6 +44,27 @@ def _is_case_completed(case_out: Path, case_id: str) -> bool:
     loads = case_out / f"{case_id}_loads.json"
     wall = case_out / f"{case_id}_wall_surface.csv"
     return loads.is_file() and loads.stat().st_size > 100 and wall.is_file() and wall.stat().st_size > 100
+
+
+def find_starccm_executable(requested: str = "auto") -> str:
+    """Resolve STAR-CCM+ executable across PATH, env STARCCM_EXE, and default Windows installs."""
+    req = str(requested or "auto").strip()
+    if req not in ("", "auto", "starccm+"):
+        return req
+    on_path = shutil.which("starccm+")
+    if on_path:
+        return on_path
+    env_exe = os.environ.get("STARCCM_EXE", "").strip()
+    if env_exe and Path(env_exe).is_file():
+        return env_exe
+    cands: list[Path] = []
+    for base in (Path("D:/Program Files/Siemens"), Path("C:/Program Files/Siemens"), Path("C:/Program Files/CD-adapco")):
+        if base.is_dir():
+            cands.extend(base.rglob("starccm+.exe"))
+    if cands:
+        cands.sort(key=lambda p: str(p), reverse=True)
+        return str(cands[0])
+    return "starccm+"
 
 
 def build_starccm_command(
@@ -119,7 +142,7 @@ def main() -> int:
     parser.add_argument("--cases", type=str, default="", help="Comma-separated case_id subset.")
     parser.add_argument("--shard", type=str, default="", help="Shard selector i/N (0 <= i < N).")
     parser.add_argument("--np", dest="np_cores", type=int, default=16, help="MPI ranks per STAR-CCM+ run.")
-    parser.add_argument("--starccm-exe", type=str, default="starccm+")
+    parser.add_argument("--starccm-exe", type=str, default="auto", help="STAR-CCM+ executable path or 'auto'.")
     parser.add_argument("--max-iters", type=int, default=2500)
     parser.add_argument("--farfield-mult", type=float, default=40.0)
     parser.add_argument("--resume", action="store_true", help="Skip already-completed cases.")
@@ -134,9 +157,10 @@ def main() -> int:
     shard = _parse_shard(args.shard) if args.shard.strip() else None
     selected = select_cases(manifest, case_filter=case_filter, shard=shard)
 
+    starccm_exe = find_starccm_executable(args.starccm_exe)
     print(
         f"Selected {len(selected)} case(s) from {args.manifest} "
-        f"(resume={args.resume}, dry_run={args.dry_run}, np={args.np_cores})"
+        f"(exe={starccm_exe}, resume={args.resume}, dry_run={args.dry_run}, np={args.np_cores})"
     )
 
     n_skipped = 0
@@ -155,7 +179,7 @@ def main() -> int:
             sa_dir=sa_dir,
             results_dir=args.results_dir,
             macro_path=args.macro,
-            starccm_exe=args.starccm_exe,
+            starccm_exe=starccm_exe,
             np_cores=args.np_cores,
             max_iters=args.max_iters,
             farfield_mult=args.farfield_mult,
