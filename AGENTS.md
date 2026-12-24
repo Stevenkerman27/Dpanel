@@ -52,6 +52,11 @@ git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:78
    - 训练脚本只输出结构化指标文件，可视化图片优先由独立绘图脚本读取产物生成（审计脚本如 `audit_stage3.py` 可直接出图），且一律落在对应 `models/` 实验目录内；`runs/` 仅用于白盒求解器复现、临时研究与 Web 运行。
    - 保持web ui可视化内容符合最新代码情况，如求解结果，网格预览等
 
+## 测试分层与并行评估纪律（强制执行）
+
+- **测试（秒级）与评估（分钟级）严格分层，跑前先估耗时。** 单算子不变量、局部几何切片、API/配置契约属于**微观测试**（`pytest -m "not macro"`，内循环控制在秒级）；凡包含多构型 OpenCASCADE 布尔融合 + Gmsh 5 重网格化扫掠、多迎角自由尾迹极曲线、多级网格加密收敛的流程均属于**宏观评估**，必须打 `@pytest.mark.macro` 或放入 `tools/verify_*.py`，严禁混入无标记单元测试。执行任何测试或验证命令前，必须先估算 `算例数 × 单算例耗时`，优先采用单点最小切片（2~5 秒）与 `-k <case> -x` 快筛，通过后再跑完整门禁。
+- **远端与多算例基准一律多进程并行。** 凡在远端（`.58`）或本机运行多构型/多迎角评估基准（如 `tools/verify_unified_mesh_and_freewake.py`），一律启用多进程并行（如 `--workers 4`），启动前先通过 `nvidia-smi` 选择空闲 GPU（`CUDA_VISIBLE_DEVICES`），并显式设置 `OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2` 避免 CPU 线程争抢，严禁百算例级单进程串行执行。
+
 ## CodeGraph 索引与查询（沙箱外运行，`codegraph sync .` 维护）
 
 - **定位与探索优先用图**：陌生模块用 `codegraph explore "<关键词>"`、单符号源码与上下游用 `codegraph node <symbol>`、改前影响面用 `codegraph callers` / `codegraph impact <symbol>`。

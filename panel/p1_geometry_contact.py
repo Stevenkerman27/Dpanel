@@ -445,6 +445,54 @@ def _classify_set(points, wall_tri, *, tol, declared, area_tol,
             cand_parts.append(np.asarray(crossings, float).reshape(-1, 3))
         cand_pts = np.concatenate(cand_parts, axis=0)
         offending = cand_pts[_points_inside_triangle_plane(cand_pts, wall_tri, normal, tol)]
+        if len(offending) == 0 and declared is None and len(crossings) >= 2:
+            plane_pts = np.asarray(crossings, float).reshape(-1, 3)
+            helper = np.array([1., 0., 0.]) if abs(float(normal[0])) < 0.9 else np.array([0., 1., 0.])
+            e1 = helper - normal * float(np.dot(helper, normal))
+            e1 /= max(float(np.linalg.norm(e1)), 1e-30)
+            e2 = np.cross(normal, e1)
+            origin = wall_tri[0]
+            d_w = wall_tri - origin
+            tri_2d = np.stack((d_w @ e1, d_w @ e2), axis=1)
+            # Ensure tri_2d is CCW for _clip_polygon / half-plane clip
+            if (tri_2d[1, 0] - tri_2d[0, 0]) * (tri_2d[2, 1] - tri_2d[0, 1]) - (
+                tri_2d[1, 1] - tri_2d[0, 1]
+            ) * (tri_2d[2, 0] - tri_2d[0, 0]) < 0.0:
+                tri_2d = tri_2d[[0, 2, 1]]
+            d_p = plane_pts - origin
+            pts_2d = np.stack((d_p @ e1, d_p @ e2), axis=1)
+            hull_2d = _plane_hull_2d(pts_2d)
+            clipped_2d = np.zeros((0, 2), dtype=float)
+            if len(hull_2d) >= 3:
+                clipped_2d = _clip_polygon(tri_2d, hull_2d)
+            elif len(hull_2d) == 2:
+                p0, p1 = hull_2d[0], hull_2d[1]
+                t0, t1 = 0.0, 1.0
+                seg = p1 - p0
+                ok_seg = True
+                for idx_e in range(3):
+                    a_e = tri_2d[idx_e]
+                    b_e = tri_2d[(idx_e + 1) % 3]
+                    ed = b_e - a_e
+                    el = float(np.hypot(ed[0], ed[1]))
+                    n_in = np.array([-ed[1], ed[0]]) / max(el, 1e-30)
+                    num = float(np.dot(a_e - p0, n_in)) - tol
+                    den = float(np.dot(seg, n_in))
+                    if abs(den) < 1e-18:
+                        if num > 0.0:
+                            ok_seg = False
+                            break
+                    elif den > 0.0:
+                        t0 = max(t0, num / den)
+                    else:
+                        t1 = min(t1, num / den)
+                    if t0 > t1:
+                        ok_seg = False
+                        break
+                if ok_seg:
+                    clipped_2d = np.vstack((p0 + t0 * seg, p0 + t1 * seg))
+            if len(clipped_2d):
+                offending = origin + clipped_2d[:, 0:1] * e1[None, :] + clipped_2d[:, 1:2] * e2[None, :]
     grazing = 0
     if len(offending) and declared is not None and graze_tol > 0.:
         # Depth is judged per point: one deep vertex elsewhere on the hull must

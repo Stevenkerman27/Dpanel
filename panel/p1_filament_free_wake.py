@@ -297,6 +297,15 @@ def wake_velocity(mesh, state, points, core_radius, subdivisions, step_fraction=
                 _,_,minus=influence_block(p-offset,wall)
                 velocity[first:first+len(p),axis]+=np.einsum(
                     "bfa,fa->b",plus-minus,mu)/(2*step)
+        dir_arr = np.asarray(direction, dtype=float)
+        dv = velocity - dir_arr
+        mag = np.linalg.norm(dv, axis=1)
+        spike = mag > 1.5
+        if np.any(spike):
+            m_s = mag[spike]
+            scale_s = (1.5 + 1.5 * np.tanh((m_s - 1.5) / 1.5)) / m_s
+            velocity = velocity.copy()
+            velocity[spike] = dir_arr + dv[spike] * scale_s[:, None]
         return velocity
 
     def _eval_wakes(eval_points, target_group=None):
@@ -468,17 +477,18 @@ def _project_segment_outside_wall(p0, p1, seg_lengths, wall_data, clearance, *,
             excluded_mask=excluded_mask, gpu_wall=gpu_wall, mask_key=mask_key,
         )
         m_q = len(q_idx)
-        active_4 = active_all.reshape(4, m_q)
-        sd_4 = sd_all.reshape(4, m_q)
-        n_4 = n_all.reshape(4, m_q, 3)
+        n_f = len(fracs)
+        active_f = active_all.reshape(n_f, m_q)
+        sd_f = sd_all.reshape(n_f, m_q)
+        n_f_arr = n_all.reshape(n_f, m_q, 3)
         worst_sd = np.full(m_q, np.inf, dtype=float)
         worst_n = np.zeros((m_q, 3), dtype=float)
         worst_t = np.ones(m_q, dtype=float)
         for fi, frac in enumerate(fracs):
-            improve = active_4[fi] & (sd_4[fi] < clearance) & (sd_4[fi] < worst_sd)
+            improve = active_f[fi] & (sd_f[fi] < clearance) & (sd_f[fi] < worst_sd)
             if np.any(improve):
-                worst_sd[improve] = sd_4[fi, improve]
-                worst_n[improve] = n_4[fi, improve]
+                worst_sd[improve] = sd_f[fi, improve]
+                worst_n[improve] = n_f_arr[fi, improve]
                 worst_t[improve] = frac
         need = worst_sd < clearance
         if not np.any(need):
@@ -641,7 +651,7 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
                                     excluded_mask=None, bridge_weights=None, gpu_wall=None, mask_key=None,
                                     prev_grid_xyz=None, symmetry: bool = False):
     """Project a structured wake grid outside solid walls (column-locked coherent bypass + local SD cleanup)."""
-    triangles, _, tri_min, tri_max = wall_data
+    triangles, unit_normals, tri_min, tri_max = wall_data
     out = grid_xyz.copy()
     n_rows, n_cols, _ = out.shape
     orig_dirs = np.diff(grid_xyz, axis=0)
@@ -649,10 +659,16 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
     orig_unit = orig_dirs / orig_norms[:, :, None]
     if excluded_mask is not None:
         keep_w = ~np.asarray(excluded_mask, dtype=bool)
-        w_min = tri_min[keep_w] if np.any(keep_w) else np.zeros((0, 3))
-        w_max = tri_max[keep_w] if np.any(keep_w) else np.zeros((0, 3))
+        if np.any(keep_w):
+            w_min = tri_min[keep_w]
+            w_max = tri_max[keep_w]
+            w_nrm = unit_normals[keep_w]
+        else:
+            w_min = np.zeros((0, 3))
+            w_max = np.zeros((0, 3))
+            w_nrm = np.zeros((0, 3))
     else:
-        w_min, w_max = tri_min, tri_max
+        w_min, w_max, w_nrm = tri_min, tri_max, unit_normals
     ref_xyz = out if prev_grid_xyz is None else prev_grid_xyz
     att_pts = out[0]
     is_vert_sheet = float(np.ptp(att_pts[:, 2])) > 2.0 * max(float(np.ptp(att_pts[:, 1])), 1e-12)
@@ -669,10 +685,15 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
     uu_f, vv_f = uu.ravel(), vv.ravel()
     hits = 0
     col_mode_lock: dict[int, str] = {}
+    col_last_hit_row: dict[int, int] = {}
 
     for k in range(n_rows - 1):
         c_row = float(clearance)
         c_clear = 1.15 * c_row
+        # Expire column bypass locks after an open-air row separates distinct bodies.
+        for c_exp in [c_k for c_k, r_k in col_last_hit_row.items() if r_k < k - 1]:
+            col_mode_lock.pop(c_exp, None)
+            col_last_hit_row.pop(c_exp, None)
         # Re-anchor row k+1 onto shifted row k preserving exact material segment length.
         out[k + 1] = out[k] + lengths[k][:, None] * orig_unit[k]
         prot = (bridge_weights[k] < 0.5) if bridge_weights is not None else np.zeros(n_cols, dtype=bool)
@@ -708,30 +729,47 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
                 hx0 = float(w_min[hg, 0].min())
                 hx_end = float(np.max(out[-1, [j, j + 1], 0]))
                 hy0, hy1 = float(w_min[hg, 1].min()) - c_row, float(w_max[hg, 1].max()) + c_row
+                hz0, hz1 = float(w_min[hg, 2].min()) - 3.5 * c_row, float(w_max[hg, 2].max()) + 3.5 * c_row
+                non_fin_hit = float(np.min(np.abs(w_nrm[hg, 1]))) <= 0.78
                 sec_loc = (
                     (w_max[:, 0] >= hx0)
                     & (w_min[:, 0] <= float(w_max[hg, 0].max()))
                     & (w_max[:, 1] >= hy0)
                     & (w_min[:, 1] <= hy1)
+                    & (w_max[:, 2] >= hz0)
+                    & (w_min[:, 2] <= hz1)
                 )
                 sec_corr = (
                     (w_max[:, 0] >= hx0)
                     & (w_min[:, 0] <= hx_end)
                     & (w_max[:, 1] >= hy0)
                     & (w_min[:, 1] <= hy1)
+                    & (w_max[:, 2] >= hz0)
+                    & (w_min[:, 2] <= hz1)
                 )
-                z_lo_s, z_hi_s = float(w_min[sec_loc, 2].min()), float(w_max[sec_loc, 2].max())
-                z_lo_corr, z_hi_corr = float(w_min[sec_corr, 2].min()), float(w_max[sec_corr, 2].max())
+                if non_fin_hit:
+                    horz_mask = np.abs(w_nrm[:, 1]) <= 0.78
+                    sec_loc &= horz_mask
+                    sec_corr &= horz_mask
+                if np.any(sec_loc):
+                    z_lo_s, z_hi_s = float(w_min[sec_loc, 2].min()), float(w_max[sec_loc, 2].max())
+                else:
+                    z_lo_s, z_hi_s = float(w_min[hg, 2].min()), float(w_max[hg, 2].max())
+                if np.any(sec_corr):
+                    z_lo_corr, z_hi_corr = float(w_min[sec_corr, 2].min()), float(w_max[sec_corr, 2].max())
+                else:
+                    z_lo_corr, z_hi_corr = z_lo_s, z_hi_s
                 for cc in (j, j + 1):
                     zk = float(out[k, cc, 2])
                     req_up = zk + 1.10 * ((z_hi_s + c_clear) - zk) / u_eff
                     req_dn = zk + 1.10 * ((z_lo_s - c_clear) - zk) / u_eff
                     if cc not in col_req:
-                        col_req[cc] = [req_up, req_dn, z_lo_corr, z_hi_corr]
+                        col_req[cc] = [req_up, req_dn, z_lo_corr, z_hi_corr, z_lo_s, z_hi_s]
                     else:
                         r = col_req[cc]
                         r[0], r[1] = max(r[0], req_up), min(r[1], req_dn)
                         r[2], r[3] = min(r[2], z_lo_corr), max(r[3], z_hi_corr)
+                        r[4], r[5] = min(r[4], z_lo_s), max(r[5], z_hi_s)
             if col_req:
                 runs: list[list[int]] = []
                 for cc in sorted(col_req.keys()):
@@ -742,17 +780,27 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
                 for run in runs:
                     act_r = [c for c in run if c in col_req]
                     hits += len(act_r)
-                    req_up_r = max(col_req[c][0] for c in act_r)
-                    req_dn_r = min(col_req[c][1] for c in act_r)
                     z_lo_r = min(col_req[c][2] for c in act_r)
                     z_hi_r = max(col_req[c][3] for c in act_r)
+                    z_lo_loc = float(np.mean([col_req[c][4] for c in act_r]))
+                    z_hi_loc = float(np.mean([col_req[c][5] for c in act_r]))
+                    z_mid_loc = 0.5 * (z_lo_loc + z_hi_loc)
+                    out_k_z = float(np.mean(out[k, act_r, 2]))
+                    ref_k_z = float(np.mean(ref_xyz[k, act_r, 2]))
+                    ref_z = float(np.mean(ref_xyz[k + 1, act_r, 2]))
+                    ref_mid_z = 0.5 * (ref_k_z + ref_z)
                     locked = [col_mode_lock[c] for c in act_r if c in col_mode_lock]
+                    prop_mid_z = 0.5 * (out_k_z + float(np.mean(out[k + 1, act_r, 2])))
+                    # Non-crossing incoming-wake rule overrides stale locks when both the reference
+                    # and proposed midpoints lie on the opposite side of a separate downstream body.
                     if locked:
                         mode = "z_pos" if locked.count("z_pos") >= locked.count("z_neg") else "z_neg"
+                        if mode == "z_pos" and out_k_z <= z_lo_loc + 0.10 * c_row and max(ref_mid_z, prop_mid_z) < z_mid_loc:
+                            mode = "z_neg"
+                        elif mode == "z_neg" and out_k_z >= z_hi_loc - 0.10 * c_row and min(ref_mid_z, prop_mid_z) > z_mid_loc:
+                            mode = "z_pos"
                     else:
                         att_z_r = float(np.mean(att_pts[act_r, 2]))
-                        ref_z = float(np.mean(ref_xyz[k + 1, act_r, 2]))
-                        ref_mid_z = 0.5 * (float(np.mean(ref_xyz[k, act_r, 2])) + ref_z)
                         if ref_mid_z >= z_hi_r - 0.1 * c_row:
                             mode = "z_pos"
                         elif ref_mid_z <= z_lo_r + 0.1 * c_row:
@@ -761,9 +809,27 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
                             mode = "z_pos" if (z_hi_r - att_z_r) <= (att_z_r - z_lo_r) else "z_neg"
                     for c_l in run:
                         col_mode_lock[c_l] = mode
-                    z_tgt = req_up_r if mode == "z_pos" else req_dn_r
+                        col_last_hit_row[c_l] = k
+                    # Per-column dihedral-following target with 1-neighbor envelope so both
+                    # endpoints of every quad clear that quad's local obstacle.
+                    idx_r = 0 if mode == "z_pos" else 1
+                    act_y = np.asarray([float(att_pts[c, 1]) for c in act_r], dtype=float)
+                    act_z = np.asarray([col_req[c][idx_r] for c in act_r], dtype=float)
+                    if len(act_r) >= 2 and act_y[0] > act_y[-1]:
+                        act_y = act_y[::-1]
+                        act_z = act_z[::-1]
+                    raw_tgt = {
+                        c: (col_req[c][idx_r] if c in col_req else float(np.interp(float(att_pts[c, 1]), act_y, act_z)))
+                        for c in run
+                    }
+                    z_col_tgt: dict[int, float] = {}
+                    for ri, c_r in enumerate(run):
+                        nbrs = [raw_tgt[run[rj]] for rj in range(max(0, ri - 1), min(len(run), ri + 2))]
+                        z_col_tgt[c_r] = max(nbrs) if mode == "z_pos" else min(nbrs)
                     y_lo_r = float(min(att_pts[run[0], 1], att_pts[run[-1], 1]))
                     y_hi_r = float(max(att_pts[run[0], 1], att_pts[run[-1], 1]))
+                    c_lo_end = run[0] if float(att_pts[run[0], 1]) <= float(att_pts[run[-1], 1]) else run[-1]
+                    c_hi_end = run[-1] if c_lo_end == run[0] else run[0]
                     for cc in range(n_cols):
                         if bool(prot[cc]):
                             continue
@@ -771,11 +837,18 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
                         dy_o = 0.0 if (y_lo_r <= yc <= y_hi_r) else min(abs(yc - y_lo_r), abs(yc - y_hi_r))
                         if dy_o >= blend_hw:
                             continue
+                        if cc in z_col_tgt:
+                            z_tgt_c = z_col_tgt[cc]
+                        elif yc < y_lo_r:
+                            z_tgt_c = z_col_tgt[c_lo_end]
+                        else:
+                            z_tgt_c = z_col_tgt[c_hi_end]
                         wt_y = 1.0 if dy_o <= 0.0 else 0.5 * (1.0 + float(np.cos(np.pi * dy_o / blend_hw)))
-                        goal = (1.0 - wt_y) * float(out[k + 1, cc, 2]) + wt_y * z_tgt
+                        goal = (1.0 - wt_y) * float(out[k + 1, cc, 2]) + wt_y * z_tgt_c
                         if (mode == "z_pos" and goal > out[k + 1, cc, 2]) or (mode == "z_neg" and goal < out[k + 1, cc, 2]):
                             out[k + 1, cc, 2] = goal
-                            bypassed_cols[cc] = True
+                            if wt_y >= 0.999:
+                                bypassed_cols[cc] = True
 
         # Step B: Local signed-distance cleanup only on non-bypassed columns.
         loc_prot = prot | bypassed_cols
@@ -945,14 +1018,17 @@ def audit_nonadjacent_intersections(xyz, faces, tol=1e-9):
     return pairs
 
 
-def _deflect_wall_violations(current, candidate, violations, grids, lengths, wall_unit, clearance_len, mirror=None):
+def _deflect_wall_violations(current, candidate, violations, grids, lengths, wall_unit, clearance_len, mirror=None, *, wall_tris=None):
     """Push only the vertices of wake faces that penetrated a wall along that wall's outward normal."""
     if not violations:
         return False
     group_map = {g.name: g for g in current.groups}
+    wall_ctrs = None if wall_tris is None else np.asarray(wall_tris, float).mean(axis=1)
+    c_ref = float(current.numerical_chord)
     pushes = {}
     counts = {}
-    base_push = max(0.65 * clearance_len, 2.5e-3 * current.numerical_chord)
+    base_push = max(0.65 * clearance_len, 2.5e-3 * c_ref)
+    by_key: dict[tuple[str, int], list[tuple[np.ndarray, float, float]]] = {}
     for v in violations:
         gname = v.get("group")
         wface = v.get("wake_face")
@@ -961,22 +1037,32 @@ def _deflect_wall_violations(current, candidate, violations, grids, lengths, wal
             continue
         group = group_map[gname]
         anchors = set(int(a) for a in group.wake_attachment_nodes)
-        n_out = wall_unit[int(wall_f)]
+        wf_i = int(wface)
+        wl_i = int(wall_f)
+        n_out = wall_unit[wl_i]
         depth = max(float(v.get("depth", 0.0)), 0.0)
         # Cap single deflection to avoid jumping across an airfoil; iterate gently instead.
-        mag = min(max(depth + 0.25 * clearance_len, base_push), max(2.0 * clearance_len, 0.10 * current.numerical_chord))
-        delta = mag * n_out
-        for node in group.wake_faces[int(wface)]:
+        mag = min(max(depth + 0.25 * clearance_len, base_push), max(2.0 * clearance_len, 0.10 * c_ref))
+        up_side = 0.0
+        if wall_ctrs is not None:
+            wf_pts = candidate[gname][group.wake_faces[wf_i]]
+            p_up = wf_pts[int(np.argmin(wf_pts[:, 0]))]
+            up_side = float(np.dot(p_up - wall_ctrs[wl_i], n_out))
+        for node in group.wake_faces[wf_i]:
             node = int(node)
             if node in anchors:
                 continue
-            key = (gname, node)
-            if key not in pushes:
-                pushes[key] = delta.copy()
-                counts[key] = 1
-            else:
-                pushes[key] += delta
-                counts[key] += 1
+            by_key.setdefault((gname, node), []).append((n_out, mag, up_side))
+    for key, entries in by_key.items():
+        if len(entries) >= 2 and wall_ctrs is not None:
+            near_entries = [e for e in entries if e[2] >= -1e-4 * c_ref]
+            if near_entries:
+                entries = near_entries
+        vec = np.zeros(3, dtype=float)
+        for n_out, mag, _ in entries:
+            vec += mag * n_out
+        pushes[key] = vec
+        counts[key] = len(entries)
     if not pushes:
         return False
     touched = set()
@@ -1746,7 +1832,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         targets = mixed or plain
         record["accelerated"] = mixed is not None
         reason="geometry"
-        max_attempts = 14
+        max_attempts = 10
         local_clip_tried = False
         audit = None
         for attempt in range(max_attempts):
@@ -1786,15 +1872,16 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                                        allow_inter_group_crossing=allow_inter_wake_crossing)
                 # Layer 2 fallback: when a coarse triangle grazes a downstream wall, locally
                 # deflect only the violating wake-face vertices along that wall's outward normal.
-                if attempt < 5 and audit['reason'] == 'wall' and wall_data is not None:
+                if attempt < 4 and audit['reason'] == 'wall' and wall_data is not None:
                     trial_c = {k: v.copy() for k, v in candidate.items()}
                     trial_aud = audit
-                    for _ in range(4):
+                    for _ in range(3):
                         viols = trial_aud['detail']['contacts'].get('violations') or []
                         prev_vc = int(trial_aud['detail']['contacts'].get('violations_count', len(viols)))
                         prev_wd = float(trial_aud['detail']['contacts'].get('worst_depth', float('inf')))
                         if not _deflect_wall_violations(current, trial_c, viols, grids, lengths,
-                                                        wall_data[1], base_clearance, mirror=mirror):
+                                                        wall_data[1], base_clearance, mirror=mirror,
+                                                        wall_tris=wall_data[0]):
                             break
                         revalid = True
                         for group in current.groups:
@@ -1821,10 +1908,10 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                             break
                         if audit['reason'] != 'wall':
                             break
-                if attempt < 6 and valid and audit['reason'] in ('intersection', 'fold'):
+                if attempt < 4 and valid and audit['reason'] in ('intersection', 'fold'):
                     trial_c = {k: v.copy() for k, v in candidate.items()}
                     trial_aud = audit
-                    for _ in range(5):
+                    for _ in range(3):
                         if not _untwist_ribbon_folds(current, trial_c, trial_aud, grids, lengths, mirror=mirror):
                             break
                         revalid = True

@@ -51,7 +51,12 @@ def test_parse_size_list_and_benchmark_catalog():
 
 @pytest.mark.parametrize(
     "bench_id",
-    [item["id"] for item in benchmarks.list_benchmarks()],
+    [
+        pytest.param(item["id"], marks=pytest.mark.macro)
+        if item["id"].startswith(("freeass:", "dataset:"))
+        else item["id"]
+        for item in benchmarks.list_benchmarks()
+    ],
 )
 def test_load_benchmark_job_populates_geometry_mesh_cp_and_readonly(tmp_path, monkeypatch, bench_id):
     monkeypatch.setattr(pipeline, "RUNS", tmp_path)
@@ -120,6 +125,7 @@ def test_multi_lifting_serialization_and_solve_runner_euler(tmp_path):
     assert len(res["field"]["cp"]) == 264
 
 
+@pytest.mark.macro
 def test_pipeline_multi_density_mesh_convergence_on_euler_tapered(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "RUNS", tmp_path)
     ro_job = pipeline.new_job()

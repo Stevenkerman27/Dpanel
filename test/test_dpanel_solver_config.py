@@ -62,8 +62,8 @@ def _scale_mesh(mesh, scale: float):
 def test_dpanel_solver_config_schema_validation_and_fingerprint(tmp_path: Path):
     cfg = load_dpanel_solver_config()
     assert cfg.schema == DPANEL_SOLVER_SCHEMA_ID
-    assert cfg.config_version == "dpanel_solver_v5"
-    assert cfg.solver_code_version == "p1_galerkin_v5"
+    assert cfg.config_version == "dpanel_solver_v6"
+    assert cfg.solver_code_version == "p1_galerkin_v6"
     assert cfg.wake_mesh.wake_panels == 6
     assert cfg.vortex_core.core_mode == "local_chord_te_floor"
     assert cfg.free_wake.intersection_guard is True

@@ -223,3 +223,50 @@ def test_bwb_steep_fillet_step_merges_into_single_full_span_ridge():
     assert len(mesh.groups) == 1
     assert mesh.groups[0].contact_pairs is None
     assert len(mesh.groups[0].te_pairs) == 2 * (len(y_st) - 1) - 1
+
+
+@pytest.mark.macro
+def test_multibody_carry_over_bridges_stay_local_and_consistent():
+    """Verify freeAss multi-body main wings keep local carry-over bridges without tailcone detours."""
+    pytest.importorskip("gmsh")
+    from panel.neural import build_panel_mesh, load_dpanel_solver_config
+    from panel.universal_mesher import freeass_spec_to_geometry3d, mesh_geometry_universal
+    from tools.neural.freeass_sampler import sample_freeass_aircraft_spec
+
+    scfg = load_dpanel_solver_config()
+    conv_counts = {}
+    for fam, sd, ms in (
+        ("canard_layout", 101, 1.0),
+        ("conventional_wing_prop", 101, 1.0),
+        ("conventional_wing_prop", 101, 0.52),
+        ("conventional_wing_prop", 202, 1.0),
+        ("twin_boom_bridge", 202, 1.0),
+        ("twin_fuselage", 202, 1.0),
+    ):
+        sp = sample_freeass_aircraft_spec(fam, seed=sd)
+        cref = float(sp["reference_chord"])
+        x, f, meta = mesh_geometry_universal(
+            freeass_spec_to_geometry3d(sp), mesh_scale=ms, half_model=True, return_meta=True
+        )
+        cm = build_panel_mesh(
+            x, f,
+            ref_area=float(sp["reference_area"]),
+            ref_chord=cref,
+            ref_point=tuple(float(v) for v in sp["reference_point"]),
+            symmetry=True,
+            solver_config=scfg,
+            component_id=meta.get("face_component_id"),
+        )
+        if fam == "conventional_wing_prop" and sd == 101:
+            conv_counts[ms] = len(cm.groups)
+        bridged = [g for g in cm.groups if g.contact_pairs is not None and len(g.contact_pairs) > 0]
+        assert len(bridged) >= 1, f"{fam} s={sd} ms={ms} lost all carry-over bridges (groups={len(cm.groups)})"
+        for g in bridged:
+            att = g.wake_xyz[g.wake_attachment_nodes]
+            br_mask = np.count_nonzero(g.gamma_hat[g.wake_attachment_nodes], axis=1) > 1
+            if np.any(br_mask):
+                x_span_br = float(np.ptp(att[br_mask, 0]))
+                assert x_span_br < 1.2 * cref, (
+                    f"{fam} s={sd} ms={ms} {g.name} bridge detoured {x_span_br:.3f}m (> 1.2 * {cref:.3f}m)"
+                )
+    assert conv_counts[1.0] == conv_counts[0.52], f"conventional_wing_prop s=101 group flip: {conv_counts}"

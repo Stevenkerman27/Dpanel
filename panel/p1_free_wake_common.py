@@ -29,7 +29,11 @@ class Anderson:
         dy, dr = np.diff(np.array(self.history), axis=0).transpose(1, 2, 0)
         gram = dr.T @ dr
         r_norm2 = float(r_last @ r_last)
-        ridge = max(float(np.trace(gram)) * 1e-8, r_norm2 * 1e-6, 1e-30)
+        ridge = (
+            max(float(np.trace(gram)) * 1e-12, 1e-30)
+            if len(gram) == 1
+            else max(float(np.trace(gram)) * 1e-8, r_norm2 * 1e-6, 1e-30)
+        )
         coef = np.linalg.solve(gram + ridge * np.eye(len(gram)), dr.T @ r_last)
         x_aa = y - (dy @ coef).reshape(y.shape)
         plain_step = float(np.sqrt(r_norm2))

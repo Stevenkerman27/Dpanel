@@ -14,7 +14,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import json
+import multiprocessing
 from pathlib import Path
 import sys
 import time
@@ -325,6 +327,62 @@ def run_saved_regressions(alphas: tuple[float, ...], scfg, dev: str, solve_dev: 
     return out
 
 
+def _run_single_family_sweep_task(task: tuple[str, int, tuple[float, ...], dict[str, Any] | None]) -> dict[str, Any]:
+    """Top-level picklable worker for one (family, seed) aircraft sweep."""
+    fam, sd, alphas, sp_override = task
+    scfg = load_dpanel_solver_config()
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    solve_dev = preferred_solve_device(dev)
+    rec: dict[str, Any] = dict(family=fam, seed=int(sd))
+    try:
+        sp = sp_override if sp_override is not None else sample_freeass_aircraft_spec(fam, seed=sd)
+        t_m0 = time.perf_counter()
+        x, f, meta = mesh_geometry_universal(freeass_spec_to_geometry3d(sp), half_model=True, return_meta=True)
+        t_mesh = time.perf_counter() - t_m0
+        q = compute_mesh_quality_metrics(x, f)
+        cm = build_panel_mesh(
+            x, f,
+            ref_area=float(sp["reference_area"]),
+            ref_chord=float(sp["reference_chord"]),
+            ref_point=tuple(float(v) for v in sp["reference_point"]),
+            symmetry=True,
+            solver_config=scfg,
+            component_id=meta.get("face_component_id"),
+        )
+        sw = _solve_alpha_sweep(cm, alphas, scfg=scfg, dev=dev, solve_dev=solve_dev)
+        rec.update(
+            dict(
+                sampler_source=str(sp.get("sampler_source", "")),
+                n_faces=int(len(f)),
+                watertight=bool(meta["half_stats"]["watertight"]),
+                groups=len(cm.groups),
+                mesh_seconds=round(t_mesh, 3),
+                mesh_quality=q,
+                sweep=sw,
+            )
+        )
+    except Exception as exc:
+        rec["error"] = f"{type(exc).__name__}: {exc}"
+    return rec
+
+
+def _print_sweep_rec(rec: dict[str, Any]) -> None:
+    fam = rec["family"]
+    sd = rec["seed"]
+    if "error" in rec:
+        print(f"[sweep] {fam:25s} s={sd} BUILD_FAILED: {rec['error']}", flush=True)
+        return
+    q = rec["mesh_quality"]
+    sw = rec["sweep"]
+    print(
+        f"[sweep] {fam:25s} s={sd} faces={rec['n_faces']:4d} p95={q['p95_ar']:4.2f} max={q['max_ar']:5.2f} "
+        f">15={q['pct_ar_gt_15']:4.2f}% grps={rec['groups']} L1={sw['n_converged']}/{sw['n_total']} "
+        f"corr={sw['cl_corr_vs_fixed'] if sw['cl_corr_vs_fixed'] is not None else float('nan'):.3f} "
+        f"t={sw['seconds_total']:.1f}s",
+        flush=True,
+    )
+
+
 def run_family_sweeps(
     alphas: tuple[float, ...],
     seeds: tuple[int, ...],
@@ -333,56 +391,38 @@ def run_family_sweeps(
     solve_dev: str,
     specs_map: dict[str, Any] | None = None,
     families: tuple[str, ...] = ALL_FREEASS_FAMILIES,
+    workers: int = 1,
 ) -> dict[str, Any]:
-    cases: list[dict[str, Any]] = []
-    tot_solves = 0
-    tot_conv = 0
-    tot_build_fail = 0
-    for fam in families:
-        for sd in seeds:
-            tot_solves_case = len(alphas)
-            tot_solves += tot_solves_case
-            rec: dict[str, Any] = dict(family=fam, seed=int(sd))
-            try:
-                sp = _get_spec(fam, sd, specs_map)
-                t_m0 = time.perf_counter()
-                x, f, meta = mesh_geometry_universal(freeass_spec_to_geometry3d(sp), half_model=True, return_meta=True)
-                t_mesh = time.perf_counter() - t_m0
-                q = compute_mesh_quality_metrics(x, f)
-                cm = build_panel_mesh(
-                    x, f,
-                    ref_area=float(sp["reference_area"]),
-                    ref_chord=float(sp["reference_chord"]),
-                    ref_point=tuple(float(v) for v in sp["reference_point"]),
-                    symmetry=True,
-                    solver_config=scfg,
-                    component_id=meta.get("face_component_id"),
-                )
-                sw = _solve_alpha_sweep(cm, alphas, scfg=scfg, dev=dev, solve_dev=solve_dev)
-                tot_conv += int(sw["n_converged"])
-                rec.update(
-                    dict(
-                        sampler_source=str(sp.get("sampler_source", "")),
-                        n_faces=int(len(f)),
-                        watertight=bool(meta["half_stats"]["watertight"]),
-                        groups=len(cm.groups),
-                        mesh_seconds=round(t_mesh, 3),
-                        mesh_quality=q,
-                        sweep=sw,
-                    )
-                )
-                print(
-                    f"[sweep] {fam:25s} s={sd} faces={len(f):4d} p95={q['p95_ar']:4.2f} max={q['max_ar']:5.2f} "
-                    f">15={q['pct_ar_gt_15']:4.2f}% grps={len(cm.groups)} L1={sw['n_converged']}/{sw['n_total']} "
-                    f"corr={sw['cl_corr_vs_fixed'] if sw['cl_corr_vs_fixed'] is not None else float('nan'):.3f} "
-                    f"t={sw['seconds_total']:.1f}s",
-                    flush=True,
-                )
-            except Exception as exc:
-                tot_build_fail += 1
-                rec["error"] = f"{type(exc).__name__}: {exc}"
-                print(f"[sweep] {fam:25s} s={sd} BUILD_FAILED: {exc}", flush=True)
+    del scfg, dev, solve_dev
+    tasks = [
+        (fam, int(sd), alphas, (specs_map.get(f"{fam}:{int(sd)}") if specs_map is not None else None))
+        for fam in families
+        for sd in seeds
+    ]
+    tot_solves = len(tasks) * len(alphas)
+    if workers > 1 and len(tasks) > 1:
+        results_by_key: dict[tuple[str, int], dict[str, Any]] = {}
+        ctx = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=int(workers), mp_context=ctx) as ex:
+            fut_map = {ex.submit(_run_single_family_sweep_task, t): (t[0], t[1]) for t in tasks}
+            for fut in as_completed(fut_map):
+                key = fut_map[fut]
+                try:
+                    rec = fut.result()
+                except Exception as exc:
+                    rec = dict(family=key[0], seed=key[1], error=f"{type(exc).__name__}: {exc}")
+                results_by_key[key] = rec
+                _print_sweep_rec(rec)
+        cases = [results_by_key[(t[0], t[1])] for t in tasks]
+    else:
+        cases = []
+        for t in tasks:
+            rec = _run_single_family_sweep_task(t)
+            _print_sweep_rec(rec)
             cases.append(rec)
+
+    tot_conv = sum(int(c["sweep"]["n_converged"]) for c in cases if "sweep" in c)
+    tot_build_fail = sum(1 for c in cases if "error" in c)
 
     face_counts = [c["n_faces"] for c in cases if "n_faces" in c]
     p95_vals = [c["mesh_quality"]["p95_ar"] for c in cases if "mesh_quality" in c]
@@ -485,6 +525,7 @@ def main() -> None:
     parser.add_argument("--alphas", type=str, default="-5,0,4,8,12,16,20")
     parser.add_argument("--specs-json", type=Path, default=None, help="Optional pre-exported freeAss v9 teacher specs JSON")
     parser.add_argument("--families", type=str, default="", help="Optional comma-separated subset of freeAss families")
+    parser.add_argument("--workers", type=int, default=1, help="Parallel worker processes for family_sweeps")
     parser.add_argument("--skip-convergence", action="store_true")
     parser.add_argument("--skip-regressions", action="store_true")
     parser.add_argument("--skip-sweeps", action="store_true")
@@ -525,7 +566,9 @@ def main() -> None:
     if not args.skip_regressions:
         report["saved_regressions"] = run_saved_regressions(alphas, scfg, dev, solve_dev, specs_map)
     if not args.skip_sweeps:
-        report["family_sweeps"] = run_family_sweeps(alphas, seeds, scfg, dev, solve_dev, specs_map, families=families)
+        report["family_sweeps"] = run_family_sweeps(
+            alphas, seeds, scfg, dev, solve_dev, specs_map, families=families, workers=max(1, int(args.workers))
+        )
     if not args.skip_core:
         report["core_sensitivity"] = run_core_sensitivity(scfg, dev, solve_dev, specs_map)
 

@@ -173,6 +173,7 @@ def test_single_body_bwb_paradigms_and_dual_p1_projection():
     assert "CDi" in res_g and float(res_g["CDi"]) > 0.0
 
 
+@pytest.mark.macro
 @pytest.mark.parametrize(
     "family",
     [
@@ -221,6 +222,7 @@ def test_freeass_aircraft_watertight_and_wake_valid(family: str):
     assert not aud["reason"] and not aud["detail"]["contacts"]["pre_existing"], f"{family} freestream_wake(8 deg) hit downstream wall: {aud['reason']}"
 
 
+@pytest.mark.macro
 def test_half_model_neural_bridge_invariance_and_random_freeass_sampling():
     import torch
     from panel.neural import (
@@ -321,6 +323,7 @@ def test_half_model_neural_bridge_invariance_and_random_freeass_sampling():
         assert len(r_rec["field"]["cp"]) == len(m_rec["faces"]) > 500
 
 
+@pytest.mark.macro
 def test_exact_outer_envelope_and_gmsh_session_preservation():
     """Half-model meshing must match exact outer envelope (span & projected area), preserve caller Gmsh models, and emit freeAss component_id."""
     import gmsh
@@ -400,6 +403,7 @@ def test_exact_outer_envelope_and_gmsh_session_preservation():
     assert cm_tb.half_model is True and len(cm_tb.groups) >= 1
 
 
+@pytest.mark.macro
 def test_unified_geometry_only_entrypoint_invariance():
     """Verify zero non-geometric tag leakage, constant wake-group count across refinement, and auto kink detection."""
     import copy
@@ -464,6 +468,7 @@ def test_unified_geometry_only_entrypoint_invariance():
     assert min_err_frac < 0.02, f"Expected kink error < 2% span, got {min_err_frac:.4f} (detected={det})"
 
 
+@pytest.mark.macro
 def test_step2_seam_comp_id_budget_and_stub_filtering():
     """Verify exact topological face_component_id, multi-body face budget, twin_fuselage AR, and box-wing auto-TE."""
     pytest.importorskip("gmsh")
@@ -551,6 +556,7 @@ def test_step2_seam_comp_id_budget_and_stub_filtering():
             )
 
 
+@pytest.mark.macro
 def test_v11_low_ar_thick_delta_adaptive_collar_tip_and_tap_preview():
     """Regression coverage for v11: ultra-low-AR thick delta, adaptive LE layers, swept CFD tip cap, and swept tap preview."""
     from panel.universal_mesher import Geometry3D, _is_single_horizontal_lifting_body, mesh_geometry_universal
@@ -648,6 +654,7 @@ def test_v11_low_ar_thick_delta_adaptive_collar_tip_and_tap_preview():
     assert d2_rms < 0.03, f"Expected smooth LE preview Cp (d2_rms < 0.03), got {d2_rms:.4f}"
 
 
+@pytest.mark.macro
 def test_v12_unified_multibody_convergence_junction_quality_and_twin_boom_wake():
     """Regression coverage for v12: v9 freeAss floors, unified multi-body resolution, junction slivers, and twin-boom wake."""
     pytest.importorskip("gmsh")
@@ -730,3 +737,112 @@ def test_v12_unified_multibody_convergence_junction_quality_and_twin_boom_wake()
         )
         cls.append(float(st["CL"]))
     assert all(b > a for a, b in zip(cls[:-1], cls[1:])), f"Expected monotonic CL(alpha), got {cls}"
+
+
+def test_trisurface_wingtip_closure_fidelity():
+    """Verify TriSurface3D routes revolved round tips to cfd_conformal_cap, sharp deltas to exact_apex_extension, and flat tips to flat_exact_cap."""
+    pytest.importorskip("gmsh")
+    from panel.loft_mesh import le_fractions, loft_sections_symmetric, section_to_ring
+    from panel.universal_mesher import Geometry3D, _surface_projector, mesh_geometry_universal
+
+    def _naca0012(u: np.ndarray) -> np.ndarray:
+        yt = 0.60 * (0.2969 * np.sqrt(np.clip(u, 0.0, 1.0)) - 0.1260 * u - 0.3516 * u**2 + 0.2843 * u**3 - 0.1036 * u**4)
+        yt[(u <= 1e-12) | (u >= 1.0 - 1e-12)] = 0.0
+        return yt
+
+    def _half_pos_faces(xyz_full: np.ndarray, faces_full: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        keep = xyz_full[faces_full, 1].mean(axis=1) >= -1e-9
+        f_sub = faces_full[keep]
+        used, inv = np.unique(f_sub, return_inverse=True)
+        return xyz_full[used], inv.reshape(f_sub.shape)
+
+    # 1. Flat-tipped wing (genuinely planar endplate at y = 1.6) -> flat_exact_cap
+    u = le_fractions(24, 0.60)
+    rings_flat = []
+    for yj in np.linspace(0.0, 1.6, 17):
+        xl = 0.2 * yj
+        ch = 1.0 - 0.25 * yj
+        yt = ch * _naca0012(u)
+        rings_flat.append(section_to_ring(xl + ch * u, float(yj), yt, -yt))
+    xf_full, ff_full = loft_sections_symmetric(rings_flat, cap=False)
+    # Cap both tips flat in their exact tip planes (y = +-1.6)
+    xf_l = xf_full.tolist()
+    ff_l = ff_full.tolist()
+    y_f_max = float(xf_full[:, 1].max())
+    for sgn in (1.0, -1.0):
+        ring_idx = np.flatnonzero(np.abs(xf_full[:, 1] - sgn * y_f_max) < 1e-6)
+        # Build flat fan from ring centroid in y = sgn * y_f_max
+        ctr = xf_full[ring_idx].mean(axis=0)
+        ctr[1] = sgn * y_f_max
+        c_id = len(xf_l)
+        xf_l.append(ctr.tolist())
+        ang = np.arctan2(xf_full[ring_idx, 2] - ctr[2], xf_full[ring_idx, 0] - ctr[0])
+        ord_i = ring_idx[np.argsort(ang)]
+        for a, b in zip(ord_i, np.roll(ord_i, -1)):
+            ff_l.append([c_id, int(b), int(a)] if sgn > 0 else [c_id, int(a), int(b)])
+    xf, ff = _half_pos_faces(np.asarray(xf_l, dtype=np.float64), np.asarray(ff_l, dtype=np.int64))
+    xh_f, fh_f, meta_f = mesh_geometry_universal(Geometry3D.from_surface(xf, ff), target_faces=1200, half_model=True, return_meta=True)
+    assert meta_f["half_stats"]["watertight"] is True
+    assert meta_f["tip_closure_mode"] == "flat_exact_cap"
+    assert float(xh_f[:, 1].max()) == pytest.approx(1.6, abs=1e-3)
+
+    # 2. Sharp delta wing (c_tip < 0.02 * c_root, no revolved cap) -> exact_apex_extension
+    rings_delta = []
+    for yj in np.linspace(0.0, 1.0, 21):
+        xl = 1.8 * yj
+        xt = 1.82
+        ch = max(xt - xl, 0.008)
+        yt = ch * _naca0012(u)
+        rings_delta.append(section_to_ring(xl + ch * u, float(yj), yt, -yt))
+    xd_full, fd_full = loft_sections_symmetric(rings_delta, cap=False)
+    xd_l = xd_full.tolist()
+    fd_l = fd_full.tolist()
+    y_d_max = float(xd_full[:, 1].max())
+    for sgn in (1.0, -1.0):
+        ring_idx = np.flatnonzero(np.abs(xd_full[:, 1] - sgn * y_d_max) < 1e-6)
+        ctr = xd_full[ring_idx].mean(axis=0)
+        ctr[1] = sgn * y_d_max
+        c_id = len(xd_l)
+        xd_l.append(ctr.tolist())
+        ang = np.arctan2(xd_full[ring_idx, 2] - ctr[2], xd_full[ring_idx, 0] - ctr[0])
+        ord_i = ring_idx[np.argsort(ang)]
+        for a, b in zip(ord_i, np.roll(ord_i, -1)):
+            fd_l.append([c_id, int(b), int(a)] if sgn > 0 else [c_id, int(a), int(b)])
+    xd, fd = _half_pos_faces(np.asarray(xd_l, dtype=np.float64), np.asarray(fd_l, dtype=np.int64))
+    xh_d, fh_d, meta_d = mesh_geometry_universal(Geometry3D.from_surface(xd, fd), target_faces=1200, half_model=True, return_meta=True)
+    assert meta_d["half_stats"]["watertight"] is True
+    assert meta_d["tip_closure_mode"] == "exact_apex_extension"
+    assert float(xh_d[:, 1].max()) / float(xd[:, 1].max()) == pytest.approx(1.0, abs=1e-4)
+
+    # 3. Revolved 3D rounded wingtip -> cfd_conformal_cap with tight RMS conformity (< 2e-3 * c_root)
+    y_sh = 1.5
+    c_tip = 0.65
+    xl_tip = 0.30
+    rings_rnd = []
+    for yj in np.linspace(0.0, y_sh, 15):
+        xl = 0.2 * yj
+        ch = 1.0 - (1.0 - c_tip) * (yj / y_sh)
+        yt = ch * _naca0012(u)
+        rings_rnd.append(section_to_ring(xl + ch * u, float(yj), yt, -yt))
+    yt_tip = c_tip * _naca0012(u)
+    ht_max = float(yt_tip.max())
+    for th in np.linspace(0.0, 0.5 * math.pi, 9)[1:]:
+        ct = max(math.cos(th), 1e-3)
+        st = math.sin(th)
+        yj = y_sh + ht_max * st
+        yt = yt_tip * ct
+        rings_rnd.append(section_to_ring(xl_tip + c_tip * u, float(yj), yt, -yt))
+    xr_full, fr_full = loft_sections_symmetric(rings_rnd, cap=True)
+    xr, fr = _half_pos_faces(xr_full, fr_full)
+    xh_r, fh_r, meta_r = mesh_geometry_universal(Geometry3D.from_surface(xr, fr), target_faces=1400, half_model=True, return_meta=True)
+    assert meta_r["half_stats"]["watertight"] is True
+    assert meta_r["tip_closure_mode"] == "cfd_conformal_cap"
+    y_raw_max = float(xr[:, 1].max())
+    assert float(xh_r[:, 1].max()) / y_raw_max == pytest.approx(1.0, abs=2e-3)
+    cap_pts = xh_r[xh_r[:, 1] > y_sh + 0.05 * ht_max]
+    assert len(cap_pts) > 0
+    proj_raw = _surface_projector(xr, fr, k_cand=8)
+    dists = [float(np.linalg.norm(p - proj_raw(p)[0])) for p in cap_pts]
+    rms_dev = float(np.sqrt(np.mean(np.square(dists))))
+    assert rms_dev < 2e-3 * 1.0, f"Expected revolved tip RMS deviation < 2e-3, got {rms_dev:.5f}"
+

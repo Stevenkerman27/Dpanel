@@ -2407,7 +2407,7 @@ def _build_exact_apex_extension(
                 out_faces.append([int(prev_up[k]), int(prev_lo[k]), int(prev_lo[k + 1])])
                 out_faces.append([int(prev_up[k]), int(prev_lo[k + 1]), int(prev_up[k + 1])])
             out_faces.insert(len(out_faces) - 2 * max(nc_end - 2, 0), [int(prev_lo[1]), int(prev_up[0]), int(prev_up[1])])
-            out_faces.append([int(prev_up[nc_end - 1]), int(prev_lo[nc_end - 1]), int(prev_up[nc_end])])
+            out_faces.append([int(prev_lo[nc_end - 1]), int(prev_up[nc_end - 1]), int(prev_up[nc_end])])
     return out_faces
 
 
@@ -3356,16 +3356,19 @@ def build_planform_collar_gmsh5_mesh(
         x_te_tip = float(xt_p[-1])
         c_tip_sh = max(x_te_tip - x_le_tip, 1e-6)
         tip_proj = None
+        tip_scale = np.array([1.0, 1.0, 1.0], dtype=np.float64)
         if use_cfd_tip_cap:
             m_sw = ys_p >= 0.88 * y_tip
             if int(m_sw.sum()) >= 2 and float(ys_p[m_sw][-1] - ys_p[m_sw][0]) > 1e-6:
                 sl_le_tip = float(np.polyfit(ys_p[m_sw], xl_p[m_sw], 1)[0])
                 sl_te_tip = float(np.polyfit(ys_p[m_sw], xt_p[m_sw], 1)[0])
+            k_y_tip = max(3.5, 1.6 * math.hypot(1.0, max(abs(sl_le_tip), abs(sl_te_tip))))
+            tip_scale = np.array([1.0, k_y_tip, 1.0], dtype=np.float64)
             ts_arr = np.asarray(tip_surface_tris, dtype=np.float64).reshape(-1, 3, 3)
             if len(ts_arr) > 0:
                 tip_pts_flat = ts_arr.reshape(-1, 3)
                 tip_f_flat = np.arange(len(tip_pts_flat), dtype=np.int64).reshape(-1, 3)
-                tip_proj = _surface_projector(tip_pts_flat, tip_f_flat, k_cand=8)
+                tip_proj = _surface_projector(tip_pts_flat * tip_scale, tip_f_flat, k_cand=12)
 
         grid_t = np.empty((nc_tip + 1, cap_strips + 1), dtype=np.int64)
         grid_t[0, :] = tip_up_chain[0]
@@ -3384,6 +3387,7 @@ def build_planform_collar_gmsh5_mesh(
             xm_tip = 0.5 * (float(pu[0]) + float(pl[0]))
             xi_i = float(np.clip((xm_tip - x_le_tip) / c_tip_sh, 0.0, 1.0))
             sl_x_i = (1.0 - xi_i) * sl_le_tip + xi_i * sl_te_tip
+            prev_cap_z = float(pu[2])
             for k in range(1, cap_strips):
                 if flat_cap:
                     fk = k / float(cap_strips)
@@ -3404,16 +3408,42 @@ def build_planform_collar_gmsh5_mesh(
                     )
                     pt_cap = pt_init
                     if tip_proj is not None and dy_k > 1e-9:
-                        p_hit, _ = tip_proj(pt_init)
+                        p_hit_sc, _ = tip_proj(pt_init * tip_scale)
+                        p_hit = np.asarray(p_hit_sc, dtype=np.float64) / tip_scale
+                        z_hi_lim = prev_cap_z - 1e-6 * ht_tip
+                        z_lo_lim = float(pl[2]) + 1e-6 * ht_tip
                         if (
-                            float(np.linalg.norm(p_hit - pt_init)) <= 1.25 * max(dy_cap_exact, ht_tip_max)
-                            and float(p_hit[1]) >= y_sh_pt + 0.10 * dy_cap_exact
+                            float(np.linalg.norm(p_hit - pt_init)) <= 1.35 * max(dy_cap_exact, ht_tip_max)
+                            and y_sh_pt + 1e-4 * dy_cap_exact <= float(p_hit[1]) <= float(y_max_design) + 1e-7
+                            and z_lo_lim < float(p_hit[2]) < z_hi_lim
+                            and float(p_hit[0]) > prev_cap_x[k - 1] + 1e-6 * c_tip_sh
                         ):
-                            pt_cap = 0.35 * pt_init + 0.65 * p_hit
-                            pt_cap[1] = float(np.clip(pt_cap[1], y_sh_pt + 0.12 * dy_cap_exact, float(y_max_design)))
-                    if pt_cap[0] <= prev_cap_x[k - 1] + 1e-6 * c_tip_sh:
-                        pt_cap[0] = prev_cap_x[k - 1] + 1e-6 * c_tip_sh
-                    prev_cap_x[k - 1] = float(pt_cap[0])
+                            pt_cap = p_hit.copy()
+                            prev_cap_x[k - 1] = float(pt_cap[0])
+                            prev_cap_z = float(pt_cap[2])
+                        else:
+                            if float(p_hit[1]) >= y_sh_pt + 0.04 * dy_cap_exact and float(np.linalg.norm(p_hit - pt_init)) <= 1.35 * max(dy_cap_exact, ht_tip_max):
+                                pt_cap = p_hit.copy()
+                                pt_cap[1] = float(np.clip(pt_cap[1], y_sh_pt + 0.05 * dy_cap_exact, float(y_max_design)))
+                            if pt_cap[0] <= prev_cap_x[k - 1] + 1e-6 * c_tip_sh:
+                                pt_cap[0] = prev_cap_x[k - 1] + 1e-6 * c_tip_sh
+                            prev_cap_x[k - 1] = float(pt_cap[0])
+                            if pt_cap[2] > z_hi_lim:
+                                pt_cap[2] = z_hi_lim if z_hi_lim >= z_lo_lim else float(pt_init[2])
+                            elif pt_cap[2] < z_lo_lim:
+                                pt_cap[2] = z_lo_lim if z_lo_lim <= z_hi_lim else float(pt_init[2])
+                            prev_cap_z = float(pt_cap[2])
+                    else:
+                        if pt_cap[0] <= prev_cap_x[k - 1] + 1e-6 * c_tip_sh:
+                            pt_cap[0] = prev_cap_x[k - 1] + 1e-6 * c_tip_sh
+                        prev_cap_x[k - 1] = float(pt_cap[0])
+                        z_hi_lim = prev_cap_z - 1e-6 * ht_tip
+                        z_lo_lim = float(pl[2]) + 1e-6 * ht_tip
+                        if pt_cap[2] > z_hi_lim:
+                            pt_cap[2] = z_hi_lim if z_hi_lim >= z_lo_lim else float(pt_init[2])
+                        elif pt_cap[2] < z_lo_lim:
+                            pt_cap[2] = z_lo_lim if z_lo_lim <= z_hi_lim else float(pt_init[2])
+                        prev_cap_z = float(pt_cap[2])
                 else:
                     th = math.pi * k / cap_strips
                     st = 1.0 if (2 * k == cap_strips) else math.sin(th)
@@ -5849,6 +5879,7 @@ def _extract_single_sheet_from_trisurface(
         & (xi_c >= 0.18)
         & (xi_c <= 0.82)
         & (p_nrm[:, 1] > 0.65)
+        & ((p_nrm[:, 1] < 0.992) | ((ty1_a - ty0_a) > 1e-4 * max(y_max_raw, 1.0)))
         & (np.abs(p_nrm[:, 2]) < 0.85)
     )
 
@@ -5919,15 +5950,6 @@ def _extract_single_sheet_from_trisurface(
 
     c_root_raw = max(float(pf_raw[0, 1] - pf_raw[0, 0]), 1e-4)
     eval_zu_zl = _make_fast_xy_skin_evaluator(up_tris, lo_tris, c_root_raw, min_half_thickness_ratio)
-    if tip_tris_cfd is None:
-        _, _, _, y_sh_chk = _auto_trim_planform_tip(
-            y_probe_raw, pf_raw[:, 0], pf_raw[:, 1], sharp_tip_min_chord_ratio=sharp_tip_min_chord_ratio
-        )
-        if y_sh_chk < y_max_raw - 1e-6 * max(y_max_raw, 1.0) and float(pf_raw[-1, 1] - pf_raw[-1, 0]) > 1e-5 * c_root_raw:
-            band_tip = max(0.015 * y_max_raw, 1e-4)
-            tip_cand = p_tris[ty1_a >= y_sh_chk - band_tip]
-            if len(tip_cand) > 0:
-                tip_tris_cfd = tip_cand
     return y_probe_raw, pf_raw[:, 0], pf_raw[:, 1], eval_zu_zl, tip_tris_cfd, y_max_target_override, auto_trim_flag
 
 
