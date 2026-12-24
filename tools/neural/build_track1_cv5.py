@@ -1,0 +1,958 @@
+"""Build unified 5-fold Track 1 (Fixed-Wake + VJP + features_v4) CV database.
+
+Pools all 4 raw RANS datasets (BlendedNet train+test, Double-Delta train+test,
+OptiWing3D train+val+test, MF-VortexNet train+val) plus optional completed
+local STAR-CCM+ S-A RANS cases into a single zero-leakage 5-fold CV plan
+persisted in ``<out>/fold_plan.json``.
+
+Only the geometries belonging to ``--folds`` are meshed and solved, enabling
+fast 1-fold (``--folds 0``) production and overfitting tests before running
+the remaining 4 folds.
+
+All outputs are strictly positive-``y`` symmetric half-models
+(``half_model=True, symmetry=True, symmetry_factor=2.0``).
+
+Usage on .58 (GPU 0):
+    CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 \\
+        PYTHONPATH=/mnt/sda/zyx/Dpanel /home/ps/miniconda3/bin/python -B -u \\
+        -m tools.neural.build_track1_cv5 \\
+        --data-root /mnt/sda/zyx/Dpanel/data \\
+        --out /mnt/sda/zyx/Dpanel/data/unified_track1_v4 \\
+        --folds 0 --workers 4 --mesh-workers 16 --compute-vjp --device cuda
+"""
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import numpy as np
+import torch
+
+from panel.neural import load_dpanel_solver_config, load_rans_mesh_smoothing_config
+from tools.neural.blendednet_io import (
+    export_blendednet_loft_meshes,
+    load_blendednet_cases,
+    load_blendednet_geom_params,
+    mesh_export_fingerprint,
+    read_blendednet_vtk,
+)
+from tools.neural.external_adapters import (
+    OPTIWING3D_CAD_HALF_SPAN,
+    _build_delta_wing_mesh,
+    _build_optiwing3d_mesh,
+    _load_or_extract_dd_mesh,
+    build_double_delta_specs,
+    build_mf_vortexnet_specs,
+    build_optiwing3d_specs,
+    double_delta_mesh_fingerprint,
+)
+from tools.neural.precompute_engine import (
+    PRECOMPUTE_SCHEMA,
+    AeroCaseSpec,
+    file_sha256,
+    merge_worker_splits,
+    precompute_cases,
+    precompute_config_fingerprint,
+)
+from tools.neural.unified_db import (
+    RANS_DATASETS,
+    UNIFIED_SCHEMA,
+    _assign_stratified_5folds,
+    _verify_cross_fold_isolation,
+)
+
+FOLD_PLAN_SCHEMA = "dpanel_track1_fold_plan_v1"
+DATASET_RAW_SPLITS: dict[str, tuple[str, ...]] = {
+    "blendednet": ("train", "test"),
+    "double_delta": ("train", "test"),
+    "optiwing3d": ("train", "val", "test"),
+    "mf_vortexnet": ("train", "val"),
+}
+
+
+def _params_sha16(params: dict[str, object]) -> str:
+    clean = {str(k): round(float(v), 8) if isinstance(v, (int, float)) else v for k, v in sorted(params.items())}
+    return hashlib.sha256(json.dumps(clean, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _load_quarantine_keys(data_root: Path) -> set[tuple[str, str]]:
+    """Load confirmed raw-CFD defect & transonic exclusions from unified_rans_v1."""
+    q_path = data_root / "unified_rans_v1" / "quarantine_manifest.json"
+    if not q_path.is_file():
+        print(f"[track1_cv5] WARN quarantine manifest not found at {q_path}; proceeding with 0 exclusions.", flush=True)
+        return set()
+    doc = json.loads(q_path.read_text(encoding="utf-8"))
+    keys: set[tuple[str, str]] = set()
+    for row in doc.get("records", ()):
+        ds = str(row.get("dataset", ""))
+        cn = str(row.get("case_name", ""))
+        if ds and cn:
+            keys.add((ds, cn))
+    return keys
+
+
+def _load_npz_mesh(path: Path):
+    with np.load(path, allow_pickle=False) as npz:
+        return (
+            np.asarray(npz["xyz"], dtype=np.float64),
+            np.asarray(npz["faces"], dtype=np.int64),
+            {
+                "face_component_id": np.asarray(npz["face_component_id"], dtype=np.int64),
+                "source_key": str(npz["source_key"]),
+            },
+        )
+
+
+def _load_simple_npz_mesh(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    with np.load(path, allow_pickle=False) as npz:
+        return (
+            np.asarray(npz["xyz"], dtype=np.float64),
+            np.asarray(npz["faces"], dtype=np.int64),
+        )
+
+
+def _read_mesh_failures(out_dir: Path) -> dict[str, list[dict[str, str]]]:
+    path = Path(out_dir) / "mesh_failures.json"
+    if not path.is_file():
+        return {}
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    folds = doc.get("folds")
+    if isinstance(folds, dict):
+        return {str(k): list(v or []) for k, v in folds.items()}
+    return {}
+
+
+def _save_fold_mesh_failures(out_dir: Path, fold_key: str, rows: list[dict[str, str]]) -> Path:
+    path = Path(out_dir) / "mesh_failures.json"
+    folds = _read_mesh_failures(out_dir)
+    folds[str(fold_key)] = list(rows)
+    payload = {"schema": "dpanel_track1_mesh_failures_v1", "folds": folds}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def _save_simple_npz_atomic(out_path: Path, xyz: np.ndarray, faces: np.ndarray, meshing_fp: str) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(f"{out_path.stem}.{os.getpid()}.tmp.npz")
+    np.savez_compressed(
+        tmp_path,
+        xyz=np.asarray(xyz, dtype=np.float64),
+        faces=np.asarray(faces, dtype=np.int64),
+        meshing_fp=np.asarray(str(meshing_fp)),
+    )
+    os.replace(tmp_path, out_path)
+
+
+def _cache_simple_npz_valid(path: Path, expected_fp: str) -> bool:
+    if not path.is_file():
+        return False
+    try:
+        with np.load(path, allow_pickle=False) as npz:
+            return str(npz["meshing_fp"]) == str(expected_fp)
+    except Exception:
+        return False
+
+
+def _collect_all_catalog_entries(
+    data_root: Path,
+    quarantine: set[tuple[str, str]],
+) -> tuple[list[dict[str, object]], dict[str, int]]:
+    """Collect lightweight metadata for all clean raw RANS cases across all 4 datasets."""
+    entries: list[dict[str, object]] = []
+    excluded_by_ds: dict[str, int] = defaultdict(int)
+
+    # 1. BlendedNet (train + test)
+    bn_ext = data_root / "blendednet" / "extracted"
+    if bn_ext.is_dir():
+        for sp in DATASET_RAW_SPLITS["blendednet"]:
+            if not (bn_ext / sp / "case_data.dat").is_file():
+                continue
+            gp_map = load_blendednet_geom_params(bn_ext, sp)
+            cases = load_blendednet_cases(bn_ext, sp, only_existing_vtk=True)
+            for c in cases:
+                qkey = ("blendednet", f"{sp}:{c.case_name}")
+                if qkey in quarantine:
+                    excluded_by_ds["blendednet"] += 1
+                    continue
+                gp = gp_map.get(c.geom_name)
+                if gp is None:
+                    raise RuntimeError(f"Missing geom_params.ini entry for BlendedNet {sp}/{c.geom_name}")
+                g_ent = f"bn_gp_{_params_sha16(gp)}"
+                entries.append(
+                    {
+                        "dataset": "blendednet",
+                        "orig_split": sp,
+                        "raw_case_name": c.case_name,
+                        "raw_geom_name": c.geom_name,
+                        "case_name": f"bn_{sp}_{c.case_name}",
+                        "geom_name": f"bn_{sp}_{c.geom_name}",
+                        "geom_entity": g_ent,
+                        "mesh_sha16": f"ent:blendednet:{g_ent}",
+                    }
+                )
+
+    # 2. Double-Delta (train + test)
+    dd_root = data_root / "double_delta"
+    dd_manifest = dd_root / "dpanel_ready" / "manifest.json"
+    if dd_manifest.is_file():
+        doc = json.loads(dd_manifest.read_text(encoding="utf-8"))
+        for sp in DATASET_RAW_SPLITS["double_delta"]:
+            src_sp = "holdout" if sp == "test" else sp
+            if src_sp not in doc.get("splits", {}):
+                continue
+            seen_cn: dict[str, int] = {}
+            dedup_rows: list[dict] = []
+            for r in doc["splits"][src_sp]["records"]:
+                cn_key = str(r["case_name"])
+                vtu_parent = Path(str(r["surface_vtu"])).parent.name
+                if cn_key not in seen_cn:
+                    seen_cn[cn_key] = len(dedup_rows)
+                    dedup_rows.append(r)
+                else:
+                    pi = seen_cn[cn_key]
+                    pp = Path(str(dedup_rows[pi]["surface_vtu"])).parent.name
+                    if pp.endswith("AOA2") and not vtu_parent.endswith("AOA2"):
+                        dedup_rows[pi] = r
+            for r in dedup_rows:
+                spec_cn = f"dd_{sp}_{r['case_name']}"
+                if ("double_delta", f"{sp}:{spec_cn}") in quarantine:
+                    excluded_by_ds["double_delta"] += 1
+                    continue
+                dv = {str(k): float(v) for k, v in (r.get("design_vars") or {}).items()}
+                g_ent = f"dd_dv_{_params_sha16(dv)}" if dv else f"dd_{r['geom_name']}"
+                entries.append(
+                    {
+                        "dataset": "double_delta",
+                        "orig_split": sp,
+                        "raw_case_name": spec_cn,
+                        "raw_geom_name": f"dd_{r['geom_name']}",
+                        "case_name": spec_cn,
+                        "geom_name": f"dd_{r['geom_name']}",
+                        "geom_entity": g_ent,
+                        "mesh_sha16": f"ent:double_delta:{g_ent}",
+                    }
+                )
+
+    # 3. OptiWing3D (train + val + test)
+    ow_root = data_root / "optiwing3d"
+    if (ow_root / "dpanel_ready" / "manifest.json").is_file():
+        for sp in DATASET_RAW_SPLITS["optiwing3d"]:
+            try:
+                specs, _ = build_optiwing3d_specs(ow_root, sp)
+            except ValueError:
+                continue
+            for s in specs:
+                if ("optiwing3d", f"{sp}:{s.case_name}") in quarantine:
+                    excluded_by_ds["optiwing3d"] += 1
+                    continue
+                g_ent = str((s.extra_meta or {}).get("geom_entity", s.geom_name))
+                entries.append(
+                    {
+                        "dataset": "optiwing3d",
+                        "orig_split": sp,
+                        "raw_case_name": s.case_name,
+                        "raw_geom_name": s.geom_name,
+                        "case_name": s.case_name,
+                        "geom_name": s.geom_name,
+                        "geom_entity": g_ent,
+                        "mesh_sha16": f"ent:optiwing3d:{g_ent}",
+                    }
+                )
+
+    # 4. MF-VortexNet (train + val)
+    mv_root = data_root / "mf_vortexnet"
+    if (mv_root / "dpanel_ready" / "manifest.json").is_file():
+        for sp in DATASET_RAW_SPLITS["mf_vortexnet"]:
+            try:
+                specs, _ = build_mf_vortexnet_specs(mv_root, sp)
+            except ValueError:
+                continue
+            for s in specs:
+                if ("mf_vortexnet", f"{sp}:{s.case_name}") in quarantine:
+                    excluded_by_ds["mf_vortexnet"] += 1
+                    continue
+                g_ent = str((s.extra_meta or {}).get("geom_entity", s.geom_name))
+                entries.append(
+                    {
+                        "dataset": "mf_vortexnet",
+                        "orig_split": sp,
+                        "raw_case_name": s.case_name,
+                        "raw_geom_name": s.geom_name,
+                        "case_name": s.case_name,
+                        "geom_name": s.geom_name,
+                        "geom_entity": g_ent,
+                        "mesh_sha16": f"ent:mf_vortexnet:{g_ent}",
+                    }
+                )
+
+    return entries, dict(excluded_by_ds)
+
+
+def build_or_load_fold_plan(
+    data_root: Path,
+    out_dir: Path,
+    *,
+    seed: int = 42,
+    n_folds: int = 5,
+    overwrite: bool = False,
+) -> dict[str, object]:
+    """Create or load the deterministic zero-leakage 5-fold CV plan BEFORE meshing."""
+    plan_path = out_dir / "fold_plan.json"
+    if plan_path.is_file() and not overwrite:
+        return json.loads(plan_path.read_text(encoding="utf-8"))
+
+    quarantine = _load_quarantine_keys(data_root)
+    entries, excluded_by_ds = _collect_all_catalog_entries(data_root, quarantine)
+    if not entries:
+        raise RuntimeError(f"No clean RANS cases discovered under {data_root}")
+
+    pseudo_recs = [
+        {
+            "dataset": e["dataset"],
+            "geom_name": e["geom_name"],
+            "meta": {"geom_entity": e["geom_entity"]},
+            "mesh_sha16": e["mesh_sha16"],
+        }
+        for e in entries
+    ]
+    ent_to_fold = _assign_stratified_5folds(pseudo_recs, n_folds=n_folds, seed=seed)
+
+    fold_cases: dict[str, list[dict[str, object]]] = {f"fold_{k}": [] for k in range(n_folds)}
+    fold_stats: dict[str, dict[str, int]] = {f"fold_{k}": defaultdict(int) for k in range(n_folds)}
+    for e in entries:
+        ent_uid = f"{e['dataset']}:{e['geom_entity']}"
+        k = int(ent_to_fold[ent_uid])
+        e_out = dict(e)
+        e_out["fold"] = k
+        fold_cases[f"fold_{k}"].append(e_out)
+        fold_stats[f"fold_{k}"][str(e["dataset"])] += 1
+
+    # Strict pre-meshing cross-fold isolation check
+    seen_ent: dict[str, int] = {}
+    for k in range(n_folds):
+        for e in fold_cases[f"fold_{k}"]:
+            ent_uid = f"{e['dataset']}:{e['geom_entity']}"
+            prev = seen_ent.get(ent_uid)
+            if prev is not None and prev != k:
+                raise RuntimeError(f"Pre-mesh entity leakage: {ent_uid} in fold_{prev} and fold_{k}")
+            seen_ent[ent_uid] = k
+
+    plan = {
+        "schema": FOLD_PLAN_SCHEMA,
+        "seed": int(seed),
+        "n_folds": int(n_folds),
+        "total_clean_cases": len(entries),
+        "excluded_by_dataset": excluded_by_ds,
+        "fold_stats": {k: dict(v) for k, v in fold_stats.items()},
+        "ent_to_fold": ent_to_fold,
+        "folds": {
+            f"fold_{k}": [str(e["case_name"]) for e in fold_cases[f"fold_{k}"]]
+            for k in range(n_folds)
+        },
+        "case_meta": {
+            str(e["case_name"]): {
+                "dataset": e["dataset"],
+                "orig_split": e["orig_split"],
+                "geom_name": e["geom_name"],
+                "geom_entity": e["geom_entity"],
+                "fold": e["fold"],
+            }
+            for k in range(n_folds)
+            for e in fold_cases[f"fold_{k}"]
+        },
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmp = plan_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(plan, indent=2), encoding="utf-8")
+    os.replace(tmp, plan_path)
+    print(
+        f"[track1_cv5] Saved fold plan ({len(entries)} clean cases, excluded={excluded_by_ds}) -> {plan_path}",
+        flush=True,
+    )
+    for k in range(n_folds):
+        fk = f"fold_{k}"
+        print(f"[track1_cv5]   {fk}: total={len(plan['folds'][fk])} by_ds={plan['fold_stats'][fk]}", flush=True)
+    return plan
+
+
+def _dd_warm_worker(
+    task: tuple[str, str, float, str, int, float, str, str],
+) -> tuple[str, str, str | None]:
+    cache_p, ref_vtu, bw2, mesh_fp, target_faces, min_ht, geom_name, orig_split = task
+    try:
+        _load_or_extract_dd_mesh(
+            Path(cache_p),
+            Path(ref_vtu),
+            float(bw2),
+            mesh_fp=mesh_fp,
+            target_faces=int(target_faces),
+            min_half_thickness_ratio=float(min_ht),
+            return_meta=False,
+        )
+        return geom_name, orig_split, None
+    except Exception as exc:
+        return geom_name, orig_split, repr(exc)
+
+
+def _ow_warm_worker(
+    task: tuple[str, np.ndarray, np.ndarray, float, str, str, str],
+) -> tuple[str, str, str | None]:
+    cache_p, coords, spans, half_span, meshing_fp, geom_name, orig_split = task
+    cp = Path(cache_p)
+    if _cache_simple_npz_valid(cp, meshing_fp):
+        return geom_name, orig_split, None
+    try:
+        xyz, faces = _build_optiwing3d_mesh(coords, spans, half_span=float(half_span))
+        _save_simple_npz_atomic(cp, xyz, faces, meshing_fp)
+        return geom_name, orig_split, None
+    except Exception as exc:
+        return geom_name, orig_split, repr(exc)
+
+
+def _mv_warm_worker(
+    task: tuple[str, float, str, float, float, str, str, str],
+) -> tuple[str, str, str | None]:
+    cache_p, sweep_deg, naca, c_root, b_half, meshing_fp, geom_name, orig_split = task
+    cp = Path(cache_p)
+    if _cache_simple_npz_valid(cp, meshing_fp):
+        return geom_name, orig_split, None
+    try:
+        xyz, faces = _build_delta_wing_mesh(float(sweep_deg), str(naca), float(c_root), float(b_half))
+        _save_simple_npz_atomic(cp, xyz, faces, meshing_fp)
+        return geom_name, orig_split, None
+    except Exception as exc:
+        return geom_name, orig_split, repr(exc)
+
+
+def _build_fold_specs(
+    data_root: Path,
+    out_dir: Path,
+    plan: dict[str, object],
+    fold_idx: int,
+    *,
+    mesh_workers: int = 16,
+    prepare_meshes: bool = True,
+) -> tuple[list[AeroCaseSpec], dict[str, object]]:
+    """Build ``AeroCaseSpec`` items strictly for ``fold_idx`` and warm meshes in parallel."""
+    f_key = f"fold_{fold_idx}"
+    wanted_names = set(plan["folds"][f_key])
+    case_meta = plan["case_meta"]
+    rcfg = load_rans_mesh_smoothing_config()
+    meshing_fp = rcfg.meshing_fingerprint()
+    specs: list[AeroCaseSpec] = []
+    fold_failures: list[dict[str, str]] = []
+    mesh_cache_root = out_dir / "mesh_cache"
+
+    # 1. BlendedNet
+    bn_ext = data_root / "blendednet" / "extracted"
+    if bn_ext.is_dir():
+        for sp in DATASET_RAW_SPLITS["blendednet"]:
+            if not (bn_ext / sp / "case_data.dat").is_file():
+                continue
+            cases = [c for c in load_blendednet_cases(bn_ext, sp, only_existing_vtk=True) if f"bn_{sp}_{c.case_name}" in wanted_names]
+            if not cases:
+                continue
+            all_gp = load_blendednet_geom_params(bn_ext, sp)
+            needed_g = sorted({c.geom_name for c in cases})
+            sub_gp = {g: all_gp[g] for g in needed_g if g in all_gp}
+            vtk_by_g: dict[str, Path] = {}
+            for c in cases:
+                vtk_by_g.setdefault(c.geom_name, c.vtk_path)
+            m_dir = mesh_cache_root / "blendednet" / sp
+            if prepare_meshes:
+                print(f"[track1_cv5:{f_key}] Exporting {len(sub_gp)} BlendedNet ({sp}) half-meshes (workers={mesh_workers}) ...", flush=True)
+                try:
+                    mesh_paths = export_blendednet_loft_meshes(
+                        sub_gp, m_dir, vtk_paths=vtk_by_g, data_root=data_root, split=sp,
+                        model_vsp3=bn_ext / "model.vsp3", workers=mesh_workers,
+                    )
+                except Exception as batch_exc:
+                    print(f"[track1_cv5:{f_key}] WARN BlendedNet ({sp}) batch export failed ({batch_exc!r}); retrying per geometry ...", flush=True)
+                    mesh_paths = {}
+                    for g in needed_g:
+                        if g not in sub_gp:
+                            continue
+                        try:
+                            one = export_blendednet_loft_meshes(
+                                {g: sub_gp[g]}, m_dir, vtk_paths={g: vtk_by_g[g]},
+                                data_root=data_root, split=sp, model_vsp3=bn_ext / "model.vsp3",
+                                workers=1,
+                            )
+                            mesh_paths.update(one)
+                        except Exception as g_exc:
+                            fold_failures.append({
+                                "dataset": "blendednet",
+                                "geom_name": f"bn_{sp}_{g}",
+                                "orig_split": sp,
+                                "error": repr(g_exc),
+                            })
+                            print(f"[track1_cv5:{f_key}] WARN mesh failed blendednet/{sp}/{g}: {g_exc!r}", flush=True)
+            else:
+                mesh_paths = {g: m_dir / f"{g}.npz" for g in needed_g}
+            loaders = {g: (lambda p=mp: _load_npz_mesh(p)) for g, mp in mesh_paths.items()}
+            for c in cases:
+                if c.geom_name not in loaders:
+                    continue
+                q_cn = f"bn_{sp}_{c.case_name}"
+                q_gn = f"bn_{sp}_{c.geom_name}"
+                specs.append(
+                    AeroCaseSpec(
+                        dataset="blendednet",
+                        split=f_key,
+                        case_name=q_cn,
+                        geom_name=q_gn,
+                        alpha_deg=c.alpha_deg,
+                        mach=c.mach,
+                        reynolds=c.reynolds,
+                        alt_kft=c.alt_kft,
+                        ref_area=1.0,
+                        ref_chord=1.0,
+                        ref_point=(0.0, 0.0, 0.0),
+                        symmetry=True,
+                        loads_rans=(c.cl, c.cd, c.cmy),
+                        integral_mask=(True, True, True),
+                        mesh_loader=loaders[c.geom_name],
+                        surface_loader=lambda p=c.vtk_path: read_blendednet_vtk(p),
+                        surface_content_hash=file_sha256(c.vtk_path),
+                        extra_meta={
+                            "geom_entity": str(case_meta[q_cn]["geom_entity"]),
+                            "orig_split": sp,
+                            "orig_case_name": c.case_name,
+                            "scheme": "FUN3D",
+                        },
+                    )
+                )
+
+    # 2. Double-Delta
+    dd_root = data_root / "double_delta"
+    dd_manifest = dd_root / "dpanel_ready" / "manifest.json"
+    if dd_manifest.is_file():
+        dd_cache = mesh_cache_root / "double_delta"
+        mesh_cfg, mesh_fp = double_delta_mesh_fingerprint()
+        dd_doc = json.loads(dd_manifest.read_text(encoding="utf-8"))
+        warm_tasks: list[tuple[str, str, float, str, int, float, str, str]] = []
+        seen_warm: set[str] = set()
+        for sp in DATASET_RAW_SPLITS["double_delta"]:
+            raw_specs, _ = build_double_delta_specs(dd_root, sp, mesh_cache_dir=dd_cache)
+            kept = [s for s in raw_specs if s.case_name in wanted_names]
+            if not kept:
+                continue
+            src_sp = "holdout" if sp == "test" else sp
+            first_vtu: dict[str, tuple[Path, float]] = {}
+            for r in dd_doc["splits"][src_sp]["records"]:
+                gn = f"dd_{r['geom_name']}"
+                if gn not in first_vtu:
+                    first_vtu[gn] = (
+                        dd_root / "extracted" / str(r["surface_vtu"]),
+                        float((r.get("design_vars") or {}).get("BW2", 0.35)),
+                    )
+            for s in kept:
+                if prepare_meshes and s.geom_name not in seen_warm:
+                    seen_warm.add(s.geom_name)
+                    rv, bw2 = first_vtu[s.geom_name]
+                    raw_gn = s.geom_name[3:] if s.geom_name.startswith("dd_") else s.geom_name
+                    cp = dd_cache / sp / f"{raw_gn}.npz"
+                    warm_tasks.append((
+                        str(cp), str(rv), float(bw2), str(mesh_fp),
+                        int(mesh_cfg["target_faces"]), float(mesh_cfg["min_half_thickness_ratio"]),
+                        s.geom_name, sp,
+                    ))
+                em = dict(s.extra_meta or {})
+                em["geom_entity"] = str(case_meta[s.case_name]["geom_entity"])
+                em["orig_split"] = sp
+                em["orig_case_name"] = s.case_name
+                s.split = f_key
+                s.extra_meta = em
+                specs.append(s)
+        if prepare_meshes and warm_tasks:
+            print(f"[track1_cv5:{f_key}] Warming {len(warm_tasks)} Double-Delta half-meshes (workers={mesh_workers}) ...", flush=True)
+            with ProcessPoolExecutor(max_workers=max(1, int(mesh_workers))) as pool:
+                for g_name, o_sp, err in pool.map(_dd_warm_worker, warm_tasks):
+                    if err is not None:
+                        fold_failures.append({
+                            "dataset": "double_delta",
+                            "geom_name": g_name,
+                            "orig_split": o_sp,
+                            "error": err,
+                        })
+                        print(f"[track1_cv5:{f_key}] WARN mesh failed double_delta/{o_sp}/{g_name}: {err}", flush=True)
+
+    # 3. OptiWing3D (pre-warmed to NPZ in isolated processes so prefetch threads never invoke Gmsh concurrently)
+    ow_root = data_root / "optiwing3d"
+    if (ow_root / "dpanel_ready" / "manifest.json").is_file():
+        ow_cache = mesh_cache_root / "optiwing3d"
+        ow_warm_tasks: list[tuple[str, np.ndarray, np.ndarray, float, str, str, str]] = []
+        seen_ow: set[str] = set()
+        for sp in DATASET_RAW_SPLITS["optiwing3d"]:
+            try:
+                raw_specs, _ = build_optiwing3d_specs(ow_root, sp)
+            except ValueError:
+                continue
+            kept = [s for s in raw_specs if s.case_name in wanted_names]
+            if not kept:
+                continue
+            file_sp = "validation" if sp == "val" else sp
+            ow_arrays = None
+            if prepare_meshes:
+                ow_npz = np.load(ow_root / "dpanel_ready" / f"{file_sp}_subsonic_m070.npz", allow_pickle=True)
+                ow_arrays = (
+                    np.asarray(ow_npz["coords"], dtype=np.float32),
+                    np.asarray(ow_npz["span_stations"], dtype=np.float32),
+                )
+                ow_npz.close()
+            for s in kept:
+                cp = ow_cache / f"{s.geom_name}.npz"
+                if prepare_meshes and s.geom_name not in seen_ow:
+                    seen_ow.add(s.geom_name)
+                    if not _cache_simple_npz_valid(cp, meshing_fp):
+                        row_idx = int(s.case_name.rsplit("_r", 1)[1])
+                        assert ow_arrays is not None
+                        ow_warm_tasks.append((
+                            str(cp),
+                            ow_arrays[0][row_idx].copy(),
+                            ow_arrays[1][row_idx].copy(),
+                            float(OPTIWING3D_CAD_HALF_SPAN),
+                            str(meshing_fp),
+                            s.geom_name,
+                            sp,
+                        ))
+                s.mesh_loader = (lambda p=cp: _load_simple_npz_mesh(p))
+                em = dict(s.extra_meta or {})
+                em["orig_split"] = sp
+                em["orig_case_name"] = s.case_name
+                em["scheme"] = "ADflow"
+                s.split = f_key
+                s.extra_meta = em
+                specs.append(s)
+        if prepare_meshes and ow_warm_tasks:
+            print(f"[track1_cv5:{f_key}] Warming {len(ow_warm_tasks)} OptiWing3D half-meshes (workers={mesh_workers}) ...", flush=True)
+            with ProcessPoolExecutor(max_workers=max(1, int(mesh_workers))) as pool:
+                for g_name, o_sp, err in pool.map(_ow_warm_worker, ow_warm_tasks):
+                    if err is not None:
+                        fold_failures.append({
+                            "dataset": "optiwing3d",
+                            "geom_name": g_name,
+                            "orig_split": o_sp,
+                            "error": err,
+                        })
+                        print(f"[track1_cv5:{f_key}] WARN mesh failed optiwing3d/{o_sp}/{g_name}: {err}", flush=True)
+
+    # 4. MF-VortexNet (pre-warmed to NPZ in isolated processes so prefetch threads never invoke Gmsh concurrently)
+    mv_root = data_root / "mf_vortexnet"
+    if (mv_root / "dpanel_ready" / "manifest.json").is_file():
+        mv_cache = mesh_cache_root / "mf_vortexnet"
+        mv_warm_tasks: list[tuple[str, float, str, float, float, str, str, str]] = []
+        seen_mv: set[str] = set()
+        mv_pkl_meta = None
+        if prepare_meshes:
+            from tools.neural.external_adapters import _mf_vortexnet_pkl_meta
+            mv_pkl_meta = _mf_vortexnet_pkl_meta(mv_root)
+        for sp in DATASET_RAW_SPLITS["mf_vortexnet"]:
+            try:
+                raw_specs, _ = build_mf_vortexnet_specs(mv_root, sp)
+            except ValueError:
+                continue
+            for s in raw_specs:
+                if s.case_name not in wanted_names:
+                    continue
+                cp = mv_cache / f"{s.geom_name}.npz"
+                em = dict(s.extra_meta or {})
+                if prepare_meshes and s.geom_name not in seen_mv:
+                    seen_mv.add(s.geom_name)
+                    if not _cache_simple_npz_valid(cp, meshing_fp):
+                        raw_gid = s.geom_name[4:] if s.geom_name.startswith("mfv_") else s.geom_name
+                        assert mv_pkl_meta is not None
+                        gm = mv_pkl_meta[(sp, raw_gid)]
+                        mv_warm_tasks.append((
+                            str(cp),
+                            float(em["sweep_deg"]),
+                            str(em["naca"]),
+                            float(gm["c_root"]),
+                            float(gm["b_half"]),
+                            str(meshing_fp),
+                            s.geom_name,
+                            sp,
+                        ))
+                s.mesh_loader = (lambda p=cp: _load_simple_npz_mesh(p))
+                em["orig_split"] = sp
+                em["orig_case_name"] = s.case_name
+                em["scheme"] = "CFD_VortexNet"
+                s.split = f_key
+                s.extra_meta = em
+                specs.append(s)
+        if prepare_meshes and mv_warm_tasks:
+            print(f"[track1_cv5:{f_key}] Warming {len(mv_warm_tasks)} MF-VortexNet half-meshes (workers={mesh_workers}) ...", flush=True)
+            with ProcessPoolExecutor(max_workers=max(1, int(mesh_workers))) as pool:
+                for g_name, o_sp, err in pool.map(_mv_warm_worker, mv_warm_tasks):
+                    if err is not None:
+                        fold_failures.append({
+                            "dataset": "mf_vortexnet",
+                            "geom_name": g_name,
+                            "orig_split": o_sp,
+                            "error": err,
+                        })
+                        print(f"[track1_cv5:{f_key}] WARN mesh failed mf_vortexnet/{o_sp}/{g_name}: {err}", flush=True)
+
+    # Persist or load per-fold raw-mesh defect exclusions so parent & worker subprocesses match identically.
+    if prepare_meshes:
+        _save_fold_mesh_failures(out_dir, f_key, fold_failures)
+        if fold_failures:
+            print(f"[track1_cv5:{f_key}] Isolated {len(fold_failures)} unmeshable raw geometries into mesh_failures.json.", flush=True)
+        failed_geoms = {(r["dataset"], r["geom_name"]) for r in fold_failures}
+    else:
+        saved_rows = _read_mesh_failures(out_dir).get(f_key, [])
+        failed_geoms = {(str(r["dataset"]), str(r["geom_name"])) for r in saved_rows}
+
+    if failed_geoms:
+        before_n = len(specs)
+        specs = [s for s in specs if (s.dataset, s.geom_name) not in failed_geoms]
+        print(f"[track1_cv5:{f_key}] Filtered {before_n - len(specs)} cases from {len(failed_geoms)} failed raw meshes.", flush=True)
+
+    ds_cfg: dict[str, object] = {
+        "builder": "build_track1_cv5_v1",
+        "fold": int(fold_idx),
+        "meshing_fp": meshing_fp,
+        "bn_mesh_fp": mesh_export_fingerprint(bn_ext / "model.vsp3")["fingerprint"] if (bn_ext / "model.vsp3").is_file() else None,
+        "dd_mesh_fp": double_delta_mesh_fingerprint()[1],
+    }
+    return specs, ds_cfg
+
+
+def _write_unified_manifest(
+    out_dir: Path,
+    plan: dict[str, object],
+    *,
+    built_folds: list[int],
+    seed: int,
+) -> Path:
+    scfg = load_dpanel_solver_config()
+    rcfg = load_rans_mesh_smoothing_config()
+    shards_root = out_dir / "shards"
+    fold_manifests: dict[str, object] = {}
+    fold_geoms_map: dict[str, list[str]] = {}
+    total_clean = 0
+    stats_by_ds: dict[str, dict[str, int]] = {ds: {"converged": 0, "valid_vjp": 0} for ds in RANS_DATASETS}
+
+    mesh_failures_by_fold = _read_mesh_failures(out_dir)
+
+    # Check every fold on disk (so re-running with --folds 1 keeps fold_0 marked populated=True!)
+    for k in range(int(plan.get("n_folds", 5))):
+        fk = f"fold_{k}"
+        f_dir = shards_root / fk
+        idx_path = f_dir / "completed_cases.json"
+        sum_path = f_dir / "summary.json"
+        planned_n = len(plan.get("folds", {}).get(fk, ()))
+        run_sum_info = None
+        if sum_path.is_file():
+            raw_sum = json.loads(sum_path.read_text(encoding="utf-8"))
+            run_sum_info = {
+                "solved_this_run": int(raw_sum.get("solved_this_run", 0)),
+                "converged_this_run": int(raw_sum.get("converged_this_run", 0)),
+                "valid_vjp_this_run": int(raw_sum.get("valid_vjp_this_run", 0)),
+                "status_counts": dict(raw_sum.get("status_counts") or {}),
+                "n_failures": len(raw_sum.get("failures") or []),
+            }
+        if idx_path.is_file():
+            idx = json.loads(idx_path.read_text(encoding="utf-8"))
+            sh_list = list(idx.get("shards") or [])
+            by_ds: dict[str, int] = defaultdict(int)
+            geoms_set: set[str] = set()
+            n_cases = 0
+            n_vjp = 0
+            for sh in sh_list:
+                n_cases += int(sh.get("count", 0))
+                n_vjp += int(sh.get("valid_vjp", 0))
+                for cn in sh.get("case_names") or []:
+                    cm = plan["case_meta"].get(str(cn))
+                    if cm:
+                        ds_n = str(cm["dataset"])
+                        by_ds[ds_n] += 1
+                        geoms_set.add(f"{ds_n}:{cm['geom_name']}")
+            for ds_n, cnt in by_ds.items():
+                stats_by_ds.setdefault(ds_n, {"converged": 0, "valid_vjp": 0})
+                stats_by_ds[ds_n]["converged"] += int(cnt)
+            fold_geoms_map[fk] = sorted(geoms_set)
+            total_clean += n_cases
+            fold_manifests[fk] = {
+                "fold": k,
+                "populated": True,
+                "dir": str(f_dir),
+                "index_sha256": file_sha256(idx_path),
+                "planned_cases": planned_n,
+                "cases": n_cases,
+                "geoms": len(fold_geoms_map[fk]),
+                "valid_vjp": n_vjp,
+                "by_dataset": dict(by_ds),
+                "run_summary": run_sum_info,
+                "shards": [{"file": sh["file"], "sha256": sh["sha256"], "count": sh["count"]} for sh in sh_list],
+            }
+        else:
+            fold_geoms_map[fk] = []
+            fold_manifests[fk] = {
+                "fold": k,
+                "populated": False,
+                "dir": str(f_dir),
+                "planned_cases": planned_n,
+                "cases": 0,
+                "geoms": 0,
+                "valid_vjp": 0,
+                "by_dataset": dict(plan.get("fold_stats", {}).get(fk, {})),
+                "run_summary": run_sum_info,
+                "shards": [],
+            }
+
+    split_hash = hashlib.sha256(json.dumps(fold_geoms_map, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    fp_info = precompute_config_fingerprint({"builder": "build_track1_cv5_v1", "seed": seed}, wake_mode="fixed")
+    manifest = {
+        "schema": UNIFIED_SCHEMA,
+        "wake_mode": "fixed",
+        "dataset_fingerprint": fp_info["fingerprint"],
+        "split_hash": split_hash,
+        "seed": int(seed),
+        "n_folds": int(plan.get("n_folds", 5)),
+        "populated_folds": [k for k in range(int(plan.get("n_folds", 5))) if fold_manifests[f"fold_{k}"]["populated"]],
+        "dpanel_solver_version": scfg.config_version,
+        "dpanel_solver_fp": scfg.fingerprint(),
+        "rans_smoothing_fp": rcfg.fingerprint(),
+        "datasets": list(RANS_DATASETS),
+        "projection_config": {
+            "projection_version": rcfg.projection.projection_version,
+            "k_nearest": int(rcfg.projection.k_nearest),
+            "normal_weight": float(rcfg.projection.normal_weight),
+            "preserve_loads": bool(rcfg.projection.preserve_loads),
+        },
+        "total_clean_l1_cases": total_clean,
+        "total_clean_l1_geoms": sum(len(v) for v in fold_geoms_map.values()),
+        "stats_by_dataset": stats_by_ds,
+        "mesh_failures": mesh_failures_by_fold,
+        "folds": fold_manifests,
+        "fold_plan_path": str(out_dir / "fold_plan.json"),
+    }
+    m_path = out_dir / "unified_cv5_manifest.json"
+    tmp = m_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    os.replace(tmp, m_path)
+    print(f"[track1_cv5] Wrote manifest -> {m_path} (populated_folds={manifest['populated_folds']}, total_cases={total_clean})", flush=True)
+    return m_path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-root", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--folds", nargs="+", type=int, default=[0])
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--mesh-workers", type=int, default=16)
+    parser.add_argument("--device", type=str, default="cuda")
+    parser.add_argument("--compute-vjp", action="store_true")
+    parser.add_argument("--shard-size", type=int, default=128)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--overwrite-plan", action="store_true")
+    parser.add_argument("--num-threads", type=int, default=2)
+    # Internal subprocess worker flags
+    parser.add_argument("--worker-fold", type=int, default=-1)
+    parser.add_argument("--worker-rank", type=int, default=-1)
+    parser.add_argument("--num-workers", type=int, default=1)
+    args = parser.parse_args()
+
+    if args.num_threads > 0:
+        torch.set_num_threads(int(args.num_threads))
+
+    if args.worker_fold >= 0 and args.worker_rank >= 0:
+        plan = json.loads((args.out / "fold_plan.json").read_text(encoding="utf-8"))
+        specs, ds_cfg = _build_fold_specs(
+            args.data_root, args.out, plan, int(args.worker_fold),
+            mesh_workers=args.mesh_workers, prepare_meshes=False,
+        )
+        uniq_g = sorted({(s.dataset, s.geom_name) for s in specs})
+        my_g = {g for i, g in enumerate(uniq_g) if i % int(args.num_workers) == int(args.worker_rank)}
+        my_specs = [s for s in specs if (s.dataset, s.geom_name) in my_g]
+        split_name = f"fold_{args.worker_fold}_w{args.worker_rank}"
+        print(f"[track1_cv5:{split_name}] Starting {len(my_specs)} cases across {len(my_g)} geoms on device={args.device}", flush=True)
+        precompute_cases(
+            my_specs,
+            args.out,
+            split_name,
+            dataset_config=ds_cfg,
+            device=args.device,
+            wake_mode="fixed",
+            shard_size=args.shard_size,
+            compute_vjp=args.compute_vjp,
+            vjp_only_converged=True,
+            prefetch_workers=4,
+        )
+        return
+
+    t0 = time.monotonic()
+    args.out.mkdir(parents=True, exist_ok=True)
+    plan = build_or_load_fold_plan(args.data_root, args.out, seed=args.seed, overwrite=args.overwrite_plan)
+
+    for f_idx in args.folds:
+        f_key = f"fold_{f_idx}"
+        print(f"\n[track1_cv5] === Building {f_key} (wake_mode=fixed, compute_vjp={args.compute_vjp}, workers={args.workers}) ===", flush=True)
+        specs, ds_cfg = _build_fold_specs(
+            args.data_root, args.out, plan, int(f_idx),
+            mesh_workers=args.mesh_workers, prepare_meshes=True,
+        )
+        if not specs:
+            print(f"[track1_cv5:{f_key}] No specs found; skipping.", flush=True)
+            continue
+
+        if int(args.workers) <= 1:
+            summary = precompute_cases(
+                specs, args.out, f_key, dataset_config=ds_cfg,
+                device=args.device, wake_mode="fixed", shard_size=args.shard_size,
+                compute_vjp=args.compute_vjp, vjp_only_converged=True, prefetch_workers=4,
+            )
+        else:
+            procs = []
+            env = dict(os.environ)
+            env.setdefault("OMP_NUM_THREADS", "2")
+            env.setdefault("OPENBLAS_NUM_THREADS", "2")
+            env.setdefault("MKL_NUM_THREADS", "2")
+            for rk in range(int(args.workers)):
+                cmd = [
+                    sys.executable, "-B", "-u", "-m", "tools.neural.build_track1_cv5",
+                    "--data-root", str(args.data_root),
+                    "--out", str(args.out),
+                    "--worker-fold", str(f_idx),
+                    "--worker-rank", str(rk),
+                    "--num-workers", str(args.workers),
+                    "--device", str(args.device),
+                    "--shard-size", str(args.shard_size),
+                    "--num-threads", str(args.num_threads),
+                ]
+                if args.compute_vjp:
+                    cmd.append("--compute-vjp")
+                procs.append(subprocess.Popen(cmd, env=env))
+            rcs = [p.wait() for p in procs]
+            if any(rc != 0 for rc in rcs):
+                raise RuntimeError(f"One or more {f_key} worker subprocesses failed: returncodes={rcs}")
+            summary = merge_worker_splits(args.out, f_key, int(args.workers))
+
+        n_tot = int(summary.get("solved_this_run", 0)) or int(summary.get("total_available", 0))
+        n_ok = int(summary.get("converged_this_run", 0))
+        print(
+            f"[track1_cv5:{f_key}] DONE: converged={n_ok}/{n_tot} "
+            f"({100.0 * n_ok / max(n_tot, 1):.2f}%), valid_vjp={summary.get('valid_vjp_this_run', 0)}, "
+            f"status_counts={summary.get('status_counts')}, failures={len(summary.get('failures') or [])}",
+            flush=True,
+        )
+
+    _write_unified_manifest(args.out, plan, built_folds=list(args.folds), seed=args.seed)
+    print(f"[track1_cv5] All requested folds {args.folds} finished in {time.monotonic() - t0:.1f}s.", flush=True)
+
+
+if __name__ == "__main__":
+    main()

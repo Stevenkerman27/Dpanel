@@ -446,7 +446,7 @@ def main() -> None:
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--layers", type=int, default=2)
     parser.add_argument("--use-k3", action="store_true", help="Enable K=3 local geometric edge residual")
-    parser.add_argument("--feature-version", choices=("v2", "v3"), default="v3")
+    parser.add_argument("--feature-version", choices=("v2", "v3", "v4"), default="v3")
     parser.add_argument("--edge-width", type=int, default=24)
     parser.add_argument("--no-normal-dot", action="store_true", help="Disable n_i·n_j crease feature on K=3 edges")
     parser.add_argument("--epochs", type=int, default=80)
