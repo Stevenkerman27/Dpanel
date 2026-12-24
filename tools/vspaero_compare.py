@@ -14,7 +14,7 @@ from tools.vspaero_bench import b3_dpanel, b3_vspaero
 from vspapi.results import read_lod
 
 ROOT = Path(__file__).resolve().parents[1]
-CASE_FILE = ROOT / "verification" / "issue92" / "b3_cases.json"
+CASE_FILE = ROOT / "verification" / "vspaero_bench" / "b3_cases.json"
 
 
 def engineering_vsp(vsp, exe, work, out):

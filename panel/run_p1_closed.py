@@ -67,13 +67,7 @@ def benchmark(levels=(1,2,3), *, samples=96, offsets=(.01,.02,.05,.2),
             # old face-center equation; P1 is *not* an interpolated P0 solution.
             state=solve(v,f,flow,order=order,samples_per_face=(samples_per_face if order else 1))
             data=dict(solve_seconds=time.perf_counter()-tick,diagnostics=state['diagnostics'],offsets={})
-            if derivative=='jax':
-                import jax
-                jax.config.update('jax_enable_x64',True)
-                from .p1_closed_jax import make_velocity_evaluator
-                velocity=make_velocity_evaluator(state)
-            else:
-                velocity=lambda p:velocity_fd(state,p,step=1e-4)
+            velocity=lambda p:velocity_fd(state,p,step=1e-4)
             for delta in offsets:
                 if not np.isfinite(delta) or delta<=0:raise ValueError('Positive exterior offsets required')
                 points=(1+delta)*probe_dirs
@@ -94,7 +88,7 @@ def benchmark(levels=(1,2,3), *, samples=96, offsets=(.01,.02,.05,.2),
             ids=np.linspace(0,len(f)-1,min(len(f),samples)).astype(int)
             h=1e-3*np.sqrt(state['mesh'].areas[ids]);nc=state['mesh'].normals[ids]
             p=state['mesh'].centers[ids]+h[:,None]*nc
-            field=np.asarray(velocity(p) if derivative=='jax' else
+            field=np.asarray(velocity(p) if derivative=='fd4' else
                              velocity_fd(state,p,step=min(1e-5,float(h.min())/8)))
             data['facet_probe_normal_velocity_rms']=float(np.sqrt(np.mean(np.sum(field*nc,axis=1)**2)))
             data['facet_probe_offset_over_sqrt_area']=1e-3
@@ -119,7 +113,7 @@ def main():
     p.add_argument('--levels',type=int,nargs='+',default=[1,2,3])
     p.add_argument('--samples',type=int,default=96)
     p.add_argument('--offsets',type=float,nargs='+',default=[.01,.02,.05,.2])
-    p.add_argument('--derivative',choices=['fd4','jax'],default='fd4')
+    p.add_argument('--derivative',choices=['fd4'],default='fd4')
     p.add_argument('--samples-per-face',type=int,choices=[1,3],default=1)
     p.add_argument('--out',type=Path,required=True)
     a=p.parse_args()
@@ -130,8 +124,7 @@ def main():
                          samples_per_face=a.samples_per_face)
         report['environment']=dict(python=platform.python_version(),numpy=np.__version__)
         report['source_sha256']={path.name:hashlib.sha256(path.read_bytes()).hexdigest()
-                                for path in (Path(__file__),Path(__file__).with_name('p1_closed_body.py'),
-                                             Path(__file__).with_name('p1_closed_jax.py'))}
+                                for path in (Path(__file__),Path(__file__).with_name('p1_closed_body.py'))}
         (a.out/'report.json').write_text(json.dumps(report,indent=2,allow_nan=False),encoding='utf-8')
         for c in report['cases']:
             print(json.dumps(dict(faces=c['faces'],p0=c['methods']['P0']['offsets'],p1=c['methods']['P1']['offsets'])))

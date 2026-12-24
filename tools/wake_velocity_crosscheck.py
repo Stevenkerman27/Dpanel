@@ -14,7 +14,7 @@ from panel.p1_filament_free_wake import wake_velocity
 from panel.p1_lifting_g1 import make_wing
 from panel.p1_lifting_g2 import combine_wings, solve_multi
 from panel.p1_steady_free_wake import _potentials_at, mean_wake_velocity, with_wake_xyz
-from panel.shed_groups import _segment_triangle_t
+from panel.p1_geometry_contact import _segment_triangle_t
 
 
 parser = argparse.ArgumentParser(description=__doc__)

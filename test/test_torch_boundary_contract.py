@@ -14,7 +14,6 @@ REPO = Path(__file__).resolve().parents[1]
 PURE_TORCH_MODULES = (
     "panel/actuator_disk.py",
     "panel/p1_assembly_torch.py",
-    "panel/p1_implicit_adjoint.py",
     "panel/p1_pressure_kutta_torch.py",
     "panel/p1_pressure_kutta_torch_driver.py",
     "panel/p1_rank_aware_torch.py",

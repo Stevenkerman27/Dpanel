@@ -43,17 +43,12 @@ $$\min_s \|L^{-1}(A_{\mathrm{full}} s - b)\|^2 \quad \text{s.t.} \quad C s = 0, 
 
 仅当调用方未锁定（pinned）闭合且 `kutta="potential_jump"` 抛出求解失败异常时，复用同一组算子自动回退到 `pressure`，并显式记录 `kutta_requested`、`kutta_effective`、`kutta_fallback`。可微梯度路径不静默回退，失败即报错。
 
-## 6 灾变门（`PlausibilityControls`）
+## 6 数值验收与状态检查
 
-`panel/p1_solution_status.py` 用于拦截数值发散或病态解（**不是气动精度门**）：
+早期原型 `panel/p1_solution_status.py` 已随 SciPy 旧求解链退役。现役 PyTorch 主线统一通过以下机制拦截数值发散或病态解（**不作为气动精度门**）：
 
-| 检查项 | 阈值 | 后果 |
-|---|---|---|
-| 解或条件数非有限 | — | `implausible_solution` |
-| $|C_L| > 20$ 或 $|C_{D,\mathrm{pressure}}| > 1$ | 标量上限 | `implausible_solution` |
-| $\|\Gamma\| / \|\mu\| > 50$ 或约束条件数 $> 10^6$ | 病态代理 | `implausible_solution` |
-| 最小 $\Gamma$ 列范数 / 中位数 $< 0.1$ | 弱支撑 | 仅警告 `weak_gamma_column_support_proxy` |
-| 非线性未收敛 | `nonlinear.success = False` | `nonlinear_not_converged` |
+- **固定尾迹**：`nonlinear.success`、`pressure_kutta_acceptance`（检查有限性、残差下降与 Kutta RMS）及约束降维秩/条件数诊断（见 `panel/p1_solve_torch.py` 与 `panel/p1_lifting_g2.py`）；
+- **自由尾迹**：§8 定义的 L1 工程收敛检查（内层求解通过、几何/接触审计通过、无冻结与步长坍缩、映射/步长 `< geometry_tol` 及近 4 状态载荷滑窗）。
 
 ## 7 反传内存与显存架构
 

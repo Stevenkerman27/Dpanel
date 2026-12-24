@@ -27,7 +27,7 @@ DESIGN_CONV_RES = ROOT / "verification" / "concept_sweep" / "design_convergence.
 BENCH_FIELDS_NPZ = ROOT / "verification" / "concept_sweep" / "benchmark_fields.npz"
 PROP_WING_RES = ROOT / "verification" / "concept_sweep" / "prop_wing.json"
 PROWIM_RES = ROOT / "verification" / "concept_sweep" / "prowim_validation.json"
-B3_CASES = ROOT / "verification" / "issue92" / "b3_cases.json"
+B3_CASES = ROOT / "verification" / "vspaero_bench" / "b3_cases.json"
 
 PRESET_SIZES = {"screen": 0.55, "design": 0.35, "check": 0.22}
 DESIGN_LABELS = {

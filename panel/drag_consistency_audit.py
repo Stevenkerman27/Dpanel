@@ -4,15 +4,9 @@ This deliberately compares DIFFERENT estimators: finite fixed-wake panel
 pressure integration and a semi-infinite flat-wake lifting-line approximation.
 A mismatch is reported, never concealed by editing Cp or forcing equality.
 
-The pure mathematical functions require only NumPy. The opt-in CLI imports
-the existing half-native JAX solver lazily; it never invokes CAD/remeshing.
+All functions in this module are pure NumPy.
 """
 from __future__ import annotations
-
-import argparse
-import hashlib
-import json
-from pathlib import Path
 
 import numpy as np
 
@@ -228,58 +222,3 @@ def audit_saved_half_state(fixture, fields):
             pressure["CL_pressure"]-far["CL_circulation"]),
         ideal_trefftz_is_not_exact_finite_wake_momentum=True,
     )
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--surface", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--max-half-panels", type=int, default=1600)
-    args = parser.parse_args()
-    if args.out.exists():
-        raise FileExistsError("Do not overwrite a previous drag or mesh audit")
-    if args.max_half_panels < 1:
-        raise ValueError("Positive dense LU guard required")
-    fixture = json.loads(args.surface.read_text(encoding="utf-8"))
-    if fixture.get("schema") != "dpanel.half_planar_cut.v1":
-        raise ValueError("Require genuine dpanel.half_planar_cut.v1")
-    if len(fixture["faces"]) > args.max_half_panels:
-        raise MemoryError("Explicitly set max-half-panels for a larger dense solve")
-
-    from .run_half_native import load_half_surface
-    from .half_native import solve_half_fields
-    import jax
-    jax.config.update("jax_enable_x64", True)
-    inputs = load_half_surface(args.surface)
-    result_fields = jax.jit(solve_half_fields)(**inputs)
-    result_fields["CL"].block_until_ready()
-    state = {k: np.asarray(v) for k, v in result_fields.items()
-             if k in ("Cp_raw_half", "gamma_half", "mu_half", "force", "CM")}
-    result = audit_saved_half_state(fixture, state)
-    result.update(
-        source_sha256=hashlib.sha256(args.surface.read_bytes()).hexdigest(),
-        JAX=jax.__version__, solver="half-native dense LU, immutable CAD mesh")
-    flow = np.asarray(fixture["freestream"])
-    speed = float(np.linalg.norm(flow))
-    qS = .5*float(fixture["density"])*speed**2*float(fixture["reference_area"])
-    cd_solver = float(np.dot(state["force"], flow/speed)/qS)
-    result["CD_pressure_solver"] = cd_solver
-    result["independent_pressure_integration_max_abs_error"] = abs(
-        cd_solver-result["near_pressure"]["CD_pressure"])
-    if result["independent_pressure_integration_max_abs_error"] > 1e-10:
-        raise AssertionError("Independent Cp force integration differs from solver")
-    cm_solver = float(state["CM"][1])
-    result["CM_y_solver"] = cm_solver
-    result["independent_moment_integration_max_abs_error"] = abs(
-        cm_solver-result["near_pressure"]["CM_y"])
-    if result["independent_moment_integration_max_abs_error"] > 1e-10:
-        raise AssertionError("Independent Cp pitching moment differs from solver")
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(
-        json.dumps(result, indent=2, allow_nan=False)+"\n",
-        encoding="utf-8")
-    print(json.dumps(result, indent=2, allow_nan=False))
-
-
-if __name__ == "__main__":
-    main()

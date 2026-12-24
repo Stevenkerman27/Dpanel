@@ -90,24 +90,9 @@ dist/
 *.pdb
 *.ilk
 
-# Keep the small CAD fixtures referenced by the checked-in example cases.
-!volume/results/
-!volume/results/cad_workflow_v1/
-!volume/results/cad_workflow_v1/sphere/
-!volume/results/cad_workflow_v1/sphere/input.step
-!lifting3d/results/
-!lifting3d/results/cad_inputs_v1/
-!lifting3d/results/cad_inputs_v1/naca4412_wing_body/
-!lifting3d/results/cad_inputs_v1/naca4412_wing_body/wing.step
-!lifting3d/results/cad_inputs_v1/naca4412_wing_body/body.step
-!lifting3d/results/cad_inputs_v1/naca4412_wing_body/trailing_edge.json
-
 # Scratch fixtures written by tests
 test/_vspapi_tmp/
 test/_tmp/*/
-# Phase 0 frozen fixture battery: geometry inputs only, no solver settings
-!verification/issue92/fixtures/*.npz
-!verification/wake_grid_length/**/step_*.npz
-!verification/wake_filament/*.npz
+# Keep benchmark field fixtures
 !verification/concept_sweep/benchmark_fields.npz
 

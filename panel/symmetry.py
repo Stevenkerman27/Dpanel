@@ -58,8 +58,8 @@ def face_map(faces, node_pair, coordinates=None, atol=None):
     Set membership alone is not a mirror test. If the vertex map is not a
     bijection (independent triangulation of a symmetric body gives a nearest
     map in which several vertices share a partner), applying it to a triangle
-    can land on an unrelated but *existing* face: on `cases/panel_cut/
-single_wing.json` this yields 376/484 "hits" of which 0 are geometrically
+    can land on an unrelated but *existing* face: on an independently triangulated symmetric wing
+    this yields 376/484 "hits" of which 0 are geometrically
 mirrored. The geometric check is therefore mandatory; it is the same mistake
 shape as testing a mirrored upper-TE face against a set of lower-TE faces.
 

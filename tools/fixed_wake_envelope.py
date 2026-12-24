@@ -49,7 +49,7 @@ from tools.web.compute_devices import device_metadata
 ROOT = Path(__file__).resolve().parents[1]
 EULER_TAPER_REF = ROOT / "benchmarks" / "euler_tapered_wing" / "reference.json"
 EULER_EFF_REF = ROOT / "benchmarks" / "euler_span_efficiency" / "reference.json"
-B3_CASE_FILE = ROOT / "verification" / "issue92" / "b3_cases.json"
+B3_CASE_FILE = ROOT / "verification" / "vspaero_bench" / "b3_cases.json"
 
 
 def _trefftz_sum(state: dict, reference_area: float) -> float:

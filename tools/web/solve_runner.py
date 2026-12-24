@@ -1,6 +1,6 @@
 """Run one panel solve in a child process.
 
-The solvers link jax/LAPACK. A faulty native runtime can take the interpreter
+The solvers link PyTorch/LAPACK. A faulty native runtime can take the interpreter
 down with an access violation (see README for the OpenBLAS tuning defect).
 Running the solve out of process keeps the HTTP server alive and turns a native
 crash into a job error that names the exit code.
