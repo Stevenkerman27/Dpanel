@@ -648,9 +648,13 @@ def alpha_sensitivity_multi(mesh,alpha_deg=5.,*,operators=None):
     coeff=_torch_lstsq(B,np.column_stack((RHS@U,RHS@dU)))
     X=N@coeff;mu,dmu=X[:nm,0],X[:nm,1]
     dg=X[nm:,1]
-    grad=ops['grad']
-    v=np.einsum('fij,j->fi',grad,mu)
-    dv=np.einsum('fij,j->fi',grad,dmu)
+    grad=ops.get('grad')
+    if grad is not None:
+        v=np.einsum('fij,j->fi',grad,mu)
+        dv=np.einsum('fij,j->fi',grad,dmu)
+    else:
+        v=np.einsum('fki,fk->fi',ms.basis_gradients,mu[mesh.dof_face])
+        dv=np.einsum('fki,fk->fi',ms.basis_gradients,dmu[mesh.dof_face])
     cp=1-np.sum(v**2,axis=1)
     dcp=-2*np.einsum('fi,fi->f',v,dv)
     force=-np.einsum('f,f,fi->i',cp,ms.areas,ms.normals)

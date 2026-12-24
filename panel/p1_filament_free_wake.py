@@ -689,6 +689,7 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
 
     for k in range(n_rows - 1):
         c_row = float(clearance)
+        c_trig = c_row - 1e-12
         c_clear = 1.15 * c_row
         # Expire column bypass locks after an open-air row separates distinct bodies.
         for c_exp in [c_k for c_k, r_k in col_last_hit_row.items() if r_k < k - 1]:
@@ -720,11 +721,11 @@ def _project_wake_grid_outside_wall(grid_xyz, lengths, wall_data, clearance, *,
                 d_lo = w_min[cand_idx][None, :, :] - b_pts[:, None, :]
                 d_hi = b_pts[:, None, :] - w_max[cand_idx][None, :, :]
                 d_box = np.linalg.norm(np.maximum(np.maximum(d_lo, d_hi), 0.0), axis=2)
-                hit_sub = d_box.min(axis=0) < c_clear
+                hit_sub = d_box.min(axis=0) < c_trig
                 if not np.any(hit_sub):
                     continue
                 hg = cand_idx[hit_sub]
-                hit_pt_mask = np.any(d_box[:, hit_sub] < c_clear, axis=1)
+                hit_pt_mask = np.any(d_box[:, hit_sub] < c_trig, axis=1)
                 u_eff = max(float(np.min(uu_f[hit_pt_mask])), 0.38)
                 hx0 = float(w_min[hg, 0].min())
                 hx_end = float(np.max(out[-1, [j, j + 1], 0]))

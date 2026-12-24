@@ -39,6 +39,8 @@ def test_changed_wake_cached_assembly_matches_full(two):
     cached=reassemble_wake_only(changed,ops)
     full=assemble_galerkin_multi(changed,order=2)
     for key in ("A","W","M","b_xyz","J","K","grad"):
+        if cached[key] is None and full[key] is None:
+            continue
         np.testing.assert_allclose(cached[key],full[key],rtol=2e-12,atol=2e-12,err_msg=key)
     assert not np.allclose(ops["W"],cached["W"])
 

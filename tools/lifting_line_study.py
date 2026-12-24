@@ -61,8 +61,10 @@ for chord_panels in args.chords:
         A = torch.as_tensor(ops["A"], dtype=torch.float64)
         W = torch.as_tensor(ops["W"], dtype=torch.float64)
         J = torch.as_tensor(ops["J"], dtype=torch.float64)
-        grad = torch.as_tensor(ops["grad"], dtype=torch.float64)
+        grad = None if ops.get("grad") is None else torch.as_tensor(ops["grad"], dtype=torch.float64)
         ms = ops["mesh"]
+        basis_grad_t = torch.as_tensor(ms.basis_gradients, dtype=torch.float64)
+        dof_face_t = torch.as_tensor(mesh.dof_face, dtype=torch.long)
         nm, ng = A.shape[1], W.shape[1]
         mass = torch.as_tensor(ops["M"], dtype=torch.float64)
         factor = torch.linalg.cholesky(mass)
@@ -95,7 +97,10 @@ for chord_panels in args.chords:
                     print("c%d %s %s refused: %s" % (chord_panels, wall, kutta, error), flush=True)
         for kutta, state, solved in states:
             mu, gamma = state[:nm], state[nm:]
-            velocity = (grad @ mu).numpy()
+            if grad is not None:
+                velocity = (grad @ mu).numpy()
+            else:
+                velocity = torch.einsum("fki,fk->fi", basis_grad_t, mu[dof_face_t]).numpy()
             cp = 1. - np.sum(velocity ** 2, axis=1)
             force = -(cp * ms.areas)[:, None] * ms.normals
             cl = float(force.sum(axis=0) @ lift_axis / mesh.reference_area)

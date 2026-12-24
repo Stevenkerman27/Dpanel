@@ -41,8 +41,8 @@ for chord_panels in args.chords:
                      span=4., chord=1., thickness=.12, wake_length=10., wake_panels=2)
     mesh = combine_wings([wing])
     ops = assemble_galerkin_multi(mesh, static=None, order=3)
-    A, W, J, K, grad = (torch.as_tensor(ops[key], dtype=torch.float64)
-                        for key in ("A", "W", "J", "K", "grad"))
+    A, W, J, K = (torch.as_tensor(ops[key], dtype=torch.float64)
+                  for key in ("A", "W", "J", "K"))
     nm, ng = A.shape[1], W.shape[1]
     factor = torch.linalg.cholesky(torch.as_tensor(ops["M"], dtype=torch.float64))
     B = torch.linalg.solve_triangular(factor, torch.hstack((A, W)), upper=False)
