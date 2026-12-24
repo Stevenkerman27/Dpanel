@@ -96,3 +96,9 @@ test/_tmp/*/
 # Keep benchmark field fixtures
 !verification/concept_sweep/benchmark_fields.npz
 
+# S-A RANS large CAD/mesh/solver outputs (keep manifest JSON & scripts tracked)
+S-A RANS/geometries/
+S-A RANS/results/
+S-A RANS/*.sim*
+!S-A RANS/manifest_100_cases.json
+

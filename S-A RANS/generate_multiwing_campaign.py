@@ -1,0 +1,927 @@
+#!/usr/bin/env python3
+"""Generate the turnkey 100-snapshot multi-wing S-A RANS campaign for STAR-CCM+ & DPanel.
+
+Produces:
+  - S-A RANS/geometries/<geom_id>.step              (23 positive-y B-Rep solids)
+  - S-A RANS/geometries/<geom_id>_dpanel_half.npz   (23 DPanel y>=0 half surface meshes)
+  - S-A RANS/manifest_100_cases.json                (full campaign & flow-state manifest)
+  - S-A RANS/manifest_100_cases.csv                 (flat tabular summary for batch tools)
+
+Strictly read-only with respect to D:/3D/Projects/freeAss (sys.dont_write_bytecode=True).
+Pure airframe CFD: strips all actuator disks (component type == 2) prior to CAD/meshing.
+Global positive-y half-model convention: half_model=True, symmetry=True, symmetry_factor=2.0,
+with full-aircraft reference quantities (ref_area, ref_chord, ref_point).
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import csv
+import json
+import math
+import sys
+from pathlib import Path
+from typing import Any
+
+# Enforce zero bytecode emission before importing external read-only repos.
+sys.dont_write_bytecode = True
+
+import numpy as np
+from scipy.spatial import cKDTree
+from scipy.stats import qmc
+
+SA_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SA_DIR.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from panel.universal_mesher import (  # noqa: E402
+    Geometry3D,
+    LoftedSolid3D,
+    _classify_lofted_ring_geom,
+    _close_loft_solid_poly,
+    _gmsh_isolated_model,
+    _solid_angle_winding_number,
+    freeass_spec_to_geometry3d,
+    mesh_geometry_universal,
+)
+from tools.neural.freeass_sampler import (  # noqa: E402
+    ARCHETYPE_FAMILIES,
+    compute_reference_geometry_from_components,
+    sample_freeass_aircraft_spec,
+)
+
+# Physical constants for Sutherland ideal-gas freestream state
+MU_REF_PAS = 1.716e-5
+T_REF_K = 273.15
+S_SUTH_K = 110.4
+GAMMA_AIR = 1.4
+R_GAS_J_KGK = 287.058
+DEFAULT_T_INF_K = 288.15  # ISA sea-level static temperature
+
+# Campaign geometry slots (23 geometries -> exactly 100 S-A RANS snapshots)
+# Split policy: 5 holdout test geoms (22 snapshots, spanning Regimes A-D)
+#             + 18 CV5 geoms (78 snapshots, folds 0..4 grouped strictly by geom_id).
+# Note on detached_tandem: freeAss ARCHETYPE_FAMILIES does not define 'detached_tandem';
+# the closest multi-wing forward+aft lifting-surface archetype available is 'canard_layout'.
+CAMPAIGN_SLOTS: tuple[dict[str, Any], ...] = (
+    # --- Regime A: 7 geoms x 5 AoAs = 35 cases ---
+    {"slot": "A01", "regime": "A", "requested_family": "canard_layout", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41001, "split": "train_cv", "cv_fold": 0},
+    {"slot": "A02", "regime": "A", "requested_family": "canard_layout", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41002, "split": "train_cv", "cv_fold": 1},
+    {"slot": "A03", "regime": "A", "requested_family": "canard_layout", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41003, "split": "test", "cv_fold": -1},
+    {"slot": "A04", "regime": "A", "requested_family": "three_surface_layout", "actual_family": "three_surface_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41011, "split": "train_cv", "cv_fold": 2},
+    {"slot": "A05", "regime": "A", "requested_family": "three_surface_layout", "actual_family": "three_surface_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41012, "split": "test", "cv_fold": -1},
+    {"slot": "A06", "regime": "A", "requested_family": "detached_tandem", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41021, "split": "train_cv", "cv_fold": 3, "substitution_note": "freeAss has no detached_tandem family; substituted closest forward+aft two-wing archetype (canard_layout)."},
+    {"slot": "A07", "regime": "A", "requested_family": "detached_tandem", "actual_family": "canard_layout", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 41022, "split": "train_cv", "cv_fold": 4, "substitution_note": "freeAss has no detached_tandem family; substituted closest forward+aft two-wing archetype (canard_layout)."},
+    # --- Regime B: 6 geoms x 4 AoAs = 24 cases ---
+    {"slot": "B01", "regime": "B", "requested_family": "conventional_wing_prop", "actual_family": "conventional_wing_prop", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42001, "split": "train_cv", "cv_fold": 0},
+    {"slot": "B02", "regime": "B", "requested_family": "conventional_wing_prop", "actual_family": "conventional_wing_prop", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42002, "split": "train_cv", "cv_fold": 2},
+    {"slot": "B03", "regime": "B", "requested_family": "t_tail_layout", "actual_family": "t_tail_layout", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42011, "split": "train_cv", "cv_fold": 1},
+    {"slot": "B04", "regime": "B", "requested_family": "t_tail_layout", "actual_family": "t_tail_layout", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42012, "split": "test", "cv_fold": -1},
+    {"slot": "B05", "regime": "B", "requested_family": "v_tail_layout", "actual_family": "v_tail_layout", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42021, "split": "train_cv", "cv_fold": 3},
+    {"slot": "B06", "regime": "B", "requested_family": "v_tail_layout", "actual_family": "v_tail_layout", "aoas": (0.0, 6.0, 13.0, 18.0), "seed": 42022, "split": "train_cv", "cv_fold": 4},
+    # --- Regime C: 6 geoms x 4 AoAs = 24 cases ---
+    {"slot": "C01", "regime": "C", "requested_family": "strut_braced_multi_prop", "actual_family": "strut_braced_multi_prop", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43001, "split": "train_cv", "cv_fold": 0},
+    {"slot": "C02", "regime": "C", "requested_family": "strut_braced_multi_prop", "actual_family": "strut_braced_multi_prop", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43002, "split": "train_cv", "cv_fold": 2},
+    {"slot": "C03", "regime": "C", "requested_family": "strut_braced_multi_prop", "actual_family": "strut_braced_multi_prop", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43003, "split": "train_cv", "cv_fold": 4},
+    {"slot": "C04", "regime": "C", "requested_family": "box_joined_wing", "actual_family": "box_joined_wing", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43011, "split": "train_cv", "cv_fold": 1},
+    {"slot": "C05", "regime": "C", "requested_family": "box_joined_wing", "actual_family": "box_joined_wing", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43012, "split": "train_cv", "cv_fold": 3},
+    {"slot": "C06", "regime": "C", "requested_family": "box_joined_wing", "actual_family": "box_joined_wing", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 43013, "split": "test", "cv_fold": -1},
+    # --- Regime D: 4 geoms (1x5 + 3x4) = 17 cases ---
+    {"slot": "D01", "regime": "D", "requested_family": "twin_boom_bridge", "actual_family": "twin_boom_bridge", "aoas": (-2.0, 4.0, 10.0, 15.0, 19.0), "seed": 44001, "split": "train_cv", "cv_fold": 0},
+    {"slot": "D02", "regime": "D", "requested_family": "twin_boom_bridge", "actual_family": "twin_boom_bridge", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 44002, "split": "train_cv", "cv_fold": 2},
+    {"slot": "D03", "regime": "D", "requested_family": "twin_fuselage", "actual_family": "twin_fuselage", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 44011, "split": "train_cv", "cv_fold": 1},
+    {"slot": "D04", "regime": "D", "requested_family": "twin_fuselage", "actual_family": "twin_fuselage", "aoas": (0.0, 5.0, 11.0, 16.0), "seed": 44012, "split": "test", "cv_fold": -1},
+)
+
+
+def strip_actuator_disks(spec: dict[str, Any]) -> dict[str, Any]:
+    """Return a clean pure-airframe copy with all actuator disks (type == 2) stripped."""
+    clean = copy.deepcopy(spec)
+    kept = [c for c in clean["components"] if int(c.get("type", -1)) != 2]
+    stripped = len(clean["components"]) - len(kept)
+    remap = {int(c["slot"]): idx for idx, c in enumerate(kept)}
+    new_comps: list[dict[str, Any]] = []
+    n_fus = n_wing = 0
+    for idx, c in enumerate(kept):
+        ctype = int(c.get("type", -1))
+        if ctype == 0:
+            n_fus += 1
+        elif ctype == 1:
+            n_wing += 1
+        c["slot"] = idx
+        p_old = int(c.get("parent", -1))
+        c["parent"] = remap.get(p_old, -1) if p_old >= 0 else -1
+        tp_old = int(c.get("tip_parent", -1))
+        c["tip_parent"] = remap.get(tp_old, -1) if tp_old >= 0 else -1
+        new_comps.append(c)
+    clean["components"] = new_comps
+    clean["counts"] = {"fuselages": n_fus, "wings": n_wing, "propulsors": 0}
+    clean["pure_airframe"] = True
+    clean["stripped_actuator_disks"] = int(stripped)
+    # Recompute full-aircraft reference geometry strictly from remaining lifting surfaces.
+    ref_area, ref_chord, ref_point = compute_reference_geometry_from_components(
+        new_comps, float(clean.get("scale_m", 1.0))
+    )
+    clean["reference_area"] = float(ref_area)
+    clean["reference_chord"] = float(ref_chord)
+    clean["reference_point"] = [float(ref_point[0]), 0.0, float(ref_point[2])]
+    return clean
+
+
+def sutherland_viscosity(T_K: float) -> float:
+    """Dynamic viscosity [Pa*s] via Sutherland's law for air."""
+    T = float(T_K)
+    return MU_REF_PAS * ((T / T_REF_K) ** 1.5) * ((T_REF_K + S_SUTH_K) / (T + S_SUTH_K))
+
+
+def compute_freestream_si(
+    mach: float,
+    reynolds: float,
+    ref_chord_m: float,
+    *,
+    T_inf_K: float = DEFAULT_T_INF_K,
+) -> dict[str, float]:
+    """Compute exact SI freestream quantities to match (M, Re_c) under Sutherland ideal-gas air."""
+    M = float(mach)
+    Re = float(reynolds)
+    c_ref = max(float(ref_chord_m), 1e-6)
+    T = float(T_inf_K)
+    a_inf = math.sqrt(GAMMA_AIR * R_GAS_J_KGK * T)
+    U_inf = M * a_inf
+    mu_inf = sutherland_viscosity(T)
+    rho_inf = Re * mu_inf / max(U_inf * c_ref, 1e-30)
+    P_inf = rho_inf * R_GAS_J_KGK * T
+    q_inf = 0.5 * rho_inf * U_inf * U_inf
+
+    # Schlichting turbulent flat-plate skin-friction estimate for prism first-layer sizing
+    cf_est = (2.0 * math.log10(max(Re, 1.0e5)) - 0.65) ** (-2.3)
+    tau_w = q_inf * cf_est
+    u_tau = math.sqrt(tau_w / max(rho_inf, 1e-30))
+    # Wall distance to first cell centroid for y+ = 1.0
+    y_plus1_centroid_m = mu_inf / max(rho_inf * u_tau, 1e-30)
+    # Full first-prism-layer thickness is ~2 * centroid distance
+    prism_first_layer_thickness_m = 2.0 * y_plus1_centroid_m
+
+    return {
+        "T_inf_K": T,
+        "P_inf_Pa": P_inf,
+        "rho_inf": rho_inf,
+        "a_inf_mps": a_inf,
+        "U_inf_mps": U_inf,
+        "mu_inf_Pas": mu_inf,
+        "q_inf_Pa": q_inf,
+        "cf_est_schlichting": cf_est,
+        "first_layer_y_m_for_yplus1": y_plus1_centroid_m,
+        "prism_first_layer_thickness_m": prism_first_layer_thickness_m,
+        "mach_check": U_inf / a_inf,
+        "reynolds_check": rho_inf * U_inf * c_ref / mu_inf,
+    }
+
+
+def export_positive_y_step(geometry: Geometry3D, step_path: Path) -> dict[str, Any]:
+    """Build a fused y>=0 B-Rep solid using Gmsh OCC (sharp closed TE, zero te_bevel) and write .step.
+
+    Reuses the exact lofting, mirror-twin detection, winding-number end-socketing, and OCC
+    boolean logic from ``panel.universal_mesher._mesh_multibody_occ_gmsh5``, explicitly using
+    ``occ.addBox`` + ``occ.intersect`` with the ``y >= 0`` half-space so ``y = 0`` is a clean
+    analytical symmetry plane.
+    """
+    import gmsh
+
+    lofted_bodies = [b for b in geometry.bodies if isinstance(b, LoftedSolid3D)]
+    if len(lofted_bodies) != len(geometry.bodies) or not lofted_bodies:
+        raise ValueError("STEP export requires non-empty LoftedSolid3D bodies")
+
+    all_pts_raw = np.vstack([b.all_points() for b in lofted_bodies])
+    bb_raw_min = all_pts_raw.min(axis=0)
+    bb_raw_max = all_pts_raw.max(axis=0)
+    scale_m = max(float(np.max(bb_raw_max - bb_raw_min)), 1e-3)
+    tol = 1e-4 * scale_m
+
+    # 1. Pure-geometry classification + automatic y=0 mirror twin detection
+    raw_infos = [_classify_lofted_ring_geom(b.sections) for b in lofted_bodies]
+    mirror_twin_needed: list[bool] = []
+    for i, info_i in enumerate(raw_infos):
+        if info_i["y_cent"] > 1e-3 * scale_m:
+            has_twin = False
+            for j, info_j in enumerate(raw_infos):
+                if j == i:
+                    continue
+                if (
+                    abs(info_j["y_cent"] + info_i["y_cent"]) <= 0.03 * scale_m
+                    and float(np.linalg.norm(info_j["bb_min"][[0, 2]] - info_i["bb_min"][[0, 2]])) <= 0.05 * scale_m
+                    and float(np.linalg.norm(info_j["bb_max"][[0, 2]] - info_i["bb_max"][[0, 2]])) <= 0.05 * scale_m
+                ):
+                    has_twin = True
+                    break
+            mirror_twin_needed.append(not has_twin)
+        else:
+            mirror_twin_needed.append(False)
+
+    # 2. Fast closed polyhedra for winding-number socketing
+    polys: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = []
+    poly_trees: list[cKDTree] = []
+    for idx, info in enumerate(raw_infos):
+        vx, vf = _close_loft_solid_poly(info["sections"], n_resamp=16)
+        polys.append((vx, vf, vx.min(axis=0), vx.max(axis=0), idx))
+        poly_trees.append(cKDTree(vx))
+        if mirror_twin_needed[idx]:
+            vx_m = vx * np.array([1.0, -1.0, 1.0])
+            vf_m = vf[:, [0, 2, 1]]
+            polys.append((vx_m, vf_m, vx_m.min(axis=0), vx_m.max(axis=0), idx))
+            poly_trees.append(cKDTree(vx_m))
+
+    def _query_host_clearance(pts_q: np.ndarray, owner_idx: int) -> tuple[bool, float, int]:
+        best_cl = -1e9
+        best_host = -1
+        for p_i, (vx, vf, bmin, bmax, own_i) in enumerate(polys):
+            if own_i == owner_idx:
+                continue
+            if np.any(pts_q.min(axis=0) < bmin - 2.0 * tol) or np.any(pts_q.max(axis=0) > bmax + 2.0 * tol):
+                continue
+            wn = _solid_angle_winding_number(pts_q, vx, vf)
+            if np.all(wn > 0.5):
+                d_surf, _ = poly_trees[p_i].query(pts_q, k=1)
+                cl = float(np.min(d_surf))
+                if cl > best_cl:
+                    best_cl = cl
+                    best_host = own_i
+        return (best_host >= 0), best_cl, best_host
+
+    # 3. Pure-geometry lifting end-socketing (matches _mesh_multibody_occ_gmsh5 exactly)
+    foil_end_plugs: dict[tuple[int, int], tuple[np.ndarray, float, float] | None] = {}
+    solid_secs: list[list[np.ndarray]] = [list(info["sections"]) for info in raw_infos]
+
+    for idx, info in enumerate(raw_infos):
+        if not info["is_foil"]:
+            continue
+        secs = solid_secs[idx]
+        n_s = len(secs)
+        le_arr = info["le_arr"]
+        ch_arr = info["ch_arr"]
+        for end_side in (0, 1):
+            si = 0 if end_side == 0 else (n_s - 1)
+            si_in = 1 if end_side == 0 else (n_s - 2)
+            ring_end = secs[si]
+            ch_end = max(float(ch_arr[si]), 1e-5)
+            v_out = le_arr[si] - le_arr[si_in]
+            l_seg = max(float(np.linalg.norm(v_out)), 1e-8)
+            t_out = v_out / l_seg
+            foil_end_plugs[(idx, end_side)] = None
+
+            if (
+                info["y_cent"] > 1e-3 * scale_m
+                and float(np.min(ring_end[:, 1])) <= 0.025 * max(ch_end, scale_m * 0.1)
+                and abs(float(np.mean(ring_end[:, 1]))) <= 0.035 * max(ch_end, scale_m * 0.1)
+                and float(t_out[1]) < -0.15
+            ):
+                ring_y0 = ring_end.copy()
+                ring_y0[:, 1] = 0.0
+                d_min_y0 = 1e9
+                for p_i, (vx, vf, bmin, bmax, own_i) in enumerate(polys):
+                    if own_i == idx:
+                        continue
+                    if np.any(ring_y0.min(axis=0) > bmax + 0.08 * ch_end) or np.any(
+                        ring_y0.max(axis=0) < bmin - 0.08 * ch_end
+                    ):
+                        continue
+                    dd_y0, _ = poly_trees[p_i].query(ring_y0, k=1)
+                    d_min_y0 = min(d_min_y0, float(np.min(dd_y0)))
+                if d_min_y0 > 0.055 * ch_end:
+                    solid_secs[idx][si] = ring_y0
+                else:
+                    y_in = max(float(np.mean(solid_secs[idx][si_in][:, 1])), 0.05 * ch_end)
+                    delta_ext = (0.025 * ch_end) / y_in
+                    ring_ext = solid_secs[idx][si_in] + (1.0 + delta_ext) * (ring_y0 - solid_secs[idx][si_in])
+                    ring_ext[:, 1] = -0.025 * ch_end
+                    solid_secs[idx][si] = ring_ext
+                foil_end_plugs[(idx, end_side)] = None
+                continue
+
+            d_min_sib = 1e9
+            best_host_pi = -1
+            for p_i, (vx, vf, bmin, bmax, own_i) in enumerate(polys):
+                if own_i == idx:
+                    continue
+                if np.any(ring_end.min(axis=0) > bmax + 0.08 * ch_end) or np.any(
+                    ring_end.max(axis=0) < bmin - 0.08 * ch_end
+                ):
+                    continue
+                dd, _ = poly_trees[p_i].query(ring_end, k=1)
+                dm = float(np.min(dd))
+                if dm < d_min_sib:
+                    d_min_sib = dm
+                    best_host_pi = p_i
+
+            if d_min_sib > 0.055 * ch_end or best_host_pi < 0:
+                continue
+
+            c_end = ring_end.mean(axis=0)
+            sample_ring = ring_end[:: max(1, len(ring_end) // 12)]
+            host_vx, host_vf = polys[best_host_pi][0], polys[best_host_pi][1]
+            base_wn = int(np.sum(_solid_angle_winding_number(sample_ring, host_vx, host_vf) > 0.5))
+
+            best_plug = None
+            best_score = -1e9
+            base_step = min(l_seg, ch_end)
+            for frac_d in (0.015, 0.032, 0.055, 0.085, 0.12):
+                sh = frac_d * base_step * t_out
+                if abs(float(c_end[1])) <= 0.02 * scale_m and sh[2] > 0.0:
+                    sh = sh.copy()
+                    sh[2] = 0.0
+                plug_pts = c_end[None, :] + 0.85 * (sample_ring - c_end[None, :]) + sh[None, :]
+                ok_in, min_cl, _ = _query_host_clearance(plug_pts, idx)
+                if ok_in and min_cl >= 2.0 * tol:
+                    mid_pts = c_end[None, :] + 0.90 * (sample_ring - c_end[None, :]) + 0.5 * sh[None, :]
+                    ok_mid, mid_cl, _ = _query_host_clearance(mid_pts, idx)
+                    if ok_mid and mid_cl >= 1.5 * tol:
+                        score = min(min_cl, mid_cl)
+                        if score > best_score:
+                            best_score = score
+                            best_plug = (sh, 0.85, 0.85)
+            if best_plug is None and base_wn < len(sample_ring):
+                h_c = host_vx.mean(axis=0)
+                v_in = h_c - c_end
+                ln_v = float(np.linalg.norm(v_in))
+                if ln_v > 1e-8:
+                    u_in = v_in / ln_v
+                    for frac_d in (0.012, 0.028):
+                        sh = frac_d * base_step * u_in
+                        if abs(float(c_end[1])) <= 0.02 * scale_m and sh[2] > 0.0:
+                            sh = sh.copy()
+                            sh[2] = 0.0
+                        plug_pts = c_end[None, :] + 0.78 * (sample_ring - c_end[None, :]) + sh[None, :]
+                        ok_in, min_cl, _ = _query_host_clearance(plug_pts, idx)
+                        if ok_in and min_cl >= 2.0 * tol:
+                            best_plug = (sh, 0.78, 0.78)
+                            break
+            foil_end_plugs[(idx, end_side)] = best_plug
+
+    step_path.parent.mkdir(parents=True, exist_ok=True)
+    if step_path.exists():
+        step_path.unlink()
+
+    with _gmsh_isolated_model(gmsh, "sa_rans_step_export"):
+        occ = gmsh.model.occ
+
+        def _make_occ_wire(ring: np.ndarray, *, sharp_te: bool, shift=None, scale_t: float = 1.0, scale_c: float = 1.0):
+            pts_r = ring.copy()
+            if scale_t != 1.0 or scale_c != 1.0:
+                ctr = pts_r.mean(axis=0)
+                pts_r = ctr[None, :] + float(scale_c) * (pts_r - ctr[None, :])
+            if shift is not None:
+                pts_r = pts_r + shift[None, :]
+            if sharp_te:
+                i_te = int(np.argmax(pts_r[:, 0]))
+                i_le = int(np.argmin(pts_r[:, 0]))
+                m = len(pts_r)
+                n_a = (i_le - i_te) % m
+                n_b = (i_te - i_le) % m
+                if n_a >= 2 and n_b >= 2:
+                    up_r = [pts_r[(i_te + k) % m] for k in range(n_a + 1)]
+                    lo_r = [pts_r[(i_le + k) % m] for k in range(n_b + 1)]
+                    pu = [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in up_r]
+                    pl = [pu[-1]] + [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in lo_r[1:-1]] + [pu[0]]
+                    return occ.addWire([occ.addBSpline(pu), occ.addBSpline(pl)])
+            pt_tags = [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in pts_r]
+            return occ.addWire([occ.addBSpline(pt_tags + [pt_tags[0]])])
+
+        solids: list[tuple[int, int]] = []
+        for idx, info in enumerate(raw_infos):
+            secs = solid_secs[idx]
+            if len(secs) > 10:
+                le_s = info["le_arr"]
+                te_s = info["te_arr"]
+                n_s = len(secs)
+                keep_idx: set[int] = {0, n_s - 1}
+                for j_s in range(1, n_s - 1):
+                    v0_l = le_s[j_s] - le_s[j_s - 1]
+                    v1_l = le_s[j_s + 1] - le_s[j_s]
+                    v0_t = te_s[j_s] - te_s[j_s - 1]
+                    v1_t = te_s[j_s + 1] - te_s[j_s]
+                    n0_l, n1_l = float(np.linalg.norm(v0_l)), float(np.linalg.norm(v1_l))
+                    n0_t, n1_t = float(np.linalg.norm(v0_t)), float(np.linalg.norm(v1_t))
+                    ang_l = math.acos(float(np.clip(np.dot(v0_l, v1_l) / max(n0_l * n1_l, 1e-12), -1.0, 1.0)))
+                    ang_t = math.acos(float(np.clip(np.dot(v0_t, v1_t) / max(n0_t * n1_t, 1e-12), -1.0, 1.0)))
+                    if max(ang_l, ang_t) > math.radians(8.0):
+                        keep_idx.add(j_s)
+                if len(keep_idx) > 9:
+                    mid_sorted = sorted(k for k in keep_idx if k not in (0, n_s - 1))
+                    pick = [mid_sorted[int(round(q * (len(mid_sorted) - 1) / 6.0))] for q in range(7)]
+                    keep_idx = {0, n_s - 1, *pick}
+                else:
+                    ctrs_s = np.asarray([s.mean(axis=0) for s in secs], dtype=np.float64)
+                    arc_s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(ctrs_s, axis=0), axis=1))]
+                    tot_s = float(arc_s[-1])
+                    if tot_s > 1e-12:
+                        need = max(0, 9 - len(keep_idx))
+                        for t_q in np.linspace(0.0, tot_s, need + 2)[1:-1]:
+                            cand_i = int(np.argmin(np.abs(arc_s - t_q)))
+                            if len(keep_idx) < 9:
+                                keep_idx.add(cand_i)
+                secs = [secs[k_i] for k_i in sorted(keep_idx)]
+            wires = []
+            if info["is_foil"]:
+                p0 = foil_end_plugs.get((idx, 0))
+                if p0 is not None:
+                    wires.append(_make_occ_wire(secs[0], sharp_te=True, shift=p0[0], scale_t=p0[1], scale_c=p0[2]))
+                for ring in secs:
+                    wires.append(_make_occ_wire(ring, sharp_te=True))
+                p1 = foil_end_plugs.get((idx, 1))
+                if p1 is not None:
+                    wires.append(_make_occ_wire(secs[-1], sharp_te=True, shift=p1[0], scale_t=p1[1], scale_c=p1[2]))
+            else:
+                for ring in secs:
+                    wires.append(_make_occ_wire(ring, sharp_te=False))
+            for s in occ.addThruSections(wires, makeSolid=True, makeRuled=True):
+                if s[0] == 3:
+                    solids.append(s)
+                    if info["y_cent"] < -1e-3 * scale_m and mirror_twin_needed[idx]:
+                        cp_s = occ.copy([s])
+                        occ.mirror(cp_s, 0, 1, 0, 0)
+                        solids.extend([c for c in cp_s if c[0] == 3])
+
+        if not solids:
+            raise ValueError("No valid OCC solids built from Geometry3D")
+        occ.synchronize()
+
+        bbs = [occ.getBoundingBox(d_s, t_s) for d_s, t_s in solids]
+        bb = (
+            min(b[0] for b in bbs), min(b[1] for b in bbs), min(b[2] for b in bbs),
+            max(b[3] for b in bbs), max(b[4] for b in bbs), max(b[5] for b in bbs),
+        )
+        pad = max(scale_m, 1.0)
+        y_pos_len = max(abs(bb[4]), scale_m) + 2.0 * pad
+
+        # Explicit positive-y half-space clipping via occ.addBox + occ.intersect
+        half_solids: list[tuple[int, int]] = []
+        for s_ent in solids:
+            s_bb = occ.getBoundingBox(s_ent[0], s_ent[1])
+            if float(s_bb[4]) <= tol:
+                occ.remove([s_ent], recursive=True)
+                continue
+            if float(s_bb[1]) < -tol:
+                half_box = occ.addBox(
+                    bb[0] - pad, 0.0, bb[2] - pad,
+                    (bb[3] - bb[0]) + 2.0 * pad, y_pos_len, (bb[5] - bb[2]) + 2.0 * pad,
+                )
+                clipped, _ = occ.intersect([s_ent], [(3, half_box)], removeObject=True, removeTool=True)
+                half_solids.extend([c for c in clipped if c[0] == 3])
+            else:
+                half_solids.append(s_ent)
+
+        if not half_solids:
+            raise ValueError("No y >= 0 solids remained after OCC half-space intersect")
+        occ.synchronize()
+
+        half_vol = half_solids[:1]
+        for nxt_s in half_solids[1:]:
+            half_vol, _ = occ.fuse(half_vol, [nxt_s], removeObject=True, removeTool=True)
+            occ.synchronize()
+        occ.removeAllDuplicates()
+        occ.synchronize()
+
+        # Verify positive finite solid volume and valid y >= 0 bounding box
+        vols = [float(occ.getMass(dim, tag)) for dim, tag in half_vol if dim == 3]
+        total_vol = float(sum(vols))
+        if not vols or not math.isfinite(total_vol) or total_vol <= 1e-9:
+            raise ValueError(f"Invalid OCC solid volume after fuse: vols={vols}, total={total_vol}")
+
+        vbbs = [occ.getBoundingBox(dim, tag) for dim, tag in half_vol if dim == 3]
+        occ_bbox_min = [min(b[0] for b in vbbs), min(b[1] for b in vbbs), min(b[2] for b in vbbs)]
+        occ_bbox_max = [max(b[3] for b in vbbs), max(b[4] for b in vbbs), max(b[5] for b in vbbs)]
+        if not all(math.isfinite(v) for v in (*occ_bbox_min, *occ_bbox_max)):
+            raise ValueError(f"Non-finite OCC bounding box: min={occ_bbox_min}, max={occ_bbox_max}")
+
+        surfs = gmsh.model.getBoundary(half_vol, combined=True, oriented=False)
+        n_surfs = sum(1 for d, _ in surfs if d == 2)
+        edges = gmsh.model.getBoundary(surfs, combined=False, oriented=False)
+        n_edges = len({abs(t) for d, t in edges if d == 1})
+
+        # Write clean B-Rep STEP before running exact trimmed-surface bounding-box verification
+        gmsh.write(str(step_path))
+
+        # Verify exact trimmed boundary-triangle coordinates (OCC Bnd_Box and untrimmed 0D seam
+        # control points can lie at y < 0 even after exact y >= 0 half-space clipping).
+        gmsh.option.setNumber("Mesh.Algorithm", 6)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", max(0.02 * scale_m, 1e-4))
+        gmsh.option.setNumber("Mesh.MeshSizeMax", max(0.15 * scale_m, 1e-3))
+        gmsh.model.mesh.generate(2)
+        ntags, ncoords, _ = gmsh.model.mesh.getNodes()
+        n_map = {int(t): i for i, t in enumerate(ntags)}
+        all_pts = np.asarray(ncoords, dtype=np.float64).reshape(-1, 3)
+        used_idx: list[int] = []
+        for dim_b, tag_b in surfs:
+            if dim_b != 2:
+                continue
+            _, enodes = gmsh.model.mesh.getElementsByType(2, abs(tag_b))
+            if len(enodes):
+                used_idx.extend(n_map[int(v)] for v in enodes)
+        if not used_idx:
+            raise ValueError("Verification tessellation of half-model STEP returned zero boundary triangles")
+        chk_pts = all_pts[np.unique(np.asarray(used_idx, dtype=np.int64))]
+        bbox_min = [float(v) for v in chk_pts.min(axis=0)]
+        bbox_max = [float(v) for v in chk_pts.max(axis=0)]
+        if bbox_min[1] < -max(2.0 * tol, 1e-4 * scale_m):
+            raise ValueError(
+                f"Half-model STEP violates y >= 0 (exact boundary triangles): "
+                f"min_y={bbox_min[1]:.6g}, occ_min_y={occ_bbox_min[1]:.6g} (tol={tol:.6g})"
+            )
+        if bbox_max[1] <= tol:
+            raise ValueError(f"Half-model STEP has degenerate +y span: max_y={bbox_max[1]}")
+
+    if not step_path.is_file() or step_path.stat().st_size < 1000:
+        raise RuntimeError(f"Exported STEP missing or unexpectedly small: {step_path}")
+
+    return {
+        "volume_m3": total_vol,
+        "n_solids": len(vols),
+        "n_surfaces": int(n_surfs),
+        "n_edges": int(n_edges),
+        "bbox_min": [float(v) for v in bbox_min],
+        "bbox_max": [float(v) for v in bbox_max],
+        "occ_bbox_min": [float(v) for v in occ_bbox_min],
+        "occ_bbox_max": [float(v) for v in occ_bbox_max],
+        "step_bytes": int(step_path.stat().st_size),
+    }
+
+
+def _save_dpanel_half_npz(
+    npz_path: Path,
+    xyz: np.ndarray,
+    faces: np.ndarray,
+    meta: dict[str, Any],
+    *,
+    geom_id: str,
+    family: str,
+    regime: str,
+    ref_area: float,
+    ref_chord: float,
+    ref_point: list[float],
+) -> dict[str, Any]:
+    xyz_arr = np.asarray(xyz, dtype=np.float64)
+    faces_arr = np.asarray(faces, dtype=np.int64)
+    comp_id = np.asarray(meta.get("face_component_id", np.zeros(len(faces_arr), dtype=np.int64)), dtype=np.int64)
+    min_y = float(xyz_arr[:, 1].min())
+    max_y = float(xyz_arr[:, 1].max())
+    if min_y < -1e-6:
+        raise ValueError(f"DPanel half mesh violates y >= 0: min_y={min_y}")
+    if max_y <= 1e-6:
+        raise ValueError(f"DPanel half mesh has degenerate +y span: max_y={max_y}")
+
+    npz_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(
+        npz_path,
+        xyz=xyz_arr,
+        faces=faces_arr,
+        face_component_id=comp_id,
+        ref_area=np.float64(ref_area),
+        ref_chord=np.float64(ref_chord),
+        ref_point=np.asarray(ref_point, dtype=np.float64),
+        half_model=np.bool_(True),
+        symmetry=np.bool_(True),
+        symmetry_factor=np.float64(2.0),
+        watertight=np.bool_(meta.get("watertight", False)),
+        n_components=np.int64(meta.get("n_components", 1)),
+        geom_id=np.str_(geom_id),
+        family=np.str_(family),
+        regime=np.str_(regime),
+    )
+    return {
+        "n_verts": int(len(xyz_arr)),
+        "n_faces_half": int(len(faces_arr)),
+        "n_components": int(meta.get("n_components", 1)),
+        "watertight": bool(meta.get("watertight", False)),
+        "min_y": min_y,
+        "max_y": max_y,
+        "npz_bytes": int(npz_path.stat().st_size),
+    }
+
+
+def _sample_sobol_flow_conditions(n_geoms: int, seed: int = 20261224) -> list[tuple[float, float]]:
+    """Deterministic scrambled Sobol sampling over M in [0.18, 0.58], Re_c in [1.5e6, 1.2e7]."""
+    sampler = qmc.Sobol(d=2, scramble=True, seed=seed)
+    m_pow = max(1, math.ceil(math.log2(max(n_geoms, 2))))
+    u = sampler.random_base2(m_pow)[:n_geoms]
+    machs = 0.18 + u[:, 0] * (0.58 - 0.18)
+    log_re_lo, log_re_hi = math.log10(1.5e6), math.log10(1.2e7)
+    res = 10.0 ** (log_re_lo + u[:, 1] * (log_re_hi - log_re_lo))
+    return [(round(float(m), 4), float(round(r, -3))) for m, r in zip(machs, res)]
+
+
+def _verify_split_counts(slots: tuple[dict[str, Any], ...]) -> None:
+    n_geoms = len(slots)
+    n_cases = sum(len(s["aoas"]) for s in slots)
+    test_geoms = [s for s in slots if s["split"] == "test"]
+    cv_geoms = [s for s in slots if s["split"] == "train_cv"]
+    assert n_geoms == 23, f"Expected 23 geometries, got {n_geoms}"
+    assert n_cases == 100, f"Expected 100 cases, got {n_cases}"
+    assert len(test_geoms) == 5, f"Expected 5 holdout test geoms, got {len(test_geoms)}"
+    assert len(cv_geoms) == 18, f"Expected 18 CV5 geoms, got {len(cv_geoms)}"
+    assert {s["regime"] for s in test_geoms} == {"A", "B", "C", "D"}, "Holdout test must span Regimes A-D"
+    assert {s["cv_fold"] for s in cv_geoms} == {0, 1, 2, 3, 4}, "CV folds must cover 0..4"
+
+
+def _write_csv(csv_path: Path, cases: list[dict[str, Any]]) -> None:
+    fieldnames = [
+        "case_id",
+        "geom_id",
+        "slot",
+        "regime",
+        "requested_family",
+        "actual_family",
+        "split",
+        "cv_fold",
+        "alpha_deg",
+        "mach",
+        "reynolds",
+        "T_inf_K",
+        "P_inf_Pa",
+        "rho_inf",
+        "U_inf_mps",
+        "mu_inf_Pas",
+        "q_inf_Pa",
+        "first_layer_y_m_for_yplus1",
+        "prism_first_layer_thickness_m",
+        "ref_area",
+        "ref_chord",
+        "ref_x",
+        "ref_y",
+        "ref_z",
+        "symmetry_factor",
+        "step_file",
+        "dpanel_npz",
+    ]
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for c in cases:
+            rp = c["ref_point"]
+            writer.writerow(
+                {
+                    "case_id": c["case_id"],
+                    "geom_id": c["geom_id"],
+                    "slot": c["slot"],
+                    "regime": c["regime"],
+                    "requested_family": c["requested_family"],
+                    "actual_family": c["actual_family"],
+                    "split": c["split"],
+                    "cv_fold": c["cv_fold"],
+                    "alpha_deg": c["alpha_deg"],
+                    "mach": c["mach"],
+                    "reynolds": c["reynolds"],
+                    "T_inf_K": c["T_inf_K"],
+                    "P_inf_Pa": c["P_inf_Pa"],
+                    "rho_inf": c["rho_inf"],
+                    "U_inf_mps": c["U_inf_mps"],
+                    "mu_inf_Pas": c["mu_inf_Pas"],
+                    "q_inf_Pa": c["q_inf_Pa"],
+                    "first_layer_y_m_for_yplus1": c["first_layer_y_m_for_yplus1"],
+                    "prism_first_layer_thickness_m": c["prism_first_layer_thickness_m"],
+                    "ref_area": c["ref_area"],
+                    "ref_chord": c["ref_chord"],
+                    "ref_x": rp[0],
+                    "ref_y": rp[1],
+                    "ref_z": rp[2],
+                    "symmetry_factor": c["symmetry_factor"],
+                    "step_file": c["step_file"],
+                    "dpanel_npz": c["dpanel_npz"],
+                }
+            )
+
+
+def generate_campaign(
+    *,
+    out_dir: Path = SA_DIR,
+    target_faces: int | None = None,
+    max_retries: int = 0,
+    sobol_seed: int = 20261224,
+    only_slots: set[str] | None = None,
+) -> dict[str, Any]:
+    _verify_split_counts(CAMPAIGN_SLOTS)
+
+    geom_dir = out_dir / "geometries"
+    geom_dir.mkdir(parents=True, exist_ok=True)
+    flow_pairs = _sample_sobol_flow_conditions(len(CAMPAIGN_SLOTS), seed=sobol_seed)
+
+    geometries_meta: list[dict[str, Any]] = []
+    cases_meta: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+
+    for idx_s, slot_cfg in enumerate(CAMPAIGN_SLOTS):
+        slot_id = slot_cfg["slot"]
+        if only_slots is not None and slot_id not in only_slots:
+            continue
+        actual_fam = slot_cfg["actual_family"]
+        req_fam = slot_cfg["requested_family"]
+        base_seed = int(slot_cfg["seed"])
+        mach, reynolds = flow_pairs[idx_s]
+
+        ok = False
+        last_err: str | None = None
+        for attempt in range(max_retries + 1):
+            used_seed = base_seed + 100 * attempt
+            geom_id = f"{slot_id}_{actual_fam}_s{used_seed}"
+            step_path = geom_dir / f"{geom_id}.step"
+            npz_path = geom_dir / f"{geom_id}_dpanel_half.npz"
+            try:
+                raw_spec = sample_freeass_aircraft_spec(actual_fam, seed=used_seed)
+                clean_spec = strip_actuator_disks(raw_spec)
+                if clean_spec["counts"]["propulsors"] != 0:
+                    raise RuntimeError("Actuator disks were not completely stripped")
+
+                geom3d = freeass_spec_to_geometry3d(clean_spec)
+                ref_area = float(clean_spec["reference_area"])
+                ref_chord = float(clean_spec["reference_chord"])
+                ref_point = [float(v) for v in clean_spec["reference_point"]]
+
+                step_info = export_positive_y_step(geom3d, step_path)
+                xyz_h, faces_h, mesh_meta = mesh_geometry_universal(
+                    geom3d,
+                    target_faces=target_faces,
+                    half_model=True,
+                    return_meta=True,
+                )
+                npz_info = _save_dpanel_half_npz(
+                    npz_path,
+                    xyz_h,
+                    faces_h,
+                    mesh_meta,
+                    geom_id=geom_id,
+                    family=actual_fam,
+                    regime=slot_cfg["regime"],
+                    ref_area=ref_area,
+                    ref_chord=ref_chord,
+                    ref_point=ref_point,
+                )
+
+                fs = compute_freestream_si(mach, reynolds, ref_chord)
+                g_rec: dict[str, Any] = {
+                    "geom_id": geom_id,
+                    "slot": slot_id,
+                    "regime": slot_cfg["regime"],
+                    "requested_family": req_fam,
+                    "actual_family": actual_fam,
+                    "sampler_source": clean_spec.get("sampler_source", "unknown"),
+                    "source_seed": used_seed,
+                    "split": slot_cfg["split"],
+                    "cv_fold": int(slot_cfg["cv_fold"]),
+                    "pure_airframe": True,
+                    "stripped_actuator_disks": int(clean_spec["stripped_actuator_disks"]),
+                    "counts": clean_spec["counts"],
+                    "scale_m": float(clean_spec.get("scale_m", 1.0)),
+                    "ref_area": ref_area,
+                    "ref_chord": ref_chord,
+                    "ref_point": ref_point,
+                    "half_model": True,
+                    "symmetry": True,
+                    "symmetry_factor": 2.0,
+                    "mach": mach,
+                    "reynolds": reynolds,
+                    "freestream_si": fs,
+                    "step_file": f"geometries/{step_path.name}",
+                    "dpanel_npz": f"geometries/{npz_path.name}",
+                    "step_diagnostics": step_info,
+                    "dpanel_mesh_diagnostics": npz_info,
+                }
+                if "substitution_note" in slot_cfg:
+                    g_rec["substitution_note"] = slot_cfg["substitution_note"]
+                geometries_meta.append(g_rec)
+
+                for aoa_idx, alpha_deg in enumerate(slot_cfg["aoas"]):
+                    case_id = f"{geom_id}_a{alpha_deg:+05.1f}".replace("+", "p").replace("-", "m").replace(".", "d")
+                    cases_meta.append(
+                        {
+                            "case_id": case_id,
+                            "geom_id": geom_id,
+                            "slot": slot_id,
+                            "regime": slot_cfg["regime"],
+                            "requested_family": req_fam,
+                            "actual_family": actual_fam,
+                            "split": slot_cfg["split"],
+                            "cv_fold": int(slot_cfg["cv_fold"]),
+                            "aoa_index": aoa_idx,
+                            "alpha_deg": float(alpha_deg),
+                            "mach": mach,
+                            "reynolds": reynolds,
+                            **fs,
+                            "ref_area": ref_area,
+                            "ref_chord": ref_chord,
+                            "ref_point": ref_point,
+                            "half_model": True,
+                            "symmetry": True,
+                            "symmetry_factor": 2.0,
+                            "pure_airframe": True,
+                            "step_file": f"geometries/{step_path.name}",
+                            "dpanel_npz": f"geometries/{npz_path.name}",
+                        }
+                    )
+
+                print(
+                    f"[OK] {slot_id} ({req_fam}->{actual_fam}, seed={used_seed}, {slot_cfg['split']}/f{slot_cfg['cv_fold']}): "
+                    f"vol={step_info['volume_m3']:.4f} m3, min_y={step_info['bbox_min'][1]:.2e}, "
+                    f"STEP={step_info['step_bytes']/1024:.1f}KB, NPZ={npz_info['n_faces_half']}f "
+                    f"wt={npz_info['watertight']}, M={mach:.3f}, Re={reynolds:.2e}, y1+={fs['first_layer_y_m_for_yplus1']:.2e}m"
+                )
+                ok = True
+                break
+            except Exception as exc:
+                last_err = f"{type(exc).__name__}: {exc}"
+                failures.append(
+                    {
+                        "slot": slot_id,
+                        "requested_family": req_fam,
+                        "actual_family": actual_fam,
+                        "seed": used_seed,
+                        "attempt": attempt,
+                        "error": last_err,
+                    }
+                )
+                print(f"[FAIL] {slot_id} ({actual_fam}, seed={used_seed}, attempt={attempt}): {last_err}")
+                for p in (step_path, npz_path):
+                    if p.exists():
+                        p.unlink()
+
+        if not ok:
+            print(f"[UNRESOLVED] {slot_id} ({actual_fam}) failed all {max_retries + 1} attempt(s): {last_err}")
+
+    manifest: dict[str, Any] = {
+        "schema": "dpanel.sa_rans_campaign.v1",
+        "campaign_name": "multiwing_100_sa_rans",
+        "pure_airframe": True,
+        "half_model": True,
+        "symmetry": True,
+        "symmetry_factor": 2.0,
+        "available_freeass_families": list(ARCHETYPE_FAMILIES),
+        "notes": [
+            "Pure airframe CFD: all actuator disks (component type == 2) stripped before CAD/mesh export.",
+            "Global positive-y symmetric half-model convention (y >= 0; y = 0 is Symmetry plane, NOT a wet wall).",
+            "All loads (CL, CD, CM_y) normalized by full-aircraft (ref_area, ref_chord, ref_point) with symmetry_factor=2.0.",
+            "freeAss ARCHETYPE_FAMILIES does not include 'detached_tandem'; slots A06 and A07 use 'canard_layout' (closest forward+aft two-wing archetype) and preserve requested_family='detached_tandem' transparently.",
+            "Sutherland air constants: mu_ref=1.716e-5 Pa*s, T_ref=273.15 K, S=110.4 K, gamma=1.4, R=287.058 J/(kg*K), T_inf=288.15 K.",
+            "first_layer_y_m_for_yplus1 is the centroid wall distance for y+=1 (Schlichting flat-plate estimate); prism_first_layer_thickness_m = 2 * centroid distance.",
+        ],
+        "summary": {
+            "n_geometries_target": len(CAMPAIGN_SLOTS),
+            "n_geometries_generated": len(geometries_meta),
+            "n_cases_target": sum(len(s["aoas"]) for s in CAMPAIGN_SLOTS),
+            "n_cases_generated": len(cases_meta),
+            "n_test_geometries": sum(1 for g in geometries_meta if g["split"] == "test"),
+            "n_test_cases": sum(1 for c in cases_meta if c["split"] == "test"),
+            "n_cv5_geometries": sum(1 for g in geometries_meta if g["split"] == "train_cv"),
+            "n_cv5_cases": sum(1 for c in cases_meta if c["split"] == "train_cv"),
+            "n_attempt_failures": len(failures),
+            "regime_counts": {
+                r: sum(1 for c in cases_meta if c["regime"] == r) for r in ("A", "B", "C", "D")
+            },
+            "cv_fold_geom_counts": {
+                str(k): sum(1 for g in geometries_meta if g["cv_fold"] == k) for k in range(5)
+            },
+            "cv_fold_case_counts": {
+                str(k): sum(1 for c in cases_meta if c["cv_fold"] == k) for k in range(5)
+            },
+        },
+        "geometries": geometries_meta,
+        "cases": cases_meta,
+        "attempt_failures": failures,
+    }
+
+    if only_slots is None:
+        json_path = out_dir / "manifest_100_cases.json"
+        csv_path = out_dir / "manifest_100_cases.csv"
+        json_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        _write_csv(csv_path, cases_meta)
+        print(
+            f"\nWrote {json_path} and {csv_path}\n"
+            f"Summary: {json.dumps(manifest['summary'], indent=2)}"
+        )
+    return manifest
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Generate 100-snapshot multi-wing S-A RANS campaign.")
+    parser.add_argument("--out-dir", type=Path, default=SA_DIR)
+    parser.add_argument("--target-faces", type=int, default=None)
+    parser.add_argument("--max-retries", type=int, default=0)
+    parser.add_argument("--sobol-seed", type=int, default=20261224)
+    parser.add_argument("--only-slots", type=str, default="", help="Comma-separated slot IDs for smoke test.")
+    args = parser.parse_args()
+
+    only = {s.strip() for s in args.only_slots.split(",") if s.strip()} if args.only_slots.strip() else None
+    manifest = generate_campaign(
+        out_dir=args.out_dir,
+        target_faces=args.target_faces,
+        max_retries=args.max_retries,
+        sobol_seed=args.sobol_seed,
+        only_slots=only,
+    )
+    if only is None and (
+        manifest["summary"]["n_geometries_generated"] != 23 or manifest["summary"]["n_cases_generated"] != 100
+    ):
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

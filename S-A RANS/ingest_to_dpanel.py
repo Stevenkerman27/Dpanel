@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""Ingest completed STAR-CCM+ S-A RANS outputs into DPanel AeroCaseSpec records.
+
+Gracefully returns ``[]`` when ``S-A RANS/results/`` is empty so no downstream
+pipeline hard-depends on unfinished CFD runs.
+
+Applies 6 physical sanity gates per completed snapshot:
+  1. Cauchy convergence (asymptotic CL & CD stopping criteria satisfied)
+  2. Wall y+ resolution (mean(y+) <= 3.0)
+  3. Subsonic flow validity (q0.995(M_loc) < 0.95)
+  4. Wet-wall force re-integration vs reported CL/CD/CM_y within 2%
+  5. Skin-friction tangency (Cf . n ~ 0)
+  6. Dual-P1 / quadrature load-preserving projection onto <geom_id>_dpanel_half.npz
+     with symmetry_factor=2.0 via panel.neural.sensors.project_surface_rans_to_panel
+
+All loads are full-aircraft normalized by (ref_area, ref_chord, ref_point) with
+positive-y symmetric half-model convention (half_model=True, symmetry=True, symmetry_factor=2.0).
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+SA_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SA_DIR.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from panel.neural.sensors import (  # noqa: E402
+    compute_surface_loads_np,
+    project_surface_rans_to_panel,
+)
+from tools.neural.precompute_engine import AeroCaseSpec  # noqa: E402
+
+DATASET_NAME = "multiwing_sa_rans"
+REQUIRED_CSV_COLUMNS = ("x", "y", "z", "area", "nx", "ny", "nz", "Cp", "Cf_x", "Cf_y", "Cf_z")
+
+# Default gate thresholds
+MAX_MEAN_YPLUS = 3.0
+MAX_Q995_MACH = 0.95
+MAX_LOAD_REL_ERR = 0.02
+MAX_CF_NORMAL_RMS = 5.0e-4
+MAX_CF_NORMAL_REL_RMS = 0.05
+MAX_PROJ_REL_ERR = 0.02
+
+
+def _sha256_files(*paths: Path) -> str:
+    h = hashlib.sha256()
+    for p in paths:
+        with p.open("rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    return h.hexdigest()
+
+
+def load_wall_surface_csv(csv_path: Path) -> dict[str, np.ndarray]:
+    """Load wet-wall CSV exported by RunSaRansCase.java."""
+    rows: list[list[float]] = []
+    with csv_path.open("r", encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames is None:
+            raise ValueError(f"Empty CSV header: {csv_path}")
+        missing = [col for col in REQUIRED_CSV_COLUMNS if col not in reader.fieldnames]
+        if missing:
+            raise ValueError(f"CSV {csv_path} missing columns: {missing}")
+        for r in reader:
+            rows.append([float(r[col]) for col in REQUIRED_CSV_COLUMNS])
+    if not rows:
+        raise ValueError(f"No data rows in wall surface CSV: {csv_path}")
+    arr = np.asarray(rows, dtype=np.float64)
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"Non-finite values in wall surface CSV: {csv_path}")
+
+    centers = arr[:, 0:3]
+    areas = arr[:, 3]
+    normals_raw = arr[:, 4:7]
+    n_len = np.maximum(np.linalg.norm(normals_raw, axis=1, keepdims=True), 1e-30)
+    normals = normals_raw / n_len
+    cp = arr[:, 7]
+    cf = arr[:, 8:11]
+    return {
+        "centers": centers,
+        "areas": areas,
+        "normals": normals,
+        "cp": cp,
+        "cf": cf,
+    }
+
+
+def _rel_err(a: float, b: float, floor: float) -> float:
+    return abs(float(a) - float(b)) / max(abs(float(b)), float(floor))
+
+
+def _load_dpanel_half_mesh(npz_path: Path) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    with np.load(npz_path, allow_pickle=False) as d:
+        xyz = np.asarray(d["xyz"], dtype=np.float64)
+        faces = np.asarray(d["faces"], dtype=np.int64)
+        meta: dict[str, Any] = {
+            "face_component_id": np.asarray(d["face_component_id"], dtype=np.int64) if "face_component_id" in d else None,
+            "ref_area": float(d["ref_area"]) if "ref_area" in d else 1.0,
+            "ref_chord": float(d["ref_chord"]) if "ref_chord" in d else 1.0,
+            "ref_point": tuple(float(v) for v in np.asarray(d["ref_point"], dtype=np.float64)) if "ref_point" in d else (0.0, 0.0, 0.0),
+            "half_model": bool(d["half_model"]) if "half_model" in d else True,
+            "symmetry": bool(d["symmetry"]) if "symmetry" in d else True,
+            "symmetry_factor": float(d["symmetry_factor"]) if "symmetry_factor" in d else 2.0,
+        }
+    if xyz[:, 1].min() < -1e-6:
+        raise ValueError(f"DPanel half mesh violates y >= 0: min_y={xyz[:, 1].min()}")
+    return xyz, faces, meta
+
+
+def _strip_y0_sym_faces(surf: dict[str, np.ndarray], scale_m: float) -> tuple[dict[str, np.ndarray], int]:
+    centers = surf["centers"]
+    normals = surf["normals"]
+    is_sym = (np.abs(centers[:, 1]) <= 1e-5 * max(scale_m, 1e-3)) & (np.abs(normals[:, 1]) > 0.998)
+    n_drop = int(np.sum(is_sym))
+    if n_drop == 0:
+        return surf, 0
+    keep = ~is_sym
+    return {k: v[keep] for k, v in surf.items()}, n_drop
+
+
+def _check_and_orient_normals(
+    surf: dict[str, np.ndarray],
+    alpha_deg: float,
+    ref_area: float,
+    ref_chord: float,
+    ref_point: tuple[float, float, float],
+    reported: dict[str, float],
+) -> tuple[dict[str, np.ndarray], dict[str, float], float, bool]:
+    """Check wet-wall re-integrated forces against reported loads.
+
+    STAR-CCM+ exports fluid-boundary area vectors pointing OUT of the fluid (into the wall),
+    which is opposite DPanel's outward-from-solid wall normal. Test both +n and -n cleanly,
+    recording ``normal_flipped`` explicitly in diagnostics.
+    """
+    floors = (0.05, 0.005, 0.02)
+
+    def _eval_err(normals: np.ndarray) -> tuple[dict[str, float], float]:
+        l = compute_surface_loads_np(
+            surf["centers"],
+            normals,
+            surf["areas"],
+            surf["cp"],
+            surf["cf"],
+            alpha_deg=alpha_deg,
+            ref_area=ref_area,
+            ref_chord=ref_chord,
+            ref_point=ref_point,
+            symmetry_factor=2.0,
+        )
+        errs = (
+            _rel_err(l["CL"], reported["CL"], floors[0]),
+            _rel_err(l["CD"], reported["CD"], floors[1]),
+            _rel_err(l["CMy"], reported["CM_y"], floors[2]),
+        )
+        return l, max(errs)
+
+    l_pos, err_pos = _eval_err(surf["normals"])
+    l_neg, err_neg = _eval_err(-surf["normals"])
+
+    if err_neg < err_pos and err_neg <= MAX_LOAD_REL_ERR:
+        oriented = dict(surf)
+        oriented["normals"] = -surf["normals"]
+        return oriented, l_neg, err_neg, True
+    return surf, l_pos, err_pos, False
+
+
+def evaluate_case_gates(
+    case_meta: dict[str, Any],
+    case_dir: Path,
+    *,
+    sa_dir: Path = SA_DIR,
+    max_mean_yplus: float = MAX_MEAN_YPLUS,
+    max_q995_mach: float = MAX_Q995_MACH,
+    max_load_rel_err: float = MAX_LOAD_REL_ERR,
+    max_cf_normal_rms: float = MAX_CF_NORMAL_RMS,
+    max_cf_normal_rel_rms: float = MAX_CF_NORMAL_REL_RMS,
+    max_proj_rel_err: float = MAX_PROJ_REL_ERR,
+) -> dict[str, Any]:
+    """Run all 6 physical sanity gates on a single completed STAR-CCM+ case directory."""
+    case_id = str(case_meta["case_id"])
+    loads_path = case_dir / f"{case_id}_loads.json"
+    wall_path = case_dir / f"{case_id}_wall_surface.csv"
+    npz_path = (sa_dir / str(case_meta["dpanel_npz"])).resolve()
+
+    if not loads_path.is_file() or not wall_path.is_file():
+        return {"case_id": case_id, "passed": False, "reason": "missing_output_files", "gates": {}}
+    if not npz_path.is_file():
+        return {"case_id": case_id, "passed": False, "reason": f"missing_dpanel_npz:{npz_path}", "gates": {}}
+
+    loads_doc = json.loads(loads_path.read_text(encoding="utf-8"))
+    conv = loads_doc.get("convergence", {})
+    loads = loads_doc.get("loads", {})
+    diag = loads_doc.get("diagnostics", {})
+
+    ref_area = float(case_meta["ref_area"])
+    ref_chord = float(case_meta["ref_chord"])
+    ref_point = tuple(float(v) for v in case_meta["ref_point"])
+    alpha_deg = float(case_meta["alpha_deg"])
+
+    # Gate 1: Cauchy asymptotic convergence
+    cauchy_ok = bool(conv.get("converged_cauchy", False))
+    if "cl_asymptotic_satisfied" in conv:
+        cauchy_ok = cauchy_ok and bool(conv["cl_asymptotic_satisfied"])
+    if "cd_asymptotic_satisfied" in conv:
+        cauchy_ok = cauchy_ok and bool(conv["cd_asymptotic_satisfied"])
+
+    # Gate 2: Wall y+ resolution
+    mean_yplus = float(diag.get("mean_yplus", float("inf")))
+    yplus_ok = bool(np.isfinite(mean_yplus) and mean_yplus <= max_mean_yplus)
+
+    # Gate 3: Subsonic local Mach
+    q995_mach = float(diag.get("q995_local_mach", float("inf")))
+    mach_ok = bool(np.isfinite(q995_mach) and q995_mach < max_q995_mach)
+
+    # Load wet-wall CSV & strip any accidental y=0 symmetry faces
+    xyz_h, faces_h, mesh_meta = _load_dpanel_half_mesh(npz_path)
+    scale_m = max(float(np.ptp(xyz_h, axis=0).max()), 1e-3)
+    raw_surf = load_wall_surface_csv(wall_path)
+    surf, n_sym_stripped = _strip_y0_sym_faces(raw_surf, scale_m)
+
+    # Gate 4: Wet-wall force re-integration vs reported CL/CD/CM_y (within 2%)
+    reported_loads = {
+        "CL": float(loads.get("CL", float("nan"))),
+        "CD": float(loads.get("CD", float("nan"))),
+        "CM_y": float(loads.get("CM_y", float("nan"))),
+    }
+    oriented_surf, reint_loads, reint_max_rel_err, normal_flipped = _check_and_orient_normals(
+        surf, alpha_deg, ref_area, ref_chord, ref_point, reported_loads
+    )
+    reint_ok = bool(np.isfinite(reint_max_rel_err) and reint_max_rel_err <= max_load_rel_err)
+
+    # Gate 5: Tangential skin friction (Cf . n ~ 0)
+    areas = oriented_surf["areas"]
+    a_sum = max(float(areas.sum()), 1e-30)
+    cf = oriented_surf["cf"]
+    nrm = oriented_surf["normals"]
+    cf_n = np.sum(cf * nrm, axis=1)
+    cf_mag = np.maximum(np.linalg.norm(cf, axis=1), 1.0e-6)
+    cf_n_rms = float(np.sqrt(np.sum(areas * cf_n * cf_n) / a_sum))
+    cf_n_rel_rms = float(np.sqrt(np.sum(areas * (cf_n / cf_mag) ** 2) / a_sum))
+    cf_tan_ok = bool(
+        np.isfinite(cf_n_rms)
+        and (cf_n_rms <= max_cf_normal_rms)
+        and (cf_n_rel_rms <= max_cf_normal_rel_rms)
+    )
+
+    # Gate 6: Dual-P1 / quadrature load-preserving projection onto <geom_id>_dpanel_half.npz
+    cp_proj, cf_proj, proj_diag = project_surface_rans_to_panel(
+        oriented_surf["centers"],
+        oriented_surf["normals"],
+        oriented_surf["areas"],
+        oriented_surf["cp"],
+        oriented_surf["cf"],
+        xyz_h,
+        faces_h,
+        ref_point=ref_point,
+        preserve_loads=True,
+        return_diagnostics=True,
+    )
+    tris_h = xyz_h[faces_h]
+    dst_c = tris_h.mean(axis=1)
+    dst_cr = np.cross(tris_h[:, 1] - tris_h[:, 0], tris_h[:, 2] - tris_h[:, 0])
+    dst_len = np.linalg.norm(dst_cr, axis=1)
+    dst_a = 0.5 * dst_len
+    dst_n = dst_cr / np.maximum(dst_len[:, None], 1e-30)
+
+    proj_loads = compute_surface_loads_np(
+        dst_c,
+        dst_n,
+        dst_a,
+        cp_proj,
+        cf_proj,
+        alpha_deg=alpha_deg,
+        ref_area=ref_area,
+        ref_chord=ref_chord,
+        ref_point=ref_point,
+        symmetry_factor=2.0,
+    )
+    proj_max_rel_err = max(
+        _rel_err(proj_loads["CL"], reint_loads["CL"], 0.05),
+        _rel_err(proj_loads["CD"], reint_loads["CD"], 0.005),
+        _rel_err(proj_loads["CMy"], reint_loads["CMy"], 0.02),
+    )
+    proj_ok = bool(
+        np.all(np.isfinite(cp_proj))
+        and np.all(np.isfinite(cf_proj))
+        and proj_max_rel_err <= max_proj_rel_err
+    )
+
+    gates = {
+        "cauchy_converged": {"passed": cauchy_ok, "iterations": int(conv.get("iterations", -1))},
+        "yplus_mean": {"passed": yplus_ok, "value": mean_yplus, "limit": max_mean_yplus},
+        "subsonic_mach_q995": {"passed": mach_ok, "value": q995_mach, "limit": max_q995_mach},
+        "wet_wall_reintegration": {
+            "passed": reint_ok,
+            "max_rel_err": float(reint_max_rel_err),
+            "limit": max_load_rel_err,
+            "reported": reported_loads,
+            "reintegrated": {k: float(reint_loads[k]) for k in ("CL", "CD", "CMy")},
+            "normal_flipped": bool(normal_flipped),
+            "y0_sym_faces_stripped": int(n_sym_stripped),
+        },
+        "cf_tangency": {
+            "passed": cf_tan_ok,
+            "rms_abs": cf_n_rms,
+            "rms_rel": cf_n_rel_rms,
+            "limit_abs": max_cf_normal_rms,
+            "limit_rel": max_cf_normal_rel_rms,
+        },
+        "projection_load_preserving": {
+            "passed": proj_ok,
+            "max_rel_err": float(proj_max_rel_err),
+            "limit": max_proj_rel_err,
+            "method_actual": str(proj_diag.get("projection_method_actual", "unknown")),
+            "projected": {k: float(proj_loads[k]) for k in ("CL", "CD", "CMy")},
+            "src_symmetry_factor": float(proj_diag.get("src_symmetry_factor", 2.0)),
+            "dst_symmetry_factor": float(proj_diag.get("dst_symmetry_factor", 2.0)),
+        },
+    }
+    all_ok = all(g["passed"] for g in gates.values())
+    return {
+        "case_id": case_id,
+        "passed": all_ok,
+        "gates": gates,
+        "reported_loads": reported_loads,
+        "reintegrated_loads": reint_loads,
+        "normal_flipped": normal_flipped,
+        "loads_path": loads_path,
+        "wall_path": wall_path,
+        "npz_path": npz_path,
+        "mesh_meta": mesh_meta,
+    }
+
+
+def _make_mesh_loader(npz_path: Path):
+    def _loader() -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+        return _load_dpanel_half_mesh(npz_path)
+    return _loader
+
+
+def _make_surface_loader(wall_path: Path, normal_flipped: bool, scale_m: float):
+    def _loader() -> dict[str, np.ndarray]:
+        surf = load_wall_surface_csv(wall_path)
+        surf, _ = _strip_y0_sym_faces(surf, scale_m)
+        if normal_flipped:
+            surf = dict(surf)
+            surf["normals"] = -surf["normals"]
+        return surf
+    return _loader
+
+
+def ingest_sa_rans_results(
+    *,
+    manifest_path: Path = SA_DIR / "manifest_100_cases.json",
+    results_dir: Path = SA_DIR / "results",
+    split_filter: str | None = None,
+    return_rejected: bool = False,
+) -> list[AeroCaseSpec] | tuple[list[AeroCaseSpec], list[dict[str, Any]]]:
+    """Build DPanel ``AeroCaseSpec`` records for all completed & gate-passing S-A RANS cases.
+
+    Returns ``[]`` (or ``([], [])`` when ``return_rejected=True``) if ``results_dir`` is
+    missing or contains no completed case directories.
+    """
+    if not results_dir.is_dir():
+        return ([], []) if return_rejected else []
+    if not manifest_path.is_file():
+        return ([], []) if return_rejected else []
+
+    sa_dir = manifest_path.resolve().parent
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    cases = manifest.get("cases", [])
+
+    specs: list[AeroCaseSpec] = []
+    rejected: list[dict[str, Any]] = []
+
+    for case_meta in cases:
+        case_id = str(case_meta["case_id"])
+        split = str(case_meta["split"])
+        if split_filter is not None and split != split_filter:
+            continue
+        case_dir = results_dir / case_id
+        if not case_dir.is_dir():
+            continue
+        loads_path = case_dir / f"{case_id}_loads.json"
+        wall_path = case_dir / f"{case_id}_wall_surface.csv"
+        if not (loads_path.is_file() and wall_path.is_file()):
+            continue
+
+        res = evaluate_case_gates(case_meta, case_dir, sa_dir=sa_dir)
+        if not res["passed"]:
+            rejected.append(res)
+            continue
+
+        npz_path = Path(res["npz_path"])
+        xyz_h, _, _ = _load_dpanel_half_mesh(npz_path)
+        scale_m = max(float(np.ptp(xyz_h, axis=0).max()), 1e-3)
+        rep = res["reported_loads"]
+        ref_point = tuple(float(v) for v in case_meta["ref_point"])
+
+        specs.append(
+            AeroCaseSpec(
+                dataset=DATASET_NAME,
+                split=split,
+                case_name=case_id,
+                geom_name=str(case_meta["geom_id"]),
+                alpha_deg=float(case_meta["alpha_deg"]),
+                mach=float(case_meta["mach"]),
+                reynolds=float(case_meta["reynolds"]),
+                mesh_loader=_make_mesh_loader(npz_path),
+                ref_area=float(case_meta["ref_area"]),
+                ref_chord=float(case_meta["ref_chord"]),
+                ref_point=ref_point,
+                symmetry=True,
+                loads_rans=(float(rep["CL"]), float(rep["CD"]), float(rep["CM_y"])),
+                integral_mask=(True, True, True),
+                surface_loader=_make_surface_loader(Path(res["wall_path"]), bool(res["normal_flipped"]), scale_m),
+                surface_content_hash=_sha256_files(loads_path, wall_path),
+                extra_meta={
+                    "regime": str(case_meta["regime"]),
+                    "slot": str(case_meta["slot"]),
+                    "requested_family": str(case_meta["requested_family"]),
+                    "actual_family": str(case_meta["actual_family"]),
+                    "cv_fold": int(case_meta["cv_fold"]),
+                    "half_model": True,
+                    "symmetry": True,
+                    "symmetry_factor": 2.0,
+                    "pure_airframe": True,
+                    "gates": res["gates"],
+                },
+            )
+        )
+
+    if return_rejected:
+        return specs, rejected
+    return specs
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Validate & inspect STAR-CCM+ S-A RANS results for DPanel ingestion.")
+    parser.add_argument("--manifest", type=Path, default=SA_DIR / "manifest_100_cases.json")
+    parser.add_argument("--results-dir", type=Path, default=SA_DIR / "results")
+    parser.add_argument("--split", type=str, default="", help="Optional split filter (train_cv or test).")
+    args = parser.parse_args()
+
+    split_f = args.split.strip() or None
+    accepted, rejected = ingest_sa_rans_results(
+        manifest_path=args.manifest,
+        results_dir=args.results_dir,
+        split_filter=split_f,
+        return_rejected=True,
+    )
+    print(f"Ingestion summary: accepted={len(accepted)}, rejected={len(rejected)}")
+    for r in rejected:
+        failed = [k for k, v in r.get("gates", {}).items() if not v.get("passed", False)]
+        print(f"  [REJECT] {r['case_id']}: reason={r.get('reason', 'gate_fail')} failed_gates={failed}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
