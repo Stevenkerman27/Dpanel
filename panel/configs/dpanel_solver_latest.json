@@ -1,7 +1,7 @@
 {
   "schema": "dpanel.solver.v1",
-  "config_version": "dpanel_solver_v6",
-  "solver_code_version": "p1_galerkin_v6",
+  "config_version": "dpanel_solver_v7",
+  "solver_code_version": "p1_galerkin_v7",
   "wake_mesh": {
     "wake_panels": 6,
     "wake_chords": 4.0,
@@ -28,7 +28,9 @@
     "load_cd_tol": 0.0001,
     "load_cm_tol": 0.0005,
     "load_window": 4,
-    "min_backtrack_factor": 0.125
+    "min_backtrack_factor": 0.125,
+    "near_wake_mode": "full_sheet",
+    "near_wake_rows": 1
   },
   "vortex_core": {
     "core_mode": "local_chord_te_floor",
@@ -38,7 +40,9 @@
     "max_core_ref_ratio": 0.12,
     "subdivisions": 6,
     "diffusion": 0.04,
-    "inter_group_core_scale": 1.5
+    "inter_group_core_scale": 1.5,
+    "squire_diffusion": 0.0,
+    "impingement_core_scale": 1.5
   },
   "adjoint": {
     "max_nfev": 320,

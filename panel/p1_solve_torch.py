@@ -91,7 +91,7 @@ def _fast_qr_or_lstsq(BM, rhs, device):
 
 def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
                       max_nfev=80, operators=None, device="cpu", pressure_recovery="area",
-                      disks=(), disk_inflows=None, disk_field=None,
+                      disks=(), disk_inflows=None, disk_field=None, far_wake_v_inc=None,
                       coupling_iterations=0, coupling_residual=0.0):
     """Solve wall P1 mu and all independent wake Gamma, on torch."""
     if kutta not in ("pressure", "signed_speed", "potential_jump"):
@@ -188,7 +188,8 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         sym_err = disks_symmetry_error(disk_tuple)
         if sym_err is not None:
             raise ValueError(sym_err)
-    has_disk = bool(disk_tuple) or (disk_field is not None)
+    has_far = far_wake_v_inc is not None
+    has_disk = bool(disk_tuple) or (disk_field is not None) or has_far
     v_disk_tan = None
     dcp0_face = None
     if has_disk:
@@ -196,10 +197,15 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             v_disk_face, dcp0_face = disk_field
             v_disk_face = v_disk_face.to(device=device, dtype=DTYPE)
             dcp0_face = dcp0_face.to(device=device, dtype=DTYPE).reshape(-1)
-        else:
+        elif disk_tuple:
             v_disk_face, dcp0_face = evaluate_disk_field(
                 disk_tuple, centers, U, symmetry=(symmetry is not None), inflows=disk_inflows,
             )
+        else:
+            v_disk_face = torch.zeros_like(centers)
+            dcp0_face = torch.zeros((centers.shape[0],), dtype=DTYPE, device=device)
+        if has_far:
+            v_disk_face = v_disk_face + torch.as_tensor(far_wake_v_inc, dtype=DTYPE, device=device)
         sigma_disk = (v_disk_face * normals).sum(dim=1)
         v_disk_tan = v_disk_face - sigma_disk[:, None] * normals
         asm_dev_raw = (

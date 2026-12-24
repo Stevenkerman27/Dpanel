@@ -62,10 +62,14 @@ def _scale_mesh(mesh, scale: float):
 def test_dpanel_solver_config_schema_validation_and_fingerprint(tmp_path: Path):
     cfg = load_dpanel_solver_config()
     assert cfg.schema == DPANEL_SOLVER_SCHEMA_ID
-    assert cfg.config_version == "dpanel_solver_v6"
-    assert cfg.solver_code_version == "p1_galerkin_v6"
+    assert cfg.config_version == "dpanel_solver_v7"
+    assert cfg.solver_code_version == "p1_galerkin_v7"
     assert cfg.wake_mesh.wake_panels == 6
     assert cfg.vortex_core.core_mode == "local_chord_te_floor"
+    assert cfg.vortex_core.squire_diffusion == pytest.approx(0.0)
+    assert cfg.vortex_core.impingement_core_scale == pytest.approx(1.5)
+    assert cfg.free_wake.near_wake_mode == "full_sheet"
+    assert cfg.free_wake.near_wake_rows == 1
     assert cfg.free_wake.intersection_guard is True
     assert cfg.free_wake.relaxation == pytest.approx(0.5)
     assert DPANEL_SOLVER_JSON_SCHEMA["$id"] == DPANEL_SOLVER_SCHEMA_ID
@@ -96,6 +100,12 @@ def test_dpanel_solver_config_schema_validation_and_fingerprint(tmp_path: Path):
     bad_mode["vortex_core"]["core_mode"] = "bogus"
     with pytest.raises(ValueError, match="core_mode"):
         validate_dpanel_solver_dict(bad_mode)
+
+    # Invalid near_wake_mode rejected
+    bad_nw = copy.deepcopy(raw)
+    bad_nw["free_wake"]["near_wake_mode"] = "bogus"
+    with pytest.raises(ValueError, match="near_wake_mode"):
+        validate_dpanel_solver_dict(bad_nw)
 
     # Fingerprint changes when config changes
     alt_raw = copy.deepcopy(raw)

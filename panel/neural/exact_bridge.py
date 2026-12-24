@@ -393,6 +393,10 @@ def solve_exact_panel_outlet(
     subdivisions: int | None = None,
     wall_clearance: float | None = None,
     inter_group_core_scale: float | None = None,
+    near_wake_mode: str | None = None,
+    near_wake_rows: int | None = None,
+    squire_diffusion: float | None = None,
+    impingement_core_scale: float | None = None,
     anderson_m: int | None = None,
     operator_cache: dict | None = None,
     compute_l2_diagnostics: bool = True,
@@ -418,6 +422,10 @@ def solve_exact_panel_outlet(
     eff_subdiv = vc_cfg.subdivisions if subdivisions is None else int(subdivisions)
     eff_clear = fw_cfg.wall_clearance if wall_clearance is None else float(wall_clearance)
     eff_ig_scale = vc_cfg.inter_group_core_scale if inter_group_core_scale is None else float(inter_group_core_scale)
+    eff_nw_mode = fw_cfg.near_wake_mode if near_wake_mode is None else str(near_wake_mode)
+    eff_nw_rows = fw_cfg.near_wake_rows if near_wake_rows is None else int(near_wake_rows)
+    eff_squire = vc_cfg.squire_diffusion if squire_diffusion is None else float(squire_diffusion)
+    eff_imp_scale = vc_cfg.impingement_core_scale if impingement_core_scale is None else float(impingement_core_scale)
     eff_anderson = fw_cfg.anderson_m if anderson_m is None else int(anderson_m)
 
     model = _coerce_multi_mesh(mesh)
@@ -455,6 +463,10 @@ def solve_exact_panel_outlet(
             subdivisions=eff_subdiv,
             diffusion=eff_diff,
             inter_group_core_scale=eff_ig_scale,
+            near_wake_mode=eff_nw_mode,
+            near_wake_rows=eff_nw_rows,
+            squire_diffusion=eff_squire,
+            impingement_core_scale=eff_imp_scale,
             anderson_m=eff_anderson,
             intersection_guard=eff_guard,
             stop_at_engineering=fw_cfg.stop_at_engineering,

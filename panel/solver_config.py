@@ -20,6 +20,7 @@ DEFAULT_SOLVER_CONFIG_PATH = Path(__file__).resolve().parent / "configs" / "dpan
 _VALID_WAKE_MODES = ("free_filament", "fixed", "free_sheet")
 _VALID_KUTTA_MODES = ("pressure", "potential_jump", "signed_speed")
 _VALID_CORE_MODES = ("reference_chord", "local_chord_te_floor")
+_VALID_NEAR_WAKE_MODES = ("full_sheet", "obstacle_adaptive", "fixed_rows")
 
 DPANEL_SOLVER_JSON_SCHEMA: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -75,6 +76,8 @@ DPANEL_SOLVER_JSON_SCHEMA: dict[str, Any] = {
                 "load_cm_tol",
                 "load_window",
                 "min_backtrack_factor",
+                "near_wake_mode",
+                "near_wake_rows",
             ],
             "properties": {
                 "wake_mode": {"type": "string", "enum": list(_VALID_WAKE_MODES)},
@@ -97,6 +100,8 @@ DPANEL_SOLVER_JSON_SCHEMA: dict[str, Any] = {
                 "load_cm_tol": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0},
                 "load_window": {"type": "integer", "minimum": 2, "maximum": 32},
                 "min_backtrack_factor": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0},
+                "near_wake_mode": {"type": "string", "enum": list(_VALID_NEAR_WAKE_MODES)},
+                "near_wake_rows": {"type": "integer", "minimum": 1, "maximum": 32},
             },
         },
         "vortex_core": {
@@ -111,6 +116,8 @@ DPANEL_SOLVER_JSON_SCHEMA: dict[str, Any] = {
                 "subdivisions",
                 "diffusion",
                 "inter_group_core_scale",
+                "squire_diffusion",
+                "impingement_core_scale",
             ],
             "properties": {
                 "core_mode": {"type": "string", "enum": list(_VALID_CORE_MODES)},
@@ -121,6 +128,8 @@ DPANEL_SOLVER_JSON_SCHEMA: dict[str, Any] = {
                 "subdivisions": {"type": "integer", "minimum": 1, "maximum": 32},
                 "diffusion": {"type": "number", "minimum": 0.0, "maximum": 2.0},
                 "inter_group_core_scale": {"type": "number", "minimum": 1.0, "maximum": 10.0},
+                "squire_diffusion": {"type": "number", "minimum": 0.0, "maximum": 5.0},
+                "impingement_core_scale": {"type": "number", "minimum": 1.0, "maximum": 5.0},
             },
         },
         "adjoint": {
@@ -256,6 +265,8 @@ def validate_dpanel_solver_dict(raw: dict[str, Any]) -> None:
             "load_cm_tol",
             "load_window",
             "min_backtrack_factor",
+            "near_wake_mode",
+            "near_wake_rows",
         },
         "free_wake",
     )
@@ -279,6 +290,8 @@ def validate_dpanel_solver_dict(raw: dict[str, Any]) -> None:
     _check_num(fw["load_cm_tol"], "free_wake.load_cm_tol", exclusive_min=0.0, maximum=1.0)
     _check_int(fw["load_window"], "free_wake.load_window", minimum=2, maximum=32)
     _check_num(fw["min_backtrack_factor"], "free_wake.min_backtrack_factor", exclusive_min=0.0, maximum=1.0)
+    _check_str(fw["near_wake_mode"], "free_wake.near_wake_mode", enum=_VALID_NEAR_WAKE_MODES)
+    _check_int(fw["near_wake_rows"], "free_wake.near_wake_rows", minimum=1, maximum=32)
 
     vc = raw["vortex_core"]
     _check_keys(
@@ -292,6 +305,8 @@ def validate_dpanel_solver_dict(raw: dict[str, Any]) -> None:
             "subdivisions",
             "diffusion",
             "inter_group_core_scale",
+            "squire_diffusion",
+            "impingement_core_scale",
         },
         "vortex_core",
     )
@@ -308,6 +323,8 @@ def validate_dpanel_solver_dict(raw: dict[str, Any]) -> None:
     _check_int(vc["subdivisions"], "vortex_core.subdivisions", minimum=1, maximum=32)
     _check_num(vc["diffusion"], "vortex_core.diffusion", minimum=0.0, maximum=2.0)
     _check_num(vc["inter_group_core_scale"], "vortex_core.inter_group_core_scale", minimum=1.0, maximum=10.0)
+    _check_num(vc["squire_diffusion"], "vortex_core.squire_diffusion", minimum=0.0, maximum=5.0)
+    _check_num(vc["impingement_core_scale"], "vortex_core.impingement_core_scale", minimum=1.0, maximum=5.0)
 
     adj = raw["adjoint"]
     _check_keys(adj, {"max_nfev", "warm_start_from_forward"}, "adjoint")
@@ -345,6 +362,8 @@ class FreeWakeSolverConfig:
     load_cm_tol: float
     load_window: int
     min_backtrack_factor: float
+    near_wake_mode: str
+    near_wake_rows: int
 
 
 @dataclass(frozen=True)
@@ -357,6 +376,8 @@ class VortexCoreConfig:
     subdivisions: int
     diffusion: float
     inter_group_core_scale: float
+    squire_diffusion: float
+    impingement_core_scale: float
 
 
 @dataclass(frozen=True)
@@ -413,6 +434,8 @@ class DPanelSolverConfig:
                 load_cm_tol=float(fw["load_cm_tol"]),
                 load_window=int(fw["load_window"]),
                 min_backtrack_factor=float(fw["min_backtrack_factor"]),
+                near_wake_mode=str(fw["near_wake_mode"]),
+                near_wake_rows=int(fw["near_wake_rows"]),
             ),
             vortex_core=VortexCoreConfig(
                 core_mode=str(vc["core_mode"]),
@@ -423,6 +446,8 @@ class DPanelSolverConfig:
                 subdivisions=int(vc["subdivisions"]),
                 diffusion=float(vc["diffusion"]),
                 inter_group_core_scale=float(vc["inter_group_core_scale"]),
+                squire_diffusion=float(vc["squire_diffusion"]),
+                impingement_core_scale=float(vc["impingement_core_scale"]),
             ),
             adjoint=AdjointSolverConfig(
                 max_nfev=int(adj["max_nfev"]),

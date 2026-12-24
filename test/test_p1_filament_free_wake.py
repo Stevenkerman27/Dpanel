@@ -387,3 +387,35 @@ def test_unguarded_wall_penetration_cannot_report_l1_converged():
     assert sh["history"][-1]["contact_check_status"] == "failed"
     assert sh["history"][-1]["final_geometry_contacts"]["pre_existing"] > 0
 
+
+def test_hybrid_obstacle_adaptive_helmholtz_and_tandem():
+    """Opt-in hybrid near-P1/far-filament mode preserves Helmholtz CL and converges tandem 16deg."""
+    from tools.concept_sweep import configuration_meshes
+
+    w = make_wing(chord_panels=4, span_panels=6, span=4.0, chord=1.0, wake_panels=5, wake_length=4.0)
+    wing = combine_wings([w], names=["wing"])
+    r_full = solve_filament_free_wake(
+        wing, 8.0, iterations=0, near_wake_mode="full_sheet", compute_l2_diagnostics=False
+    )
+    r_hyb = solve_filament_free_wake(
+        wing, 8.0, iterations=0, near_wake_mode="fixed_rows", near_wake_rows=2, compute_l2_diagnostics=False
+    )
+    rel_cl = abs(r_hyb["state"]["CL"] - r_full["state"]["CL"]) / abs(r_full["state"]["CL"])
+    assert rel_cl < 0.005, f"Helmholtz split CL mismatch {rel_cl:.4%}"
+
+    from panel.p1_filament_free_wake import segment_cores
+
+    rc_base = segment_cores(np.array([0.035, 0.035]), 0.04, np.array([1.0, 2.0]), strength=np.array([0.2, 0.2]), squire_diffusion=0.0)
+    rc_sq = segment_cores(np.array([0.035, 0.035]), 0.04, np.array([1.0, 2.0]), strength=np.array([0.2, 0.2]), squire_diffusion=0.08)
+    assert np.all(rc_sq > rc_base) and rc_sq[1] > rc_sq[0]
+
+    tandem = dict(configuration_meshes(engineering=True))["tandem"]
+    res = solve_filament_free_wake(
+        tandem, 16.0, relaxation=0.5, iterations=20, initial_alpha=0.0,
+        stop_at_engineering=True, intersection_guard=True,
+        near_wake_mode="obstacle_adaptive", near_wake_rows=1, squire_diffusion=0.0,
+    )
+    assert res["status"] == "completed"
+    assert res["converged"] is True
+
+

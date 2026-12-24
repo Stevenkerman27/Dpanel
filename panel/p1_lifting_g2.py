@@ -467,7 +467,7 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
                 max_nfev=80,operators=None,pressure_solver=None,
                 backend=None, device='cpu', galerkin_order=3,
                 pressure_recovery="area", assembly_device="cpu", symmetry=None,
-                mach=0.0, disks=(), disk_inflows=None,
+                mach=0.0, disks=(), disk_inflows=None, far_wake_v_inc=None,
                 coupling_max_iter=12, coupling_tol=1e-5, coupling_relax=0.85,
                 coupling_iterations=0, coupling_residual=0.0):
     """Solve wall P1 mu and ALL independent wake Gamma simultaneously, on torch.
@@ -551,6 +551,7 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
                 max_nfev=max_nfev, operators=operators, device=device,
                 pressure_recovery=pressure_recovery,
                 disks=disk_tuple, disk_inflows=inflows_arg,
+                far_wake_v_inc=far_wake_v_inc,
                 coupling_iterations=c_iter, coupling_residual=c_res,
             )
         except RuntimeError as error:
@@ -563,6 +564,7 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
                 max_nfev=max_nfev, operators=operators, device=device,
                 pressure_recovery=pressure_recovery,
                 disks=disk_tuple, disk_inflows=inflows_arg,
+                far_wake_v_inc=far_wake_v_inc,
                 coupling_iterations=c_iter, coupling_residual=c_res,
             )
 
