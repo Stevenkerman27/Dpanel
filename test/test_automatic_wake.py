@@ -106,6 +106,44 @@ def test_sphere_no_sheet_and_analytic_pressure():
         candidate_mesh(x, f[:, ::-1], reference_area=np.pi, reference_chord=2.)
 
 
+def test_reference_chord_invariance_on_multibody():
+    from pathlib import Path
+    from panel.universal_mesher import mesh_freeass_aircraft
+
+    for name in ("canard_layout", "box_joined_wing"):
+        spec = json.loads(Path(f"cases/freeass_showcase/{name}.json").read_text(encoding="utf-8"))
+        spec_clean = dict(spec, components=[c for c in spec.get("components", []) if int(c.get("type", 0)) != 2])
+        xh, fh, meta = mesh_freeass_aircraft(spec_clean, target_faces=1400, return_meta=True)
+        m1 = candidate_mesh(
+            xh, fh,
+            reference_area=10.0,
+            reference_chord=1.0,
+            reference_point=(0.25, 0.0, 0.0),
+            max_wedge_deg=86.0,
+            wake_chords=4.0,
+            wake_panels=4,
+            symmetry=True,
+            min_downstream=0.02,
+            unstructured_auto_te=True,
+        )
+        m4 = candidate_mesh(
+            xh, fh,
+            reference_area=10.0,
+            reference_chord=4.0,
+            reference_point=(0.25, 0.0, 0.0),
+            max_wedge_deg=86.0,
+            wake_chords=4.0,
+            wake_panels=4,
+            symmetry=True,
+            min_downstream=0.02,
+            unstructured_auto_te=True,
+        )
+        assert [len(g.wake_attachment_nodes) for g in m1.groups] == [len(g.wake_attachment_nodes) for g in m4.groups]
+        assert m1.numerical_chord == pytest.approx(m4.numerical_chord, rel=0.0, abs=1e-15)
+        for g1, g4 in zip(m1.groups, m4.groups):
+            np.testing.assert_array_equal(g1.wake_xyz, g4.wake_xyz)
+
+
 def test_closed_wall_shape_derivative():
     import torch
 

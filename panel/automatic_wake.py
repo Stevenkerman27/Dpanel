@@ -896,15 +896,20 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     used, compact = np.unique(f, return_inverse=True)
     x, f = x[used], compact.reshape(f.shape)
     reporting_chord = reference_chord
-    if unstructured_auto_te:
-        # Mean projected chord (area of both skins / 2 / span). Evaluate before
-        # reflection: both integral and span double on a symmetric half wing.
+    auto_chord_mode = bool(unstructured_auto_te or declared_te_polylines is not None)
+    if auto_chord_mode:
+        # Intrinsic mean projected chord (area of both skins / 2 / span), strictly
+        # independent of caller reporting reference_chord. Evaluate before reflection:
+        # both integral and span double on a symmetric half wing.
         tri0 = x[f]
         av_z = np.cross(tri0[:, 1] - tri0[:, 0], tri0[:, 2] - tri0[:, 0])[:, 2]
         span = float(np.ptp(x[:, 1]))
-        reference_chord = float(np.abs(av_z).sum()) / (4 * max(span, 1e-30))
-        if not np.isfinite(reference_chord) or reference_chord <= 0:
-            raise ValueError("Missing positive projected chord")
+        geom_chord = float(np.abs(av_z).sum()) / (4 * max(span, 1e-30))
+        if not np.isfinite(geom_chord) or geom_chord <= 0:
+            if unstructured_auto_te:
+                raise ValueError("Missing positive projected chord")
+            geom_chord = max(float(np.ptp(x[:, 0])), 1e-6)
+        reference_chord = geom_chord
     is_half_input = False
     v_half_in: int | None = None
     f_half_in: int | None = None
@@ -1404,6 +1409,23 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                         cur_bridges = []
                         cur_gap_keys = []
                         continue
+                    # Reject non-physical U-turn / detour bridges across open multi-body channels
+                    br_pts = x[joined[fst : fst + ln + 1]]
+                    if len(br_pts) >= 2:
+                        y_gap_b = max(abs(y_r - y_l), 1e-9)
+                        path_len_b = float(np.sum(np.linalg.norm(np.diff(br_pts, axis=0), axis=1)))
+                        x_end_lo = min(float(x[cur[-1], 0]), float(x[nxt[0], 0]))
+                        x_end_hi = max(float(x[cur[-1], 0]), float(x[nxt[0], 0]))
+                        z_end_lo = min(float(x[cur[-1], 2]), float(x[nxt[0], 2]))
+                        z_end_hi = max(float(x[cur[-1], 2]), float(x[nxt[0], 2]))
+                        x_detour = max(float(br_pts[:, 0].max()) - x_end_hi, x_end_lo - float(br_pts[:, 0].min()), 0.0)
+                        z_detour = max(float(br_pts[:, 2].max()) - z_end_hi, z_end_lo - float(br_pts[:, 2].min()), 0.0)
+                        if path_len_b > 2.2 * y_gap_b or max(x_detour, z_detour) > 0.65 * max(y_gap_b, 0.25 * float(reference_chord)):
+                            built_pieces.append((cur, cur_bridges, cur_gap_keys))
+                            cur = nxt
+                            cur_bridges = []
+                            cur_gap_keys = []
+                            continue
                     cur_bridges.append((fst, ln))
                     cur_gap_keys.append(g_key)
                     reserved_wp.update(joined)
