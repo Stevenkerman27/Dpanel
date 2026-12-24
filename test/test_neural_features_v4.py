@@ -124,25 +124,42 @@ def test_single_wing_cross_wake_identically_zero_and_multiwing_active():
     assert d_s.phys_features.shape[-1] == 15
     assert torch.isfinite(d_s.geom_features).all()
     assert torch.isfinite(d_s.phys_features).all()
-    # Channels 11 (w_cross_n), 12 (du_wake_deflect_n), 13 (psi_visc_wake) MUST be strictly 0 on single wing
-    assert float(d_s.phys_features[0, :, 11:14].abs().max()) == 0.0
+    # Cross-only channels 11 (w_cross_n) and 13 (psi_visc_wake) MUST be strictly 0 on single wing
+    assert float(d_s.phys_features[0, :, 11].abs().max()) == 0.0
+    assert float(d_s.phys_features[0, :, 13].abs().max()) == 0.0
+    # 1-step ballistic free-wake shift (ch 12) MUST be active on single wings too (tip/self rollup)
+    assert float(d_s.phys_features[0, :, 12].abs().max()) > 1e-4
     # Channel 10 (gamma_shed_loc) and 9 (asinh(phi)) must be non-trivial
     assert float(d_s.phys_features[0, :, 9].abs().max()) > 1e-3
     assert float(d_s.phys_features[0, :, 10].abs().max()) > 1e-3
     # Channel 14 (div_s1) must be finite
     assert torch.isfinite(d_s.phys_features[0, :, 14]).all()
 
-    # Tandem multi-wing: cross-wake channels MUST activate on the rear wing, stay 0 on front wing
+    # Zero-variance normalizer safeguard: fitting on single-wing data must leave ch 11 & 13 unscaled (std=1, mean=0)
+    p_raw = d_s.phys_features[g_s.valid].double()
+    p_mean_r = p_raw.mean(dim=0)
+    p_std_r = p_raw.std(dim=0, unbiased=False)
+    p_zero = p_std_r < 1e-3
+    p_mean = torch.where(p_zero, torch.zeros_like(p_mean_r), p_mean_r)
+    p_std = torch.where(p_zero, torch.ones_like(p_std_r), p_std_r)
+    assert float(p_std[11]) == 1.0 and float(p_std[13]) == 1.0
+    assert float(p_mean[11]) == 0.0 and float(p_mean[13]) == 0.0
+
+    # Tandem multi-wing: cross-wake channels MUST activate on the rear wing, stay bounded after normalization
     m_tan = _tandem_mesh(dx=2.0, dz=0.05)
     s_tan = solve_multi(m_tan, 8.0, kutta="pressure")
     g_t, o_t = extract_panel_outlet_from_state(m_tan, s_tan, alpha_deg=8.0, dtype=torch.float32)
     d_t = build_derived_features(g_t, o_t, 8.0, 0.0, 3e6, feature_version="v4")
     cid = g_t.component_id[0]
-    front_m = cid == int(cid[m_tan.groups[0].face_ids[0]])
     rear_m = cid == int(cid[m_tan.groups[1].face_ids[0]])
     assert float(d_t.phys_features[0, rear_m, 11].abs().max()) > 1e-3
     assert float(d_t.phys_features[0, rear_m, 12].abs().max()) > 1e-4
     assert float(d_t.phys_features[0, rear_m, 13].abs().max()) > 1e-2
+    p_norm_tan = (d_t.phys_features[g_t.valid].double() - p_mean) / p_std
+    assert torch.isfinite(p_norm_tan).all()
+    assert float(p_norm_tan[:, 11].abs().max()) < 5.0
+    assert float(p_norm_tan[:, 13].abs().max()) < 5.0
+    assert float(p_norm_tan.abs().max()) < 150.0
     assert torch.isfinite(d_t.phys_features).all()
 
 

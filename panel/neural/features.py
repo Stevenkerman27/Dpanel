@@ -1449,12 +1449,10 @@ def _derive_wake_causal_features_v4(
                 g_shed_b[c_face] = torch.asinh((bw_f * dg_bin.unsqueeze(0)).sum(dim=-1))
             gamma_shed[b] = g_shed_b
 
-        # 2-4. Cross-component fixed wake wash, 1-step ballistic deflection delta, viscous wake corridor
+        # 2-4. 1-step ballistic free-wake shift (self+cross on ALL lifting geometries),
+        #      plus cross-component fixed wake wash & viscous wake corridor (0 on single wing).
         for b in range(bsz):
             if not bool(te_v[b].any()):
-                continue
-            face_cids = torch.unique(f_cid[b][geom.valid[b]])
-            if face_cids.numel() <= 1:
                 continue
             te_mask_all = te_v[b]
             pa_b = pos_a[b, te_mask_all]
@@ -1470,25 +1468,24 @@ def _derive_wake_causal_features_v4(
 
             # Regularized vortex core scaled smoothly by local TE strip width and ref_length
             rc_b = (0.04 + 0.65 * sw_b).clamp(min=0.04, max=0.20)
-            # Assemble trailing rays from every strip endpoint (+gamma at b, -gamma at a), plus y=0 mirror image
+            # Assemble trailing rays from every strip endpoint (+gamma at b, -gamma at a)
             orig_fix = torch.cat((pb_b, pa_b), dim=0)     # [2M, 3]
             gam_fix = torch.cat((gt_b, -gt_b), dim=0)     # [2M]
             rc_fix = torch.cat((rc_b, rc_b), dim=0)
             cid_fix = torch.cat((cid_b, cid_b), dim=0)
             dir_fix = u_b.unsqueeze(0).expand(2 * n_te, 3)
 
-            # 1-step ballistic deflection: evaluate self+all trailing wake velocity at pm + 0.35 u_inf
             if bool(sym_half[b].item()):
                 o_all = torch.cat((orig_fix, orig_fix * mir_sgn), dim=0)
                 g_all = torch.cat((gam_fix, -gam_fix), dim=0)
                 r_all = torch.cat((rc_fix, rc_fix), dim=0)
-                d_all = torch.cat((dir_fix, dir_fix * mir_sgn), dim=0)
+                df_all = torch.cat((dir_fix, dir_fix * mir_sgn), dim=0)
             else:
-                o_all, g_all, r_all, d_all = orig_fix, gam_fix, rc_fix, dir_fix
+                o_all, g_all, r_all, df_all = orig_fix, gam_fix, rc_fix, dir_fix
 
             probe_pts = pm_b + 0.35 * u_b.unsqueeze(0)
             v_ind_probe = _rosenhead_ray_vel(
-                probe_pts.unsqueeze(0), o_all.unsqueeze(0), d_all.unsqueeze(0),
+                probe_pts.unsqueeze(0), o_all.unsqueeze(0), df_all.unsqueeze(0),
                 g_all.unsqueeze(0), (r_all * 1.5).unsqueeze(0),
             )[0]
             v_raw_m = u_b.unsqueeze(0) + v_ind_probe
@@ -1497,6 +1494,28 @@ def _derive_wake_causal_features_v4(
             v_def = torch.stack((v_x, v_raw_m[:, 1], v_raw_m[:, 2]), dim=-1)
             d_def_m = v_def / torch.sqrt((v_def * v_def).sum(dim=-1, keepdim=True) + 1e-8)
             d_def_rays = torch.cat((d_def_m, d_def_m), dim=0)
+            if bool(sym_half[b].item()):
+                dd_all = torch.cat((d_def_rays, d_def_rays * mir_sgn), dim=0)
+            else:
+                dd_all = d_def_rays
+
+            # Self+cross 1-step ballistic free-wake normal-wash increment (active on ALL geometries)
+            all_valid_m = geom.valid[b]
+            if bool(all_valid_m.any()):
+                pts_all = x_norm[b, all_valid_m].unsqueeze(0)
+                nrm_all = geom.normals[b, all_valid_m]
+                r_sc_all = (r_all * 1.25).unsqueeze(0)
+                v_fix_all = _rosenhead_ray_vel(
+                    pts_all, o_all.unsqueeze(0), df_all.unsqueeze(0), g_all.unsqueeze(0), r_sc_all
+                )[0]
+                v_def_all = _rosenhead_ray_vel(
+                    pts_all, o_all.unsqueeze(0), dd_all.unsqueeze(0), g_all.unsqueeze(0), r_sc_all
+                )[0]
+                du_defl_n[b, all_valid_m] = torch.asinh((((v_def_all - v_fix_all) * nrm_all).sum(dim=-1)) / 0.05)
+
+            face_cids = torch.unique(f_cid[b][all_valid_m])
+            if face_cids.numel() <= 1:
+                continue
 
             for t_cid_t in face_cids.tolist():
                 f_mask = geom.valid[b] & (f_cid[b] == t_cid_t)
@@ -1510,18 +1529,14 @@ def _derive_wake_causal_features_v4(
                 g_o = gam_fix[other_r]
                 r_o = rc_fix[other_r]
                 df_o = dir_fix[other_r]
-                dd_o = d_def_rays[other_r]
                 if bool(sym_half[b].item()):
                     o_o = torch.cat((o_o, o_o * mir_sgn), dim=0)
                     g_o = torch.cat((g_o, -g_o), dim=0)
                     r_o = torch.cat((r_o, r_o), dim=0)
                     df_o = torch.cat((df_o, df_o * mir_sgn), dim=0)
-                    dd_o = torch.cat((dd_o, dd_o * mir_sgn), dim=0)
 
                 v_fix = _rosenhead_ray_vel(pts_f, o_o.unsqueeze(0), df_o.unsqueeze(0), g_o.unsqueeze(0), r_o.unsqueeze(0))[0]
-                v_def_f = _rosenhead_ray_vel(pts_f, o_o.unsqueeze(0), dd_o.unsqueeze(0), g_o.unsqueeze(0), r_o.unsqueeze(0))[0]
                 w_cross_n[b, f_mask] = torch.asinh(((v_fix * nrm_f).sum(dim=-1)) / 0.10)
-                du_defl_n[b, f_mask] = torch.asinh((((v_def_f - v_fix) * nrm_f).sum(dim=-1)) / 0.05)
 
                 # Viscous turbulent wake momentum-deficit corridor to 1-step deflected upstream strips
                 other_m = cid_b != t_cid_t

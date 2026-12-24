@@ -91,10 +91,19 @@ def _fit_normalizers_and_trust(
         gn_b = b.get("geom_names") or [f"geom_{i}" for i in range(bsz)]
         group_ids.extend(f"{ds}:{gn}" for ds, gn in zip(ds_b, gn_b))
 
-    in_mean = in_sum / max(count, 1)
-    in_std = torch.sqrt((in_sq / max(count, 1) - in_mean.square()).clamp_min(1e-6))
-    p_mean = phys_sum / max(count, 1)
-    p_std = torch.sqrt((phys_sq / max(count, 1) - p_mean.square()).clamp_min(1e-6))
+    in_mean_raw = in_sum / max(count, 1)
+    in_std_raw = torch.sqrt((in_sq / max(count, 1) - in_mean_raw.square()).clamp_min(0.0))
+    # Leave structurally zero-variance channels (e.g. cross-wake channels on single-wing train sets)
+    # unscaled (mean=0, std=1) so zero-shot multi-wing inputs never blow up by 1e6.
+    in_zero = in_std_raw < 1e-3
+    in_mean = torch.where(in_zero, torch.zeros_like(in_mean_raw), in_mean_raw)
+    in_std = torch.where(in_zero, torch.ones_like(in_std_raw), in_std_raw)
+
+    p_mean_raw = phys_sum / max(count, 1)
+    p_std_raw = torch.sqrt((phys_sq / max(count, 1) - p_mean_raw.square()).clamp_min(0.0))
+    p_zero = p_std_raw < 1e-3
+    p_mean = torch.where(p_zero, torch.zeros_like(p_mean_raw), p_mean_raw)
+    p_std = torch.where(p_zero, torch.ones_like(p_std_raw), p_std_raw)
 
     head = model.correction_head
     head.in_mean.copy_(in_mean.to(head.in_mean))
@@ -124,7 +133,7 @@ def main() -> None:
     parser.add_argument("--balance-temp", type=float, default=1.0, help="Multi-dataset sampling temperature (1.0=natural, 0.5=sqrt, 0.0=equal)")
     parser.add_argument("--out", type=str, default="", help="Experiment directory under models/rans_head/")
     parser.add_argument("--backbone", choices=("no_token", "hybrid_k3"), default="hybrid_k3")
-    parser.add_argument("--feature-version", choices=("v2", "v3"), default="v3")
+    parser.add_argument("--feature-version", choices=("v2", "v3", "v4"), default="v3")
     parser.add_argument("--head-mode", choices=("kirchhoff", "additive"), default="kirchhoff")
     parser.add_argument("--correct-mode", choices=("both", "cf_only", "cp_only"), default="both")
     parser.add_argument("--width", type=int, default=64)
