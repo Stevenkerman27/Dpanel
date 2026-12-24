@@ -6,7 +6,7 @@ const state = {
   devices: [], deviceMap: {}, benchmarks: [],
   parts: [], selected: 0, disks: [],
   build: null, rawResult: null, result: null, mesh: null, meshLoading: false, jobId: null,
-  tab: 'geom', resultViewMode: 'cp', cpFullRange: false, busy: false, dirty: true, poll: null,
+  tab: 'geom', resultViewMode: 'cp', cpFullRange: false, showFullModel: false, busy: false, dirty: true, poll: null,
   readOnly: false, sections: null, sectionIndex: 0, densityIndex: 0,
   polarHidden: new Set(),
 };
@@ -494,13 +494,16 @@ function updateHint() {
   const hasDsCases = datasetGeomCases().length > 0;
   el('anglePicker').hidden = (!state.batch && !hasDsCases) || state.tab !== 'result';
   el('densityPicker').hidden = !(state.rawResult?.density_rows?.length > 1) || state.tab !== 'result';
+  const is2d = state.tab === 'result' && ['polar', 'convergence', 'compare', 'lift', 'drag'].includes(state.resultViewMode);
+  const fullToggle = el('fullModelToggle');
+  if (fullToggle) fullToggle.hidden = is2d;
   if (state.tab === 'result' && ['polar', 'convergence', 'compare'].includes(state.resultViewMode)) {
     el('viewHint').textContent = state.resultViewMode === 'convergence' ? '壁面面元数 N' : 'α / ° · CL-CD 对照';
     return;
   }
   const hint = el('viewHint');
   if (state.busy) hint.textContent = '计算中…';
-  else if (state.tab === 'geom') hint.textContent = '左键旋转 · 滚轮缩放';
+  else if (state.tab === 'geom') hint.textContent = '左键旋转 · 右键平移 · 滚轮缩放';
   else if (state.tab === 'mesh') {
     if (!state.mesh) hint.textContent = '尚无计算网格';
     else if (state.build?.design && !sizeMatchesMesh())
@@ -525,11 +528,11 @@ function updateHint() {
       quad_cd_density: '左上: DPanel · 右上: RANS头 · 左下: 实际RANS · 右下: 误差（局部阻力密度 dCD/dA）',
       quad_delta_cp: '左上: 吸力饱和修正 · 右上: RANS头ΔCp · 左下: 真实ΔCp · 右下: 误差',
       cp: state.result?.dataset_case?.case_info?.dataset === 'freeass_showcase'
-        ? (state.result?.field?.wake_faces?.length ? '壁面 Cp · 3D 尾迹（左键旋转 · 滚轮缩放）' : '壁面 Cp')
+        ? (state.result?.field?.wake_faces?.length ? '壁面 Cp · 3D 尾迹（左键旋转 · 右键平移 · 滚轮缩放）' : '壁面 Cp')
         : (state.result?.dataset_case ? 'DPanel 壁面 Cp_panel' : '壁面 Cp'),
       cp_rans_head: '最新 RANS 头预测 Cp',
       cp_delta: 'RANS 头修正 ΔCp（预测 − DPanel）',
-      cp_rans_true: isMeshPreview() ? ('RANS 投影 Cp + ' + (state.result?.dataset_case?.case_info?.mesh_version || '当前网格配置') + ' 网格（左键旋转 · 滚轮缩放）') : 'RANS 真值 Cp（去锯齿投影）',
+      cp_rans_true: isMeshPreview() ? ('RANS 投影 Cp + ' + (state.result?.dataset_case?.case_info?.mesh_version || '当前网格配置') + ' 网格（左键旋转 · 右键平移 · 滚轮缩放）') : 'RANS 真值 Cp（去锯齿投影）',
       cp_err_head: 'RANS 头误差（预测 − 真值）',
       cf_head: '最新 RANS 头壁面 |Cf|',
       cf_true: 'RANS 真值壁面 |Cf|',
@@ -545,7 +548,7 @@ function updateHint() {
 /* ---------------- viewer ---------------- */
 const view = el('view');
 const ctx = view.getContext('2d');
-const cam = { yaw: -0.9, pitch: 0.35, zoom: 1 };
+const cam = { yaw: -0.9, pitch: 0.35, zoom: 1, panX: 0, panY: 0 };
 /* Fixed world->screen fit, computed once per scene. The old code refitted the
    projected bounds on every frame, so rotating also rescaled the model. */
 const viewFit = { center: [0, 0, 0], radius: 1, key: '' };
@@ -643,16 +646,39 @@ let dragging = null;
 function is2dChartView() {
   return state.tab === 'result' && ['convergence', 'compare', 'polar', 'lift', 'drag'].includes(state.resultViewMode);
 }
+view.addEventListener('contextmenu', (event) => {
+  if (!is2dChartView()) event.preventDefault();
+});
 view.addEventListener('mousedown', (event) => {
   if (is2dChartView()) return;
-  dragging = { x: event.clientX, y: event.clientY };
+  if (event.button === 2 || event.button === 1) {
+    event.preventDefault();
+    dragging = { mode: 'pan', x: event.clientX, y: event.clientY };
+  } else if (event.button === 0) {
+    dragging = { mode: 'rotate', x: event.clientX, y: event.clientY };
+  }
 });
 window.addEventListener('mouseup', () => { dragging = null; });
 window.addEventListener('mousemove', (event) => {
   if (!dragging) return;
-  cam.yaw += (event.clientX - dragging.x) * 0.01;
-  cam.pitch = Math.max(-1.45, Math.min(1.45, cam.pitch - (event.clientY - dragging.y) * 0.01));
-  dragging = { x: event.clientX, y: event.clientY };
+  const dx = event.clientX - dragging.x;
+  const dy = event.clientY - dragging.y;
+  dragging.x = event.clientX;
+  dragging.y = event.clientY;
+  if (dragging.mode === 'pan') {
+    cam.panX += dx;
+    cam.panY += dy;
+  } else {
+    cam.yaw += dx * 0.01;
+    cam.pitch = Math.max(-1.45, Math.min(1.45, cam.pitch - dy * 0.01));
+  }
+  draw();
+});
+view.addEventListener('dblclick', () => {
+  if (is2dChartView()) return;
+  cam.panX = 0;
+  cam.panY = 0;
+  cam.zoom = 1;
   draw();
 });
 view.addEventListener('wheel', (event) => {
@@ -754,7 +780,10 @@ function toHalfModelScene(scene) {
     if (hasNeg && hasPos) break;
   }
   if (!hasNeg || !hasPos) {
-    return { ...scene, mirror: false, half_model: true };
+    return { ...scene, mirror: !!state.showFullModel, half_model: !state.showFullModel };
+  }
+  if (state.showFullModel) {
+    return { ...scene, mirror: false, half_model: false };
   }
   const keepIdx = [];
   const halfFaces = [];
@@ -1090,19 +1119,30 @@ if (el('addDisk')) {
 }
 renderDisks();
 
-function expandVisualDisks(disks) {
+function expandVisualDisks(disks, mirror) {
   const out = [];
   for (const d of (disks || [])) {
     if (!d || !Array.isArray(d.center) || !(Number(d.diameter) > 0)) continue;
     if (d.is_mirror === true || Number(d.center[1]) < -1e-5) continue;
     out.push(d);
+    if (mirror && Number(d.center[1]) > 1e-4) {
+      const ax = Array.isArray(d.axis) ? d.axis : [1, 0, 0];
+      const sp = Number(d.spin ?? -1);
+      out.push({
+        ...d,
+        center: [Number(d.center[0]), -Number(d.center[1]), Number(d.center[2])],
+        axis: [Number(ax[0]), -Number(ax[1]), Number(ax[2])],
+        spin: d.mirror_spin === 'co' ? sp : -sp,
+        is_mirror: true,
+      });
+    }
   }
   return out;
 }
 
-function drawActuatorDisksOverlay(target, project, toScreen) {
-  const fieldDisks = state.tab === 'result' ? expandVisualDisks(state.result?.field?.disks) : [];
-  const disks = fieldDisks.length ? fieldDisks : expandVisualDisks(state.disks);
+function drawActuatorDisksOverlay(target, project, toScreen, mirror) {
+  const fieldDisks = state.tab === 'result' ? expandVisualDisks(state.result?.field?.disks, mirror) : [];
+  const disks = fieldDisks.length ? fieldDisks : expandVisualDisks(state.disks, mirror);
   if (!disks.length) return;
 
   const norm3 = (v) => {
@@ -2622,15 +2662,27 @@ function drawPolar(rows, width, height) {
   drawCompare(state.rawResult, width, height);
 }
 
-function drawTapsOverlay(target, tapXyz, tapVals, width, height, bounds, signed) {
+function drawTapsOverlay(target, tapXyz, tapVals, width, height, bounds, signed, opts) {
   if (!tapXyz || !tapVals || !tapXyz.length) return;
+  const o = opts || {};
   const center = viewFit.center;
   const radius = viewFit.radius;
   const scale = 0.46 * Math.min(width, height) / radius * cam.zoom;
-  const pts = tapXyz.map((p, idx) => {
+  const dpr = window.devicePixelRatio || 1;
+  const panScale = o.panScale !== undefined ? o.panScale : 1;
+  const px = cam.panX * dpr * panScale;
+  const py = cam.panY * dpr * panScale;
+  const pts = [];
+  for (let idx = 0; idx < tapXyz.length; idx += 1) {
+    const p = tapXyz[idx];
+    const v = tapVals[idx];
     const pr = viewMatrix([p[0] - center[0], p[1] - center[1], p[2] - center[2]], cam);
-    return { sx: width / 2 + pr.sx * scale, sy: height / 2 + pr.sy * scale, depth: pr.depth, v: tapVals[idx] };
-  });
+    pts.push({ sx: width / 2 + px + pr.sx * scale, sy: height / 2 + py + pr.sy * scale, depth: pr.depth, v });
+    if (o.mirror && Math.abs(p[1]) > 1e-4) {
+      const pm = viewMatrix([p[0] - center[0], -p[1] - center[1], p[2] - center[2]], cam);
+      pts.push({ sx: width / 2 + px + pm.sx * scale, sy: height / 2 + py + pm.sy * scale, depth: pm.depth, v });
+    }
+  }
   pts.sort((a, b) => b.depth - a.depth);
   target.save();
   for (const pt of pts) {
@@ -2692,11 +2744,11 @@ function drawQuadCompare(scene, width, height) {
     ctx.clip();
     ctx.translate(qx, qy);
     const sc = arr
-      ? { vertices: scene.vertices, faces: scene.faces, cp: arr, mode: 'cp', mirror: false, sensitivity: Boolean(opts.signed) }
-      : { vertices: scene.vertices, faces: scene.faces, mode: 'plain', mirror: false, sensitivity: false };
-    renderScene(sc, halfW, halfH, { boundsOverride: opts.bounds, skipLegend: true, overlays: false });
+      ? { vertices: scene.vertices, faces: scene.faces, cp: arr, mode: 'cp', mirror: !!scene.mirror, sensitivity: Boolean(opts.signed) }
+      : { vertices: scene.vertices, faces: scene.faces, mode: 'plain', mirror: !!scene.mirror, sensitivity: false };
+    renderScene(sc, halfW, halfH, { boundsOverride: opts.bounds, skipLegend: true, overlays: false, panScale: 0.5 });
     if (opts.tapVals) {
-      drawTapsOverlay(ctx, scene.taps3d.xyz, opts.tapVals, halfW, halfH, opts.bounds, Boolean(opts.signed));
+      drawTapsOverlay(ctx, scene.taps3d.xyz, opts.tapVals, halfW, halfH, opts.bounds, Boolean(opts.signed), { mirror: !!scene.mirror, panScale: 0.5 });
     }
     ctx.restore();
   };
@@ -2876,7 +2928,7 @@ function draw() {
     drawAxes(width, height);
     return;
   }
-  const key = state.tab + '|' + (state.jobId || state.build?.job || '') + '|' + scene.mode + '|' + scene.vertices.length;
+  const key = state.tab + '|' + (state.jobId || state.build?.job || '') + '|' + scene.mode + '|' + scene.vertices.length + '|' + (scene.mirror ? 'full' : 'half');
   if (viewFit.key !== key) { fitScene(scene); viewFit.key = key; }
   if (scene.mode === 'quad_compare') {
     drawQuadCompare(scene, width, height);
@@ -2950,7 +3002,11 @@ function renderScene(scene, width, height, targetOptions) {
     }
   }
 
-  const toScreen = (p) => [width / 2 + p.sx * scale, height / 2 + p.sy * scale];
+  const dpr = window.devicePixelRatio || 1;
+  const panScale = options.panScale !== undefined ? options.panScale : 1;
+  const panOffX = cam.panX * dpr * panScale;
+  const panOffY = cam.panY * dpr * panScale;
+  const toScreen = (p) => [width / 2 + panOffX + p.sx * scale, height / 2 + panOffY + p.sy * scale];
 
   for (let i = 0; i < faces.length; i += 1) {
     const item = faces[i];
@@ -3014,38 +3070,45 @@ function renderScene(scene, width, height, targetOptions) {
     target.fillStyle = 'rgba(90,170,255,0.10)';
     target.strokeStyle = 'rgba(90,170,255,0.28)';
     target.lineWidth = 0.5;
-    for (const [i, face] of scene.wake.entries()) {
-      if (scene.refinedWake) {
-        target.strokeStyle = scene.refinedWake[i] ? '#ed16a8' : 'rgba(90,170,255,0.28)';
-        target.lineWidth = scene.refinedWake[i] ? 1 : .5;
+    const wakeOffsets = scene.mirror ? [0, count] : [0];
+    for (const wOff of wakeOffsets) {
+      for (const [i, face] of scene.wake.entries()) {
+        if (scene.refinedWake) {
+          target.strokeStyle = scene.refinedWake[i] ? '#ed16a8' : 'rgba(90,170,255,0.28)';
+          target.lineWidth = scene.refinedWake[i] ? 1 : .5;
+        }
+        const pts = face.map((index) => toScreen(projected[wOff + index]));
+        target.beginPath();
+        target.moveTo(pts[0][0], pts[0][1]);
+        for (let k = 1; k < pts.length; k += 1) target.lineTo(pts[k][0], pts[k][1]);
+        target.closePath();
+        target.fill();
+        target.stroke();
       }
-      const pts = face.map((index) => toScreen(projected[index]));
-      target.beginPath();
-      target.moveTo(pts[0][0], pts[0][1]);
-      for (let k = 1; k < pts.length; k += 1) target.lineTo(pts[k][0], pts[k][1]);
-      target.closePath();
-      target.fill();
-      target.stroke();
     }
     target.restore();
   }
   if (options.overlays !== false && state.tab !== 'result' && state.build && state.build.mesh_features) {
     const features = state.build.mesh_features.features || [];
     for (const feature of features) {
-      const points = feature.points.map((point) => toScreen(project(point)));
-      if (points.length < 2) continue;
-      target.save();
-      target.strokeStyle = '#ffb454';
-      target.lineWidth = 2;
-      target.beginPath();
-      target.moveTo(points[0][0], points[0][1]);
-      for (let i = 1; i < points.length; i += 1) target.lineTo(points[i][0], points[i][1]);
-      target.stroke();
-      target.restore();
+      const drawPolyline = (flipY) => {
+        const points = feature.points.map((point) => toScreen(project(flipY ? [point[0], -point[1], point[2]] : point)));
+        if (points.length < 2) return;
+        target.save();
+        target.strokeStyle = '#ffb454';
+        target.lineWidth = 2;
+        target.beginPath();
+        target.moveTo(points[0][0], points[0][1]);
+        for (let i = 1; i < points.length; i += 1) target.lineTo(points[i][0], points[i][1]);
+        target.stroke();
+        target.restore();
+      };
+      drawPolyline(false);
+      if (scene.mirror) drawPolyline(true);
     }
   }
   if (options.overlays !== false) {
-    drawActuatorDisksOverlay(target, project, toScreen);
+    drawActuatorDisksOverlay(target, project, toScreen, !!scene.mirror);
   }
 }
 
@@ -3126,7 +3189,7 @@ function openResult(result, opts) {
     state.resultViewMode = el('resultViewMode').value = result?.field?.cp_rans_true ? 'cp_rans_true' : 'cp';
   } else if (preserveView && result?.dataset_case && prevMode && el('resultViewMode').querySelector('[value="' + prevMode + '"]')) {
     state.resultViewMode = el('resultViewMode').value = prevMode;
-  } else if (result?.dataset_case && result?.field?.cp_rans_head) {
+  } else if (result?.field?.cp_rans_head && result?.dataset_case) {
     state.resultViewMode = el('resultViewMode').value = 'quad_cp';
   } else if (result?.reference_polars) {
     state.resultViewMode = el('resultViewMode').value = 'compare';
@@ -3135,6 +3198,7 @@ function openResult(result, opts) {
   } else {
     state.resultViewMode = el('resultViewMode').value = 'cp';
   }
+  syncTrackSwitch();
 }
 
 function selectDensity(idx) {
@@ -3473,8 +3537,19 @@ function renderResult() {
     }
     if (result.balance_diagnostics) {
       const b = result.balance_diagnostics;
-      const balText = result.physical_equilibrium ? '已平衡'
-        : '滑移 ' + Number(b.area_normal_slip_rms).toFixed(4) + ' / 压差 ' + Number(b.area_cp_jump_rms).toFixed(4) + '（诊断）';
+      let balText;
+      if (result.physical_equilibrium) {
+        balText = '已平衡';
+      } else if (b.area_normal_slip_rms != null && b.area_cp_jump_rms != null) {
+        balText = '滑移 ' + Number(b.area_normal_slip_rms).toFixed(4) + ' / 压差 ' + Number(b.area_cp_jump_rms).toFixed(4) + '（诊断）';
+      } else if (b.filament_normal_slip_rms != null || b.filament_direction_residual != null) {
+        const parts = [];
+        if (b.filament_normal_slip_rms != null) parts.push('涡线法向滑移 ' + Number(b.filament_normal_slip_rms).toFixed(4));
+        if (b.filament_direction_residual != null) parts.push('方向残差 ' + Number(b.filament_direction_residual).toFixed(4));
+        balText = parts.join(' / ') + (b.l2_skipped ? '（已跳过 L2 压差）' : '（诊断）');
+      } else {
+        balText = b.l2_skipped ? '已跳过 L2 诊断' : '-';
+      }
       setResultRow('物理平衡（诊断）', balText, false);
     }
   }
@@ -3903,6 +3978,7 @@ function showDesign(design) {
   if (el('unlockCase')) el('unlockCase').hidden = !(active && state.readOnly && !isDataset);
   if (el('resampleDataset')) el('resampleDataset').hidden = !isDataset;
   el('build').hidden = active;
+  syncTrackSwitch();
   if (active && el('benchmarkName').querySelector('option[value="' + design.name + '"]')) {
     el('benchmarkName').value = design.name;
   }
@@ -3923,6 +3999,43 @@ el('presetSizes').addEventListener('click', () => {
   solveControls();
   updateHint();
 });
+
+function syncTrackSwitch() {
+  const row = el('trackSwitchRow');
+  if (!row) return;
+  const avail = state.rawResult?.available_tracks || [];
+  const canSwitch = Array.isArray(avail) && avail.includes('track1') && avail.includes('track2');
+  row.hidden = !canSwitch;
+  const active = state.rawResult?.active_track || '';
+  if (el('btnTrack1')) el('btnTrack1').classList.toggle('active', active === 'track1');
+  if (el('btnTrack2')) el('btnTrack2').classList.toggle('active', active === 'track2');
+}
+
+async function switchActiveTrack(track) {
+  const curId = state.rawResult?.benchmark_id || state.build?.design?.name || el('benchmarkName').value;
+  if (!curId || state.busy) return;
+  const reqId = (curId === 'freeass:random' && state.rawResult?.actual_family)
+    ? ('freeass:' + state.rawResult.actual_family)
+    : curId;
+  const payload = { id: reqId, track };
+  if (reqId.startsWith('freeass:') && Number.isFinite(Number(state.rawResult?.source_seed))) {
+    payload.seed = Number(state.rawResult.source_seed);
+  }
+  setBusy(true);
+  try {
+    const data = await api('/api/benchmark', payload);
+    applyRunRecord(data);
+    el('runHistory').value = '';
+    if (el('wake') && data.result?.options?.wake) {
+      el('wake').value = data.result.options.wake;
+    }
+    logLine('已切换至 ' + (track === 'track1' ? 'Track 1 · 固定尾迹' : 'Track 2 · 高级白盒自由尾迹') + '：' + reqId);
+  } catch (error) { logLine('[错误] ' + error.message); }
+  finally { setBusy(false); }
+}
+
+if (el('btnTrack1')) el('btnTrack1').addEventListener('click', () => switchActiveTrack('track1'));
+if (el('btnTrack2')) el('btnTrack2').addEventListener('click', () => switchActiveTrack('track2'));
 
 el('loadBenchmark').onclick = async () => {
   const benchId = el('benchmarkName').value;
@@ -4096,6 +4209,12 @@ el('runHistory').addEventListener('change', async () => {
 el('resultViewMode').addEventListener('change', () => {
   state.resultViewMode = el('resultViewMode').value;
   renderPolarSeriesBar();
+  updateHint();
+  draw();
+});
+el('showFullModel')?.addEventListener('change', () => {
+  state.showFullModel = el('showFullModel').checked;
+  viewFit.key = '';
   updateHint();
   draw();
 });

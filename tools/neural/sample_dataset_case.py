@@ -34,17 +34,20 @@ from panel.neural import (
 )
 from tools.neural.training_common import PrecomputedAeroDataset, _collate_cases, _load_shards
 
-DEFAULT_MANIFEST = Path("data/unified_rans_v1/unified_cv5_manifest.json")
+DEFAULT_MANIFEST_TRACK1 = Path("data/unified_track1_v4/unified_cv5_manifest.json")
+DEFAULT_MANIFEST = DEFAULT_MANIFEST_TRACK1 if DEFAULT_MANIFEST_TRACK1.is_file() else Path("data/unified_rans_v1/unified_cv5_manifest.json")
 DEFAULT_MODELS_ROOT = Path("models/rans_head")
 
 
-def _find_latest_rans_checkpoint(models_root: Path, *, fold: int | None = None) -> tuple[Path, bool]:
-    """Locate the newest formal APHYNITY RANS correction head checkpoint.
+def _find_latest_rans_checkpoint(models_root: Path, *, fold: int | None = None, allow_one_fold: bool = True) -> tuple[Path, bool]:
+    """Locate the newest APHYNITY RANS correction head checkpoint.
 
     Preference order:
-      1. Latest run dir under ``models_root`` containing ``route_c_v3_sat/fold_{fold}/best.pt``
-         (then ``route_c_v3``, then ``route_c_v2``), strictly out-of-fold when ``fold`` is supplied.
+      1. Latest run dir containing ``route_c_fixed_v4/fold_{fold}/best.pt`` (Track 1 v4),
+         then ``route_c_v4_sat``, ``route_c_v3_sat``, ``route_c_v3``, ``route_c_v2``.
       2. Fallback: any non-smoke/non-sanity/non-overfit ``fold_{fold}/best.pt`` or ``best.pt``.
+      3. Optional fallback (when ``allow_one_fold=True``): latest compatible ``v4`` 1-fold
+         ``best.pt`` under ``models_root`` (explicitly flagged ``is_oof=False``).
     """
     if not models_root.is_dir():
         raise FileNotFoundError(f"RANS head models directory not found: {models_root}")
@@ -55,7 +58,7 @@ def _find_latest_rans_checkpoint(models_root: Path, *, fold: int | None = None) 
         reverse=True,
     )
     target_fold = 0 if fold is None else int(fold)
-    route_priority = ("route_c_v3_sat", "route_c_v3", "route_c_v2")
+    route_priority = ("route_c_fixed_v4", "route_c_v4_sat", "route_c_v3_sat", "route_c_v3", "route_c_v2")
     for route_name in route_priority:
         for rdir in run_dirs:
             low = rdir.name.lower()
@@ -81,12 +84,181 @@ def _find_latest_rans_checkpoint(models_root: Path, *, fold: int | None = None) 
         if hits_any:
             return hits_any[0], False
 
+    if allow_one_fold:
+        for rdir in run_dirs:
+            low = rdir.name.lower()
+            if "smoke" in low or "sanity" in low:
+                continue
+            if "v4" in low or "track1" in low or "overfit" in low:
+                cand = rdir / "best.pt"
+                if cand.is_file():
+                    return cand, False
+                hits_f = sorted(rdir.glob("**/best.pt"), key=lambda p: p.stat().st_mtime, reverse=True)
+                if hits_f:
+                    return hits_f[0], False
+
     raise FileNotFoundError(f"No usable RANS head checkpoint found under {models_root}")
 
 
+def latest_rans_checkpoint_tag(models_root: Path = DEFAULT_MODELS_ROOT) -> str:
+    """Short cache tag identifying the newest local RANS head checkpoint (or 'none')."""
+    try:
+        ckpt_path, _ = _find_latest_rans_checkpoint(models_root, fold=None, allow_one_fold=True)
+        st = ckpt_path.stat()
+        return f"{ckpt_path.parent.name}_{int(st.st_mtime)}"
+    except Exception:
+        return "none"
+
+
+def predict_rans_head_on_surface(
+    mesh,
+    state: dict,
+    alpha_deg: float,
+    *,
+    mach: float = 0.0,
+    reynolds: float = 3.0e6,
+    component_id: np.ndarray | None = None,
+    models_root: Path = DEFAULT_MODELS_ROOT,
+    ckpt_path: Path | None = None,
+) -> dict | None:
+    """Run the latest local RANS correction head on CPU over a solved Track 1 fixed-wake state.
+
+    Strictly feeds a ``y >= 0`` symmetric half-model (``symmetry_factor = 2.0``) into
+    ``HybridAeroModel`` per project policy; when the caller passes a legacy bilateral
+    full-span mesh, slices ``y >= 0`` before inference and mirrors predictions back onto
+    ``y < 0`` faces via 6D normal-aware KDTree matching.
+    """
+    from panel.neural import (
+        PanelOutlet,
+        compact_surface_mesh,
+        extract_mesh_wake_seam_meta,
+        extract_panel_outlet_from_state,
+        surface_geometry_from_xyz,
+    )
+
+    try:
+        is_oof = False
+        if ckpt_path is None:
+            ckpt_path, is_oof = _find_latest_rans_checkpoint(models_root, fold=None, allow_one_fold=True)
+        if not Path(ckpt_path).is_file():
+            return None
+        ckpt, model = _DEFAULT_STATE.load_model(Path(ckpt_path), torch.device("cpu"))
+        geom, outlet = extract_panel_outlet_from_state(
+            mesh, state, alpha_deg=float(alpha_deg), mach=float(mach),
+            component_id=component_id, dtype=torch.float32, device="cpu",
+        )
+        c_ref = float(geom.ref_chord[0].item())
+        ctrs_np = geom.centers[0].cpu().numpy()
+        nrms_np = geom.normals[0].cpu().numpy()
+        is_full_bilateral = (
+            float(geom.symmetry_factor[0].item()) < 1.5
+            and float(ctrs_np[:, 1].min()) < -1e-4 * max(c_ref, 1e-6)
+        )
+        if is_full_bilateral:
+            pos_mask = ctrs_np[:, 1] >= -1e-7 * max(c_ref, 1e-6)
+            if not np.any(pos_mask):
+                return None
+            pos_idx = np.flatnonzero(pos_mask)
+            n_full = int(len(ctrs_np))
+            faces_full = np.asarray(mesh.faces[:n_full], dtype=np.int64)
+            xyz_full = np.asarray(mesh.xyz, dtype=np.float64)
+            xyz_pos, faces_pos, _ = compact_surface_mesh(xyz_full, faces_full[pos_idx])
+            nbr_p, nmask_p = face_neighbors_k3(faces_pos, xyz_pos)
+            if geom.component_id is not None:
+                comp_p = geom.component_id[0, pos_idx].cpu().numpy().astype(np.int64)
+            else:
+                comp_p = face_connected_components(nbr_p, nmask_p).numpy().astype(np.int64)
+            seam_p = extract_mesh_wake_seam_meta(mesh, xyz_pos, faces_pos, comp_p)
+            geom_in = surface_geometry_from_xyz(
+                torch.from_numpy(xyz_pos.astype(np.float32)),
+                torch.from_numpy(faces_pos.astype(np.int64)),
+                neighbors=nbr_p,
+                neighbor_mask=nmask_p,
+                ref_area=float(geom.ref_area[0].item()),
+                ref_chord=c_ref,
+                ref_length=c_ref,
+                ref_point=tuple(float(v) for v in geom.ref_point[0].tolist()),
+                component_id=torch.from_numpy(comp_p),
+                symmetry_factor=2.0,
+                te_top_face=seam_p["te_top_face"],
+                te_bot_face=seam_p["te_bot_face"],
+                te_pos_a=seam_p["te_pos_a"].to(dtype=torch.float32),
+                te_pos_b=seam_p["te_pos_b"].to(dtype=torch.float32),
+                te_comp_id=seam_p["te_comp_id"],
+                te_valid=seam_p["te_valid"],
+            )
+            pos_t = torch.from_numpy(pos_idx)
+            cp_p = outlet.cp[:, pos_t]
+            ue_p = outlet.u_e[:, pos_t, :]
+            phi_p = None
+            if outlet.phi is not None:
+                phi_raw = outlet.phi[:, pos_t]
+                wa = geom_in.areas
+                phi_p = phi_raw - (phi_raw * wa).sum(dim=1, keepdim=True) / wa.sum(dim=1, keepdim=True).clamp_min(1e-12)
+            outlet_in = PanelOutlet(cp=cp_p, u_e=ue_p, phi=phi_p)
+        else:
+            pos_idx = None
+            geom_in = geom
+            outlet_in = outlet
+
+        with torch.no_grad():
+            out = model(geom_in, float(alpha_deg), float(mach), float(reynolds), panel_outlet=outlet_in)
+        cp_h_half = out["cp"][0].detach().cpu().numpy()
+        dcp_half = out["delta_cp"][0].detach().cpu().numpy()
+        cf_h_half = torch.linalg.norm(out["cf"][0], dim=-1).detach().cpu().numpy()
+        if not (np.all(np.isfinite(cp_h_half)) and np.all(np.isfinite(dcp_half)) and np.all(np.isfinite(cf_h_half))):
+            return None
+
+        if is_full_bilateral and pos_idx is not None:
+            from scipy.spatial import cKDTree
+
+            n_full = int(len(ctrs_np))
+            cp_head = np.empty(n_full, dtype=np.float64)
+            dcp = np.empty(n_full, dtype=np.float64)
+            cf_mag = np.empty(n_full, dtype=np.float64)
+            cp_head[pos_idx] = cp_h_half
+            dcp[pos_idx] = dcp_half
+            cf_mag[pos_idx] = cf_h_half
+            neg_idx = np.flatnonzero(~pos_mask)
+            if len(neg_idx) > 0:
+                nw = 0.1 * max(c_ref, 1e-6)
+                k_pos = np.column_stack((
+                    ctrs_np[pos_idx, 0], ctrs_np[pos_idx, 1], ctrs_np[pos_idx, 2],
+                    nw * nrms_np[pos_idx, 0], nw * nrms_np[pos_idx, 1], nw * nrms_np[pos_idx, 2],
+                ))
+                q_neg = np.column_stack((
+                    ctrs_np[neg_idx, 0], np.abs(ctrs_np[neg_idx, 1]), ctrs_np[neg_idx, 2],
+                    nw * nrms_np[neg_idx, 0], nw * np.abs(nrms_np[neg_idx, 1]), nw * nrms_np[neg_idx, 2],
+                ))
+                _, nn = cKDTree(k_pos).query(q_neg, k=1)
+                cp_head[neg_idx] = cp_h_half[nn]
+                dcp[neg_idx] = dcp_half[nn]
+                cf_mag[neg_idx] = cf_h_half[nn]
+        else:
+            cp_head, dcp, cf_mag = cp_h_half, dcp_half, cf_h_half
+
+        return {
+            "cp_rans_head": [round(float(v), 5) for v in cp_head],
+            "cp_delta": [round(float(v), 5) for v in dcp],
+            "cf_head": [round(float(v), 6) for v in cf_mag],
+            "loads_head": {
+                "CL": float(out["CL"][0].item()),
+                "CD": float(out["CD"][0].item()),
+                "CD_pressure": float(out["CD_pressure"][0].item()),
+                "CD_friction": float(out["CD_friction"][0].item()),
+                "CM_y": float(out["CM_y"][0].item()),
+            },
+            "ckpt_name": str(Path(ckpt_path).parent.name),
+            "feature_version": str(ckpt.get("model_config", {}).get("feature_version", "unknown")),
+            "is_oof": bool(is_oof and ckpt.get("cv_mode") == "five_fold"),
+        }
+    except Exception:
+        return None
+
+
 def _is_usable_rec(r: dict) -> bool:
-    from tools.neural.precompute_engine import valid_free_teacher
-    return valid_free_teacher(r)
+    from tools.neural.precompute_engine import valid_panel_teacher
+    return valid_panel_teacher(r)
 
 
 def _case_summary(r: dict, *, fold_idx: int | None, split_label: str, default_ds: str) -> dict:

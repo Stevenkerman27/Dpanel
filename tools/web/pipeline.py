@@ -438,6 +438,8 @@ def load_benchmark(job, options):
     from tools.web.dataset_cases import is_dataset_bench_id, load_dataset_case_record
 
     bench_id = str(options.get("id") or "")
+    raw_track = options.get("track")
+    track = str(raw_track).strip().lower() if raw_track not in (None, "") else None
     if is_dataset_bench_id(bench_id):
         raw_seed = options.get("seed")
         seed = int(raw_seed) if raw_seed not in (None, "", -1) else None
@@ -446,7 +448,7 @@ def load_benchmark(job, options):
         case_name = str(options.get("case_name") or "").strip() or None
         geom_name = str(options.get("geom_name") or "").strip() or None
         mesh_stub, meta, surface_dict, result_dict, logs = load_dataset_case_record(
-            bench_id, seed=seed, case_name=case_name, geom_name=geom_name, fold=fold
+            bench_id, seed=seed, case_name=case_name, geom_name=geom_name, fold=fold, track=track
         )
         design = dict(
             name=bench_id,
@@ -507,7 +509,7 @@ def load_benchmark(job, options):
         record["readonly"] = True
         return record
 
-    mesh, meta, surface_dict, result_dict, logs = load_benchmark_record(bench_id)
+    mesh, meta, surface_dict, result_dict, logs = load_benchmark_record(bench_id, track=track)
     design = dict(
         name=bench_id,
         kind="benchmark",

@@ -38,6 +38,22 @@ main { flex: 1; display: flex; min-height: 0; }
 }
 .tab.active { background: #1b222c; border-color: #2a3441; color: #eaf1fb; }
 .hint { margin-left: auto; color: #8c9bae; font-size: 13.5px; }
+.full-model-toggle {
+  flex: none; display: inline-flex; align-items: center; gap: 5px;
+  margin-left: 8px; padding: 3px 9px; border-radius: 999px;
+  border: 1px solid #2a3544; background: #161e29; color: #9eb0c6;
+  font-size: 12.5px; cursor: pointer; user-select: none; white-space: nowrap;
+}
+.full-model-toggle:hover { background: #1d2735; color: #e2ecf8; }
+.full-model-toggle input { width: 13px; height: 13px; margin: 0; accent-color: #368cc5; cursor: pointer; }
+.full-model-toggle:has(input:checked) { border-color: #4178a4; background: #1b2d40; color: #eaf2fc; }
+.track-switch-row { display: flex; gap: 6px; margin-top: 6px; }
+.track-btn {
+  flex: 1 1 0; padding: 5px 6px; font-size: 12px; border-radius: 4px;
+  border: 1px solid #2a3544; background: #161e29; color: #9eb0c6; cursor: pointer;
+}
+.track-btn:hover:not(:disabled) { background: #1d2735; color: #e2ecf8; }
+.track-btn.active { border-color: #4198d4; background: #1b3247; color: #eef6ff; font-weight: 600; }
 .result-view-mode { display: none; flex: none; white-space: nowrap; max-width: 220px; margin-left: 8px; font-size: 14px; padding: 4px 8px; background: #192533; color: #d7e6f7; border: 1px solid #416888; border-radius: 4px; }
 .result-view-mode.visible { display: block; }
 
@@ -142,10 +158,10 @@ main { flex: 1; display: flex; min-height: 0; }
   header,.header-actions,.resultbar-head { flex-wrap:wrap; height:auto; }
   .tabs .hint { display:none; }
 }
-#resultTable { border-collapse: collapse; margin: 8px 12px; font-variant-numeric: tabular-nums; font-size: 14px; line-height: 1.55; }
-#resultTable td { padding: 3px 16px 3px 0; white-space: nowrap; }
-#resultTable td:first-child { color: #96a6b9; }
-#resultTable td:last-child { color: #f0f6fc; text-align: right; font-weight: 500; }
+#resultTable { max-width: calc(100% - 24px); border-collapse: collapse; margin: 8px 12px; font-variant-numeric: tabular-nums; font-size: 14px; line-height: 1.55; }
+#resultTable td { padding: 3px 16px 3px 0; vertical-align: top; }
+#resultTable td:first-child { color: #96a6b9; white-space: nowrap; }
+#resultTable td:last-child { color: #f0f6fc; text-align: left; font-weight: 500; white-space: normal; overflow-wrap: anywhere; }
 #resultTable tr.warn td { color: #f0c674; text-align: left; white-space: normal; font-variant-numeric: normal; }
 #log {
   width: 390px; flex: none; margin: 0; padding: 8px 12px; overflow-y: auto;

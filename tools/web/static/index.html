@@ -45,7 +45,8 @@
       </select>
       <label id="densityPicker" hidden>网格 <select id="densityPoint" aria-label="网格密度"></select></label>
       <label id="anglePicker" hidden>迎角 <select id="point" aria-label="结果迎角"></select></label>
-      <span id="viewHint" class="hint">左键旋转 · 滚轮缩放</span>
+      <label id="fullModelToggle" class="full-model-toggle" title="仅切换显示镜像（数据与求解仍严格保持 y ≥ 0 半模）"><input type="checkbox" id="showFullModel">全模显示</label>
+      <span id="viewHint" class="hint">左键旋转 · 右键平移 · 滚轮缩放</span>
     </div>
     <div id="polarSeriesBar" class="series-bar" hidden role="region" aria-label="极曲线显示筛选"></div>
     <div class="viewport">
@@ -83,6 +84,10 @@
       <div class="row bench-row">
         <select id="benchmarkName" aria-label="设计案例与基准对照"><option value="">加载设计案例 / 基准对照…</option></select>
         <button id="loadBenchmark" class="primary" disabled>加载</button>
+      </div>
+      <div class="row track-switch-row" id="trackSwitchRow" hidden>
+        <button id="btnTrack1" type="button" class="track-btn">Track 1 · 固定尾迹 (+RANS头)</button>
+        <button id="btnTrack2" type="button" class="track-btn">Track 2 · 高级白盒自由尾迹</button>
       </div>
       <div class="row" id="caseActions" hidden>
         <button id="resampleDataset" type="button" class="primary" hidden>随机挑几何</button>
@@ -136,7 +141,7 @@
           <span class="size-legend muted">screen 粗(6×10 / 0.55m) · design 中(9×16 / 0.35m) · check 细(12×22 / 0.22m)</span>
         </label>
         <label>尾迹
-          <select id="wake"><option value="fixed">固定</option><option value="free_filament">自由（涡线，推荐）</option><option value="free">自由（面元）</option></select>
+          <select id="wake"><option value="fixed">Track 1 · 固定尾迹</option><option value="free_filament">Track 2 · 高级白盒自由尾迹（涡线）</option><option value="free">Track 2 · 自由尾迹（面元片）</option></select>
         </label>
         <label id="machSetting" class="wide">马赫数 M（固定尾迹 0–0.7 · Prandtl-Glauert/Gothert）<input id="mach" type="number" min="0" max="0.7" step="0.05" value="0"></label>
         <div class="wide muted" id="route"></div>

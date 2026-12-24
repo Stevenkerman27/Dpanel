@@ -8,16 +8,20 @@ so active GPU training jobs are never disturbed.
 """
 from __future__ import annotations
 
+import atexit
 import json
 from pathlib import Path
+import queue
 import shlex
 import subprocess
 import sys
+import threading
 
 from tools.web import compute_devices
 
 ROOT = Path(__file__).resolve().parents[2]
-LOCAL_MANIFEST = ROOT / "data" / "unified_rans_v1" / "unified_cv5_manifest.json"
+_LOCAL_TRACK1_MANIFEST = ROOT / "data" / "unified_track1_v4" / "unified_cv5_manifest.json"
+LOCAL_MANIFEST = _LOCAL_TRACK1_MANIFEST if _LOCAL_TRACK1_MANIFEST.is_file() else (ROOT / "data" / "unified_rans_v1" / "unified_cv5_manifest.json")
 REMOTE_REPO_DEFAULT = "/mnt/sda/zyx/Dpanel"
 
 DATASET_GROUP = "数据集随机对照（DPanel + 最新 RANS 头）"
@@ -61,7 +65,7 @@ def is_dataset_bench_id(bench_id: str) -> bool:
 
 def list_dataset_benchmarks() -> list[dict[str, str]]:
     cfg_ver, _ = _current_mesh_versions()
-    freeass_group = f"freeAss 多变构型半模随机实验（{cfg_ver} 统一纯几何 + 自由尾迹）"
+    freeass_group = f"freeAss 多变构型半模随机实验（{cfg_ver} 统一纯几何 · Track 1 / Track 2）"
     return (
         [dict(id=d["id"], group=DATASET_GROUP, label=d["label"]) for d in DATASET_CATALOG]
         + [dict(id=d["id"], group=freeass_group, label=d["label"]) for d in FREEASS_CATALOG]
@@ -79,21 +83,27 @@ def _load_freeass_cache_payload(
     family: str,
     *,
     seed: int | None = None,
+    track: str = "track2",
 ) -> tuple[dict, str]:
     import os
     import random
 
+    if track not in ("track1", "track2"):
+        raise ValueError(f"未知的求解路径 track={track!r}（仅支持 'track1' / 'track2'）")
     cfg_ver, mesher_ver = _current_mesh_versions()
     deterministic = seed is not None
     used_seed = int(seed) if deterministic else random.SystemRandom().randint(1, 2_147_483_646)
     from panel.neural import load_dpanel_solver_config, load_rans_mesh_smoothing_config
+    from tools.neural.sample_dataset_case import latest_rans_checkpoint_tag
+    ckpt_tag = latest_rans_checkpoint_tag() if track == "track1" else "na"
     key = load_rans_mesh_smoothing_config().meshing_fingerprint() + "_" + load_dpanel_solver_config().fingerprint()
-    cache_path = FREEASS_CACHE_DIR / f"{family}_s{used_seed}_{key}_free.json"
+    cache_path = FREEASS_CACHE_DIR / f"{family}_s{used_seed}_{key}_{track}_{ckpt_tag}.json"
     if deterministic and cache_path.is_file():
         return json.loads(cache_path.read_text(encoding="utf-8")), "local-seed-cache"
 
     # Build via subprocess (-B / PYTHONDONTWRITEBYTECODE=1) so gmsh never runs inside HTTP
     # server threads and D:/3D/Projects/freeAss remains 100% read-only without .pyc writes.
+    wake_mode_str = "fixed" if track == "track1" else "free_filament"
     script = (
         "import sys; sys.dont_write_bytecode = True\n"
         "import json, time, numpy as np, torch\n"
@@ -107,6 +117,8 @@ def _load_freeass_cache_payload(
         "t0 = time.perf_counter()\n"
         f"fam = {family!r}\n"
         f"used_seed = {int(used_seed)}\n"
+        f"track = {track!r}\n"
+        f"wake_mode_used = {wake_mode_str!r}\n"
         "rcfg = load_rans_mesh_smoothing_config()\n"
         "scfg = load_dpanel_solver_config()\n"
         "spec = sample_freeass_aircraft_spec(fam, seed=used_seed)\n"
@@ -118,20 +130,31 @@ def _load_freeass_cache_payload(
         "ref_chord=float(spec['reference_chord']), "
         "ref_point=tuple(float(v) for v in spec.get('reference_point', [0.0, 0.0, 0.0])), "
         "symmetry=True, solver_config=scfg, component_id=meta.get('face_component_id'))\n"
-        "wake_mode_used = 'free_filament'\n"
         "final_cm, st_fw, _, out_fw = solve_exact_panel_outlet(\n"
         "    active_cm, 4.0, wake_mode=wake_mode_used, compute_l2_diagnostics=False,\n"
         "    assembly_device=dev, solve_device=solve_dev, solver_config=scfg,\n"
         ")\n"
         "fw_conv, fw_status, _ = panel_state_acceptance(st_fw, wake_mode_used)\n"
-        "fw_iters = int(st_fw['free_wake_iterations'])\n"
-        "if not fw_conv and fw_status == 'completed':\n"
+        "fw_iters = int(st_fw.get('free_wake_iterations', 0))\n"
+        "if wake_mode_used == 'free_filament' and not fw_conv and fw_status == 'completed':\n"
         "    failed = [k for k, ok in (st_fw.get('history') or [{}])[-1].get('engineering_checks', {'not_converged': False}).items() if not ok]\n"
         "    fw_status = 'L1 failed: ' + ', '.join(failed)\n"
         "cp_fw = out_fw.cp[0].detach().cpu().numpy()\n"
         "if not np.all(np.isfinite(cp_fw)):\n"
-        "    raise ValueError('Nonfinite free wake Cp')\n"
+        "    raise ValueError('Nonfinite panel Cp')\n"
         "res = dict(st_fw, cp=cp_fw)\n"
+        "cdi_val = float(res.get('CDi', 0.0))\n"
+        "if wake_mode_used == 'fixed' and cdi_val == 0.0 and final_cm.groups:\n"
+        "    try:\n"
+        "        from panel.p1_lifting_g2 import wake_trefftz_drag\n"
+        "        cdi_val = sum(float(wake_trefftz_drag(final_cm, res['gamma'], 4.0, g.name)['CDi']) for g in final_cm.groups)\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "rans_pred = None\n"
+        "has_disks = any(int(c.get('type', 0)) == 2 for c in (spec.get('components') or []))\n"
+        "if track == 'track1' and not has_disks and fw_conv:\n"
+        "    from tools.neural.sample_dataset_case import predict_rans_head_on_surface\n"
+        "    rans_pred = predict_rans_head_on_surface(final_cm, res, 4.0, mach=0.0, reynolds=3.0e6, component_id=meta.get('face_component_id'))\n"
         "n_hv = int(final_cm.n_half_vertices) if getattr(final_cm, 'half_model', False) and final_cm.n_half_vertices else len(xyz)\n"
         "n_hf = int(final_cm.n_half_faces) if getattr(final_cm, 'half_model', False) and final_cm.n_half_faces else len(faces)\n"
         "xyz_h = np.asarray(final_cm.xyz[:n_hv], dtype=float)\n"
@@ -158,6 +181,7 @@ def _load_freeass_cache_payload(
         "group_rows = _format_group_rows(res)\n"
         "n_unknowns = int((len(res['mu']) if res.get('mu') is not None else 0) + (len(res['gamma']) if res.get('gamma') is not None else 0))\n"
         "out = _plain(dict(\n"
+        "    active_track=track,\n"
         "    family=str(spec.get('family', fam)),\n"
         "    geom_id=str(spec.get('geom_id', f'{fam}_s{used_seed}')),\n"
         "    source_seed=int(used_seed),\n"
@@ -177,6 +201,7 @@ def _load_freeass_cache_payload(
         "    reference_point=[float(v) for v in spec.get('reference_point', [0.0, 0.0, 0.0])],\n"
         "    alpha_deg=4.0,\n"
         "    cp=cp_wall,\n"
+        "    rans_pred=rans_pred,\n"
         "    wake_mode=wake_mode_used,\n"
         "    fw_converged=fw_conv,\n"
         "    fw_iterations=fw_iters,\n"
@@ -202,7 +227,7 @@ def _load_freeass_cache_payload(
         "        CL=float(res['CL']),\n"
         "        CL_gamma=float(res['CL_gamma']) if res.get('CL_gamma') is not None else None,\n"
         "        CD_pressure=float(res.get('CD_pressure', 0.0)),\n"
-        "        CDi=float(res.get('CDi', 0.0)),\n"
+        "        CDi=cdi_val,\n"
         "        CM_y=float(res.get('CM_y', 0.0)),\n"
         "    ),\n"
         "))\n"
@@ -224,11 +249,11 @@ def _load_freeass_cache_payload(
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
-            f"freeAss {family} (seed={used_seed}) 半模建网或自由尾迹计算超过 {exc.timeout}s，未得到可用解"
+            f"freeAss {family} (seed={used_seed}, {track}) 半模建网或求解超过 {exc.timeout}s，未得到可用解"
         ) from None
     if proc.returncode != 0:
         raise RuntimeError(
-            f"freeAss 构型 {family} (seed={used_seed}) 半模网格/自由尾迹构建失败："
+            f"freeAss 构型 {family} (seed={used_seed}, {track}) 半模网格/求解失败："
             f"{proc.stderr.strip()[-600:] or proc.stdout.strip()[-600:]}"
         )
     payload = _extract_json_payload(proc.stdout)
@@ -243,9 +268,13 @@ def _load_freeass_case_record(
     bench_id: str,
     *,
     seed: int | None = None,
+    track: str | None = None,
 ) -> tuple[dict, dict, dict, dict, list[str]]:
     import random
 
+    eff_track = "track2" if track in (None, "") else str(track).lower()
+    if eff_track not in ("track1", "track2"):
+        raise ValueError(f"未知的求解路径 track={track!r}")
     key = str(bench_id).split(":", 1)[1].strip().lower()
     if key == "random":
         rng = random.Random(seed) if seed is not None else random.SystemRandom()
@@ -255,9 +284,10 @@ def _load_freeass_case_record(
     else:
         raise ValueError(f"未知的 freeAss 构型标识：{bench_id}")
 
-    payload, source_host = _load_freeass_cache_payload(fam, seed=seed)
+    payload, source_host = _load_freeass_cache_payload(fam, seed=seed, track=eff_track)
     actual_fam = str(payload.get("family") or fam)
-    geom_id = str(payload.get("geom_id") or f"{actual_fam}_s{payload.get('source_seed', 0)}")
+    used_seed = int(payload.get("source_seed", seed or 0))
+    geom_id = str(payload.get("geom_id") or f"{actual_fam}_s{used_seed}")
     coords = payload["coordinates"]
     faces = payload["faces"]
     wake_verts = list(payload.get("wake_vertices") or [])
@@ -271,9 +301,10 @@ def _load_freeass_case_record(
     mq = payload.get("mesh_quality") or {}
     lds_raw = payload.get("loads") or {}
     wake_mode = str(payload.get("wake_mode") or "unknown")
-    if wake_mode != "free_filament" or payload.get("half_model") is not True:
-        raise ValueError("Expected a half-domain free_filament result")
+    if wake_mode not in ("fixed", "free_filament") or payload.get("half_model") is not True:
+        raise ValueError(f"Expected a half-domain fixed/free_filament result, got {wake_mode!r}")
     is_free = wake_mode.startswith("free")
+    rans_pred = payload.get("rans_pred")
     fw_conv = payload.get("fw_converged") is True
     fw_iters = int(payload.get("fw_iterations", 0))
     fw_status = str(payload.get("fw_status") or ("converged" if fw_conv else "max_iterations"))
@@ -286,6 +317,7 @@ def _load_freeass_case_record(
         CDi=float(lds_raw.get("CDi", 0.0)),
         CM_y=float(lds_raw.get("CM_y", 0.0)),
     )
+    head_trip = rans_pred["loads_head"] if (rans_pred and rans_pred.get("loads_head")) else load_trip
     cfg_ver_default, mesher_ver_default = _current_mesh_versions()
     cfg_ver = str(payload.get("mesh_version") or cfg_ver_default)
     mesher_ver = str(payload.get("mesher_version") or mesher_ver_default)
@@ -310,15 +342,21 @@ def _load_freeass_case_record(
         half_model=True,
         cp=cp_vals,
     )
-    wake_tag = f"自由尾迹({fw_iters}步,L1={fw_conv})" if is_free else "固定尾迹"
+    if rans_pred:
+        field_dict["cp_rans_head"] = rans_pred["cp_rans_head"][: len(faces)]
+        field_dict["cp_delta"] = rans_pred["cp_delta"][: len(faces)]
+        field_dict["cf_head"] = rans_pred["cf_head"][: len(faces)]
+    track_tag = "Track 1 固定尾迹" if eff_track == "track1" else f"Track 2 高级白盒自由尾迹({fw_iters}步,L1={fw_conv})"
+    if rans_pred:
+        track_tag += f" + RANS头({rans_pred['ckpt_name']})"
     ci = dict(
         dataset="freeass_showcase",
         geom_name=geom_id,
-        case_name=f"{geom_id}_a{alpha_deg:.1f}",
-        split_label=f"统一纯几何半模 ({mesher_ver}) + {wake_tag}",
+        case_name=f"{geom_id}_a{alpha_deg:.1f}_{eff_track}",
+        split_label=f"统一纯几何半模 ({mesher_ver}) + {track_tag}",
         alpha_deg=alpha_deg,
         mach=0.0,
-        reynolds=1.0e6,
+        reynolds=3.0e6 if rans_pred else 1.0e6,
         n_faces=len(faces),
         half_model=True,
         preview_only=False,
@@ -330,11 +368,11 @@ def _load_freeass_case_record(
         scale_m=payload.get("scale_m"),
     )
     mi = dict(
-        ckpt_rel=f"DPanel {wake_tag}",
-        feature_version=mesher_ver,
+        ckpt_rel=(f"RANS头 {rans_pred['ckpt_name']}" if rans_pred else f"DPanel {track_tag}"),
+        feature_version=(rans_pred.get("feature_version", mesher_ver) if rans_pred else mesher_ver),
         cv_fold=-1,
         best_epoch=0,
-        is_oof=False,
+        is_oof=bool(rans_pred.get("is_oof", False)) if rans_pred else False,
     )
     comp_summary = (
         f"机身={counts.get('fuselages', '-')} / 翼面={counts.get('wings', '-')} / 推进={counts.get('propulsors', '-')}"
@@ -347,11 +385,15 @@ def _load_freeass_case_record(
         f"水密={payload.get('watertight', True)} · "
         f"AR 中位={mq.get('median_ar', 0.0):.2f} / P95={mq.get('p95_ar', 0.0):.2f} / "
         f"最大={mq.get('max_ar', 0.0):.2f} / >15占={mq.get('pct_ar_gt_15', 0.0):.2f}% · "
-        f"{wake_tag} α={alpha_deg:.1f}° CL={load_trip['CL']:.4f}, CDi={load_trip['CDi']*1e4:.1f}cts。"
+        f"{track_tag} α={alpha_deg:.1f}° CL={load_trip['CL']:.4f}, CDi={load_trip['CDi']*1e4:.1f}cts。"
     )
     result_dict = dict(
         mode="free" if is_free else "fixed",
         wake_method="filament" if is_free else None,
+        active_track=eff_track,
+        available_tracks=["track1", "track2"],
+        source_seed=used_seed,
+        actual_family=actual_fam,
         status=fw_status,
         iterations=fw_iters if is_free else None,
         transport=payload.get("transport"),
@@ -366,7 +408,7 @@ def _load_freeass_case_record(
         residual=payload.get("residual"),
         unknowns=payload.get("unknowns"),
         benchmark_id=bench_id,
-        benchmark_title=f"{FREEASS_LABELS.get(actual_fam, actual_fam)} · {geom_id} · α={alpha_deg:.1f}°",
+        benchmark_title=f"{FREEASS_LABELS.get(actual_fam, actual_fam)} · {geom_id} · α={alpha_deg:.1f}° ({eff_track})",
         readonly=True,
         alpha=round(alpha_deg, 3),
         mach=0.0,
@@ -392,7 +434,7 @@ def _load_freeass_case_record(
             loads=dict(
                 panel_inviscid=load_trip,
                 panel_baseline=load_trip,
-                rans_head=load_trip,
+                rans_head=head_trip,
                 rans_true=dict(CL=None, CD=None, CM_y=None),
             ),
             metrics={},
@@ -405,6 +447,7 @@ def _load_freeass_case_record(
             alpha=round(alpha_deg, 3),
             mach=0.0,
             wake="free_filament" if is_free else "fixed",
+            track=eff_track,
             device_used=source_host,
             solve_device=payload.get("solve_device"),
         ),
@@ -420,11 +463,13 @@ def _load_freeass_case_record(
         size_label=result_dict["size_label"],
         alpha=round(alpha_deg, 3),
         mach=0.0,
+        source_seed=used_seed,
+        actual_family=actual_fam,
     )
     logs = [
-        f"[freeAss 随机半模生成] {geom_id} ({comp_summary}, scale={payload.get('scale_m', '-')}m, 来源 {source_host})",
+        f"[freeAss 随机半模生成] {geom_id} ({comp_summary}, seed={used_seed}, scale={payload.get('scale_m', '-')}m, 来源 {source_host})",
         f"[{cfg_ver} / {mesher_ver} 统一纯几何半模] y>=0 壁面={len(faces)}, 尾迹={len(wake_faces)}, 水密={payload.get('watertight', True)}, median_AR={mq.get('median_ar', 0.0):.2f}, p95_AR={mq.get('p95_ar', 0.0):.2f}, max_AR={mq.get('max_ar', 0.0):.2f}, AR>15={mq.get('pct_ar_gt_15', 0.0):.2f}%",
-        f"[DPanel {wake_tag} α={alpha_deg:.1f}°] 尾迹组={payload.get('wake_groups', 0)}, CL={load_trip['CL']:.4f}, CDi={load_trip.get('CDi', 0.0)*1e4:.1f} cts, CDp={load_trip['CD_pressure']*1e4:.1f} cts, CMy={load_trip['CM_y']:.4f}, 耗时={payload.get('seconds', 0.0):.2f}s",
+        f"[DPanel {track_tag} α={alpha_deg:.1f}°] 尾迹组={payload.get('wake_groups', 0)}, CL={load_trip['CL']:.4f}, CDi={load_trip.get('CDi', 0.0)*1e4:.1f} cts, CDp={load_trip['CD_pressure']*1e4:.1f} cts, CMy={load_trip['CM_y']:.4f}, 耗时={payload.get('seconds', 0.0):.2f}s",
     ]
     mesh_stub = dict(
         coordinates=coords,
@@ -449,6 +494,149 @@ def _extract_json_payload(stdout: str) -> dict:
     return json.loads(stdout[s + len(start_tag) : e].strip())
 
 
+_RPC_PREFIX = "__RPC__:"
+
+
+class _PersistentSamplerWorker:
+    """Thread-safe persistent JSON-lines RPC worker (local or SSH CPU-only)."""
+
+    def __init__(self, cmd: list[str], *, cwd: str | None, label: str) -> None:
+        self.cmd = cmd
+        self.cwd = cwd
+        self.label = label
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self._lines: queue.Queue[str | None] | None = None
+        self._stderr_tail: list[str] = []
+
+    def _start_locked(self) -> None:
+        self._close_locked()
+        self._stderr_tail = []
+        proc = subprocess.Popen(
+            self.cmd,
+            cwd=self.cwd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+            encoding="utf-8",
+            errors="replace",
+        )
+        lines: queue.Queue[str | None] = queue.Queue()
+
+        def _pump_stdout() -> None:
+            assert proc.stdout is not None
+            try:
+                for ln in proc.stdout:
+                    lines.put(ln)
+            finally:
+                lines.put(None)
+
+        def _pump_stderr() -> None:
+            assert proc.stderr is not None
+            for ln in proc.stderr:
+                s = ln.rstrip()
+                if s:
+                    self._stderr_tail.append(s)
+                    if len(self._stderr_tail) > 20:
+                        del self._stderr_tail[: len(self._stderr_tail) - 20]
+
+        threading.Thread(target=_pump_stdout, daemon=True).start()
+        threading.Thread(target=_pump_stderr, daemon=True).start()
+        self._proc = proc
+        self._lines = lines
+        ready = self._recv_rpc_locked(timeout=60.0)
+        if not ready.get("ready"):
+            raise RuntimeError(f"常驻采样进程未正常就绪 ({self.label})：{ready}")
+
+    def _recv_rpc_locked(self, timeout: float) -> dict:
+        if self._lines is None:
+            raise RuntimeError(f"常驻采样进程未启动 ({self.label})")
+        while True:
+            try:
+                line = self._lines.get(timeout=timeout)
+            except queue.Empty:
+                raise RuntimeError(f"常驻采样进程响应超时 ({self.label}, >{timeout:.0f}s)") from None
+            if line is None:
+                tail = "\n".join(self._stderr_tail[-10:])
+                raise RuntimeError(f"常驻采样进程已退出 ({self.label}){(': ' + tail) if tail else ''}")
+            idx = line.find(_RPC_PREFIX)
+            if idx >= 0:
+                return json.loads(line[idx + len(_RPC_PREFIX) :].strip())
+
+    def _close_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._lines = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None and proc.stdin is not None:
+                proc.stdin.write(json.dumps({"cmd": "shutdown"}) + "\n")
+                proc.stdin.flush()
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=1.5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked()
+
+    def request(self, req: dict, *, timeout: float = 90.0) -> dict:
+        with self._lock:
+            last_exc: Exception | None = None
+            for attempt in range(2):
+                try:
+                    if self._proc is None or self._proc.poll() is not None:
+                        self._start_locked()
+                    assert self._proc is not None and self._proc.stdin is not None
+                    self._proc.stdin.write(json.dumps(req) + "\n")
+                    self._proc.stdin.flush()
+                    resp = self._recv_rpc_locked(timeout=timeout)
+                except Exception as exc:
+                    last_exc = exc
+                    self._close_locked()
+                    if attempt == 0:
+                        continue
+                    raise RuntimeError(f"数据集采样失败 ({self.label})：{exc}") from None
+                if not resp.get("ok"):
+                    raise RuntimeError(f"数据集采样失败 ({self.label})：{resp.get('error', 'unknown error')}")
+                return resp["payload"]
+            raise RuntimeError(f"数据集采样失败 ({self.label})：{last_exc}")
+
+
+_SAMPLER_WORKERS: dict[tuple, _PersistentSamplerWorker] = {}
+_SAMPLER_WORKERS_LOCK = threading.Lock()
+
+
+def _get_sampler_worker(key: tuple, cmd: list[str], *, cwd: str | None, label: str) -> _PersistentSamplerWorker:
+    with _SAMPLER_WORKERS_LOCK:
+        worker = _SAMPLER_WORKERS.get(key)
+        if worker is None:
+            worker = _PersistentSamplerWorker(cmd, cwd=cwd, label=label)
+            _SAMPLER_WORKERS[key] = worker
+        return worker
+
+
+def _shutdown_sampler_workers() -> None:
+    with _SAMPLER_WORKERS_LOCK:
+        workers = list(_SAMPLER_WORKERS.values())
+        _SAMPLER_WORKERS.clear()
+    for w in workers:
+        w.close()
+
+
+atexit.register(_shutdown_sampler_workers)
+
+
 def _invoke_sampler(
     dataset_key: str,
     *,
@@ -457,28 +645,20 @@ def _invoke_sampler(
     geom_name: str | None = None,
     fold: int | None = None,
 ) -> tuple[dict, str]:
-    cli_args = ["-m", "tools.neural.sample_dataset_case", "--dataset", dataset_key]
+    req: dict[str, object] = {"cmd": "sample", "dataset": dataset_key}
     if seed is not None:
-        cli_args.extend(["--seed", str(int(seed))])
+        req["seed"] = int(seed)
     if geom_name:
-        cli_args.extend(["--geom-name", str(geom_name)])
+        req["geom_name"] = str(geom_name)
     if case_name:
-        cli_args.extend(["--case-name", str(case_name)])
+        req["case_name"] = str(case_name)
     if fold is not None:
-        cli_args.extend(["--fold", str(int(fold))])
+        req["fold"] = int(fold)
 
     if LOCAL_MANIFEST.is_file():
-        proc = subprocess.run(
-            [sys.executable, *cli_args],
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            timeout=90,
-            check=False,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"本地采样失败：{proc.stderr.strip()[-600:] or proc.stdout.strip()[-600:]}")
-        return _extract_json_payload(proc.stdout), "local"
+        cmd = [sys.executable, "-B", "-u", "-m", "tools.neural.sample_dataset_case", "--serve"]
+        worker = _get_sampler_worker(("local", str(ROOT)), cmd, cwd=str(ROOT), label="local")
+        return worker.request(req, timeout=90.0), "local"
 
     hosts = compute_devices._load_remote_hosts()
     if not hosts:
@@ -491,21 +671,18 @@ def _invoke_sampler(
         f"cd {shlex.quote(remote_repo)} && "
         f"PYTHONPATH={shlex.quote(remote_repo)} "
         f"CUDA_VISIBLE_DEVICES='' "
-        f"{shlex.quote(remote_py)} "
-        + " ".join(shlex.quote(a) for a in cli_args)
+        f"{shlex.quote(remote_py)} -B -u -m tools.neural.sample_dataset_case --serve"
     )
-    proc = subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", ssh_target, cmd_str],
-        capture_output=True,
-        text=True,
-        timeout=90,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"远程数据集采样失败 ({ssh_target})：{proc.stderr.strip()[-600:] or proc.stdout.strip()[-600:]}"
-        )
-    return _extract_json_payload(proc.stdout), f"{ssh_target} (CPU)"
+    cmd = [
+        "ssh",
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=8",
+        "-o", "ServerAliveInterval=30",
+        ssh_target,
+        cmd_str,
+    ]
+    worker = _get_sampler_worker(("ssh", ssh_target, remote_py, remote_repo), cmd, cwd=None, label=f"{ssh_target} (CPU)")
+    return worker.request(req, timeout=90.0), f"{ssh_target} (CPU)"
 
 
 def load_dataset_case_record(
@@ -515,10 +692,11 @@ def load_dataset_case_record(
     case_name: str | None = None,
     geom_name: str | None = None,
     fold: int | None = None,
+    track: str | None = None,
 ) -> tuple[dict, dict, dict, dict, list[str]]:
     """Return ``(mesh_dict, meta, surface_dict, result_dict, logs)`` compatible with ``pipeline.load_benchmark``."""
     if str(bench_id).startswith("freeass:"):
-        return _load_freeass_case_record(bench_id, seed=seed)
+        return _load_freeass_case_record(bench_id, seed=seed, track=track)
     ds_key = str(bench_id).split(":", 1)[1].strip().lower()
     valid_keys = {d["key"] for d in DATASET_CATALOG}
     if ds_key not in valid_keys:

@@ -1694,8 +1694,158 @@ def _load_prop_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: 
     return result, logs
 
 
-def load_benchmark_record(bench_id: str) -> tuple[MultiLiftingMesh, dict, dict, dict, list[str]]:
+TRACK_CACHE_DIR = ROOT / "runs" / "web" / "benchmark_track_cache"
+
+
+def _solve_benchmark_track_live(
+    bench_id: str,
+    mesh: MultiLiftingMesh,
+    meta: dict,
+    track: str,
+    *,
+    alpha_deg: float,
+    mach: float,
+) -> dict:
+    """Solve (with persistent cache) Track 1 fixed wake (+RANS head) or Track 2 free wake on a benchmark."""
+    import torch
+    from panel.neural import (
+        load_dpanel_solver_config,
+        panel_state_acceptance,
+        preferred_solve_device,
+        solve_exact_panel_outlet,
+    )
+    from tools.neural.sample_dataset_case import latest_rans_checkpoint_tag, predict_rans_head_on_surface
+    from tools.web.solve_runner import _format_group_rows, _format_history_row
+
+    scfg = load_dpanel_solver_config()
+    solver_fp = scfg.fingerprint()
+    has_disks = bool(meta.get("default_disks"))
+    ckpt_tag = latest_rans_checkpoint_tag() if (track == "track1" and not has_disks) else "none"
+    cache_path = TRACK_CACHE_DIR / f"{bench_id}_{track}_{solver_fp}_{ckpt_tag}.json"
+    if cache_path.is_file():
+        return json.loads(cache_path.read_text(encoding="utf-8"))
+
+    wake_mode = "fixed" if track == "track1" else "free_filament"
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    solve_dev = preferred_solve_device(dev)
+    if has_disks:
+        from panel.actuator_disk import coerce_disks
+        disks = coerce_disks(meta["default_disks"])
+        if track == "track1":
+            from panel.p1_lifting_g2 import solve_multi
+            final_mesh = mesh
+            state = solve_multi(
+                mesh, float(alpha_deg), kutta="pressure", mach=float(mach),
+                disks=disks, assembly_device=dev, device=solve_dev,
+            )
+        else:
+            from panel.p1_filament_free_wake import solve_filament_free_wake
+            fw_res = solve_filament_free_wake(
+                mesh, float(alpha_deg), iterations=scfg.free_wake.iterations, relaxation=0.4,
+                stop_at_engineering=True, intersection_guard=True,
+                assembly_device=dev, solve_device=solve_dev, disks=disks, mach=float(mach),
+            )
+            final_mesh = fw_res["mesh"]
+            state = dict(fw_res["state"])
+            state["converged"] = bool(fw_res["converged"])
+            state["free_wake_iterations"] = int(fw_res["iterations"])
+            state["free_wake_status"] = fw_res["status"]
+            state["history"] = fw_res.get("history")
+            state["balance_diagnostics"] = fw_res.get("balance_diagnostics")
+            state["physical_equilibrium"] = fw_res.get("physical_equilibrium")
+        cp_arr = np.asarray(state["cp"], dtype=np.float64)
+        conv, status, _ = panel_state_acceptance(state, wake_mode)
+    else:
+        final_mesh, state, _, outlet = solve_exact_panel_outlet(
+            mesh,
+            float(alpha_deg),
+            mach=float(mach),
+            wake_mode=wake_mode,
+            compute_l2_diagnostics=False,
+            assembly_device=dev,
+            solve_device=solve_dev,
+            solver_config=scfg,
+        )
+        conv, status, _ = panel_state_acceptance(state, wake_mode)
+        cp_arr = outlet.cp[0].detach().cpu().numpy()
+    state_cp = dict(state, cp=cp_arr)
+
+    cdi_val = float(state.get("CDi", 0.0) or 0.0)
+    if track == "track1" and cdi_val == 0.0 and final_mesh.groups:
+        try:
+            from panel.p1_lifting_g2 import wake_trefftz_drag
+            cdi_val = sum(float(wake_trefftz_drag(final_mesh, state["gamma"], float(alpha_deg), g.name)["CDi"]) for g in final_mesh.groups)
+        except Exception:
+            pass
+
+    w_xyz = np.asarray(final_mesh.xyz, float).tolist()
+    w_faces = np.asarray(final_mesh.faces, int).tolist()
+    wake_verts: list[list[float]] = []
+    wake_faces: list[list[int]] = []
+    v_base = len(w_xyz)
+    for g in final_mesh.groups:
+        gxyz = np.asarray(g.wake_xyz, float)
+        gf = np.asarray(g.wake_faces, int)
+        if len(gf) == 0:
+            continue
+        wake_verts.extend(np.round(gxyz, 5).tolist())
+        wake_faces.extend((gf + v_base).tolist())
+        v_base += len(gxyz)
+
+    field_dict: dict[str, Any] = dict(
+        vertices=w_xyz + wake_verts,
+        faces=w_faces,
+        wake_faces=wake_faces,
+        cp=[round(float(v), 5) for v in cp_arr],
+        mirror=False,
+        chord=float(final_mesh.reference_chord),
+    )
+    if has_disks:
+        field_dict["disks"] = _expanded_disk_dicts(meta["default_disks"])
+    rans_pred = None
+    if track == "track1" and not has_disks and conv:
+        rans_pred = predict_rans_head_on_surface(
+            final_mesh, state_cp, float(alpha_deg), mach=float(mach), reynolds=3.0e6
+        )
+        if rans_pred:
+            field_dict["cp_rans_head"] = rans_pred["cp_rans_head"][: len(w_faces)]
+            field_dict["cp_delta"] = rans_pred["cp_delta"][: len(w_faces)]
+            field_dict["cf_head"] = rans_pred["cf_head"][: len(w_faces)]
+
+    payload = dict(
+        active_track=track,
+        wake_mode=wake_mode,
+        solver_fingerprint=solver_fp,
+        solver_version=scfg.solver_code_version,
+        CL=float(state["CL"]),
+        CL_gamma=(None if state.get("CL_gamma") is None else float(state["CL_gamma"])),
+        CD_pressure=float(state.get("CD_pressure", 0.0)),
+        CD_trefftz=cdi_val,
+        CM_y=float(state.get("CM_y", 0.0)),
+        converged=bool(conv),
+        status=str(status),
+        iterations=(int(state.get("free_wake_iterations", 0)) if wake_mode == "free_filament" else None),
+        panels=int(len(w_faces)),
+        wake_panels=int(len(wake_faces)),
+        history=([_format_history_row(r) for r in (state.get("history") or [])] if wake_mode == "free_filament" else None),
+        group_rows=_format_group_rows(state),
+        balance_diagnostics=state.get("balance_diagnostics"),
+        physical_equilibrium=state.get("physical_equilibrium"),
+        propulsion=state.get("propulsion"),
+        field=field_dict,
+        rans_pred=rans_pred,
+    )
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_path.write_text(json.dumps(payload), encoding="utf-8")
+    return payload
+
+
+def load_benchmark_record(bench_id: str, *, track: str | None = None) -> tuple[MultiLiftingMesh, dict, dict, dict, list[str]]:
     """Return (mesh, meta, surface_dict, result_dict, logs) for a preset benchmark."""
+    from panel.neural import load_dpanel_solver_config
+
+    if track is not None and track not in ("track1", "track2"):
+        raise ValueError(f"未知的求解路径 track={track!r}")
     canon_id = _canonical_bench_id(bench_id)
     mesh, meta = build_benchmark_mesh(canon_id, None)
     surface = mesh_to_surface_dict(mesh, bench_id=bench_id, meta=meta)
@@ -1719,6 +1869,59 @@ def load_benchmark_record(bench_id: str) -> tuple[MultiLiftingMesh, dict, dict, 
     finally:
         if store is not None and hasattr(store, "close"):
             store.close()
+
+    scfg = load_dpanel_solver_config()
+    mode_s = str(result.get("mode") or "")
+    default_track = "track2" if (mode_s.startswith("free") or result.get("wake_method") == "filament") else "track1"
+    eff_track = default_track if track is None else str(track)
+    result["available_tracks"] = ["track1", "track2"]
+    result["active_track"] = eff_track
+    result["solver_fingerprint"] = scfg.fingerprint()
+
+    if track is not None:
+        from tools.neural.sample_dataset_case import latest_rans_checkpoint_tag
+        need_live = (eff_track != default_track) or (
+            eff_track == "track1" and not meta.get("default_disks") and latest_rans_checkpoint_tag() != "none"
+        )
+        if need_live:
+            alpha_val = float(result.get("alpha", meta.get("default_alpha", 4.0) if not isinstance(meta.get("default_alpha"), str) else 4.0))
+            mach_val = float(result.get("mach", meta.get("default_mach", 0.0)))
+            live = _solve_benchmark_track_live(bench_id, mesh, meta, eff_track, alpha_deg=alpha_val, mach=mach_val)
+            result["mode"] = "fixed" if eff_track == "track1" else "free"
+            result["wake_method"] = None if eff_track == "track1" else "filament"
+            result["field"] = live["field"]
+            result["CL"] = live["CL"]
+            result["CL_gamma"] = live.get("CL_gamma")
+            result["CD"] = live["CD_pressure"]
+            result["CDi"] = live.get("CD_trefftz")
+            result["CM"] = live["CM_y"]
+            result["converged"] = live["converged"]
+            result["engineering_converged"] = live["converged"]
+            result["status"] = live["status"]
+            result["iterations"] = live.get("iterations")
+            result["panels"] = live["panels"]
+            result["wake_panels"] = live["wake_panels"]
+            result["history"] = live.get("history")
+            result["group_rows"] = live.get("group_rows") or result.get("group_rows")
+            result["balance_diagnostics"] = live.get("balance_diagnostics")
+            result["physical_equilibrium"] = live.get("physical_equilibrium")
+            if live.get("propulsion") is not None:
+                result["propulsion"] = live["propulsion"]
+            if live.get("rans_pred"):
+                result["rans_head"] = live["rans_pred"]
+                logs.append(
+                    f"[Track 1 RANS 头] ckpt={live['rans_pred']['ckpt_name']} "
+                    f"({live['rans_pred'].get('feature_version')}), "
+                    f"CL={live['rans_pred']['loads_head']['CL']:.4f}, "
+                    f"CD={live['rans_pred']['loads_head']['CD']*1e4:.1f} cts"
+                )
+            else:
+                logs.append(
+                    f"[{eff_track.upper()} 实时求解] wake={live['wake_mode']}, CL={live['CL']:.4f}, "
+                    f"CDi={live.get('CD_trefftz', 0.0)*1e4:.1f} cts, CDp={live['CD_pressure']*1e4:.1f} cts, "
+                    f"converged={live['converged']}"
+                )
+
     result["benchmark_id"] = bench_id
     result["readonly"] = True
     result.setdefault("reference_area", float(mesh.reference_area))

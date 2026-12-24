@@ -382,3 +382,27 @@ def test_cancel_preserves_partial_and_previous_results(tmp_path, monkeypatch):
     assert len(snap["history"]) >= 1
     assert "cp" in snap["field"]
 
+
+def test_benchmark_track_switching_contract(tmp_path, monkeypatch):
+    monkeypatch.setattr(benchmarks, "TRACK_CACHE_DIR", tmp_path / "track_cache")
+    monkeypatch.setattr(pipeline, "RUNS", tmp_path / "runs")
+
+    # Default free-wake benchmark exposes both tracks and defaults to track2.
+    job = pipeline.new_job()
+    rec = pipeline.load_benchmark(job, {"id": "design_crm"})
+    res = rec["result"]
+    assert res["available_tracks"] == ["track1", "track2"]
+    assert res["active_track"] == "track2"
+    assert res.get("solver_fingerprint")
+
+    # Switching a fast benchmark (euler_ellipse_double) to track1 via explicit request returns fixed wake.
+    job_t1 = pipeline.new_job()
+    rec_t1 = pipeline.load_benchmark(job_t1, {"id": "euler_ellipse_double", "track": "track1"})
+    assert rec_t1["result"]["active_track"] == "track1"
+    assert rec_t1["result"]["available_tracks"] == ["track1", "track2"]
+    assert rec_t1["result"]["mode"] == "fixed"
+
+    # Invalid track raises cleanly.
+    with pytest.raises(ValueError):
+        benchmarks.load_benchmark_record("design_crm", track="track9")
+

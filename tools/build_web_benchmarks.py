@@ -410,7 +410,8 @@ def build_prop_fields(device: str, store: dict[str, np.ndarray]):
         ("prop_prowim_conv", [-4.0, 0.0, 2.0, 4.0, 6.0, 8.0], True),
         ("prop_prowim_tip", [-4.0, 0.0, 2.0, 4.0, 6.0, 8.0], True),
     ]
-    solve_dev = "cuda" if device == "cuda" else "cpu"
+    from panel.neural import preferred_solve_device
+    solve_dev = preferred_solve_device(device)
     for bench_id, alphas, is_free in cases:
         t0 = time.perf_counter()
         mesh, meta = wb.build_benchmark_mesh(bench_id, None)
@@ -484,6 +485,10 @@ def main(argv=None):
     build_engineering_fields(args.device, store)
     build_prop_fields(args.device, store)
 
+    from panel.neural import load_dpanel_solver_config
+    scfg = load_dpanel_solver_config()
+    design_doc["dpanel_solver_fp"] = scfg.fingerprint()
+    design_doc["solver_version"] = scfg.solver_code_version
     design_doc["euler_meta"] = euler_meta
     design_doc["tier_taper10_meta"] = tier_meta
     OUT_DESIGN.parent.mkdir(parents=True, exist_ok=True)
