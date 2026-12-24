@@ -263,7 +263,7 @@ class HybridAeroModel(nn.Module):
         surrogate_balance = None
         fv = self.feature_version
         st_reuse = None
-        if fv == "v3":
+        if fv in ("v3", "v4"):
             geom_feat, global_cond, s_tilde, re_x, st_reuse = build_geometry_features(
                 geom, alpha_deg, mach, reynolds, feature_version=fv, return_section_stats=True
             )

@@ -72,7 +72,11 @@ def _fit_surrogate_normalizers(model: PanelSurrogateNet, loader: DataLoader, dev
         )
         cond_exp = global_cond[:, None, :cond_dim].expand(-1, geom_feat.shape[1], -1)
         x_raw = torch.cat((geom_feat, cond_exp), dim=-1)[valid].double()
-        y_raw = torch.cat((b["outlet"].cp.unsqueeze(-1), b["outlet"].u_e), dim=-1)[valid].double()
+        y_parts = [b["outlet"].cp.unsqueeze(-1), b["outlet"].u_e]
+        if getattr(model, "predict_phi", False):
+            phi_t = b["outlet"].phi if b["outlet"].phi is not None else torch.zeros_like(b["outlet"].cp)
+            y_parts.append(phi_t.unsqueeze(-1))
+        y_raw = torch.cat(y_parts, dim=-1)[valid].double()
         if in_sum is None:
             in_sum, in_sq = x_raw.sum(0), x_raw.square().sum(0)
             out_sum, out_sq = y_raw.sum(0), y_raw.square().sum(0)
@@ -137,6 +141,24 @@ def _surrogate_loss(
 
     cp_loss = (_asinh_mse(pred.cp, tgt.cp, scale=1.0) * wn).sum(dim=1).mean()
     u_loss = ((pred.u_e - tgt.u_e).square().mean(dim=-1) * wn).sum(dim=1).mean()
+    phi_loss = cp_loss.new_zeros(())
+    gamma_loss = cp_loss.new_zeros(())
+    if pred.phi is not None and tgt.phi is not None:
+        phi_loss = (_asinh_mse(pred.phi, tgt.phi, scale=0.5) * wn).sum(dim=1).mean()
+        if (
+            g.te_top_face is not None
+            and g.te_bot_face is not None
+            and g.te_valid is not None
+            and g.te_valid.shape[1] > 0
+            and bool(g.te_valid.any())
+        ):
+            n_f = pred.phi.shape[1]
+            t_idx = g.te_top_face.clamp(0, max(n_f - 1, 0))
+            b_idx = g.te_bot_face.clamp(0, max(n_f - 1, 0))
+            vm = g.te_valid.to(dtype=pred.phi.dtype)
+            gp = torch.gather(pred.phi, 1, t_idx) - torch.gather(pred.phi, 1, b_idx)
+            gt = torch.gather(tgt.phi, 1, t_idx) - torch.gather(tgt.phi, 1, b_idx)
+            gamma_loss = ((gp - gt).square() * vm).sum() / vm.sum().clamp_min(1.0)
 
     grad_pred = surface_gradient_k3(pred.cp, g.centers, g.normals, g.neighbors, g.neighbor_mask, g.ref_length)
     grad_tgt = surface_gradient_k3(tgt.cp, g.centers, g.normals, g.neighbors, g.neighbor_mask, g.ref_length)
@@ -180,6 +202,8 @@ def _surrogate_loss(
     total = (
         cp_loss
         + u_weight * u_loss
+        + 0.5 * phi_loss
+        + 2.0 * gamma_loss
         + grad_weight * grad_loss
         + load_weight * load_loss
         + vjp_weight * vjp_loss
@@ -190,6 +214,8 @@ def _surrogate_loss(
         "total": total,
         "cp": cp_loss,
         "u_e": u_loss,
+        "phi": phi_loss,
+        "gamma_te": gamma_loss,
         "grad_cp": grad_loss,
         "loads": load_loss,
         "vjp": vjp_loss,

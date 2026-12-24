@@ -79,14 +79,33 @@ class AeroCaseSpec:
     extra_meta: dict[str, object] | None = None
 
 
+def valid_panel_teacher(rec: dict, expected_wake_mode: str = "free_filament") -> bool:
+    """Validate a panel teacher record for the explicitly requested wake mode (no silent mixing)."""
+    xyz = rec.get("xyz")
+    wm = str(rec.get("wake_mode", ""))
+    st = str(rec.get("free_wake_status", ""))
+    if expected_wake_mode == "fixed":
+        mode_ok = (wm == "fixed" and st == "fixed_completed")
+    elif expected_wake_mode in ("free_filament", "free_sheet"):
+        mode_ok = (wm == expected_wake_mode and st == "completed")
+    else:
+        raise ValueError(f"Unsupported expected_wake_mode {expected_wake_mode!r}")
+    return (
+        mode_ok
+        and rec.get("converged") is True
+        and rec.get("has_panel_valid") is True
+        and rec.get("half_model") is True
+        and rec.get("symmetry") is True
+        and rec.get("symmetry_factor") == 2.0
+        and xyz is not None
+        and len(xyz) > 0
+        and bool((torch.as_tensor(xyz)[:, 1] >= -1e-7).all())
+    )
+
+
 def valid_free_teacher(rec: dict) -> bool:
     """A failed/missing teacher never invalidates independent RANS observations."""
-    xyz = rec.get("xyz")
-    return (rec.get("wake_mode") == "free_filament" and rec.get("free_wake_status") == "completed"
-            and rec.get("converged") is True and rec.get("has_panel_valid") is True
-            and rec.get("half_model") is True and rec.get("symmetry") is True
-            and rec.get("symmetry_factor") == 2.0
-            and xyz is not None and len(xyz) > 0 and bool((torch.as_tensor(xyz)[:, 1] >= -1e-7).all()))
+    return valid_panel_teacher(rec, expected_wake_mode="free_filament")
 
 
 def valid_teacher_vjp(rec: dict) -> bool:
@@ -747,6 +766,11 @@ def precompute_cases(
             solve_s = time.perf_counter() - t0
             cp_p = outlet.cp[0].detach().cpu().to(torch.float32)
             ue_p = outlet.u_e[0].detach().cpu().to(torch.float32)
+            phi_p = (
+                outlet.phi[0].detach().cpu().to(torch.float32)
+                if outlet.phi is not None
+                else None
+            )
             if (
                 not bool(torch.isfinite(cp_p).all())
                 or not bool(torch.isfinite(ue_p).all())
@@ -834,6 +858,7 @@ def precompute_cases(
                 "component_id": comp_id.to(torch.int16),
                 "cp_panel": cp_p,
                 "u_e_panel": ue_p,
+                "phi_panel": phi_p,
                 "has_surface_cp": cp_rans is not None,
                 "has_surface_cf": cf_rans is not None,
                 "loads_panel": torch.tensor([st["CL"], st["CD_pressure"], st["CM_y"]], dtype=torch.float32),
@@ -886,6 +911,10 @@ def precompute_cases(
                 record["meta"] = dict(c.extra_meta)
             if load_grad_xyz is not None:
                 record["load_grad_xyz"] = load_grad_xyz
+            from panel.neural import extract_mesh_wake_seam_meta
+            seam_m = extract_mesh_wake_seam_meta(pmesh, xyz, faces, comp_id.numpy())
+            for k_s, v_s in seam_m.items():
+                record[k_s] = v_s
 
             buffer.append(record)
             if len(buffer) >= shard_size:

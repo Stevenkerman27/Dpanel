@@ -26,6 +26,7 @@ from ..solver_config import DPanelSolverConfig, load_dpanel_solver_config
 from .features import (
     PanelOutlet,
     SurfaceGeometry,
+    extract_mesh_wake_seam_meta,
     face_connected_components,
     face_neighbors_k3,
     surface_geometry_from_xyz,
@@ -297,6 +298,7 @@ def extract_panel_outlet_from_state(
     faces = torch.as_tensor(faces_np, dtype=torch.long, device=device)
     nbr, nmask = face_neighbors_k3(faces_np, xyz_np)
     comp_id = _resolve_mesh_component_id(model, f_cnt, nbr, nmask, component_id)
+    seam_meta = extract_mesh_wake_seam_meta(model, xyz_np, faces_np, comp_id.numpy())
     geom_64 = surface_geometry_from_xyz(
         xyz_64,
         faces,
@@ -308,6 +310,14 @@ def extract_panel_outlet_from_state(
         ref_point=tuple(float(v) for v in model.reference_point),
         component_id=comp_id.to(device=device, dtype=torch.long),
         symmetry_factor=sym_fac,
+        te_top_face=seam_meta["te_top_face"],
+        te_bot_face=seam_meta["te_bot_face"],
+        te_pos_a=seam_meta["te_pos_a"].to(dtype=torch.float64),
+        te_pos_b=seam_meta["te_pos_b"].to(dtype=torch.float64),
+        te_comp_id=seam_meta["te_comp_id"],
+        te_valid=seam_meta["te_valid"],
+        concave_dist=seam_meta["concave_dist"].to(dtype=torch.float64),
+        concave_sin2=seam_meta["concave_sin2"].to(dtype=torch.float64),
     )
 
     # Always reconstruct metric gradients and Gothert velocities in FP64 (matching mesh_kernel),
@@ -320,10 +330,19 @@ def extract_panel_outlet_from_state(
     u_g = torch.einsum("fki,fk->fi", mk_g["basis_gradients"], mu[dofs])
     u_e_phys = _gothert_velocity_to_physical(u_g, geom_64.normals[0], a_deg, m_val)
 
+    # Zero-mean dimensionless physical perturbation velocity potential phi_tilde = (mu_g - u_inf_g . x_g) / (beta^2 * L_ref)
+    a_g_rad = math.radians(gothert_alpha_deg(a_deg, m_val))
+    u_inf_g = torch.tensor([math.cos(a_g_rad), 0.0, math.sin(a_g_rad)], dtype=torch.float64, device=device)
+    mu_face_g = mu[dofs].mean(dim=1)
+    x_g_ctr = geom_64.centers[0] * scale
+    phi_raw = (mu_face_g - (x_g_ctr * u_inf_g).sum(dim=-1)) / (beta * beta * float(model.reference_chord))
+    w_a = geom_64.areas[0]
+    phi_phys = phi_raw - (phi_raw * w_a).sum() / w_a.sum().clamp_min(1e-12)
+
     cp_phys = torch.as_tensor(state["cp"][:f_cnt], dtype=torch.float64, device=device)
     if dtype == torch.float64:
         geom = geom_64
-        outlet = PanelOutlet(cp=cp_phys.unsqueeze(0), u_e=u_e_phys.unsqueeze(0))
+        outlet = PanelOutlet(cp=cp_phys.unsqueeze(0), u_e=u_e_phys.unsqueeze(0), phi=phi_phys.unsqueeze(0))
     else:
         geom = SurfaceGeometry(
             centers=geom_64.centers.to(dtype=dtype),
@@ -338,10 +357,19 @@ def extract_panel_outlet_from_state(
             ref_point=geom_64.ref_point.to(dtype=dtype),
             component_id=geom_64.component_id,
             symmetry_factor=geom_64.symmetry_factor.to(dtype=dtype) if geom_64.symmetry_factor is not None else None,
+            te_top_face=geom_64.te_top_face,
+            te_bot_face=geom_64.te_bot_face,
+            te_pos_a=geom_64.te_pos_a.to(dtype=dtype) if geom_64.te_pos_a is not None else None,
+            te_pos_b=geom_64.te_pos_b.to(dtype=dtype) if geom_64.te_pos_b is not None else None,
+            te_comp_id=geom_64.te_comp_id,
+            te_valid=geom_64.te_valid,
+            concave_dist=geom_64.concave_dist.to(dtype=dtype) if geom_64.concave_dist is not None else None,
+            concave_sin2=geom_64.concave_sin2.to(dtype=dtype) if geom_64.concave_sin2 is not None else None,
         )
         outlet = PanelOutlet(
             cp=cp_phys.to(dtype=dtype).unsqueeze(0),
             u_e=u_e_phys.to(dtype=dtype).unsqueeze(0),
+            phi=phi_phys.to(dtype=dtype).unsqueeze(0),
         )
     return geom, outlet
 
@@ -556,6 +584,7 @@ def differentiable_exact_panel_outlet(
     dofs = torch.as_tensor(op_mesh_g.dof_face[:f_cnt], dtype=torch.long, device=device)
     nbr, nmask = face_neighbors_k3(faces_out_np, model.xyz[:v_cnt])
     comp_id = _resolve_mesh_component_id(model, f_cnt, nbr, nmask, component_id)
+    seam_meta = extract_mesh_wake_seam_meta(model, model.xyz[:v_cnt], faces_out_np, comp_id.cpu().numpy())
 
     geom = surface_geometry_from_xyz(
         xyz_64,
@@ -568,6 +597,14 @@ def differentiable_exact_panel_outlet(
         ref_point=tuple(float(v) for v in model.reference_point),
         component_id=comp_id.to(device=device, dtype=torch.long),
         symmetry_factor=sym_fac,
+        te_top_face=seam_meta["te_top_face"],
+        te_bot_face=seam_meta["te_bot_face"],
+        te_pos_a=seam_meta["te_pos_a"].to(dtype=torch.float64),
+        te_pos_b=seam_meta["te_pos_b"].to(dtype=torch.float64),
+        te_comp_id=seam_meta["te_comp_id"],
+        te_valid=seam_meta["te_valid"],
+        concave_dist=seam_meta["concave_dist"].to(dtype=torch.float64),
+        concave_sin2=seam_meta["concave_sin2"].to(dtype=torch.float64),
     )
 
     wake_g = (
@@ -626,10 +663,18 @@ def differentiable_exact_panel_outlet(
 
     cp_phys = cp_g / (beta * beta)
     u_e_phys = _gothert_velocity_to_physical(u_g, geom.normals[0], alpha_deg, m_val)
+    a_g_rad = math.radians(alpha_g)
+    u_inf_g = torch.tensor([math.cos(a_g_rad), 0.0, math.sin(a_g_rad)], dtype=torch.float64, device=device)
+    mu_face_g = state_phys[dofs].mean(dim=1)
+    x_g_ctr = geom.centers[0] * scale
+    phi_raw = (mu_face_g - (x_g_ctr * u_inf_g).sum(dim=-1)) / (beta * beta * float(model.reference_chord))
+    w_a = geom.areas[0]
+    phi_phys = phi_raw - (phi_raw * w_a).sum() / w_a.sum().clamp_min(1e-12)
 
     outlet = PanelOutlet(
         cp=cp_phys.to(dtype=xyz.dtype).unsqueeze(0),
         u_e=u_e_phys.to(dtype=xyz.dtype).unsqueeze(0),
+        phi=phi_phys.to(dtype=xyz.dtype).unsqueeze(0),
     )
     if xyz.dtype != torch.float64:
         geom = surface_geometry_from_xyz(
@@ -643,6 +688,14 @@ def differentiable_exact_panel_outlet(
             ref_point=tuple(float(v) for v in model.reference_point),
             component_id=geom.component_id[0] if geom.component_id is not None else None,
             symmetry_factor=sym_fac,
+            te_top_face=seam_meta["te_top_face"],
+            te_bot_face=seam_meta["te_bot_face"],
+            te_pos_a=seam_meta["te_pos_a"].to(dtype=xyz.dtype),
+            te_pos_b=seam_meta["te_pos_b"].to(dtype=xyz.dtype),
+            te_comp_id=seam_meta["te_comp_id"],
+            te_valid=seam_meta["te_valid"],
+            concave_dist=seam_meta["concave_dist"].to(dtype=xyz.dtype),
+            concave_sin2=seam_meta["concave_sin2"].to(dtype=xyz.dtype),
         )
     info = dict(info, wake_mode=resolved_mode, mach=m_val, beta=beta)
     return geom, outlet, info

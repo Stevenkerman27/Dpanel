@@ -34,9 +34,24 @@ from .sensors import integrate_surface_loads, project_tangential
 
 
 class NoTokenPhysicsSlice(nn.Module):
-    """Area-weighted Physics-Slice global mixing without token-to-token self-attention."""
+    """Area-weighted Physics-Slice global mixing without token-to-token self-attention.
 
-    def __init__(self, width: int, heads: int, slices: int, dropout: float = 0.0) -> None:
+    When ``component_local_heads > 0`` (used by ``AphynityCorrectionNet`` in ``v4``),
+    the first ``component_local_heads`` heads pool mass and numerator strictly within
+    each ``component_id`` (reducing identically to whole-mesh pooling on single-wing
+    meshes), while the remaining heads perform global cross-component coupling gated
+    by a zero-initialized learnable scalar ``global_cross_gate``.
+    """
+
+    def __init__(
+        self,
+        width: int,
+        heads: int,
+        slices: int,
+        dropout: float = 0.0,
+        *,
+        component_local_heads: int = 0,
+    ) -> None:
         super().__init__()
         if min(width, heads, slices) < 1 or width % heads != 0:
             raise ValueError("Invalid NoTokenPhysicsSlice dimensions")
@@ -45,12 +60,17 @@ class NoTokenPhysicsSlice(nn.Module):
         self.slices = int(slices)
         self.head_width = self.width // self.heads
         self.dropout = float(dropout)
+        self.component_local_heads = int(max(0, min(component_local_heads, self.heads)))
 
         self.in_project = nn.Linear(self.width, 2 * self.width)
         self.assignment = nn.Linear(self.head_width, self.slices)
         self.log_temperature = nn.Parameter(torch.full((1, self.heads, 1, 1), math.log(0.5)))
         self.token_map = nn.Linear(self.head_width, self.head_width)
         self.output = nn.Linear(self.width, self.width)
+        if 0 < self.component_local_heads < self.heads:
+            self.global_cross_gate = nn.Parameter(torch.zeros(1))
+        else:
+            self.global_cross_gate = None
 
     def _slice_weights(self, hidden: torch.Tensor) -> torch.Tensor:
         batch, n_pts, _ = hidden.shape
@@ -97,6 +117,7 @@ class NoTokenPhysicsSlice(nn.Module):
         areas: torch.Tensor,
         valid: torch.Tensor,
         *,
+        component_id: torch.Tensor | None = None,
         return_balance: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         batch, n_pts, _ = hidden.shape
@@ -106,28 +127,85 @@ class NoTokenPhysicsSlice(nn.Module):
 
         area_valid = (areas * valid_f)[:, None, :, None]
         weighted = weights * area_valid  # [B, H, N, S]
-        # Batched GEMM: [B, H*S, N] @ [B, N, C] -> [B, H, S, C].
-        w_flat = weighted.permute(0, 1, 3, 2).reshape(batch, self.heads * self.slices, n_pts)
-        numerator = torch.bmm(w_flat, h_masked).reshape(batch, self.heads, self.slices, self.width)
-        mass = weighted.sum(dim=2)  # [B, H, S]
-
-        cutoff = mass.sum(dim=-1, keepdim=True) * torch.finfo(mass.dtype).eps
-        active = (mass > cutoff).unsqueeze(-1)
-        denom = torch.where(active, mass.unsqueeze(-1), torch.ones_like(mass.unsqueeze(-1)))
-        raw = torch.where(active, numerator / denom, torch.zeros_like(numerator))
-
         val_w = self.in_project.weight[:self.width].reshape(self.heads, self.head_width, self.width)
         val_b = self.in_project.bias[:self.width].reshape(self.heads, self.head_width)
-        tokens = torch.einsum("bhmc,hdc->bhmd", raw, val_w) + val_b[None, :, None, :]
-        states = self.token_map(tokens)
         out_w = self.output.weight.reshape(self.width, self.heads, self.head_width)
-        projected = torch.einsum("bhmd,chd->bhmc", states, out_w).reshape(
-            batch, self.heads * self.slices, self.width
-        )
 
-        # Deslice via single batched GEMM: [B, N, H*S] @ [B, H*S, C] -> [B, N, C].
-        w_deslice = weights.permute(0, 2, 1, 3).reshape(batch, n_pts, self.heads * self.slices)
-        out = torch.bmm(w_deslice, projected) + self.output.bias
+        use_local = (
+            self.component_local_heads > 0
+            and component_id is not None
+            and bool(valid.any())
+            and int(component_id.masked_fill(~valid, 0).max().item()) >= 1
+        )
+        if not use_local:
+            # Batched GEMM: [B, H*S, N] @ [B, N, C] -> [B, H, S, C].
+            w_flat = weighted.permute(0, 1, 3, 2).reshape(batch, self.heads * self.slices, n_pts)
+            numerator = torch.bmm(w_flat, h_masked).reshape(batch, self.heads, self.slices, self.width)
+            mass = weighted.sum(dim=2)  # [B, H, S]
+            cutoff = mass.sum(dim=-1, keepdim=True) * torch.finfo(mass.dtype).eps
+            active = (mass > cutoff).unsqueeze(-1)
+            denom = torch.where(active, mass.unsqueeze(-1), torch.ones_like(mass.unsqueeze(-1)))
+            raw = torch.where(active, numerator / denom, torch.zeros_like(numerator))
+
+            tokens = torch.einsum("bhmc,hdc->bhmd", raw, val_w) + val_b[None, :, None, :]
+            states = self.token_map(tokens)
+            if self.global_cross_gate is not None:
+                n_loc = self.component_local_heads
+                states = torch.cat(
+                    (states[:, :n_loc], self.global_cross_gate.to(states) * states[:, n_loc:]),
+                    dim=1,
+                )
+            projected = torch.einsum("bhmd,chd->bhmc", states, out_w).reshape(
+                batch, self.heads * self.slices, self.width
+            )
+            w_deslice = weights.permute(0, 2, 1, 3).reshape(batch, n_pts, self.heads * self.slices)
+            out = torch.bmm(w_deslice, projected) + self.output.bias
+        else:
+            n_loc = self.component_local_heads
+            out = h_masked.new_zeros((batch, n_pts, self.width))
+            # Local heads: pool mass/numerator strictly inside each component_id
+            w_loc = weighted[:, :n_loc]
+            wts_loc = weights[:, :n_loc]
+            n_comp = int(component_id.masked_fill(~valid, 0).max().item()) + 1
+            for cid in range(n_comp):
+                cm = (valid & (component_id == cid)).to(dtype=hidden.dtype)  # [B, N]
+                cm_4 = cm[:, None, :, None]
+                wl_c = w_loc * cm_4
+                wf_c = wl_c.permute(0, 1, 3, 2).reshape(batch, n_loc * self.slices, n_pts)
+                num_c = torch.bmm(wf_c, h_masked * cm.unsqueeze(-1)).reshape(batch, n_loc, self.slices, self.width)
+                mass_c = wl_c.sum(dim=2)
+                cut_c = mass_c.sum(dim=-1, keepdim=True) * torch.finfo(mass_c.dtype).eps
+                act_c = (mass_c > cut_c).unsqueeze(-1)
+                den_c = torch.where(act_c, mass_c.unsqueeze(-1), torch.ones_like(mass_c.unsqueeze(-1)))
+                raw_c = torch.where(act_c, num_c / den_c, torch.zeros_like(num_c))
+                tok_c = torch.einsum("bhmc,hdc->bhmd", raw_c, val_w[:n_loc]) + val_b[None, :n_loc, None, :]
+                st_c = self.token_map(tok_c)
+                proj_c = torch.einsum("bhmd,chd->bhmc", st_c, out_w[:, :n_loc]).reshape(
+                    batch, n_loc * self.slices, self.width
+                )
+                wd_c = (wts_loc * cm_4).permute(0, 2, 1, 3).reshape(batch, n_pts, n_loc * self.slices)
+                out = out + torch.bmm(wd_c, proj_c)
+            # Remaining heads: gated global cross-component coupling
+            if n_loc < self.heads:
+                w_gl = weighted[:, n_loc:]
+                wf_g = w_gl.permute(0, 1, 3, 2).reshape(batch, (self.heads - n_loc) * self.slices, n_pts)
+                num_g = torch.bmm(wf_g, h_masked).reshape(batch, self.heads - n_loc, self.slices, self.width)
+                mass_g = w_gl.sum(dim=2)
+                cut_g = mass_g.sum(dim=-1, keepdim=True) * torch.finfo(mass_g.dtype).eps
+                act_g = (mass_g > cut_g).unsqueeze(-1)
+                den_g = torch.where(act_g, mass_g.unsqueeze(-1), torch.ones_like(mass_g.unsqueeze(-1)))
+                raw_g = torch.where(act_g, num_g / den_g, torch.zeros_like(num_g))
+                tok_g = torch.einsum("bhmc,hdc->bhmd", raw_g, val_w[n_loc:]) + val_b[None, n_loc:, None, :]
+                st_g = self.token_map(tok_g)
+                if self.global_cross_gate is not None:
+                    st_g = self.global_cross_gate.to(st_g) * st_g
+                proj_g = torch.einsum("bhmd,chd->bhmc", st_g, out_w[:, n_loc:]).reshape(
+                    batch, (self.heads - n_loc) * self.slices, self.width
+                )
+                wd_g = weights[:, n_loc:].permute(0, 2, 1, 3).reshape(batch, n_pts, (self.heads - n_loc) * self.slices)
+                out = out + torch.bmm(wd_g, proj_g)
+            out = out + self.output.bias
+
         out = F.dropout(out, self.dropout, self.training) * valid_f.unsqueeze(-1)
         if return_balance:
             return out, self._slice_balance(weights, valid)
@@ -262,11 +340,14 @@ class SurfaceOperatorBlock(nn.Module):
         include_normal_dot: bool = False,
         phys_skip_dim: int = 0,
         cond_dim: int = 0,
+        component_local_heads: int = 0,
     ) -> None:
         super().__init__()
         self.norm1 = nn.LayerNorm(width)
         self.norm2 = nn.LayerNorm(width)
-        self.slice_op = NoTokenPhysicsSlice(width, heads, slices, dropout=dropout)
+        self.slice_op = NoTokenPhysicsSlice(
+            width, heads, slices, dropout=dropout, component_local_heads=component_local_heads
+        )
         self.local_k3 = (
             LocalK3EdgeResidual(
                 width,
@@ -318,9 +399,13 @@ class SurfaceOperatorBlock(nn.Module):
         valid_f = geom.valid.to(dtype=hidden.dtype).unsqueeze(-1)
         normed = self.norm1(hidden)
         if return_balance:
-            delta_global, balance = self.slice_op(normed, geom.areas, geom.valid, return_balance=True)
+            delta_global, balance = self.slice_op(
+                normed, geom.areas, geom.valid, component_id=geom.component_id, return_balance=True
+            )
         else:
-            delta_global = self.slice_op(normed, geom.areas, geom.valid, return_balance=False)
+            delta_global = self.slice_op(
+                normed, geom.areas, geom.valid, component_id=geom.component_id, return_balance=False
+            )
             balance = None
 
         if self.local_k3 is not None:
@@ -384,7 +469,9 @@ class PanelSurrogateNet(nn.Module):
         self.include_normal_dot = bool(include_normal_dot)
         self.feature_version = str(feature_version).lower()
         geom_dim, _, cond_dim_all = feature_dims(self.feature_version)
-        self.inviscid_cond_dim = 2 if self.feature_version == "v3" else 4
+        self.inviscid_cond_dim = 2 if self.feature_version in ("v3", "v4") else 4
+        self.predict_phi = self.feature_version == "v4"
+        self.out_channels = 5 if self.predict_phi else 4
         self.config = dict(
             width=int(width), heads=int(heads), layers=int(layers),
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), dropout=float(dropout),
@@ -408,16 +495,16 @@ class PanelSurrogateNet(nn.Module):
                     edge_width=edge_width,
                     include_normal_dot=self.include_normal_dot,
                     phys_skip_dim=0,
-                    cond_dim=(self.inviscid_cond_dim if self.feature_version == "v3" else 0),
+                    cond_dim=(self.inviscid_cond_dim if self.feature_version in ("v3", "v4") else 0),
                 )
                 for s in slice_list
             ]
         )
-        self.head = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 4))
+        self.head = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, self.out_channels))
         self.register_buffer("in_mean", torch.zeros(in_dim))
         self.register_buffer("in_std", torch.ones(in_dim))
-        self.register_buffer("out_mean", torch.zeros(4))
-        self.register_buffer("out_std", torch.ones(4))
+        self.register_buffer("out_mean", torch.zeros(self.out_channels))
+        self.register_buffer("out_std", torch.ones(self.out_channels))
         _init_linear_weights(self)
 
     def effective_cp_base(
@@ -476,10 +563,17 @@ class PanelSurrogateNet(nn.Module):
                 )
 
         raw_out = self.head(hidden) * self.out_std.to(hidden) + self.out_mean.to(hidden)
-        cp = raw_out[..., 0] * geom.valid.to(dtype=hidden.dtype)
+        valid_2d = geom.valid.to(dtype=hidden.dtype)
+        cp = raw_out[..., 0] * valid_2d
         u_raw = raw_out[..., 1:4]
         u_tan = (u_raw - (u_raw * geom.normals).sum(dim=-1, keepdim=True) * geom.normals) * valid_f
-        outlet = PanelOutlet(cp=cp, u_e=u_tan)
+        phi_out: torch.Tensor | None = None
+        if self.predict_phi:
+            phi_raw = raw_out[..., 4] * valid_2d
+            w_a = (geom.areas * valid_2d).clamp_min(0.0)
+            phi_mean = (phi_raw * w_a).sum(dim=1, keepdim=True) / w_a.sum(dim=1, keepdim=True).clamp_min(1e-12)
+            phi_out = (phi_raw - phi_mean) * valid_2d
+        outlet = PanelOutlet(cp=cp, u_e=u_tan, phi=phi_out)
         if return_balance:
             return outlet, sum(balances) / len(balances)
         return outlet
@@ -531,7 +625,8 @@ class AphynityCorrectionNet(nn.Module):
         self.feature_version = str(feature_version).lower()
         self.suction_saturation = bool(suction_saturation)
         geom_dim, phys_dim, cond_dim = feature_dims(self.feature_version)
-        self.intrinsic_cf = self.feature_version == "v3"
+        self.intrinsic_cf = self.feature_version in ("v3", "v4")
+        local_heads = (heads // 2) if self.feature_version == "v4" else 0
         self.config = dict(
             backbone=backbone, width=int(width), heads=int(heads), layers=int(layers),
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), edge_width=edge_width,
@@ -559,7 +654,8 @@ class AphynityCorrectionNet(nn.Module):
                     edge_width=edge_width,
                     include_normal_dot=self.include_normal_dot,
                     phys_skip_dim=phys_dim,
-                    cond_dim=(cond_dim if self.feature_version == "v3" else 0),
+                    cond_dim=(cond_dim if self.feature_version in ("v3", "v4") else 0),
+                    component_local_heads=local_heads,
                 )
                 for s in slice_list
             ]
@@ -750,7 +846,7 @@ class DirectAeroNet(nn.Module):
                     edge_width=edge_width,
                     include_normal_dot=self.include_normal_dot,
                     phys_skip_dim=0,
-                    cond_dim=(cond_dim if self.feature_version == "v3" else 0),
+                    cond_dim=(cond_dim if self.feature_version in ("v3", "v4") else 0),
                 )
                 for s in slice_list
             ]

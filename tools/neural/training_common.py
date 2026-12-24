@@ -955,6 +955,19 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
 
     cp_panel = torch.zeros((bsz, n_max), dtype=torch.float32)
     u_e_panel = torch.zeros((bsz, n_max, 3), dtype=torch.float32)
+    phi_panel = torch.zeros((bsz, n_max), dtype=torch.float32)
+    has_any_phi = any("phi_panel" in it and it["phi_panel"] is not None for it in batch)
+    has_any_te = any("te_top_face" in it and it["te_top_face"] is not None and len(it["te_top_face"]) > 0 for it in batch)
+    has_any_conc = any("concave_dist" in it and it["concave_dist"] is not None for it in batch)
+    m_te_max = max((int(len(it["te_top_face"])) for it in batch if "te_top_face" in it and it["te_top_face"] is not None), default=0) if has_any_te else 0
+    te_top_face = torch.zeros((bsz, m_te_max), dtype=torch.long) if has_any_te else None
+    te_bot_face = torch.zeros((bsz, m_te_max), dtype=torch.long) if has_any_te else None
+    te_pos_a = torch.zeros((bsz, m_te_max, 3), dtype=torch.float32) if has_any_te else None
+    te_pos_b = torch.zeros((bsz, m_te_max, 3), dtype=torch.float32) if has_any_te else None
+    te_comp_id = torch.zeros((bsz, m_te_max), dtype=torch.long) if has_any_te else None
+    te_valid = torch.zeros((bsz, m_te_max), dtype=torch.bool) if has_any_te else None
+    concave_dist = torch.full((bsz, n_max), 10.0, dtype=torch.float32) if has_any_conc else None
+    concave_sin2 = torch.zeros((bsz, n_max), dtype=torch.float32) if has_any_conc else None
     cp_rans = torch.zeros((bsz, n_max), dtype=torch.float32)
     cf_rans = torch.zeros((bsz, n_max, 3), dtype=torch.float32)
 
@@ -1027,6 +1040,19 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
 
         cp_panel[b, :n_f] = item["cp_panel"]
         u_e_panel[b, :n_f] = item["u_e_panel"]
+        if has_any_phi and item.get("phi_panel") is not None:
+            phi_panel[b, :n_f] = item["phi_panel"].to(torch.float32)
+        if has_any_te and item.get("te_top_face") is not None and len(item["te_top_face"]) > 0:
+            mt = int(len(item["te_top_face"]))
+            te_top_face[b, :mt] = item["te_top_face"].to(torch.long)
+            te_bot_face[b, :mt] = item["te_bot_face"].to(torch.long)
+            te_pos_a[b, :mt] = item["te_pos_a"].to(torch.float32)
+            te_pos_b[b, :mt] = item["te_pos_b"].to(torch.float32)
+            te_comp_id[b, :mt] = item["te_comp_id"].to(torch.long)
+            te_valid[b, :mt] = item["te_valid"].to(torch.bool)
+        if has_any_conc and item.get("concave_dist") is not None:
+            concave_dist[b, :n_f] = item["concave_dist"].to(torch.float32)
+            concave_sin2[b, :n_f] = item["concave_sin2"].to(torch.float32)
 
         rec_has_cp = bool(item.get("has_surface_cp", "cp_rans" in item)) and ("cp_rans" in item)
         rec_has_cf = bool(item.get("has_surface_cf", "cf_rans" in item)) and ("cf_rans" in item)
@@ -1094,8 +1120,16 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         ref_point=ref_point,
         component_id=component_id,
         symmetry_factor=symmetry_factor,
+        te_top_face=te_top_face,
+        te_bot_face=te_bot_face,
+        te_pos_a=te_pos_a,
+        te_pos_b=te_pos_b,
+        te_comp_id=te_comp_id,
+        te_valid=te_valid,
+        concave_dist=concave_dist,
+        concave_sin2=concave_sin2,
     )
-    outlet = PanelOutlet(cp=cp_panel, u_e=u_e_panel)
+    outlet = PanelOutlet(cp=cp_panel, u_e=u_e_panel, phi=(phi_panel if has_any_phi else None))
     targets = {
         "surface_cp": cp_rans,
         "has_surface_cp": has_surface_cp,
@@ -1141,9 +1175,21 @@ def _to_device(batch: dict, device: torch.device) -> dict:
         ref_point=g.ref_point.to(device),
         component_id=g.component_id.to(device) if g.component_id is not None else None,
         symmetry_factor=g.symmetry_factor.to(device) if g.symmetry_factor is not None else None,
+        te_top_face=g.te_top_face.to(device) if g.te_top_face is not None else None,
+        te_bot_face=g.te_bot_face.to(device) if g.te_bot_face is not None else None,
+        te_pos_a=g.te_pos_a.to(device) if g.te_pos_a is not None else None,
+        te_pos_b=g.te_pos_b.to(device) if g.te_pos_b is not None else None,
+        te_comp_id=g.te_comp_id.to(device) if g.te_comp_id is not None else None,
+        te_valid=g.te_valid.to(device) if g.te_valid is not None else None,
+        concave_dist=g.concave_dist.to(device) if g.concave_dist is not None else None,
+        concave_sin2=g.concave_sin2.to(device) if g.concave_sin2 is not None else None,
     )
     o = batch["outlet"]
-    outlet_d = PanelOutlet(cp=o.cp.to(device), u_e=o.u_e.to(device))
+    outlet_d = PanelOutlet(
+        cp=o.cp.to(device),
+        u_e=o.u_e.to(device),
+        phi=o.phi.to(device) if o.phi is not None else None,
+    )
     targets_d = {k: v.to(device) for k, v in batch["targets"].items()}
     return {
         "geom": geom_d,
@@ -1177,6 +1223,14 @@ def _build_diff_geom(batch: dict, xyz_req: torch.Tensor) -> SurfaceGeometry:
         valid=g.valid,
         component_id=g.component_id,
         symmetry_factor=g.symmetry_factor,
+        te_top_face=g.te_top_face,
+        te_bot_face=g.te_bot_face,
+        te_pos_a=g.te_pos_a,
+        te_pos_b=g.te_pos_b,
+        te_comp_id=g.te_comp_id,
+        te_valid=g.te_valid,
+        concave_dist=g.concave_dist,
+        concave_sin2=g.concave_sin2,
     )
 
 
