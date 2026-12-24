@@ -92,8 +92,8 @@ def precompute_external_dataset(
     num_workers: int = 1,
     worker_rank: int = 0,
 ) -> dict[str, object]:
-    if wake_mode not in (None, "free_filament"):
-        raise ValueError("Production labels require free_filament")
+    if wake_mode not in (None, "fixed", "free_filament"):
+        raise ValueError("Production labels require wake_mode in ('fixed', 'free_filament')")
     preset = DEFAULT_DATASET_SPLITS[dataset]
     eff_shard = int(preset["shard_size"] if shard_size is None else shard_size)
 
@@ -180,7 +180,7 @@ def main() -> None:
     parser.add_argument("--out", type=str, required=True)
     parser.add_argument("--splits", nargs="+", default=None)
     parser.add_argument("--device", type=str, default="cuda")
-    parser.add_argument("--wake-mode", choices=("free_filament",), default="free_filament")
+    parser.add_argument("--wake-mode", choices=("fixed", "free_filament"), default="free_filament")
     parser.add_argument("--iterations", type=int, default=None)
     parser.add_argument("--max-nfev", type=int, default=None)
     parser.add_argument("--core-radius", type=float, default=None)

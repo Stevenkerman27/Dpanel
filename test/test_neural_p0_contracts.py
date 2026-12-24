@@ -90,7 +90,7 @@ def test_p0_1_fixed_wake_failure_rejected_and_missing_status_rejected(tmp_path: 
     batch_dbg = _collate_cases([PrecomputedAeroDataset(recs_dbg)[0]])
     assert not bool(batch_dbg["has_vjp"].any())
 
-    # 2. A successful fixed solve is still diagnostic only.
+    # 2. A converged fixed-wake solve is a valid Track 1 teacher (with valid VJP).
     out_ok = tmp_path / "ok_pre"
     sum_ok = precompute_cases(
         [ok_spec],
@@ -104,9 +104,7 @@ def test_p0_1_fixed_wake_failure_rejected_and_missing_status_rejected(tmp_path: 
     )
     assert sum_ok["converged_this_run"] == 1 and sum_ok["valid_vjp_this_run"] == 1
     recs_ok, st_ok = _load_shards(out_ok / "shards/train", only_converged=True, return_stats=True)
-    assert not recs_ok and st_ok["rejected_status"] == 1
-    recs_ok = _load_shards(out_ok / "shards/train", only_converged=False)
-    assert len(recs_ok) == 1
+    assert len(recs_ok) == 1 and st_ok["valid_vjp"] == 1
 
     # 3. Record missing free_wake_status must be rejected (never defaulted to "completed").
     bad_dir = tmp_path / "missing_status"

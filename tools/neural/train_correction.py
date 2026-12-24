@@ -28,6 +28,7 @@ from panel.neural import (
     VirtualSensorSuite,
     build_derived_features,
     count_parameters,
+    fit_masked_zscore,
     pool_trust_summary,
     surface_h1_norm,
 )
@@ -91,19 +92,8 @@ def _fit_normalizers_and_trust(
         gn_b = b.get("geom_names") or [f"geom_{i}" for i in range(bsz)]
         group_ids.extend(f"{ds}:{gn}" for ds, gn in zip(ds_b, gn_b))
 
-    in_mean_raw = in_sum / max(count, 1)
-    in_std_raw = torch.sqrt((in_sq / max(count, 1) - in_mean_raw.square()).clamp_min(0.0))
-    # Leave structurally zero-variance channels (e.g. cross-wake channels on single-wing train sets)
-    # unscaled (mean=0, std=1) so zero-shot multi-wing inputs never blow up by 1e6.
-    in_zero = in_std_raw < 1e-3
-    in_mean = torch.where(in_zero, torch.zeros_like(in_mean_raw), in_mean_raw)
-    in_std = torch.where(in_zero, torch.ones_like(in_std_raw), in_std_raw)
-
-    p_mean_raw = phys_sum / max(count, 1)
-    p_std_raw = torch.sqrt((phys_sq / max(count, 1) - p_mean_raw.square()).clamp_min(0.0))
-    p_zero = p_std_raw < 1e-3
-    p_mean = torch.where(p_zero, torch.zeros_like(p_mean_raw), p_mean_raw)
-    p_std = torch.where(p_zero, torch.ones_like(p_std_raw), p_std_raw)
+    in_mean, in_std = fit_masked_zscore(in_sum, in_sq, count, zero_std_tol=1e-3)
+    p_mean, p_std = fit_masked_zscore(phys_sum, phys_sq, count, zero_std_tol=1e-3)
 
     head = model.correction_head
     head.in_mean.copy_(in_mean.to(head.in_mean))

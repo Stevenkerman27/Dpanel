@@ -391,7 +391,7 @@ def test_direct_net_vjp_and_head_ablation_and_swap_loss(tmp_path):
         ref_point=(0.0, 0.0, 0.0),
         symmetry=True,
         loads_rans=(0.35, 0.02, -0.05),
-        mesh_loader=lambda: (wing.xyz, wing.faces),
+        mesh_loader=lambda: (wing.xyz, wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0]),
         surface_loader=None,
     )
     summary = precompute_cases(

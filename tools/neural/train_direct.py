@@ -29,6 +29,7 @@ from panel.neural import (
     VirtualSensorSuite,
     build_geometry_features,
     count_parameters,
+    fit_masked_zscore,
     integrate_surface_loads,
     pool_direct_trust_summary,
     project_tangential,
@@ -100,13 +101,11 @@ def _fit_direct_normalizers_and_trust(
                 out_sq += y_raw.square().sum(0)
             out_count += int(y_raw.shape[0])
 
-    in_mean = in_sum / max(in_count, 1)
-    in_std = torch.sqrt((in_sq / max(in_count, 1) - in_mean.square()).clamp_min(1e-6))
+    in_mean, in_std = fit_masked_zscore(in_sum, in_sq, in_count, zero_std_tol=1e-3)
     model.in_mean.copy_(in_mean.to(model.in_mean))
     model.in_std.copy_(in_std.to(model.in_std))
     if out_sum is not None and out_count > 0:
-        out_mean = out_sum / out_count
-        out_std = torch.sqrt((out_sq / out_count - out_mean.square()).clamp_min(1e-6))
+        out_mean, out_std = fit_masked_zscore(out_sum, out_sq, out_count, zero_std_tol=1e-6)
         model.out_mean.copy_(out_mean.to(model.out_mean))
         model.out_std.copy_(out_std.to(model.out_std))
 

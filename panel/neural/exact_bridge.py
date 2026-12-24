@@ -316,8 +316,6 @@ def extract_panel_outlet_from_state(
         te_pos_b=seam_meta["te_pos_b"].to(dtype=torch.float64),
         te_comp_id=seam_meta["te_comp_id"],
         te_valid=seam_meta["te_valid"],
-        concave_dist=seam_meta["concave_dist"].to(dtype=torch.float64),
-        concave_sin2=seam_meta["concave_sin2"].to(dtype=torch.float64),
     )
 
     # Always reconstruct metric gradients and Gothert velocities in FP64 (matching mesh_kernel),
@@ -363,8 +361,6 @@ def extract_panel_outlet_from_state(
             te_pos_b=geom_64.te_pos_b.to(dtype=dtype) if geom_64.te_pos_b is not None else None,
             te_comp_id=geom_64.te_comp_id,
             te_valid=geom_64.te_valid,
-            concave_dist=geom_64.concave_dist.to(dtype=dtype) if geom_64.concave_dist is not None else None,
-            concave_sin2=geom_64.concave_sin2.to(dtype=dtype) if geom_64.concave_sin2 is not None else None,
         )
         outlet = PanelOutlet(
             cp=cp_phys.to(dtype=dtype).unsqueeze(0),
@@ -615,8 +611,6 @@ def differentiable_exact_panel_outlet(
         te_pos_b=seam_meta["te_pos_b"].to(dtype=torch.float64),
         te_comp_id=seam_meta["te_comp_id"],
         te_valid=seam_meta["te_valid"],
-        concave_dist=seam_meta["concave_dist"].to(dtype=torch.float64),
-        concave_sin2=seam_meta["concave_sin2"].to(dtype=torch.float64),
     )
 
     wake_g = (
@@ -706,8 +700,6 @@ def differentiable_exact_panel_outlet(
             te_pos_b=seam_meta["te_pos_b"].to(dtype=xyz.dtype),
             te_comp_id=seam_meta["te_comp_id"],
             te_valid=seam_meta["te_valid"],
-            concave_dist=seam_meta["concave_dist"].to(dtype=xyz.dtype),
-            concave_sin2=seam_meta["concave_sin2"].to(dtype=xyz.dtype),
         )
     info = dict(info, wake_mode=resolved_mode, mach=m_val, beta=beta)
     return geom, outlet, info

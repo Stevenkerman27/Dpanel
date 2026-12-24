@@ -375,10 +375,6 @@ def _train_and_eval_route_c(
         head.load_state_dict({k: v.to(device) for k, v in best_sd.items()})
     test_m = evaluate_model(model, te_loader, sensors, device, al=al)
     val_m = evaluate_model(model, va_loader, sensors, device, al=al)
-    gate_val = None
-    gates = [float(b.slice_op.global_cross_gate.detach().item()) for b in head.blocks if b.slice_op.global_cross_gate is not None]
-    if gates:
-        gate_val = gates
     _rc_keys = (
         "CL_mae", "CD_counts_mae", "CD_pressure_counts_mae", "CD_friction_counts_mae",
         "CMy_mae", "Cp_rmse", "Cf_rmse", "taps_rmse",
@@ -388,7 +384,6 @@ def _train_and_eval_route_c(
         "feature_version": feature_version,
         "params": sum(p.numel() for p in head.parameters() if p.requires_grad),
         "train_seconds": round(time.perf_counter() - t0, 2),
-        "global_cross_gate": gate_val,
         "val": {k: _round_opt(val_m.get(k)) for k in _rc_keys},
         "test": {k: _round_opt(test_m.get(k)) for k in _rc_keys},
     }
@@ -672,10 +667,10 @@ def main() -> None:
     # 5. Orthogonality / VIF audit on mixed single-wing + multi-wing pool
     feat_names = [
         "g_dx_mid", "g_y_rel", "g_z_mid", "g_nx", "g_ny", "g_nz", "g_xi_hat", "g_log_c",
-        "g_tc_loc", "g_cos_lam", "g_kappa_h", "g_psi_crease", "g_psi_concave",
+        "g_tc_loc", "g_cos_lam", "g_kappa_h", "g_psi_crease",
         "p_asinh_cp", "p_ue_out", "p_dcp_s1", "p_dcp_t2", "p_psi_sonic", "p_xi_stag",
         "p_cp_rec", "p_stratford", "p_kappa_aniso",
-        "p_asinh_phi", "p_gamma_shed", "p_w_cross_n", "p_du_deflect_n", "p_psi_visc_wake", "p_div_s1",
+        "p_asinh_phi", "p_w_cross_n", "p_du_deflect_n", "p_div_s1",
     ]
     sample_pool = fixed_recs[:48] + mw_records
     X_list = []
@@ -708,7 +703,7 @@ def main() -> None:
     _, rc_v3 = _train_and_eval_route_c(tr_recs, va_recs, te_recs, feature_version="v3", epochs=args.epochs, batch_size=args.batch, seed=args.seed, device=device)
     model_v4, rc_v4 = _train_and_eval_route_c(tr_recs, va_recs, te_recs, feature_version="v4", epochs=args.epochs, batch_size=args.batch, seed=args.seed, device=device)
     print(f"[pilot] Route C Fixed v3 test: {rc_v3['test']}", flush=True)
-    print(f"[pilot] Route C Fixed v4 test: {rc_v4['test']} gates={rc_v4['global_cross_gate']}", flush=True)
+    print(f"[pilot] Route C Fixed v4 test: {rc_v4['test']}", flush=True)
 
     # 8. Paired Route D1 PanelSurrogateNet: v3 (4ch) vs v4 (5ch + TE Gamma)
     _, d1_v3 = _train_and_eval_surrogate(tr_recs, va_recs, te_recs, feature_version="v3", epochs=35, batch_size=args.batch, seed=args.seed, device=device)
@@ -734,10 +729,9 @@ def main() -> None:
                 "v4_CD_cts": _round_opt(float(out["CD"][0]) * 1e4),
                 "finite": bool(torch.isfinite(out["cp"]).all() and torch.isfinite(out["cf"]).all()),
                 "max_abs_cp": _round_opt(float(out["cp"].abs().max())),
-                "max_concave": _round_opt(float(gf[:, 12].abs().max())),
-                "max_w_cross": _round_opt(float(pf[:, 11].abs().max())),
-                "max_du_defl": _round_opt(float(pf[:, 12].abs().max())),
-                "max_psi_visc": _round_opt(float(pf[:, 13].abs().max())),
+                "max_w_cross": _round_opt(float(pf[:, 10].abs().max())),
+                "max_du_defl": _round_opt(float(pf[:, 11].abs().max())),
+                "max_div_s1": _round_opt(float(pf[:, 12].abs().max())),
             })
 
     summary = {

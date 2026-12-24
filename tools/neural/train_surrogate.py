@@ -32,6 +32,7 @@ from panel.neural import (
     build_derived_features,
     build_geometry_features,
     count_parameters,
+    fit_masked_zscore,
     integrate_surface_loads,
     pool_trust_summary,
     project_tangential,
@@ -87,17 +88,8 @@ def _fit_surrogate_normalizers(model: PanelSurrogateNet, loader: DataLoader, dev
             out_sq += y_raw.square().sum(0)
         count += int(x_raw.shape[0])
 
-    in_mean_raw = in_sum / max(count, 1)
-    in_std_raw = torch.sqrt((in_sq / max(count, 1) - in_mean_raw.square()).clamp_min(0.0))
-    in_zero = in_std_raw < 1e-3
-    in_mean = torch.where(in_zero, torch.zeros_like(in_mean_raw), in_mean_raw)
-    in_std = torch.where(in_zero, torch.ones_like(in_std_raw), in_std_raw)
-
-    out_mean_raw = out_sum / max(count, 1)
-    out_std_raw = torch.sqrt((out_sq / max(count, 1) - out_mean_raw.square()).clamp_min(0.0))
-    out_zero = out_std_raw < 1e-3
-    out_mean = torch.where(out_zero, torch.zeros_like(out_mean_raw), out_mean_raw)
-    out_std = torch.where(out_zero, torch.ones_like(out_std_raw), out_std_raw)
+    in_mean, in_std = fit_masked_zscore(in_sum, in_sq, count, zero_std_tol=1e-3)
+    out_mean, out_std = fit_masked_zscore(out_sum, out_sq, count, zero_std_tol=1e-3)
 
     model.in_mean.copy_(in_mean.to(model.in_mean))
     model.in_std.copy_(in_std.to(model.in_std))

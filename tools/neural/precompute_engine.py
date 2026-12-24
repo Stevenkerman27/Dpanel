@@ -79,12 +79,16 @@ class AeroCaseSpec:
     extra_meta: dict[str, object] | None = None
 
 
-def valid_panel_teacher(rec: dict, expected_wake_mode: str = "free_filament") -> bool:
-    """Validate a panel teacher record for the explicitly requested wake mode (no silent mixing)."""
+def valid_panel_teacher(rec: dict, expected_wake_mode: str | None = None) -> bool:
+    """Validate a panel teacher record for the requested wake mode (fixed or free)."""
     xyz = rec.get("xyz")
     wm = str(rec.get("wake_mode", ""))
     st = str(rec.get("free_wake_status", ""))
-    if expected_wake_mode == "fixed":
+    if expected_wake_mode is None:
+        mode_ok = (wm == "fixed" and st == "fixed_completed") or (
+            wm in ("free_filament", "free_sheet") and st == "completed"
+        )
+    elif expected_wake_mode == "fixed":
         mode_ok = (wm == "fixed" and st == "fixed_completed")
     elif expected_wake_mode in ("free_filament", "free_sheet"):
         mode_ok = (wm == expected_wake_mode and st == "completed")
@@ -104,15 +108,19 @@ def valid_panel_teacher(rec: dict, expected_wake_mode: str = "free_filament") ->
 
 
 def valid_free_teacher(rec: dict) -> bool:
-    """A failed/missing teacher never invalidates independent RANS observations."""
+    """Backward-compatible validator requiring a converged free-filament teacher."""
     return valid_panel_teacher(rec, expected_wake_mode="free_filament")
 
 
-def valid_teacher_vjp(rec: dict) -> bool:
+def valid_teacher_vjp(rec: dict, expected_wake_mode: str | None = None) -> bool:
     grad = rec.get("load_grad_xyz")
-    return (valid_free_teacher(rec) and rec.get("has_valid_vjp") is True
-            and torch.is_tensor(grad) and tuple(grad.shape) == (3, len(rec["xyz"]), 3)
-            and bool(torch.isfinite(grad).all()))
+    return (
+        valid_panel_teacher(rec, expected_wake_mode=expected_wake_mode)
+        and rec.get("has_valid_vjp") is True
+        and torch.is_tensor(grad)
+        and tuple(grad.shape) == (3, len(rec["xyz"]), 3)
+        and bool(torch.isfinite(grad).all())
+    )
 
 
 def file_sha256(path: Path) -> str:
@@ -496,7 +504,7 @@ def precompute_cases(
                 wake_chords=eff_wake_chords,
                 solver_config=scfg,
             )
-            if eff_wake_mode == "free_filament" and not pmesh.half_model:
+            if eff_wake_mode in ("fixed", "free_filament") and not pmesh.half_model:
                 raise ValueError("Production labels require a symmetric positive-y half mesh")
             bundle = (xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, provenance)
             with geom_lock:

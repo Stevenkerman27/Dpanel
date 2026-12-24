@@ -31,8 +31,14 @@ from panel.neural import (
     surface_geometry_from_xyz,
     surface_h1_norm,
 )
-from tools.neural.precompute_engine import (file_sha256, mesh_content_sha16, valid_free_teacher,
-    valid_teacher_vjp, precompute_config_fingerprint, PRECOMPUTE_SCHEMA)
+from tools.neural.precompute_engine import (
+    PRECOMPUTE_SCHEMA,
+    file_sha256,
+    mesh_content_sha16,
+    precompute_config_fingerprint,
+    valid_panel_teacher,
+    valid_teacher_vjp,
+)
 
 VALID_PANEL_STATUSES = {"completed"}
 
@@ -55,7 +61,7 @@ def restore_al_from_ckpt(ckpt: dict) -> AphynityAugmentedLagrangian | None:
 
 def _record_panel_valid(rec: dict) -> tuple[bool, bool]:
     """Return ``(converged_flag, status_and_panel_valid)`` with strict no-default checks."""
-    return rec.get("converged") is True, valid_free_teacher(rec)
+    return rec.get("converged") is True, valid_panel_teacher(rec)
 
 
 def _record_has_real_taps(rec: dict) -> bool:
@@ -92,9 +98,18 @@ def _load_shards(
         manifest_schema = saved.get("schema")
         if only_converged and manifest_schema == PRECOMPUTE_SCHEMA and "config" in saved:
             cfg = saved["config"]
-            expected = precompute_config_fingerprint(cfg["dataset_config"])
-            if cfg["wake_mode"] == "free_filament" and (cfg != expected or manifest_fp != expected["fingerprint"]):
+            wm_cfg = cfg.get("wake_mode")
+            if wm_cfg not in ("fixed", "free_filament"):
+                raise RuntimeError(f"Unsupported wake_mode {wm_cfg!r} in {index_path}")
+            expected = precompute_config_fingerprint(cfg["dataset_config"], wake_mode=wm_cfg)
+            if wm_cfg == "free_filament" and (cfg != expected or manifest_fp != expected["fingerprint"]):
                 raise RuntimeError(f"Incompatible production teacher policy: {index_path}")
+            if wm_cfg == "fixed" and (
+                cfg.get("dpanel_solver_fp") != expected["dpanel_solver_fp"]
+                or cfg.get("rans_smoothing_fp") != expected["rans_smoothing_fp"]
+                or manifest_fp != cfg.get("fingerprint")
+            ):
+                raise RuntimeError(f"Incompatible Track 1 fixed-wake teacher policy: {index_path}")
         indexed_entries = list(saved.get("shards", []))
         indexed_names = [str(sh["file"]) for sh in indexed_entries]
         if len(set(indexed_names)) != len(indexed_names):
@@ -131,6 +146,7 @@ def _load_shards(
     seen_case_ids: set[tuple[str, str, str]] = set()
     seen_fp: str | None = manifest_fp
     seen_schema: str | None = manifest_schema
+    seen_wake_mode: str | None = None
     stats: dict[str, object] = {
         "total": 0,
         "kept": 0,
@@ -173,6 +189,14 @@ def _load_shards(
                 elif str(rec_schema) != seen_schema:
                     raise RuntimeError(
                         f"Mixed precompute schemas in {shard_dir}: {seen_schema!r} vs {rec_schema!r} ({p.name})"
+                    )
+            rec_wm = rec.get("wake_mode")
+            if rec_wm is not None:
+                if seen_wake_mode is None:
+                    seen_wake_mode = str(rec_wm)
+                elif str(rec_wm) != seen_wake_mode:
+                    raise RuntimeError(
+                        f"Mixed wake_modes in {shard_dir}: {seen_wake_mode!r} vs {rec_wm!r} ({p.name})"
                     )
 
             conv, panel_valid = _record_panel_valid(rec)
@@ -620,7 +644,12 @@ def load_unified_cv_records(
         fm = folds_meta[f_key]
         f_dir = Path(fm["dir"])
         idx_path = f_dir / "completed_cases.json"
-        if fm.get("index_sha256") and idx_path.exists():
+        if not fm.get("populated", True) or not idx_path.exists():
+            raise RuntimeError(
+                f"Unified CV fold {f_key!r} is not populated on disk ({f_dir}); "
+                "use --cv-mode one_fold_overfit on a populated fold or build all 5 folds first."
+            )
+        if fm.get("index_sha256"):
             actual_idx_sha = file_sha256(idx_path)
             if actual_idx_sha != str(fm["index_sha256"]):
                 raise RuntimeError(
@@ -958,7 +987,6 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
     phi_panel = torch.zeros((bsz, n_max), dtype=torch.float32)
     has_any_phi = any("phi_panel" in it and it["phi_panel"] is not None for it in batch)
     has_any_te = any("te_top_face" in it and it["te_top_face"] is not None and len(it["te_top_face"]) > 0 for it in batch)
-    has_any_conc = any("concave_dist" in it and it["concave_dist"] is not None for it in batch)
     m_te_max = max((int(len(it["te_top_face"])) for it in batch if "te_top_face" in it and it["te_top_face"] is not None), default=0) if has_any_te else 0
     te_top_face = torch.zeros((bsz, m_te_max), dtype=torch.long) if has_any_te else None
     te_bot_face = torch.zeros((bsz, m_te_max), dtype=torch.long) if has_any_te else None
@@ -966,8 +994,6 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
     te_pos_b = torch.zeros((bsz, m_te_max, 3), dtype=torch.float32) if has_any_te else None
     te_comp_id = torch.zeros((bsz, m_te_max), dtype=torch.long) if has_any_te else None
     te_valid = torch.zeros((bsz, m_te_max), dtype=torch.bool) if has_any_te else None
-    concave_dist = torch.full((bsz, n_max), 10.0, dtype=torch.float32) if has_any_conc else None
-    concave_sin2 = torch.zeros((bsz, n_max), dtype=torch.float32) if has_any_conc else None
     cp_rans = torch.zeros((bsz, n_max), dtype=torch.float32)
     cf_rans = torch.zeros((bsz, n_max, 3), dtype=torch.float32)
 
@@ -1050,9 +1076,6 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
             te_pos_b[b, :mt] = item["te_pos_b"].to(torch.float32)
             te_comp_id[b, :mt] = item["te_comp_id"].to(torch.long)
             te_valid[b, :mt] = item["te_valid"].to(torch.bool)
-        if has_any_conc and item.get("concave_dist") is not None:
-            concave_dist[b, :n_f] = item["concave_dist"].to(torch.float32)
-            concave_sin2[b, :n_f] = item["concave_sin2"].to(torch.float32)
 
         rec_has_cp = bool(item.get("has_surface_cp", "cp_rans" in item)) and ("cp_rans" in item)
         rec_has_cf = bool(item.get("has_surface_cf", "cf_rans" in item)) and ("cf_rans" in item)
@@ -1126,8 +1149,6 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         te_pos_b=te_pos_b,
         te_comp_id=te_comp_id,
         te_valid=te_valid,
-        concave_dist=concave_dist,
-        concave_sin2=concave_sin2,
     )
     outlet = PanelOutlet(cp=cp_panel, u_e=u_e_panel, phi=(phi_panel if has_any_phi else None))
     targets = {
@@ -1181,8 +1202,6 @@ def _to_device(batch: dict, device: torch.device) -> dict:
         te_pos_b=g.te_pos_b.to(device) if g.te_pos_b is not None else None,
         te_comp_id=g.te_comp_id.to(device) if g.te_comp_id is not None else None,
         te_valid=g.te_valid.to(device) if g.te_valid is not None else None,
-        concave_dist=g.concave_dist.to(device) if g.concave_dist is not None else None,
-        concave_sin2=g.concave_sin2.to(device) if g.concave_sin2 is not None else None,
     )
     o = batch["outlet"]
     outlet_d = PanelOutlet(
@@ -1229,8 +1248,6 @@ def _build_diff_geom(batch: dict, xyz_req: torch.Tensor) -> SurfaceGeometry:
         te_pos_b=g.te_pos_b,
         te_comp_id=g.te_comp_id,
         te_valid=g.te_valid,
-        concave_dist=g.concave_dist,
-        concave_sin2=g.concave_sin2,
     )
 
 

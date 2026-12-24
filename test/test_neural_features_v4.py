@@ -58,7 +58,7 @@ def _tandem_mesh(dx: float = 2.0, dz: float = 0.08):
 
 
 def test_feature_dims_v4():
-    assert feature_dims("v4") == (13, 15, 3)
+    assert feature_dims("v4") == (12, 13, 3)
     assert feature_dims("v3") == (12, 9, 3)
     assert feature_dims("v2") == (10, 15, 5)
 
@@ -120,30 +120,25 @@ def test_single_wing_cross_wake_identically_zero_and_multiwing_active():
     s_single = solve_multi(m_single, 8.0, kutta="pressure")
     g_s, o_s = extract_panel_outlet_from_state(m_single, s_single, alpha_deg=8.0, dtype=torch.float32)
     d_s = build_derived_features(g_s, o_s, 8.0, 0.0, 3e6, feature_version="v4")
-    assert d_s.geom_features.shape[-1] == 13
-    assert d_s.phys_features.shape[-1] == 15
+    assert d_s.geom_features.shape[-1] == 12
+    assert d_s.phys_features.shape[-1] == 13
     assert torch.isfinite(d_s.geom_features).all()
     assert torch.isfinite(d_s.phys_features).all()
-    # Cross-only channels 11 (w_cross_n) and 13 (psi_visc_wake) MUST be strictly 0 on single wing
-    assert float(d_s.phys_features[0, :, 11].abs().max()) == 0.0
-    assert float(d_s.phys_features[0, :, 13].abs().max()) == 0.0
-    # 1-step ballistic free-wake shift (ch 12) MUST be active on single wings too (tip/self rollup)
-    assert float(d_s.phys_features[0, :, 12].abs().max()) > 1e-4
-    # Channel 10 (gamma_shed_loc) and 9 (asinh(phi)) must be non-trivial
+    # Channel 9 (asinh(phi)) must be non-trivial
     assert float(d_s.phys_features[0, :, 9].abs().max()) > 1e-3
-    assert float(d_s.phys_features[0, :, 10].abs().max()) > 1e-3
-    # Channel 14 (div_s1) must be finite
-    assert torch.isfinite(d_s.phys_features[0, :, 14]).all()
+    # Cross-only channel 10 (w_cross_n) MUST be strictly 0 on single wing
+    assert float(d_s.phys_features[0, :, 10].abs().max()) == 0.0
+    # 1-step ballistic free-wake shift (ch 11) MUST be active on single wings too (tip/self rollup)
+    assert float(d_s.phys_features[0, :, 11].abs().max()) > 1e-4
+    # Channel 12 (div_s1) must be finite
+    assert torch.isfinite(d_s.phys_features[0, :, 12]).all()
 
-    # Zero-variance normalizer safeguard: fitting on single-wing data must leave ch 11 & 13 unscaled (std=1, mean=0)
+    # Zero-variance normalizer safeguard: fitting on single-wing data must leave ch 10 unscaled (std=1, mean=0)
+    from panel.neural import fit_masked_zscore
     p_raw = d_s.phys_features[g_s.valid].double()
-    p_mean_r = p_raw.mean(dim=0)
-    p_std_r = p_raw.std(dim=0, unbiased=False)
-    p_zero = p_std_r < 1e-3
-    p_mean = torch.where(p_zero, torch.zeros_like(p_mean_r), p_mean_r)
-    p_std = torch.where(p_zero, torch.ones_like(p_std_r), p_std_r)
-    assert float(p_std[11]) == 1.0 and float(p_std[13]) == 1.0
-    assert float(p_mean[11]) == 0.0 and float(p_mean[13]) == 0.0
+    p_mean, p_std = fit_masked_zscore(p_raw.sum(0), p_raw.square().sum(0), int(p_raw.shape[0]), zero_std_tol=1e-3)
+    assert float(p_std[10]) == 1.0
+    assert float(p_mean[10]) == 0.0
 
     # Tandem multi-wing: cross-wake channels MUST activate on the rear wing, stay bounded after normalization
     m_tan = _tandem_mesh(dx=2.0, dz=0.05)
@@ -152,13 +147,11 @@ def test_single_wing_cross_wake_identically_zero_and_multiwing_active():
     d_t = build_derived_features(g_t, o_t, 8.0, 0.0, 3e6, feature_version="v4")
     cid = g_t.component_id[0]
     rear_m = cid == int(cid[m_tan.groups[1].face_ids[0]])
-    assert float(d_t.phys_features[0, rear_m, 11].abs().max()) > 1e-3
-    assert float(d_t.phys_features[0, rear_m, 12].abs().max()) > 1e-4
-    assert float(d_t.phys_features[0, rear_m, 13].abs().max()) > 1e-2
+    assert float(d_t.phys_features[0, rear_m, 10].abs().max()) > 1e-3
+    assert float(d_t.phys_features[0, rear_m, 11].abs().max()) > 1e-4
     p_norm_tan = (d_t.phys_features[g_t.valid].double() - p_mean) / p_std
     assert torch.isfinite(p_norm_tan).all()
-    assert float(p_norm_tan[:, 11].abs().max()) < 5.0
-    assert float(p_norm_tan[:, 13].abs().max()) < 5.0
+    assert float(p_norm_tan[:, 10].abs().max()) < 5.0
     assert float(p_norm_tan.abs().max()) < 150.0
     assert torch.isfinite(d_t.phys_features).all()
 
@@ -173,10 +166,13 @@ def test_fast_and_exact_v4_parity_and_vjp_differentiable():
     corr = AphynityCorrectionNet(backbone="hybrid_k3", width=32, heads=4, layers=2, slices=(8, 4), feature_version="v4")
     hybrid = HybridAeroModel(corr, panel_surrogate=surr)
 
-    # Component-local split check
-    assert corr.blocks[0].slice_op.component_local_heads == 2
-    assert corr.blocks[0].slice_op.global_cross_gate is not None
-    assert float(corr.blocks[0].slice_op.global_cross_gate.item()) == 0.0
+    # Shared single-GEMM SurfaceOperatorTrunk contract check
+    from panel.neural import SurfaceOperatorTrunk
+    assert isinstance(surr, SurfaceOperatorTrunk)
+    assert isinstance(corr, SurfaceOperatorTrunk)
+    assert not hasattr(corr.blocks[0].slice_op, "global_cross_gate")
+    assert not hasattr(surr, "effective_cp_base")
+    assert hasattr(corr, "effective_cp_base")
 
     # Zero-init correction head starts identically at F_p
     out_ex = hybrid(g_s, 5.0, 0.2, 3e6, panel_outlet=o_s)
@@ -196,8 +192,6 @@ def test_fast_and_exact_v4_parity_and_vjp_differentiable():
         te_pos_b=g_s.te_pos_b[0],
         te_comp_id=g_s.te_comp_id[0],
         te_valid=g_s.te_valid[0],
-        concave_dist=g_s.concave_dist[0],
-        concave_sin2=g_s.concave_sin2[0],
     )
     out_fast = hybrid(g_diff, 5.0, 0.2, 3e6, panel_outlet=None)
     assert torch.isfinite(out_fast["CL"])

@@ -135,7 +135,7 @@ def build_risk_summary(
     sin_a = derived.global_cond[:, 0]
     abs_sin_a = torch.sqrt(sin_a * sin_a + 1e-6)
 
-    if fv == "v3":
+    if fv in ("v3", "v4"):
         gv0 = (w_norm * derived.geom_features[..., 8]).sum(dim=1)   # tc_loc
         gv1 = (w_norm * derived.geom_features[..., 9]).sum(dim=1)   # cos_lam_le
         gv2 = (w_norm * derived.geom_features[..., 11]).sum(dim=1)  # psi_crease

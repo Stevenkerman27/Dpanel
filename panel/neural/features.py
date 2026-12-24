@@ -24,8 +24,8 @@ GLOBAL_COND_DIM = 5
 GEOM_FEATURE_DIM_V3 = 12
 PHYS_FEATURE_DIM_V3 = 9
 GLOBAL_COND_DIM_V3 = 3
-GEOM_FEATURE_DIM_V4 = 13
-PHYS_FEATURE_DIM_V4 = 15
+GEOM_FEATURE_DIM_V4 = 12
+PHYS_FEATURE_DIM_V4 = 13
 GLOBAL_COND_DIM_V4 = 3
 
 
@@ -62,15 +62,13 @@ class SurfaceGeometry:
     ref_point: torch.Tensor      # [B, 3] moment reference origin
     component_id: torch.Tensor | None = None  # [B, N] optional int64 connected-component id per face
     symmetry_factor: torch.Tensor | None = None  # [B] 2.0 for y>=0 half-model, 1.0 for full-model
-    # Static trailing-edge segment topology & concave seam proximity (used by features_v4)
+    # Static trailing-edge segment topology (used by features_v4)
     te_top_face: torch.Tensor | None = None   # [B, M_te] int64 upper TE face index
     te_bot_face: torch.Tensor | None = None   # [B, M_te] int64 lower TE face index
     te_pos_a: torch.Tensor | None = None      # [B, M_te, 3] segment start (3D)
     te_pos_b: torch.Tensor | None = None      # [B, M_te, 3] segment end (3D)
     te_comp_id: torch.Tensor | None = None    # [B, M_te] int64 owner component id
     te_valid: torch.Tensor | None = None      # [B, M_te] bool valid segment mask
-    concave_dist: torch.Tensor | None = None  # [B, N] dimensionless distance d / L_ref to nearest concave seam
-    concave_sin2: torch.Tensor | None = None  # [B, N] sin^2(theta_concave / 2) of nearest concave seam
 
 
 @dataclass
@@ -285,8 +283,6 @@ def surface_geometry_from_xyz(
     te_pos_b: torch.Tensor | None = None,
     te_comp_id: torch.Tensor | None = None,
     te_valid: torch.Tensor | None = None,
-    concave_dist: torch.Tensor | None = None,
-    concave_sin2: torch.Tensor | None = None,
     eps: float = 1e-12,
 ) -> SurfaceGeometry:
     """Compute smoothly differentiable batched triangle geometry from vertices ``xyz``.
@@ -405,8 +401,6 @@ def surface_geometry_from_xyz(
         te_pos_b=_opt_te(te_pos_b, 3, dtype),
         te_comp_id=_opt_te(te_comp_id, 2, torch.long),
         te_valid=_opt_te(te_valid, 2, torch.bool),
-        concave_dist=_opt_te(concave_dist, 2, dtype),
-        concave_sin2=_opt_te(concave_sin2, 2, dtype),
     )
 
 
@@ -996,15 +990,6 @@ def build_geometry_features(
             kappa_h.unsqueeze(-1),              # 1 (crease-decoupled mean curvature)
             psi_crease.unsqueeze(-1),           # 1 (mesh-size-invariant dihedral indicator)
         ]
-        if str(feature_version).lower() == "v4":
-            if geom.concave_dist is not None and geom.concave_sin2 is not None:
-                c_loc_safe = st["c_loc"].clamp_min(0.05)
-                psi_conc = geom.concave_sin2.to(dtype=dtype, device=device) * torch.exp(
-                    -geom.concave_dist.to(dtype=dtype, device=device) / (0.12 * c_loc_safe)
-                )
-            else:
-                psi_conc = torch.zeros_like(kappa_h)
-            feat_parts.append(psi_conc.unsqueeze(-1))  # 1 (concave junction proximity)
         geom_feat = torch.cat(feat_parts, dim=-1)
         geom_feat = geom_feat * valid_f.unsqueeze(-1)
         # Zero sideslip slot: strictly (sin alpha, Mach, log10(Re) - 6.5).
@@ -1345,15 +1330,13 @@ def _derive_wake_causal_features_v4(
     st: dict[str, torch.Tensor],
     valid_f: torch.Tensor,
 ) -> torch.Tensor:
-    """Compute the 6 causal upstream features appended to ``features_v3`` in ``features_v4``.
+    """Compute the 4 concise causal upstream features appended to ``features_v3`` in ``features_v4``.
 
-    Channels returned ``[B, N, 6]``:
+    Channels returned ``[B, N, 4]`` (phys indices 9..12):
       0. ``asinh(phi_panel)`` — dimensionless zero-mean perturbation potential
-      1. ``asinh(dGamma_bin / deta)`` — smooth component-local TE vortex shedding intensity
-      2. ``asinh(w_wake_cross_n / 0.10)`` — normal wash from OTHER components' fixed wakes (0 on single wing)
-      3. ``asinh(du_wake_deflect_n / 0.05)`` — 1-step ballistic free-wake normal-wash increment (0 on single wing)
-      4. ``psi_visc_wake`` — upstream turbulent viscous wake deficit corridor immersion (0 on single wing)
-      5. ``asinh(0.25 * L_ref * div_s(s1_hat))`` — Drela IBL3 streamline convergence/divergence
+      1. ``asinh(w_wake_cross_n / 0.10)`` — normal wash from OTHER components' fixed wakes (0 on single wing)
+      2. ``asinh(du_wake_deflect_n / 0.05)`` — 1-step ballistic free-wake normal-wash increment (all lifting geoms)
+      3. ``asinh(0.25 * L_ref * div_s(s1_hat))`` — Drela IBL3 streamline convergence/divergence
     """
     bsz, n_faces, _ = geom.centers.shape
     dtype, device = geom.centers.dtype, geom.centers.device
@@ -1363,16 +1346,14 @@ def _derive_wake_causal_features_v4(
     # 0. Perturbation potential
     phi_f = torch.asinh(phi_panel)
 
-    # 5. Streamline surface divergence div_s(s1_hat) = d_x s1_x + d_y s1_y + d_z s1_z (y-mirror odd for s1_y)
+    # 3. Streamline surface divergence div_s(s1_hat) = d_x s1_x + d_y s1_y + d_z s1_z (y-mirror odd for s1_y)
     gsx = surface_gradient_k3(s1_hat[..., 0], geom.centers, geom.normals, geom.neighbors, geom.neighbor_mask, geom.ref_length)
     gsy = surface_gradient_k3(s1_hat[..., 1], geom.centers, geom.normals, geom.neighbors, geom.neighbor_mask, geom.ref_length, mirror_sign=-1.0)
     gsz = surface_gradient_k3(s1_hat[..., 2], geom.centers, geom.normals, geom.neighbors, geom.neighbor_mask, geom.ref_length)
     div_s1 = torch.asinh(0.25 * (gsx[..., 0] + gsy[..., 1] + gsz[..., 2]))
 
-    gamma_shed = torch.zeros((bsz, n_faces), dtype=dtype, device=device)
     w_cross_n = torch.zeros((bsz, n_faces), dtype=dtype, device=device)
     du_defl_n = torch.zeros((bsz, n_faces), dtype=dtype, device=device)
-    psi_visc = torch.zeros((bsz, n_faces), dtype=dtype, device=device)
 
     has_te = (
         geom.te_top_face is not None
@@ -1401,56 +1382,8 @@ def _derive_wake_causal_features_v4(
         sym_half = (geom.symmetry_factor > 1.5) if geom.symmetry_factor is not None else torch.zeros((bsz,), dtype=torch.bool, device=device)
         mir_sgn = torch.tensor([1.0, -1.0, 1.0], dtype=dtype, device=device)
 
-        # 1. Smooth component-local trailing-vortex shedding intensity (bin Gamma first to avoid 1/dy noise)
-        n_bins = 24
-        b_ctrs = torch.linspace(-0.5, 0.5, n_bins, dtype=dtype, device=device)
-        for b in range(bsz):
-            if not bool(te_v[b].any()):
-                continue
-            unique_c = torch.unique(te_cid[b][te_v[b]])
-            g_shed_b = gamma_shed[b].clone()
-            for cid_v in unique_c.tolist():
-                c_face = (geom.valid[b]) & (f_cid[b] == cid_v)
-                c_te = te_v[b] & (te_cid[b] == cid_v)
-                if not bool(c_face.any()) or not bool(c_te.any()):
-                    continue
-                eta_f = st["eta"][b, c_face]
-                # Map TE station centers onto the exact same normalized span coord used by faces
-                # via closest face area-weighted eta.
-                y_te_c = pos_m[b, c_te, 1]
-                w_cf = geom.areas[b, c_face]
-                y_cf = x_norm[b, c_face, 1]
-                is_vert_c = bool((st["is_vert"][b, c_face].mean() > 0.5).item()) if "is_vert" in st else False
-                if is_vert_c:
-                    s_cf = (x_norm[b, c_face] * u_inf[b].view(1, 3) * 0.0).sum(-1) + x_norm[b, c_face, 2]
-                    s_te = pos_m[b, c_te, 2]
-                else:
-                    s_cf = y_cf
-                    s_te = y_te_c
-                crosses = bool(sym_half[b].item()) and (not is_vert_c) and bool(
-                    (st["crosses_y0"][b, c_face].mean() > 0.5).item()
-                )
-                s_mean = s_cf.new_zeros(()) if crosses else (w_cf * s_cf).sum() / w_cf.sum().clamp_min(1e-12)
-                s_std = torch.sqrt(((w_cf * (s_cf - s_mean).square()).sum() / w_cf.sum().clamp_min(1e-12)) + 1e-6)
-                eta_te = torch.tanh((s_te - s_mean) / (2.5 * s_std)) * 0.5
-                bw_te = torch.softmax(-(eta_te.unsqueeze(-1) - b_ctrs.unsqueeze(0)).square() / (2.0 * 0.09 * 0.09), dim=-1)
-                if crosses:
-                    bw_agg = bw_te + bw_te.flip(-1)
-                else:
-                    bw_agg = bw_te
-                g_c = gamma_te[b, c_te]
-                den = bw_agg.sum(dim=0).clamp_min(1e-6)
-                g_bin = (bw_agg * g_c.unsqueeze(-1)).sum(dim=0) / den
-                dg_bin = torch.zeros_like(g_bin)
-                dg_bin[1:-1] = (g_bin[2:] - g_bin[:-2]) / (2.0 / (n_bins - 1))
-                dg_bin[0] = (g_bin[1] - g_bin[0]) / (1.0 / (n_bins - 1))
-                dg_bin[-1] = (g_bin[-1] - g_bin[-2]) / (1.0 / (n_bins - 1))
-                bw_f = torch.softmax(-(eta_f.unsqueeze(-1) - b_ctrs.unsqueeze(0)).square() / (2.0 * 0.09 * 0.09), dim=-1)
-                g_shed_b[c_face] = torch.asinh((bw_f * dg_bin.unsqueeze(0)).sum(dim=-1))
-            gamma_shed[b] = g_shed_b
-
-        # 2-4. 1-step ballistic free-wake shift (self+cross on ALL lifting geometries),
-        #      plus cross-component fixed wake wash & viscous wake corridor (0 on single wing).
+        # 1-2. 1-step ballistic free-wake shift (self+cross on ALL lifting geometries),
+        #      plus cross-component fixed wake normal wash (0 on single wing).
         for b in range(bsz):
             if not bool(te_v[b].any()):
                 continue
@@ -1538,89 +1471,8 @@ def _derive_wake_causal_features_v4(
                 v_fix = _rosenhead_ray_vel(pts_f, o_o.unsqueeze(0), df_o.unsqueeze(0), g_o.unsqueeze(0), r_o.unsqueeze(0))[0]
                 w_cross_n[b, f_mask] = torch.asinh(((v_fix * nrm_f).sum(dim=-1)) / 0.10)
 
-                # Viscous turbulent wake momentum-deficit corridor to 1-step deflected upstream strips
-                other_m = cid_b != t_cid_t
-                if bool(other_m.any()):
-                    pm_o = pm_b[other_m]
-                    dm_o = d_def_m[other_m]
-                    sw_o = sw_b[other_m]
-                    if bool(sym_half[b].item()):
-                        pm_o = torch.cat((pm_o, pm_o * mir_sgn), dim=0)
-                        dm_o = torch.cat((dm_o, dm_o * mir_sgn), dim=0)
-                        sw_o = torch.cat((sw_o, sw_o), dim=0)
-                    rel = pts_f[0].unsqueeze(1) - pm_o.unsqueeze(0)          # [Q, M_o, 3]
-                    d_xi = (rel * dm_o.unsqueeze(0)).sum(dim=-1)             # [Q, M_o]
-                    r_p = rel - d_xi.unsqueeze(-1) * dm_o.unsqueeze(0)
-                    d_perp2 = (r_p * r_p).sum(dim=-1)
-                    d_xi_pos = F.softplus(d_xi / 0.08) * 0.08
-                    c_eff = 1.0
-                    delta_w = 0.08 * c_eff + 0.14 * torch.sqrt(c_eff * d_xi_pos + 1e-4)
-                    gate_down = torch.sigmoid(d_xi / 0.12)
-                    kern = gate_down * torch.sqrt(c_eff / (d_xi_pos + c_eff)) * torch.exp(
-                        -d_perp2 / (2.0 * delta_w * delta_w)
-                    )
-                    w_m = sw_o / sw_o.sum().clamp_min(1e-6)
-                    psi_visc[b, f_mask] = (kern * w_m.unsqueeze(0)).sum(dim=-1).clamp(0.0, 2.0)
-
-    out = torch.stack((phi_f, gamma_shed, w_cross_n, du_defl_n, psi_visc, div_s1), dim=-1)
+    out = torch.stack((phi_f, w_cross_n, du_defl_n, div_s1), dim=-1)
     return out * valid_f.unsqueeze(-1)
-
-
-def compute_concave_seam_fields_np(
-    xyz: np.ndarray,
-    faces: np.ndarray,
-    comp_id: np.ndarray | None,
-    ref_length: float,
-    *,
-    crease_cos_thresh: float = 0.85,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Precompute dimensionless distance & ``sin^2(theta/2)`` to nearest concave junction edge."""
-    from scipy.spatial import cKDTree
-
-    x_arr = np.asarray(xyz, dtype=np.float64)
-    f_arr = np.asarray(faces, dtype=np.int64)
-    n_f = len(f_arr)
-    if n_f == 0:
-        return np.zeros((0,), dtype=np.float32), np.zeros((0,), dtype=np.float32)
-    tris = x_arr[f_arr]
-    ctrs = tris.mean(axis=1)
-    cr = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-    nrm = cr / np.maximum(np.linalg.norm(cr, axis=1, keepdims=True), 1e-30)
-
-    edge_map: dict[tuple[int, int], list[int]] = {}
-    for fi, (a, b, c) in enumerate(f_arr):
-        ai, bi, ci = int(a), int(b), int(c)
-        for u, v in ((ai, bi), (bi, ci), (ci, ai)):
-            ek = (u, v) if u < v else (v, u)
-            edge_map.setdefault(ek, []).append(fi)
-
-    pts_c: list[np.ndarray] = []
-    s2_c: list[float] = []
-    for (u, v), fl in edge_map.items():
-        if len(fl) != 2:
-            continue
-        f0, f1 = fl[0], fl[1]
-        dot_n = float(np.dot(nrm[f0], nrm[f1]))
-        if dot_n >= crease_cos_thresh:
-            continue
-        # Concave corner test: outward normals point TOWARD each other across the crease
-        # => (n1 - n0) . (c1 - c0) < 0 (convex trailing edges/leading edges have > 0).
-        same_comp = (comp_id is None) or (int(comp_id[f0]) == int(comp_id[f1]))
-        conc_val = float(np.dot(nrm[f1] - nrm[f0], ctrs[f1] - ctrs[f0]))
-        if (not same_comp and dot_n < 0.94) or conc_val < -1e-9:
-            # Clamp sin^2(theta/2) = (1 - cos(theta)) / 2 in [0, 1]
-            s2 = float(np.clip(0.5 * (1.0 - dot_n), 0.0, 1.0))
-            if s2 > 0.05:
-                pts_c.append(0.5 * (x_arr[u] + x_arr[v]))
-                s2_c.append(s2)
-
-    if not pts_c:
-        return np.full((n_f,), 10.0, dtype=np.float32), np.zeros((n_f,), dtype=np.float32)
-    tree = cKDTree(np.asarray(pts_c, dtype=np.float64))
-    dists, nn = tree.query(ctrs, k=1)
-    inv_l = 1.0 / max(float(ref_length), 1e-12)
-    s2_arr = np.asarray(s2_c, dtype=np.float32)
-    return (dists * inv_l).astype(np.float32), s2_arr[nn]
 
 
 def extract_mesh_wake_seam_meta(
@@ -1629,7 +1481,7 @@ def extract_mesh_wake_seam_meta(
     faces_half: np.ndarray,
     comp_id_half: np.ndarray | None,
 ) -> dict[str, torch.Tensor]:
-    """Extract compact static TE segment pairs & concave-junction proximity tensors for ``features_v4``."""
+    """Extract compact static TE segment pairs for ``features_v4``."""
     x_h = np.asarray(xyz_half, dtype=np.float64)
     f_h = np.asarray(faces_half, dtype=np.int64)
     n_f_half = len(f_h)
@@ -1725,7 +1577,6 @@ def extract_mesh_wake_seam_meta(
             te_pb.append(pb)
             te_cid.append(int(c_id[f_t]))
 
-    c_dist, c_sin2 = compute_concave_seam_fields_np(x_h, f_h, c_id, c_ref)
     if te_top:
         return {
             "te_top_face": torch.tensor(te_top, dtype=torch.long),
@@ -1734,8 +1585,6 @@ def extract_mesh_wake_seam_meta(
             "te_pos_b": torch.from_numpy(np.asarray(te_pb, dtype=np.float32)),
             "te_comp_id": torch.tensor(te_cid, dtype=torch.long),
             "te_valid": torch.ones((len(te_top),), dtype=torch.bool),
-            "concave_dist": torch.from_numpy(c_dist),
-            "concave_sin2": torch.from_numpy(c_sin2),
         }
     return {
         "te_top_face": torch.zeros((0,), dtype=torch.long),
@@ -1744,6 +1593,4 @@ def extract_mesh_wake_seam_meta(
         "te_pos_b": torch.zeros((0, 3), dtype=torch.float32),
         "te_comp_id": torch.zeros((0,), dtype=torch.long),
         "te_valid": torch.zeros((0,), dtype=torch.bool),
-        "concave_dist": torch.from_numpy(c_dist),
-        "concave_sin2": torch.from_numpy(c_sin2),
     }
