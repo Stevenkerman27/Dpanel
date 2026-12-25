@@ -28,7 +28,7 @@
     "Pure airframe CFD: all actuator disks (component type == 2) stripped before CAD/mesh export.",
     "Global positive-y symmetric half-model convention (y >= 0; y = 0 is Symmetry plane, hemispherical outer boundary is Freestream).",
     "S-A turbulence with All-y+ wall treatment sized for y+ ~ 1.0 (WALL_THICKNESS mode locking h1 = 2 * 1.0 * y_plus1_centroid, stretch=1.30, < 5% area in buffer [3, 30]).",
-    "Quad-Dominant Parallel Polyhedral volume mesh with EnhancedConformality, 10.0 deg wake spread angle, lean cell sizing, and hard < 3,000,000 cell cap.",
+    "Quad-Dominant Parallel Polyhedral volume mesh with EnhancedConformality, 5.0 deg wake spread angle, lean cell sizing, and hard < 3,000,000 cell cap.",
     "All loads (CL, CD, CM_y) normalized by full-aircraft (ref_area, ref_chord, ref_point) with symmetry_factor=2.0."
   ],
   "summary": {
@@ -7458,5 +7458,5 @@
   ],
   "te_blunt_frac": 0.005,
   "prism_stretch": 1.3,
-  "wake_spread_angle_deg": 10.0
+  "wake_spread_angle_deg": 5.0
 }

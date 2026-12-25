@@ -70,7 +70,7 @@ R_GAS_J_KGK = 287.058
 DEFAULT_T_INF_K = 288.15  # ISA sea-level static temperature
 DEFAULT_TARGET_YPLUS = 1.0
 DEFAULT_PRISM_STRETCH = 1.30
-DEFAULT_WAKE_SPREAD_DEG = 10.0
+DEFAULT_WAKE_SPREAD_DEG = 5.0
 DEFAULT_MAX_VOLUME_CELLS = 3_000_000
 
 # Campaign geometry slots (23 geometries -> exactly 100 S-A RANS snapshots)
@@ -1228,6 +1228,7 @@ def refresh_campaign_prism_sizing(
     target_yplus: float = DEFAULT_TARGET_YPLUS,
     prism_stretch: float = DEFAULT_PRISM_STRETCH,
     wake_spread_deg: float = DEFAULT_WAKE_SPREAD_DEG,
+    keep_meshes: bool = False,
 ) -> dict[str, Any]:
     """Recompute prism layer sizing across all 100 manifest cases and remove stale cached meshes."""
     manifest_path = out_dir / "manifest_100_cases.json"
@@ -1265,7 +1266,7 @@ def refresh_campaign_prism_sizing(
     removed_sims = 0
     removed_audits = 0
     meshes_dir = out_dir / "meshes"
-    if meshes_dir.is_dir():
+    if not keep_meshes and meshes_dir.is_dir():
         for sim_p in meshes_dir.rglob("*_meshed.sim"):
             sim_p.unlink()
             removed_sims += 1
@@ -1297,6 +1298,7 @@ def main() -> int:
     parser.add_argument("--te-blunt-frac", type=float, default=0.005, help="Blunt trailing-edge thickness as fraction of local chord for STEP export.")
     parser.add_argument("--refresh-steps-only", action="store_true", help="Re-export all 25 .step solids with blunt TE (keeps .npz & manifest flow states).")
     parser.add_argument("--refresh-prism-only", action="store_true", help="Recompute prism sizing in manifest JSON/CSV only and clear stale cached meshes.")
+    parser.add_argument("--keep-meshes", action="store_true", help="Keep cached _meshed.sim and _mesh_audit.json files when refreshing manifest sizing.")
     parser.add_argument("--only-slots", type=str, default="", help="Comma-separated slot IDs for smoke test.")
     parser.add_argument("--no-reuse-existing-geoms", action="store_true", help="Accepted for CLI compatibility.")
     args = parser.parse_args()
@@ -1307,6 +1309,7 @@ def main() -> int:
             target_yplus=args.target_yplus,
             prism_stretch=args.prism_stretch,
             wake_spread_deg=args.wake_spread_deg,
+            keep_meshes=args.keep_meshes,
         )
         return 0
 

@@ -101,5 +101,9 @@ S-A RANS/geometries/
 S-A RANS/meshes/
 S-A RANS/results/
 S-A RANS/*.sim*
+S-A RANS/pilot_propon/meshes*/
+S-A RANS/pilot_propon/results*/
+S-A RANS/pilot_propon/*.sim*
+S-A RANS/pilot_propon/*.png
 !S-A RANS/manifest_100_cases.json
 

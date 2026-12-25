@@ -1,0 +1,404 @@
+{
+  "geom_id": "A04_three_surface_layout_s51292",
+  "mach": 0.4016,
+  "reynolds": 2996000.0,
+  "same_surface_order": true,
+  "max_dcp0": 0.518311867633758,
+  "max_dvx_over_uinf": 0.22895055669920378,
+  "dpanel_conway_m0_at_alpha_hi": {
+    "alpha_deg": 8.0,
+    "CL_off": 0.7845326279840686,
+    "CL_on": 0.8046921151659676,
+    "delta_CL": 0.020159487181898972
+  },
+  "pairs": [
+    {
+      "alpha_deg": 2.0,
+      "off": {
+        "loads": {
+          "CL": 0.39501423,
+          "CD": 0.03511561,
+          "CD_pressure": 0.0256885,
+          "CD_friction": 0.00942711,
+          "CM_y": 0.06074931
+        },
+        "diagnostics": {
+          "target_yplus": 1.0,
+          "mean_yplus": 0.84464,
+          "max_yplus": 414.94106,
+          "q50_yplus": 0.84505,
+          "q95_yplus": 1.2031,
+          "q99_yplus": 1.32381,
+          "area_frac_lt_1": 0.759782,
+          "area_frac_1_to_3": 0.239379,
+          "area_frac_buffer_3_to_30": 0.000367,
+          "area_frac_gt_30": 0.000472,
+          "q995_local_mach": 0.579335,
+          "max_local_mach": 2.01508,
+          "volume_cell_count": 1617594,
+          "wet_wall_face_count": 33726
+        },
+        "convergence": {
+          "criterion": "dpanel_l1_sliding_window_mean_v1",
+          "iterations": 850,
+          "aoa_sweep_iters": 760,
+          "max_iters": 850,
+          "avg_window_iters": 50,
+          "l1_window_count": 4,
+          "converged_l1": true,
+          "converged_cauchy": true,
+          "l1_tol": {
+            "CL": 0.001,
+            "CD": 0.0001,
+            "CM_y": 0.0005
+          },
+          "l1_range": {
+            "CL": 0.0001144096,
+            "CD": 5.074165e-05,
+            "CM_y": 0.000101735
+          },
+          "window_std": {
+            "CL": 0.0002053738,
+            "CD": 0.0002198481,
+            "CM_y": 4.197153e-05
+          },
+          "surface_phase_samples": 1
+        }
+      },
+      "on": {
+        "loads": {
+          "CL": 0.41350009,
+          "CD": 0.04205826,
+          "CD_pressure": 0.03212992,
+          "CD_friction": 0.00992834,
+          "CM_y": 0.10539403
+        },
+        "diagnostics": {
+          "target_yplus": 1.0,
+          "mean_yplus": 0.86615,
+          "max_yplus": 381.71957,
+          "q50_yplus": 0.86397,
+          "q95_yplus": 1.23742,
+          "q99_yplus": 1.35574,
+          "area_frac_lt_1": 0.719689,
+          "area_frac_1_to_3": 0.279448,
+          "area_frac_buffer_3_to_30": 0.000368,
+          "area_frac_gt_30": 0.000494,
+          "q995_local_mach": 0.591961,
+          "max_local_mach": 4.1099,
+          "volume_cell_count": 1617594,
+          "wet_wall_face_count": 33726
+        },
+        "convergence": {
+          "criterion": "dpanel_l1_sliding_window_mean_v1",
+          "iterations": 980,
+          "aoa_sweep_iters": 890,
+          "max_iters": 850,
+          "avg_window_iters": 50,
+          "l1_window_count": 4,
+          "converged_l1": false,
+          "converged_cauchy": false,
+          "l1_tol": {
+            "CL": 0.001,
+            "CD": 0.0001,
+            "CM_y": 0.0005
+          },
+          "l1_range": {
+            "CL": 0.001142196,
+            "CD": 0.003293247,
+            "CM_y": 0.002063967
+          },
+          "window_std": {
+            "CL": 0.002020872,
+            "CD": 0.004983022,
+            "CM_y": 0.003647846
+          },
+          "surface_phase_samples": 5
+        },
+        "propulsion": {
+          "prop_active": true,
+          "prop_mesh_count": 2,
+          "disks": [
+            {
+              "name": "prop_0_wing_prop_1",
+              "sym": 1,
+              "target_thrust_half_n": 321.691973,
+              "realized_thrust_half_n": 321.258424,
+              "realized_torque_half_nm": 29.988917,
+              "thrust_rel_err": 0.0013477149911906847,
+              "action_force_xyz_n": [
+                -0.62295,
+                1.173071,
+                321.258424
+              ],
+              "action_moment_xyz_nm": [
+                118.0693,
+                28.44937,
+                -29.988917
+              ],
+              "raw_disk_local_force_xyz_n": [
+                -0.62295,
+                1.173071,
+                321.258424
+              ],
+              "raw_disk_local_moment_xyz_nm": [
+                118.0693,
+                28.44937,
+                -29.988917
+              ],
+              "target_torque_half_nm": 30.155106852625995,
+              "torque_rel_err": 0.005511167758025094,
+              "lab_thrust_force_xyz_n": [
+                -317.7922204549795,
+                16.175491818039582,
+                44.1976591427879
+              ]
+            },
+            {
+              "name": "prop_1_wing_prop_2",
+              "sym": 1,
+              "target_thrust_half_n": 107.73402,
+              "realized_thrust_half_n": 107.807886,
+              "realized_torque_half_nm": 9.34055,
+              "thrust_rel_err": 0.0006856320669695004,
+              "action_force_xyz_n": [
+                -0.415736,
+                -0.036168,
+                107.807886
+              ],
+              "action_moment_xyz_nm": [
+                71.559615,
+                -5.773404,
+                -9.34055
+              ],
+              "raw_disk_local_force_xyz_n": [
+                -0.415736,
+                -0.036168,
+                107.807886
+              ],
+              "raw_disk_local_moment_xyz_nm": [
+                71.559615,
+                -5.773404,
+                -9.34055
+              ],
+              "target_torque_half_nm": 9.60816821569262,
+              "torque_rel_err": 0.027853198412526776,
+              "lab_thrust_force_xyz_n": [
+                -107.01764234358727,
+                -5.012848488421564,
+                12.026465026813343
+              ]
+            }
+          ],
+          "target_thrust_full_n": 858.851986391601,
+          "CT_prop_full": 0.07486617326963424,
+          "CL_net_total": 0.42590307540670147,
+          "CD_net_total": -0.03174762736498314,
+          "CMy_net_total": 0.13635913337025893,
+          "report_csys_reconciled": "disk_local_z_to_lab"
+        }
+      },
+      "delta_airframe": {
+        "CL": 0.018485859999999965,
+        "CD": 0.006942650000000002,
+        "CD_pressure": 0.00644142,
+        "CD_friction": 0.0005012300000000001,
+        "CM_y": 0.04464472
+      }
+    },
+    {
+      "alpha_deg": 8.0,
+      "off": {
+        "loads": {
+          "CL": 0.87651655,
+          "CD": 0.08131571,
+          "CD_pressure": 0.07218515,
+          "CD_friction": 0.00913056,
+          "CM_y": 0.19191268
+        },
+        "diagnostics": {
+          "target_yplus": 1.0,
+          "mean_yplus": 0.83478,
+          "max_yplus": 477.71291,
+          "q50_yplus": 0.85042,
+          "q95_yplus": 1.18354,
+          "q99_yplus": 1.33731,
+          "area_frac_lt_1": 0.768177,
+          "area_frac_1_to_3": 0.230997,
+          "area_frac_buffer_3_to_30": 0.000372,
+          "area_frac_gt_30": 0.000454,
+          "q995_local_mach": 0.666598,
+          "max_local_mach": 0.777807,
+          "volume_cell_count": 1617594,
+          "wet_wall_face_count": 33726
+        },
+        "convergence": {
+          "criterion": "dpanel_l1_sliding_window_mean_v1",
+          "iterations": 1330,
+          "aoa_sweep_iters": 480,
+          "max_iters": 850,
+          "avg_window_iters": 50,
+          "l1_window_count": 4,
+          "converged_l1": true,
+          "converged_cauchy": true,
+          "l1_tol": {
+            "CL": 0.001,
+            "CD": 0.0001,
+            "CM_y": 0.0005
+          },
+          "l1_range": {
+            "CL": 0.0009788348,
+            "CD": 7.527017e-05,
+            "CM_y": 4.130479e-05
+          },
+          "window_std": {
+            "CL": 0.0002160315,
+            "CD": 1.367684e-05,
+            "CM_y": 2.909982e-05
+          },
+          "surface_phase_samples": 1
+        }
+      },
+      "on": {
+        "loads": {
+          "CL": 0.9183582,
+          "CD": 0.08823285,
+          "CD_pressure": 0.0784329,
+          "CD_friction": 0.00979994,
+          "CM_y": 0.25655236
+        },
+        "diagnostics": {
+          "target_yplus": 1.0,
+          "mean_yplus": 0.85936,
+          "max_yplus": 466.64049,
+          "q50_yplus": 0.87447,
+          "q95_yplus": 1.22518,
+          "q99_yplus": 1.3768,
+          "area_frac_lt_1": 0.70052,
+          "area_frac_1_to_3": 0.298654,
+          "area_frac_buffer_3_to_30": 0.000374,
+          "area_frac_gt_30": 0.000452,
+          "q995_local_mach": 0.693075,
+          "max_local_mach": 0.793567,
+          "volume_cell_count": 1617594,
+          "wet_wall_face_count": 33726
+        },
+        "convergence": {
+          "criterion": "dpanel_l1_sliding_window_mean_v1",
+          "iterations": 1720,
+          "aoa_sweep_iters": 740,
+          "max_iters": 850,
+          "avg_window_iters": 50,
+          "l1_window_count": 4,
+          "converged_l1": true,
+          "converged_cauchy": true,
+          "l1_tol": {
+            "CL": 0.001,
+            "CD": 0.0001,
+            "CM_y": 0.0005
+          },
+          "l1_range": {
+            "CL": 0.0002661064,
+            "CD": 6.092308e-05,
+            "CM_y": 0.0004812375
+          },
+          "window_std": {
+            "CL": 5.007739e-05,
+            "CD": 1.299675e-05,
+            "CM_y": 7.059023e-05
+          },
+          "surface_phase_samples": 1
+        },
+        "propulsion": {
+          "prop_active": true,
+          "prop_mesh_count": 2,
+          "disks": [
+            {
+              "name": "prop_0_wing_prop_1",
+              "sym": 1,
+              "target_thrust_half_n": 321.691973,
+              "realized_thrust_half_n": 319.924712,
+              "realized_torque_half_nm": 30.11689,
+              "thrust_rel_err": 0.0054936437415093395,
+              "action_force_xyz_n": [
+                -0.154924,
+                2.089489,
+                319.924712
+              ],
+              "action_moment_xyz_nm": [
+                117.614653,
+                28.414496,
+                -30.11689
+              ],
+              "raw_disk_local_force_xyz_n": [
+                -0.154924,
+                2.089489,
+                319.924712
+              ],
+              "raw_disk_local_moment_xyz_nm": [
+                117.614653,
+                28.414496,
+                -30.11689
+              ],
+              "target_torque_half_nm": 30.155106852625995,
+              "torque_rel_err": 0.0012673426366143065,
+              "lab_thrust_force_xyz_n": [
+                -316.4728984815658,
+                16.108338878437223,
+                44.01417150801495
+              ]
+            },
+            {
+              "name": "prop_1_wing_prop_2",
+              "sym": 1,
+              "target_thrust_half_n": 107.73402,
+              "realized_thrust_half_n": 107.479966,
+              "realized_torque_half_nm": 9.27717,
+              "thrust_rel_err": 0.0023581604109517568,
+              "action_force_xyz_n": [
+                -0.44442,
+                0.246594,
+                107.479966
+              ],
+              "action_moment_xyz_nm": [
+                71.334589,
+                -5.726499,
+                -9.27717
+              ],
+              "raw_disk_local_force_xyz_n": [
+                -0.44442,
+                0.246594,
+                107.479966
+              ],
+              "raw_disk_local_moment_xyz_nm": [
+                71.334589,
+                -5.726499,
+                -9.27717
+              ],
+              "target_torque_half_nm": 9.60816821569262,
+              "torque_rel_err": 0.034449669100507084,
+              "lab_thrust_force_xyz_n": [
+                -106.69212603323768,
+                -4.997600872154204,
+                11.989884044123519
+              ]
+            }
+          ],
+          "target_thrust_full_n": 858.851986391601,
+          "CT_prop_full": 0.07457620212010528,
+          "CL_net_total": 0.9383300144263695,
+          "CD_net_total": 0.01640687299395592,
+          "CMy_net_total": 0.28739468810647706,
+          "report_csys_reconciled": "disk_local_z_to_lab"
+        }
+      },
+      "delta_airframe": {
+        "CL": 0.041841650000000064,
+        "CD": 0.006917140000000002,
+        "CD_pressure": 0.006247749999999996,
+        "CD_friction": 0.0006693800000000007,
+        "CM_y": 0.06463967999999998
+      }
+    }
+  ]
+}

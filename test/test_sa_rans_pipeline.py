@@ -38,7 +38,7 @@ def test_manifest_counts_and_zero_leakage_split(manifest: dict) -> None:
     assert manifest["doe_method"] == "conditional_maxpro_subcritical_v1"
     assert manifest["target_yplus"] == pytest.approx(1.0)
     assert manifest["prism_stretch"] == pytest.approx(1.30)
-    assert manifest["wake_spread_angle_deg"] == pytest.approx(10.0)
+    assert manifest["wake_spread_angle_deg"] == pytest.approx(5.0)
     assert manifest["max_volume_cells"] == 3_000_000
     assert manifest["pure_airframe"] is True
     assert manifest["half_model"] is True
@@ -193,7 +193,7 @@ def test_batch_runner_shards_and_command_builder(manifest: dict, tmp_path: Path)
     assert "case.id=" in txt_single
     assert "case.target_yplus=1.00" in txt_single
     assert "case.prism_stretch=1.3000" in txt_single
-    assert "case.wake_spread_deg=10.00" in txt_single
+    assert "case.wake_spread_deg=5.00" in txt_single
     assert "case.max_cells=3000000" in txt_single
 
     gid0 = manifest["geometries"][0]["geom_id"]
@@ -441,6 +441,60 @@ def test_batch_status_json_serialization_regression(manifest: dict, tmp_path: Pa
     assert loaded["cases"][0]["gate"]["passed"] is True
 
 
+def test_propon_pilot_manifest_and_vdm_properties(tmp_path: Path) -> None:
+    pilot_mod = _load_sa_module("sa_propon_pilot", "generate_propon_pilot.py")
+    batch_mod = _load_sa_module("sa_batch_runner", "run_starccm_batch.py")
+    m_on, m_off = pilot_mod.build_propon_pair_manifests(geom_slot="A04", ct_aircraft=0.075, aoas_deg=(2.0, 8.0))
+    assert m_on["prop_active"] is True and m_off["prop_active"] is False
+    assert m_on["wake_spread_angle_deg"] == pytest.approx(5.0)
+    assert len(m_on["cases"]) == 2 and len(m_off["cases"]) == 2
+    disks = m_on["geometries"][0]["prop_disks"]
+    dp_disks = m_on["geometries"][0]["dpanel_disks"]
+    assert len(disks) == 2 and len(dp_disks) == 2
+    c0 = m_on["cases"][0]
+    rho = float(c0["rho_inf"])
+    u_inf = float(c0["U_inf_mps"])
+    q_inf = float(c0["q_inf_Pa"])
+    s_ref = float(c0["ref_area"])
+    t_full_sum = 0.0
+    for d, dp in zip(disks, dp_disks):
+        diam = float(d["diameter"])
+        n_rps = float(d["n_rps"])
+        assert float(d["disk_clearance_m"]) > 0.01 * diam
+        assert float(d["thickness"]) <= 0.75 * float(d["disk_clearance_m"])
+        assert float(d["thickness"]) <= 0.141 * diam
+        t_half = float(d["target_thrust_half_n"])
+        q_half = float(d["target_torque_half_nm"])
+        assert float(d["kt"]) == pytest.approx(t_half / (rho * n_rps * n_rps * diam ** 4), rel=1e-9)
+        assert float(d["kq"]) == pytest.approx(q_half / (rho * n_rps * n_rps * diam ** 5), rel=1e-9)
+        # Verify exact algebraic match with DPanel ActuatorDisk (Tc, Qc)
+        assert float(dp["Tc"]) == pytest.approx((8.0 / math.pi) * float(dp["CT"]) / (float(dp["J"]) ** 2), rel=1e-9)
+        assert float(dp["Qc"]) == pytest.approx((8.0 / (math.pi * math.pi)) * float(dp["CP"]) / (float(dp["J"]) ** 2), rel=1e-9)
+        # Unit thrust normal points opposite downstream slipstream axis
+        dot_ax = sum(float(d["n_thrust"][k]) * float(dp["axis"][k]) for k in range(3))
+        assert dot_ax == pytest.approx(-1.0, abs=1e-9)
+        t_full_sum += t_half * 2.0
+    assert t_full_sum == pytest.approx(0.075 * q_inf * s_ref, rel=1e-6)
+
+    p_on = tmp_path / "a04_on.properties"
+    p_off = tmp_path / "a04_off.properties"
+    batch_mod.build_starccm_geometry_command(
+        m_on["cases"], sa_dir=SA_DIR, results_dir=tmp_path / "r_on",
+        macro_path=SA_DIR / "macros" / "RunSaRansCase.java", starccm_exe="starccm+", np_cores=14,
+        props_out_path=p_on,
+    )
+    batch_mod.build_starccm_geometry_command(
+        m_off["cases"], sa_dir=SA_DIR, results_dir=tmp_path / "r_off",
+        macro_path=SA_DIR / "macros" / "RunSaRansCase.java", starccm_exe="starccm+", np_cores=14,
+        props_out_path=p_off,
+    )
+    txt_on = p_on.read_text(encoding="utf-8")
+    txt_off = p_off.read_text(encoding="utf-8")
+    assert "case.prop_mesh_count=2" in txt_on and "case.prop_active=true" in txt_on
+    assert "case.prop_mesh_count=2" in txt_off and "case.prop_active=false" in txt_off
+    assert "case.prop.0.handedness=RIGHT_HANDED" in txt_on
+
+
 def test_java_macro_compiles_with_local_starccm(tmp_path: Path) -> None:
     import subprocess
 
@@ -454,7 +508,12 @@ def test_java_macro_compiles_with_local_starccm(tmp_path: Path) -> None:
     if not java_roots:
         pytest.skip("STAR-CCM+ Java API jars not found")
     plat = java_roots[0]
-    cp = ";".join([str(plat / "modules" / "*"), str(plat / "lib" / "*"), str(plat / "core" / "*")])
+    cp = ";".join([
+        str(plat / "modules" / "*"),
+        str(plat / "modules" / "ext" / "*"),
+        str(plat / "lib" / "*"),
+        str(plat / "core" / "*"),
+    ])
     macro = SA_DIR / "macros" / "RunSaRansCase.java"
     out_cls = tmp_path / "cls"
     out_cls.mkdir()

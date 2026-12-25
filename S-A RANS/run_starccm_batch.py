@@ -117,7 +117,7 @@ def _common_props(
     stretch = float(case.get("prism_stretch", 1.30))
     extent = float(case.get("airframe_extent_m", max(4.0 * float(case["ref_chord"]), 0.5)))
     fw_cfg = load_dpanel_solver_config().free_wake
-    return {
+    props: dict[str, str] = {
         "case.geom_id": str(case["geom_id"]),
         "case.step_path": str(step_path),
         "case.mach": f"{float(case['mach']):.6f}",
@@ -152,6 +152,38 @@ def _common_props(
         "case.farfield_mult": f"{float(farfield_mult):.2f}",
         "case.save_sim": "true" if save_sim else "false",
     }
+    if "wake_size_m" in case:
+        props["case.wake_size_m"] = f"{float(case['wake_size_m']):.8f}"
+    if "wake_dist_m" in case:
+        props["case.wake_dist_m"] = f"{float(case['wake_dist_m']):.6f}"
+    prop_disks = case.get("prop_disks") or []
+    if prop_disks:
+        props["case.prop_mesh_count"] = str(len(prop_disks))
+        props["case.prop_active"] = "true" if bool(case.get("prop_active", False)) else "false"
+        for i, pd in enumerate(prop_disks):
+            pfx = f"case.prop.{i}."
+            hub = pd["hub_xyz"]
+            nt = pd["n_thrust"]
+            props[pfx + "name"] = str(pd["name"])
+            props[pfx + "sym"] = str(int(pd.get("sym", 1)))
+            props[pfx + "half_factor"] = f"{float(pd.get('half_factor', 1.0)):.4f}"
+            props[pfx + "hub_x"] = f"{float(hub[0]):.8f}"
+            props[pfx + "hub_y"] = f"{float(hub[1]):.8f}"
+            props[pfx + "hub_z"] = f"{float(hub[2]):.8f}"
+            props[pfx + "nthrust_x"] = f"{float(nt[0]):.8f}"
+            props[pfx + "nthrust_y"] = f"{float(nt[1]):.8f}"
+            props[pfx + "nthrust_z"] = f"{float(nt[2]):.8f}"
+            props[pfx + "outer_r"] = f"{float(pd['outer_r']):.8f}"
+            props[pfx + "inner_r"] = f"{float(pd['inner_r']):.8f}"
+            props[pfx + "thickness"] = f"{float(pd['thickness']):.8f}"
+            props[pfx + "handedness"] = str(pd.get("handedness", "RIGHT_HANDED"))
+            props[pfx + "rpm"] = f"{float(pd['rpm']):.6f}"
+            props[pfx + "kt"] = f"{float(pd['kt']):.8f}"
+            props[pfx + "kq"] = f"{float(pd['kq']):.8f}"
+            props[pfx + "eta"] = f"{float(pd['eta']):.6f}"
+            props[pfx + "target_thrust_n"] = f"{float(pd['target_thrust_half_n']):.6f}"
+            props[pfx + "target_torque_nm"] = f"{float(pd['target_torque_half_nm']):.6f}"
+    return props
 
 
 def build_starccm_command(
@@ -165,8 +197,8 @@ def build_starccm_command(
     max_iters: int = 850,
     avg_iters: int = 50,
     farfield_mult: float = 30.0,
-    wake_spread_deg: float = 10.0,
-    target_cells: int = 900_000,
+    wake_spread_deg: float = 5.0,
+    target_cells: int = 1_000_000,
     max_cells: int = 3_000_000,
     save_sim: bool = False,
     power_license: bool = True,
@@ -203,8 +235,8 @@ def build_starccm_geometry_command(
     max_iters: int = 850,
     avg_iters: int = 50,
     farfield_mult: float = 30.0,
-    wake_spread_deg: float = 10.0,
-    target_cells: int = 900_000,
+    wake_spread_deg: float = 5.0,
+    target_cells: int = 1_000_000,
     max_cells: int = 3_000_000,
     save_sim: bool = False,
     power_license: bool = True,
@@ -328,8 +360,8 @@ def main() -> int:
     parser.add_argument("--max-iters", type=int, default=850)
     parser.add_argument("--avg-iters", type=int, default=50)
     parser.add_argument("--farfield-mult", type=float, default=30.0)
-    parser.add_argument("--wake-spread-deg", type=float, default=10.0)
-    parser.add_argument("--target-cells", type=int, default=900_000)
+    parser.add_argument("--wake-spread-deg", type=float, default=5.0)
+    parser.add_argument("--target-cells", type=int, default=1_000_000)
     parser.add_argument("--max-cells", type=int, default=3_000_000)
     parser.add_argument("--resume", action="store_true", help="Skip already-completed cases/meshes.")
     parser.add_argument("--save-sim", action="store_true", help="Save .sim checkpoint per geometry/case.")
