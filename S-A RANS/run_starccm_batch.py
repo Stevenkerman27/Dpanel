@@ -96,12 +96,68 @@ def write_case_properties_file(props_path: Path, props: dict[str, str]) -> Path:
     return props_path
 
 
+DEFAULT_CONV_TIER = "dataset"
+
+CONVERGENCE_TIERS: dict[str, dict[str, Any]] = {
+    "dataset": {
+        "label": "工程建库档",
+        "l1_tol_cl": 3.0e-3,
+        "l1_tol_cd": 5.0e-4,
+        "l1_tol_cmy": 1.5e-3,
+        "avg_iters": 30,
+        "l1_window_count": 3,
+        "chunk_iters": 15,
+        "max_iters": 580,
+        "std_mult": 5.0,
+        "decouple_std_aoa_deg": 10.0,
+        "decouple_std_propon": True,
+        "phase_avg_samples": 8,
+    },
+    "precision": {
+        "label": "精算基准档",
+        "l1_tol_cl": 1.0e-3,
+        "l1_tol_cd": 1.0e-4,
+        "l1_tol_cmy": 5.0e-4,
+        "avg_iters": 50,
+        "l1_window_count": 4,
+        "chunk_iters": 20,
+        "max_iters": 850,
+        "std_mult": 3.0,
+        "decouple_std_aoa_deg": 90.0,
+        "decouple_std_propon": False,
+        "phase_avg_samples": 5,
+    },
+    "screening": {
+        "label": "粗糙快筛底线",
+        "l1_tol_cl": 5.0e-3,
+        "l1_tol_cd": 1.0e-3,
+        "l1_tol_cmy": 3.0e-3,
+        "avg_iters": 25,
+        "l1_window_count": 3,
+        "chunk_iters": 15,
+        "max_iters": 420,
+        "std_mult": 8.0,
+        "decouple_std_aoa_deg": 0.0,
+        "decouple_std_propon": True,
+        "phase_avg_samples": 8,
+    },
+}
+
+
+def resolve_conv_tier(tier: str = DEFAULT_CONV_TIER) -> dict[str, Any]:
+    key = str(tier or DEFAULT_CONV_TIER).strip().lower()
+    if key not in CONVERGENCE_TIERS:
+        raise ValueError(f"Unknown convergence tier {tier!r}; expected one of {tuple(CONVERGENCE_TIERS)}")
+    return dict(CONVERGENCE_TIERS[key], name=key)
+
+
 def _common_props(
     case: dict[str, Any],
     *,
     sa_dir: Path,
-    max_iters: int,
-    avg_iters: int,
+    conv_tier: str = DEFAULT_CONV_TIER,
+    max_iters: int | None = None,
+    avg_iters: int | None = None,
     farfield_mult: float,
     wake_spread_deg: float,
     target_cells: int,
@@ -116,7 +172,9 @@ def _common_props(
     layers = int(case.get("prism_layers", 20))
     stretch = float(case.get("prism_stretch", 1.30))
     extent = float(case.get("airframe_extent_m", max(4.0 * float(case["ref_chord"]), 0.5)))
-    fw_cfg = load_dpanel_solver_config().free_wake
+    tcfg = resolve_conv_tier(conv_tier)
+    eff_max_iters = int(tcfg["max_iters"] if max_iters is None else max_iters)
+    eff_avg_iters = int(tcfg["avg_iters"] if avg_iters is None else avg_iters)
     props: dict[str, str] = {
         "case.geom_id": str(case["geom_id"]),
         "case.step_path": str(step_path),
@@ -142,13 +200,18 @@ def _common_props(
         "case.wake_spread_deg": f"{float(wake_spread_deg):.2f}",
         "case.target_cells": str(int(target_cells)),
         "case.max_cells": str(int(max_cells)),
-        "case.max_iters": str(int(max_iters)),
-        "case.l1_tol_cl": f"{float(fw_cfg.load_cl_tol):.8e}",
-        "case.l1_tol_cd": f"{float(fw_cfg.load_cd_tol):.8e}",
-        "case.l1_tol_cmy": f"{float(fw_cfg.load_cm_tol):.8e}",
-        "case.l1_window_count": str(int(fw_cfg.load_window)),
-        "case.avg_iters": str(int(avg_iters)),
-        "case.chunk_iters": "20",
+        "case.conv_tier": str(tcfg["name"]),
+        "case.max_iters": str(eff_max_iters),
+        "case.l1_tol_cl": f"{float(tcfg['l1_tol_cl']):.8e}",
+        "case.l1_tol_cd": f"{float(tcfg['l1_tol_cd']):.8e}",
+        "case.l1_tol_cmy": f"{float(tcfg['l1_tol_cmy']):.8e}",
+        "case.l1_window_count": str(int(tcfg["l1_window_count"])),
+        "case.avg_iters": str(eff_avg_iters),
+        "case.chunk_iters": str(int(tcfg["chunk_iters"])),
+        "case.l1_std_mult": f"{float(tcfg['std_mult']):.4f}",
+        "case.decouple_std_aoa_deg": f"{float(tcfg['decouple_std_aoa_deg']):.2f}",
+        "case.decouple_std_propon": "true" if bool(tcfg["decouple_std_propon"]) else "false",
+        "case.phase_avg_samples": str(int(tcfg["phase_avg_samples"])),
         "case.farfield_mult": f"{float(farfield_mult):.2f}",
         "case.save_sim": "true" if save_sim else "false",
     }
@@ -194,8 +257,9 @@ def build_starccm_command(
     macro_path: Path,
     starccm_exe: str,
     np_cores: int,
-    max_iters: int = 850,
-    avg_iters: int = 50,
+    conv_tier: str = DEFAULT_CONV_TIER,
+    max_iters: int | None = None,
+    avg_iters: int | None = None,
     farfield_mult: float = 30.0,
     wake_spread_deg: float = 5.0,
     target_cells: int = 1_000_000,
@@ -214,7 +278,7 @@ def build_starccm_command(
         "case.out_dir": str(case_out),
         "case.alpha_deg": f"{float(case['alpha_deg']):.6f}",
         **_common_props(
-            case, sa_dir=sa_dir, max_iters=max_iters, avg_iters=avg_iters,
+            case, sa_dir=sa_dir, conv_tier=conv_tier, max_iters=max_iters, avg_iters=avg_iters,
             farfield_mult=farfield_mult, wake_spread_deg=wake_spread_deg,
             target_cells=target_cells, max_cells=max_cells, save_sim=save_sim,
         ),
@@ -232,8 +296,9 @@ def build_starccm_geometry_command(
     macro_path: Path,
     starccm_exe: str,
     np_cores: int,
-    max_iters: int = 850,
-    avg_iters: int = 50,
+    conv_tier: str = DEFAULT_CONV_TIER,
+    max_iters: int | None = None,
+    avg_iters: int | None = None,
     farfield_mult: float = 30.0,
     wake_spread_deg: float = 5.0,
     target_cells: int = 1_000_000,
@@ -264,7 +329,7 @@ def build_starccm_geometry_command(
         "case.mesh_only": "true" if mesh_only else "false",
         "case.premeshed": "true" if (premeshed_sim is not None and not mesh_only) else "false",
         **_common_props(
-            ordered[0], sa_dir=sa_dir, max_iters=max_iters, avg_iters=avg_iters,
+            ordered[0], sa_dir=sa_dir, conv_tier=conv_tier, max_iters=max_iters, avg_iters=avg_iters,
             farfield_mult=farfield_mult, wake_spread_deg=wake_spread_deg,
             target_cells=target_cells, max_cells=max_cells, save_sim=save_sim,
         ),
@@ -357,8 +422,10 @@ def main() -> int:
     parser.add_argument("--shard", type=str, default="", help="Shard selector i/N (0 <= i < N).")
     parser.add_argument("--np", dest="np_cores", type=int, default=DEFAULT_NP, help="MPI ranks per STAR-CCM+ run.")
     parser.add_argument("--starccm-exe", type=str, default="auto", help="STAR-CCM+ executable path or 'auto'.")
-    parser.add_argument("--max-iters", type=int, default=850)
-    parser.add_argument("--avg-iters", type=int, default=50)
+    parser.add_argument("--conv-tier", choices=("dataset", "precision", "screening"), default=DEFAULT_CONV_TIER,
+                        help="Convergence tier: 'dataset' (default 工程建库档), 'precision' (精算基准档), 'screening' (快筛底线).")
+    parser.add_argument("--max-iters", type=int, default=None, help="Optional override for tier max_iters.")
+    parser.add_argument("--avg-iters", type=int, default=None, help="Optional override for tier avg_iters.")
     parser.add_argument("--farfield-mult", type=float, default=30.0)
     parser.add_argument("--wake-spread-deg", type=float, default=5.0)
     parser.add_argument("--target-cells", type=int, default=1_000_000)
@@ -388,7 +455,7 @@ def main() -> int:
 
     print(
         f"Selected {len(selected)} case(s) from {args.manifest} "
-        f"(mode={eff_mode}, mesh_only={args.mesh_only}, use_meshed_sim={args.use_meshed_sim}, "
+        f"(mode={eff_mode}, conv_tier={args.conv_tier}, mesh_only={args.mesh_only}, use_meshed_sim={args.use_meshed_sim}, "
         f"exe={starccm_exe}, resume={args.resume}, dry_run={args.dry_run}, np={args.np_cores}, max_cells={args.max_cells})"
     )
 
@@ -424,6 +491,7 @@ def main() -> int:
                 macro_path=args.macro,
                 starccm_exe=starccm_exe,
                 np_cores=args.np_cores,
+                conv_tier=args.conv_tier,
                 max_iters=args.max_iters,
                 avg_iters=args.avg_iters,
                 farfield_mult=args.farfield_mult,
@@ -493,6 +561,7 @@ def main() -> int:
                 macro_path=args.macro,
                 starccm_exe=starccm_exe,
                 np_cores=args.np_cores,
+                conv_tier=args.conv_tier,
                 max_iters=args.max_iters,
                 avg_iters=args.avg_iters,
                 farfield_mult=args.farfield_mult,
@@ -515,6 +584,7 @@ def main() -> int:
                 macro_path=args.macro,
                 starccm_exe=starccm_exe,
                 np_cores=args.np_cores,
+                conv_tier=args.conv_tier,
                 max_iters=args.max_iters,
                 avg_iters=args.avg_iters,
                 farfield_mult=args.farfield_mult,
@@ -533,7 +603,7 @@ def main() -> int:
                     "case.alpha_deg": f"{float(pending[0]['alpha_deg']):.6f}",
                     "case.premeshed": "true",
                     **_common_props(
-                        pending[0], sa_dir=sa_dir, max_iters=args.max_iters, avg_iters=args.avg_iters,
+                        pending[0], sa_dir=sa_dir, conv_tier=args.conv_tier, max_iters=args.max_iters, avg_iters=args.avg_iters,
                         farfield_mult=args.farfield_mult, wake_spread_deg=args.wake_spread_deg,
                         target_cells=args.target_cells, max_cells=args.max_cells, save_sim=args.save_sim,
                     ),

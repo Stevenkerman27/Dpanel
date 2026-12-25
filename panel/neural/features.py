@@ -7,7 +7,7 @@ vertex coordinates ``xyz`` and the 4-channel panel outlet ``(Cp_panel, u_e)``.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 
 import numpy as np
@@ -18,6 +18,7 @@ GAMMA_AIR = 1.4
 FEATURE_SCHEMA_V2 = "dpanel_p3_features_v2"
 FEATURE_SCHEMA_V3 = "dpanel_p3_features_v3"
 FEATURE_SCHEMA_V4 = "dpanel_p3_features_v4"
+FEATURE_SCHEMA_V5 = "dpanel_p3_features_v5"
 GEOM_FEATURE_DIM = 10
 PHYS_FEATURE_DIM = 15
 GLOBAL_COND_DIM = 5
@@ -27,23 +28,28 @@ GLOBAL_COND_DIM_V3 = 3
 GEOM_FEATURE_DIM_V4 = 12
 PHYS_FEATURE_DIM_V4 = 13
 GLOBAL_COND_DIM_V4 = 3
+GEOM_FEATURE_DIM_V5 = 16
+PHYS_FEATURE_DIM_V5 = 13
+GLOBAL_COND_DIM_V5 = 3
 
 
 def feature_dims(feature_version: str = "v2") -> tuple[int, int, int]:
-    """Return ``(geom_dim, phys_dim, cond_dim)`` for ``feature_version`` in ``{'v2', 'v3', 'v4'}``."""
+    """Return ``(geom_dim, phys_dim, cond_dim)`` for ``feature_version`` in ``{'v2', 'v3', 'v4', 'v5'}``."""
     fv = str(feature_version).lower()
+    if fv == "v5":
+        return GEOM_FEATURE_DIM_V5, PHYS_FEATURE_DIM_V5, GLOBAL_COND_DIM_V5
     if fv == "v4":
         return GEOM_FEATURE_DIM_V4, PHYS_FEATURE_DIM_V4, GLOBAL_COND_DIM_V4
     if fv == "v3":
         return GEOM_FEATURE_DIM_V3, PHYS_FEATURE_DIM_V3, GLOBAL_COND_DIM_V3
     if fv == "v2":
         return GEOM_FEATURE_DIM, PHYS_FEATURE_DIM, GLOBAL_COND_DIM
-    raise ValueError(f"Unsupported feature_version {feature_version!r}; expected 'v2', 'v3', or 'v4'")
+    raise ValueError(f"Unsupported feature_version {feature_version!r}; expected 'v2', 'v3', 'v4', or 'v5'")
 
 
 def feature_mach_index(feature_version: str = "v2") -> int:
-    """Index of freestream Mach inside ``global_cond`` (zero sideslip slot in v3/v4)."""
-    return 1 if str(feature_version).lower() in ("v3", "v4") else 2
+    """Index of freestream Mach inside ``global_cond`` (zero sideslip slot in v3/v4/v5)."""
+    return 1 if str(feature_version).lower() in ("v3", "v4", "v5") else 2
 
 
 @dataclass
@@ -69,6 +75,9 @@ class SurfaceGeometry:
     te_pos_b: torch.Tensor | None = None      # [B, M_te, 3] segment end (3D)
     te_comp_id: torch.Tensor | None = None    # [B, M_te] int64 owner component id
     te_valid: torch.Tensor | None = None      # [B, M_te] bool valid segment mask
+    # Optional Conway (1995) actuator-disk slipstream fields (used by features_v5)
+    disk_vel: torch.Tensor | None = None      # [B, N, 3] dimensionless v_disk / U_inf
+    disk_dcp0: torch.Tensor | None = None     # [B, N] dimensionless Bernoulli dCp0
 
 
 @dataclass
@@ -283,6 +292,8 @@ def surface_geometry_from_xyz(
     te_pos_b: torch.Tensor | None = None,
     te_comp_id: torch.Tensor | None = None,
     te_valid: torch.Tensor | None = None,
+    disk_vel: torch.Tensor | None = None,
+    disk_dcp0: torch.Tensor | None = None,
     eps: float = 1e-12,
 ) -> SurfaceGeometry:
     """Compute smoothly differentiable batched triangle geometry from vertices ``xyz``.
@@ -401,6 +412,8 @@ def surface_geometry_from_xyz(
         te_pos_b=_opt_te(te_pos_b, 3, dtype),
         te_comp_id=_opt_te(te_comp_id, 2, torch.long),
         te_valid=_opt_te(te_valid, 2, torch.bool),
+        disk_vel=_opt_te(disk_vel, 3, dtype),
+        disk_dcp0=_opt_te(disk_dcp0, 2, dtype),
     )
 
 
@@ -948,6 +961,122 @@ def _local_curvature_k3(
     return torch.asinh(signed_k), torch.asinh(unsigned_k)
 
 
+def attach_actuator_disk_fields(
+    geom: SurfaceGeometry,
+    disks,
+    alpha_deg: float | torch.Tensor,
+    *,
+    inflows=None,
+    param_overrides=None,
+) -> SurfaceGeometry:
+    """Attach differentiable Conway (1995) ``(disk_vel, disk_dcp0)`` fields to ``geom`` (for ``features_v5``).
+
+    Accepts either a shared sequence of ``ActuatorDisk``/mapping specs applied to every batch
+    entry or a per-batch sequence of length ``B``. Evaluates strictly in FP64 so autograd
+    flows cleanly w.r.t. ``geom.centers``, ``alpha_deg``, and ``param_overrides``.
+    """
+    from collections.abc import Mapping, Sequence
+    from ..actuator_disk import ActuatorDisk, coerce_disks, evaluate_disk_field
+
+    batch, n_faces, _ = geom.centers.shape
+    dtype, device = geom.centers.dtype, geom.centers.device
+    alpha_b = _as_batch_1d(alpha_deg, batch, dtype=torch.float64, device=device)
+
+    is_per_batch = (
+        isinstance(disks, Sequence)
+        and not isinstance(disks, (str, bytes, Mapping, ActuatorDisk))
+        and len(disks) == batch
+        and (
+            batch == 0
+            or isinstance(disks[0], (list, tuple))
+            and (len(disks[0]) == 0 or isinstance(disks[0][0], (ActuatorDisk, Mapping)))
+        )
+    )
+    if is_per_batch:
+        batch_disks = [coerce_disks(d_b) for d_b in disks]
+    else:
+        shared = coerce_disks(disks)
+        batch_disks = [shared for _ in range(batch)]
+
+    if all(len(d_b) == 0 for d_b in batch_disks):
+        return replace(geom, disk_vel=None, disk_dcp0=None)
+
+    vel_list: list[torch.Tensor] = []
+    dcp0_list: list[torch.Tensor] = []
+    for b in range(batch):
+        d_b = batch_disks[b]
+        if not d_b:
+            vel_list.append(torch.zeros((n_faces, 3), dtype=torch.float64, device=device))
+            dcp0_list.append(torch.zeros((n_faces,), dtype=torch.float64, device=device))
+            continue
+        rad_b = torch.deg2rad(alpha_b[b])
+        u_inf_b = torch.stack((torch.cos(rad_b), rad_b.new_zeros(()), torch.sin(rad_b)))
+        is_half_b = bool(geom.symmetry_factor is not None and float(geom.symmetry_factor[b].item()) > 1.5)
+        inf_b = inflows[b] if (inflows is not None and is_per_batch) else inflows
+        ov_b = param_overrides[b] if (param_overrides is not None and is_per_batch) else param_overrides
+        v_b, dp_b = evaluate_disk_field(
+            d_b,
+            geom.centers[b].to(dtype=torch.float64),
+            u_inf_b,
+            symmetry=is_half_b,
+            inflows=inf_b,
+            param_overrides=ov_b,
+        )
+        vel_list.append(v_b)
+        dcp0_list.append(dp_b)
+
+    valid_2d = geom.valid.to(dtype=dtype, device=device)
+    disk_vel = torch.stack(vel_list, dim=0).to(dtype=dtype, device=device) * valid_2d.unsqueeze(-1)
+    disk_dcp0 = torch.stack(dcp0_list, dim=0).to(dtype=dtype, device=device) * valid_2d
+    return replace(geom, disk_vel=disk_vel, disk_dcp0=disk_dcp0)
+
+
+def _derive_conway_disk_features_v5(
+    geom: SurfaceGeometry,
+    st: dict[str, torch.Tensor],
+    valid_f: torch.Tensor,
+) -> torch.Tensor:
+    """Compute 4 intrinsic mirror-symmetric Conway actuator-disk channels ``[B, N, 4]`` for ``features_v5``.
+
+    Channels (zero-exact when no disks are active, zero collinearity with ``v4`` phys channels):
+      0. ``asinh((v_disk · n) / 0.10)`` — normal transpiration velocity
+      1. ``asinh((v_disk · e_s) / 0.15)`` — streamwise blowing velocity
+      2. ``asinh(((v_disk · e_t) * outboard) / 0.10)`` — mirror-symmetric crossflow swirl
+      3. ``asinh(dCp0_disk / 0.25)`` — Bernoulli slipstream total-pressure jump
+    """
+    bsz, n_faces, _ = geom.centers.shape
+    dtype, device = geom.centers.dtype, geom.centers.device
+    if geom.disk_vel is None and geom.disk_dcp0 is None:
+        return geom.centers.new_zeros((bsz, n_faces, 4))
+
+    vd = (
+        geom.disk_vel.to(dtype=dtype, device=device)
+        if geom.disk_vel is not None
+        else torch.zeros((bsz, n_faces, 3), dtype=dtype, device=device)
+    )
+    dcp0 = (
+        geom.disk_dcp0.to(dtype=dtype, device=device)
+        if geom.disk_dcp0 is not None
+        else torch.zeros((bsz, n_faces), dtype=dtype, device=device)
+    )
+    u_inf = st["u_inf"]
+    u_tan = u_inf[:, None, :] - (u_inf[:, None, :] * geom.normals).sum(dim=-1, keepdim=True) * geom.normals
+    e_s = u_tan / torch.sqrt((u_tan * u_tan).sum(dim=-1, keepdim=True) + 1e-6)
+    e_t = torch.cross(geom.normals, e_s, dim=-1)
+
+    w_area = geom.areas * valid_f
+    area_sum = w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)
+    y_rel = st["y_rel"]
+    y_half = torch.sqrt(((w_area * y_rel.square()).sum(dim=1, keepdim=True) / area_sum) + 1e-6) * 2.0
+    outboard = torch.tanh(y_rel / (0.05 * y_half).clamp_min(1e-4))
+
+    v_n = torch.asinh((vd * geom.normals).sum(dim=-1) / 0.10)
+    v_s = torch.asinh((vd * e_s).sum(dim=-1) / 0.15)
+    v_t = torch.asinh(((vd * e_t).sum(dim=-1) * outboard) / 0.10)
+    dp0_f = torch.asinh(dcp0 / 0.25)
+    return torch.stack((v_n, v_s, v_t, dp0_f), dim=-1) * valid_f.unsqueeze(-1)
+
+
 def build_geometry_features(
     geom: SurfaceGeometry,
     alpha_deg: float | torch.Tensor,
@@ -966,7 +1095,8 @@ def build_geometry_features(
     rad = torch.deg2rad(alpha_b)
     valid_f = geom.valid.to(dtype=dtype)
 
-    if str(feature_version).lower() in ("v3", "v4"):
+    fv = str(feature_version).lower()
+    if fv in ("v3", "v4", "v5"):
         st = _spanwise_section_stats_v3(
             geom.centers, geom.areas, geom.valid, alpha_b, geom.ref_length,
             normals=geom.normals,
@@ -990,6 +1120,8 @@ def build_geometry_features(
             kappa_h.unsqueeze(-1),              # 1 (crease-decoupled mean curvature)
             psi_crease.unsqueeze(-1),           # 1 (mesh-size-invariant dihedral indicator)
         ]
+        if fv == "v5":
+            feat_parts.append(_derive_conway_disk_features_v5(geom, st, valid_f))  # +4 Conway disk channels
         geom_feat = torch.cat(feat_parts, dim=-1)
         geom_feat = geom_feat * valid_f.unsqueeze(-1)
         # Zero sideslip slot: strictly (sin alpha, Mach, log10(Re) - 6.5).
@@ -1065,7 +1197,7 @@ def build_derived_features(
 
     st_reuse = section_stats
     if precomputed_geom is None:
-        if fv in ("v3", "v4") and st_reuse is None:
+        if fv in ("v3", "v4", "v5") and st_reuse is None:
             geom_feat, global_cond, _, re_x, st_reuse = build_geometry_features(
                 geom, alpha_deg, mach, reynolds, feature_version=fv, return_section_stats=True
             )
@@ -1085,10 +1217,15 @@ def build_derived_features(
     grad_cp = surface_gradient_k3(
         outlet.cp, geom.centers, geom.normals, geom.neighbors, geom.neighbor_mask, geom.ref_length
     )
-    m_loc = local_isentropic_mach(outlet.cp, mach_b)
+    cp_for_mach = (
+        outlet.cp - geom.disk_dcp0.to(dtype=dtype, device=device)
+        if (fv == "v5" and geom.disk_dcp0 is not None)
+        else outlet.cp
+    )
+    m_loc = local_isentropic_mach(cp_for_mach, mach_b)
     max_local_mach = m_loc.masked_fill(~geom.valid, 0.0).max(dim=1).values
 
-    if fv in ("v3", "v4"):
+    if fv in ("v3", "v4", "v5"):
         st = (
             st_reuse
             if st_reuse is not None
@@ -1226,7 +1363,7 @@ def build_derived_features(
         )
         phys_feat = phys_feat * valid_f.unsqueeze(-1)
         phi_out: torch.Tensor | None = None
-        if fv == "v4":
+        if fv in ("v4", "v5"):
             w_area_g = (geom.areas * valid_f).clamp_min(0.0)
             a_tot_g = w_area_g.sum(dim=1, keepdim=True).clamp_min(1e-12)
             if outlet.phi is not None:
@@ -1639,6 +1776,10 @@ def gothert_transform_surface_geometry(
     ref_point_g = geom.ref_point * s
     te_pos_a_g = (geom.te_pos_a * s[:, None, :]) if geom.te_pos_a is not None else None
     te_pos_b_g = (geom.te_pos_b * s[:, None, :]) if geom.te_pos_b is not None else None
+    b2 = beta * beta
+    v_scale = torch.stack((b2, beta, beta), dim=-1)
+    disk_vel_g = (geom.disk_vel * v_scale[:, None, :]) if geom.disk_vel is not None else None
+    disk_dcp0_g = (geom.disk_dcp0 * b2[:, None]) if geom.disk_dcp0 is not None else None
 
     alpha_g_deg = torch.rad2deg(torch.atan(beta * torch.tan(torch.deg2rad(a_deg))))
     geom_g = SurfaceGeometry(
@@ -1660,6 +1801,8 @@ def gothert_transform_surface_geometry(
         te_pos_b=te_pos_b_g,
         te_comp_id=geom.te_comp_id,
         te_valid=geom.te_valid,
+        disk_vel=disk_vel_g,
+        disk_dcp0=disk_dcp0_g,
     )
     return geom_g, alpha_g_deg, beta
 

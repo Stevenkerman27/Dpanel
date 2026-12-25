@@ -994,6 +994,10 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
     te_pos_b = torch.zeros((bsz, m_te_max, 3), dtype=torch.float32) if has_any_te else None
     te_comp_id = torch.zeros((bsz, m_te_max), dtype=torch.long) if has_any_te else None
     te_valid = torch.zeros((bsz, m_te_max), dtype=torch.bool) if has_any_te else None
+    has_any_disk_vel = any(it.get("disk_vel") is not None for it in batch)
+    has_any_disk_dcp0 = any(it.get("disk_dcp0") is not None for it in batch)
+    disk_vel = torch.zeros((bsz, n_max, 3), dtype=torch.float32) if has_any_disk_vel else None
+    disk_dcp0 = torch.zeros((bsz, n_max), dtype=torch.float32) if has_any_disk_dcp0 else None
     cp_rans = torch.zeros((bsz, n_max), dtype=torch.float32)
     cf_rans = torch.zeros((bsz, n_max, 3), dtype=torch.float32)
 
@@ -1076,6 +1080,10 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
             te_pos_b[b, :mt] = item["te_pos_b"].to(torch.float32)
             te_comp_id[b, :mt] = item["te_comp_id"].to(torch.long)
             te_valid[b, :mt] = item["te_valid"].to(torch.bool)
+        if has_any_disk_vel and item.get("disk_vel") is not None:
+            disk_vel[b, :n_f] = torch.as_tensor(item["disk_vel"], dtype=torch.float32)
+        if has_any_disk_dcp0 and item.get("disk_dcp0") is not None:
+            disk_dcp0[b, :n_f] = torch.as_tensor(item["disk_dcp0"], dtype=torch.float32)
 
         rec_has_cp = bool(item.get("has_surface_cp", "cp_rans" in item)) and ("cp_rans" in item)
         rec_has_cf = bool(item.get("has_surface_cf", "cf_rans" in item)) and ("cf_rans" in item)
@@ -1149,6 +1157,8 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         te_pos_b=te_pos_b,
         te_comp_id=te_comp_id,
         te_valid=te_valid,
+        disk_vel=disk_vel,
+        disk_dcp0=disk_dcp0,
     )
     outlet = PanelOutlet(cp=cp_panel, u_e=u_e_panel, phi=(phi_panel if has_any_phi else None))
     targets = {
@@ -1202,6 +1212,8 @@ def _to_device(batch: dict, device: torch.device) -> dict:
         te_pos_b=g.te_pos_b.to(device) if g.te_pos_b is not None else None,
         te_comp_id=g.te_comp_id.to(device) if g.te_comp_id is not None else None,
         te_valid=g.te_valid.to(device) if g.te_valid is not None else None,
+        disk_vel=g.disk_vel.to(device) if g.disk_vel is not None else None,
+        disk_dcp0=g.disk_dcp0.to(device) if g.disk_dcp0 is not None else None,
     )
     o = batch["outlet"]
     outlet_d = PanelOutlet(

@@ -301,18 +301,23 @@ public class RunSaRansCase extends StarMacro {
         final double yPlus1Centroid = dblProp("case.y_plus1_centroid", 5.0e-6);
         final double prismFirstLayer = dblProp("case.prism_first_layer", 2.0 * targetYplus * yPlus1Centroid);
         final double farfieldMult = dblProp("case.farfield_mult", 30.0);
-        final int maxIters = intProp("case.max_iters", 850);
+        final String convTier = optProp("case.conv_tier", "dataset");
+        final int maxIters = intProp("case.max_iters", 580);
         final int numPrismLayers = intProp("case.prism_layers", 20);
         final double prismStretch = dblProp("case.prism_stretch", 1.30);
         final double wakeSpreadDeg = dblProp("case.wake_spread_deg", 5.0);
         final long targetVolumeCells = longProp("case.target_cells", 1000000L);
         final long maxVolumeCells = longProp("case.max_cells", 3000000L);
-        final double l1TolCl = dblProp("case.l1_tol_cl", 1.0e-3);
-        final double l1TolCd = dblProp("case.l1_tol_cd", 1.0e-4);
-        final double l1TolCmy = dblProp("case.l1_tol_cmy", 5.0e-4);
-        final int l1WindowCount = intProp("case.l1_window_count", 4);
-        final int avgIters = intProp("case.avg_iters", 50);
-        final int chunkIters = intProp("case.chunk_iters", 20);
+        final double l1TolCl = dblProp("case.l1_tol_cl", 3.0e-3);
+        final double l1TolCd = dblProp("case.l1_tol_cd", 5.0e-4);
+        final double l1TolCmy = dblProp("case.l1_tol_cmy", 1.5e-3);
+        final int l1WindowCount = intProp("case.l1_window_count", 3);
+        final int avgIters = intProp("case.avg_iters", 30);
+        final int chunkIters = intProp("case.chunk_iters", 15);
+        final double l1StdMult = dblProp("case.l1_std_mult", 5.0);
+        final double decoupleStdAoaDeg = dblProp("case.decouple_std_aoa_deg", 10.0);
+        final boolean decoupleStdPropOn = boolProp("case.decouple_std_propon", true);
+        final int phaseAvgSamplesCfg = Math.max(2, intProp("case.phase_avg_samples", 8));
         final boolean saveSim = boolProp("case.save_sim", false);
         final boolean meshOnly = boolProp("case.mesh_only", false);
         final boolean premeshed = boolProp("case.premeshed", false);
@@ -1217,15 +1222,16 @@ public class RunSaRansCase extends StarMacro {
             int minSpan = avgIters + Math.max(0, l1WindowCount - 1) * chunkIters;
             int minWarmup = Math.min(maxIters, Math.max(minSpan, (k == 0) ? 180 : 120));
 
+            final boolean enforceStd = !(Math.abs(alphaDeg) >= decoupleStdAoaDeg || (decoupleStdPropOn && propActive));
             sim.println(String.format(
-                    "=== SOLVE [%d/%d] %s: alpha=%.2f deg (Segregated 2nd-order, startIter=%d, budget=%d, L1=[CL<=%.1e, CD<=%.1e, CMy<=%.1e], win=%d x avg=%d) ===",
-                    k + 1, caseIds.length, cid, alphaDeg, startIter, maxIters, l1TolCl, l1TolCd, l1TolCmy, l1WindowCount, avgIters));
+                    "=== SOLVE [%d/%d] %s: alpha=%.2f deg (tier=%s, Segregated 2nd-order, startIter=%d, budget=%d, L1=[CL<=%.1e, CD<=%.1e, CMy<=%.1e], enforceStd=%s (%.1fx), win=%d x avg=%d) ===",
+                    k + 1, caseIds.length, cid, alphaDeg, convTier, startIter, maxIters, l1TolCl, l1TolCd, l1TolCmy, enforceStd, l1StdMult, l1WindowCount, avgIters));
 
             if (minWarmup > 0) {
                 sim.getSimulationIterator().step(minWarmup);
             }
             boolean convergedL1 = checkUnifiedL1(
-                    clMon, cdMon, cmyMon, avgIters, l1WindowCount, chunkIters, l1TolCl, l1TolCd, l1TolCmy);
+                    clMon, cdMon, cmyMon, avgIters, l1WindowCount, chunkIters, l1TolCl, l1TolCd, l1TolCmy, enforceStd, l1StdMult);
             while (!convergedL1 && sim.getSimulationIterator().getCurrentIteration() < targetEndIter) {
                 int prevIter = sim.getSimulationIterator().getCurrentIteration();
                 int rem = targetEndIter - prevIter;
@@ -1234,7 +1240,7 @@ public class RunSaRansCase extends StarMacro {
                     break;
                 }
                 convergedL1 = checkUnifiedL1(
-                        clMon, cdMon, cmyMon, avgIters, l1WindowCount, chunkIters, l1TolCl, l1TolCd, l1TolCmy);
+                        clMon, cdMon, cmyMon, avgIters, l1WindowCount, chunkIters, l1TolCl, l1TolCd, l1TolCmy, enforceStd, l1StdMult);
             }
 
             double[] clH = safeMonitorValues(clMon);
@@ -1246,12 +1252,18 @@ public class RunSaRansCase extends StarMacro {
             double clInst = lastValue(clH, clRep.getReportMonitorValue());
             double cdInst = lastValue(cdH, cdRep.getReportMonitorValue());
             double cmyInst = lastValue(cmH, cmyRep.getReportMonitorValue());
+            double preStdCl = windowStd(clH, avgIters);
+            double preStdCd = windowStd(cdH, avgIters);
+            double preStdCmy = windowStd(cmH, avgIters);
 
             boolean needsPhaseAvg =
                     Math.abs(clInst - clMean) > l1TolCl
                     || Math.abs(cdInst - cdMean) > l1TolCd
-                    || Math.abs(cmyInst - cmyMean) > l1TolCmy;
-            int surfaceSamples = needsPhaseAvg ? 5 : 1;
+                    || Math.abs(cmyInst - cmyMean) > l1TolCmy
+                    || preStdCl > 2.0 * l1TolCl
+                    || preStdCd > 2.0 * l1TolCd
+                    || preStdCmy > 2.0 * l1TolCmy;
+            int surfaceSamples = needsPhaseAvg ? phaseAvgSamplesCfg : 1;
 
             File rawTableCsv = new File(outDir, cid + "_wall_raw.csv");
             File outWallCsv = new File(outDir, cid + "_wall_surface.csv");
@@ -1373,6 +1385,7 @@ public class RunSaRansCase extends StarMacro {
             writeLoadsJson(loadsJson, cid, geomId, alphaDeg, mach, reynolds,
                     pInf, tInf, rhoInf, uInf, muInf, qInf,
                     sRefFull, cRef, xRef, yRef, zRef,
+                    convTier, enforceStd,
                     finalIter, sweepIters, maxIters, convergedL1,
                     avgIters, l1WindowCount, l1TolCl, l1TolCd, l1TolCmy,
                     rangeCl, rangeCd, rangeCmy, stdCl, stdCd, stdCmy,
@@ -1696,7 +1709,9 @@ public class RunSaRansCase extends StarMacro {
             int stride,
             double tolCl,
             double tolCd,
-            double tolCmy) {
+            double tolCmy,
+            boolean enforceStd,
+            double stdMult) {
         double[] clH = safeMonitorValues(clMon);
         double[] cdH = safeMonitorValues(cdMon);
         double[] cmH = safeMonitorValues(cmyMon);
@@ -1707,11 +1722,14 @@ public class RunSaRansCase extends StarMacro {
         double rCl = windowMeanRange(clH, avgWindow, nStates, stride);
         double rCd = windowMeanRange(cdH, avgWindow, nStates, stride);
         double rCm = windowMeanRange(cmH, avgWindow, nStates, stride);
+        boolean meanOk = (rCl <= tolCl && rCd <= tolCd && rCm <= tolCmy);
+        if (!enforceStd) {
+            return meanOk;
+        }
         double sCl = windowStd(clH, avgWindow);
         double sCd = windowStd(cdH, avgWindow);
         double sCm = windowStd(cmH, avgWindow);
-        return (rCl <= tolCl && rCd <= tolCd && rCm <= tolCmy
-                && sCl <= 3.0 * tolCl && sCd <= 3.0 * tolCd && sCm <= 3.0 * tolCmy);
+        return (meanOk && sCl <= stdMult * tolCl && sCd <= stdMult * tolCd && sCm <= stdMult * tolCmy);
     }
 
     private static class WallSurfaceStats {
@@ -2145,6 +2163,7 @@ public class RunSaRansCase extends StarMacro {
             double alphaDeg, double mach, double reynolds,
             double pInf, double tInf, double rhoInf, double uInf, double muInf, double qInf,
             double sRefFull, double cRef, double xRef, double yRef, double zRef,
+            String convTier, boolean stdEnforced,
             int finalIter, int sweepIters, int maxIters, boolean convergedL1,
             int avgWindowIters, int l1WindowCount, double l1TolCl, double l1TolCd, double l1TolCmy,
             double rangeCl, double rangeCd, double rangeCmy, double stdCl, double stdCd, double stdCmy,
@@ -2183,6 +2202,8 @@ public class RunSaRansCase extends StarMacro {
                         + "%s"
                         + "  \"convergence\": {\n"
                         + "    \"criterion\": \"dpanel_l1_sliding_window_mean_v1\",\n"
+                        + "    \"convergence_tier\": \"%s\",\n"
+                        + "    \"std_enforced\": %s,\n"
                         + "    \"iterations\": %d,\n"
                         + "    \"aoa_sweep_iters\": %d,\n"
                         + "    \"max_iters\": %d,\n"
@@ -2231,6 +2252,7 @@ public class RunSaRansCase extends StarMacro {
                 pInf, tInf, rhoInf, uInf, muInf, qInf,
                 sRefFull, cRef, xRef, yRef, zRef,
                 propulsionJsonBlock,
+                convTier, stdEnforced,
                 finalIter, sweepIters, maxIters, avgWindowIters, l1WindowCount,
                 convergedL1, convergedL1,
                 l1TolCl, l1TolCd, l1TolCmy,

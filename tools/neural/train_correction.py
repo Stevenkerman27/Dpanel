@@ -123,7 +123,7 @@ def main() -> None:
     parser.add_argument("--balance-temp", type=float, default=1.0, help="Multi-dataset sampling temperature (1.0=natural, 0.5=sqrt, 0.0=equal)")
     parser.add_argument("--out", type=str, default="", help="Experiment directory under models/rans_head/")
     parser.add_argument("--backbone", choices=("no_token", "hybrid_k3"), default="hybrid_k3")
-    parser.add_argument("--feature-version", choices=("v2", "v3", "v4"), default="v3")
+    parser.add_argument("--feature-version", choices=("v2", "v3", "v4", "v5"), default="v3")
     parser.add_argument("--head-mode", choices=("kirchhoff", "additive"), default="kirchhoff")
     parser.add_argument("--correct-mode", choices=("both", "cf_only", "cp_only"), default="both")
     parser.add_argument("--width", type=int, default=64)

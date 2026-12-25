@@ -463,10 +463,10 @@ def main() -> None:
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--layers", type=int, default=2)
     parser.add_argument("--use-k3", action="store_true", help="Enable K=3 local geometric edge residual")
-    parser.add_argument("--feature-version", choices=("v2", "v3", "v4"), default="v3")
+    parser.add_argument("--feature-version", choices=("v2", "v3", "v4", "v5"), default="v3")
     gw_grp = parser.add_mutually_exclusive_group()
     gw_grp.add_argument("--gothert-wrapper", dest="gothert_wrapper", action="store_true", default=None,
-                        help="Wrap pure M=0 Laplace trunk with exact 3D Göthert transform (default ON for v4)")
+                        help="Wrap pure M=0 Laplace trunk with exact 3D Göthert transform (default ON for v4/v5)")
     gw_grp.add_argument("--no-gothert-wrapper", dest="gothert_wrapper", action="store_false",
                         help="Disable Göthert wrapper and pass Mach directly to trunk")
     parser.add_argument("--edge-width", type=int, default=24)
@@ -569,7 +569,7 @@ def main() -> None:
     )
 
     slices = (16, 8) if args.layers == 2 else tuple([16] * args.layers)
-    use_gw = (args.feature_version == "v4") if args.gothert_wrapper is None else bool(args.gothert_wrapper)
+    use_gw = (args.feature_version in ("v4", "v5")) if args.gothert_wrapper is None else bool(args.gothert_wrapper)
     model = PanelSurrogateNet(
         width=args.width,
         heads=args.heads,

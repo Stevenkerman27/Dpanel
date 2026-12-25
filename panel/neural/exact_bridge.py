@@ -26,6 +26,7 @@ from ..solver_config import DPanelSolverConfig, load_dpanel_solver_config
 from .features import (
     PanelOutlet,
     SurfaceGeometry,
+    attach_actuator_disk_fields,
     extract_mesh_wake_seam_meta,
     face_connected_components,
     face_neighbors_k3,
@@ -275,6 +276,7 @@ def extract_panel_outlet_from_state(
     alpha_deg: float | None = None,
     mach: float | None = None,
     component_id: np.ndarray | torch.Tensor | None = None,
+    disks=(),
     dtype: torch.dtype = torch.float64,
     device: str | torch.device = "cpu",
 ) -> tuple[SurfaceGeometry, PanelOutlet]:
@@ -367,6 +369,9 @@ def extract_panel_outlet_from_state(
             u_e=u_e_phys.to(dtype=dtype).unsqueeze(0),
             phi=phi_phys.to(dtype=dtype).unsqueeze(0),
         )
+    eff_disks = disks or state.get("disks") or ()
+    if eff_disks:
+        geom = attach_actuator_disk_fields(geom, eff_disks, a_deg)
     return geom, outlet
 
 
@@ -397,6 +402,7 @@ def solve_exact_panel_outlet(
     operator_cache: dict | None = None,
     compute_l2_diagnostics: bool = True,
     component_id: np.ndarray | torch.Tensor | None = None,
+    disks=(),
     solver_config: DPanelSolverConfig | None = None,
     dtype: torch.dtype = torch.float64,
     out_device: str | torch.device = "cpu",
@@ -506,6 +512,7 @@ def solve_exact_panel_outlet(
             assembly_device=assembly_device,
             device=eff_solve_dev,
             mach=m_val,
+            disks=disks,
         )
         final_mesh = model
     else:
@@ -515,7 +522,8 @@ def solve_exact_panel_outlet(
     if eff_comp_id is not None:
         object.__setattr__(final_mesh, "face_component_id", np.asarray(eff_comp_id, dtype=np.int64).reshape(-1))
     geom, outlet = extract_panel_outlet_from_state(
-        final_mesh, state, alpha_deg=alpha_deg, mach=m_val, component_id=eff_comp_id, dtype=dtype, device=out_device
+        final_mesh, state, alpha_deg=alpha_deg, mach=m_val, component_id=eff_comp_id,
+        disks=disks, dtype=dtype, device=out_device,
     )
     return final_mesh, state, geom, outlet
 

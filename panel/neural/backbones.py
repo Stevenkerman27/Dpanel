@@ -462,10 +462,10 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
             raise ValueError("slices length must match layers")
         fv = str(feature_version).lower()
         gw = bool(gothert_wrapper)
-        if gw and fv not in ("v3", "v4"):
-            raise ValueError(f"gothert_wrapper=True requires feature_version in ('v3', 'v4'), got {fv!r}")
+        if gw and fv not in ("v3", "v4", "v5"):
+            raise ValueError(f"gothert_wrapper=True requires feature_version in ('v3', 'v4', 'v5'), got {fv!r}")
         geom_dim, _, _ = feature_dims(fv)
-        inviscid_cond_dim = 1 if gw else (2 if fv in ("v3", "v4") else 4)
+        inviscid_cond_dim = 1 if gw else (2 if fv in ("v3", "v4", "v5") else 4)
         in_dim = geom_dim + inviscid_cond_dim
         super().__init__(
             in_dim=in_dim,
@@ -478,14 +478,14 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
             edge_width=edge_width,
             include_normal_dot=bool(include_normal_dot),
             phys_skip_dim=0,
-            cond_dim=(inviscid_cond_dim if fv in ("v3", "v4") else 0),
+            cond_dim=(inviscid_cond_dim if fv in ("v3", "v4", "v5") else 0),
         )
         self.use_local_k3 = bool(use_local_k3)
         self.include_normal_dot = bool(include_normal_dot)
         self.feature_version = fv
         self.gothert_wrapper = gw
         self.inviscid_cond_dim = inviscid_cond_dim
-        self.predict_phi = self.feature_version == "v4"
+        self.predict_phi = self.feature_version in ("v4", "v5")
         self.out_channels = 5 if self.predict_phi else 4
         cfg: dict[str, object] = dict(
             width=int(width), heads=int(heads), layers=int(layers),
@@ -631,7 +631,7 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
             edge_width=edge_width,
             include_normal_dot=bool(include_normal_dot),
             phys_skip_dim=phys_dim,
-            cond_dim=(cond_dim if fv in ("v3", "v4") else 0),
+            cond_dim=(cond_dim if fv in ("v3", "v4", "v5") else 0),
         )
         self.backbone = backbone
         self.include_normal_dot = bool(include_normal_dot)
@@ -640,7 +640,7 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
         self.correct_mode = str(correct_mode)
         self.feature_version = fv
         self.suction_saturation = bool(suction_saturation)
-        self.intrinsic_cf = self.feature_version in ("v3", "v4")
+        self.intrinsic_cf = self.feature_version in ("v3", "v4", "v5")
         self.config = dict(
             backbone=backbone, width=int(width), heads=int(heads), layers=int(layers),
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), edge_width=edge_width,
@@ -792,7 +792,7 @@ class DirectAeroNet(SurfaceOperatorTrunk):
             edge_width=edge_width,
             include_normal_dot=bool(include_normal_dot),
             phys_skip_dim=0,
-            cond_dim=(cond_dim if fv in ("v3", "v4") else 0),
+            cond_dim=(cond_dim if fv in ("v3", "v4", "v5") else 0),
         )
         self.use_local_k3 = bool(use_local_k3)
         self.include_normal_dot = bool(include_normal_dot)

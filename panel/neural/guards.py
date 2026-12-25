@@ -107,7 +107,8 @@ def pool_trust_summary(
 def risk_feature_dim(feature_version: str = "v3") -> int:
     """Dimension of the smooth summary vector consumed by ``CalibratedRiskMonitor``."""
     _, phys_dim, cond_dim = feature_dims(feature_version)
-    return 2 * phys_dim + cond_dim + 9
+    base = 2 * phys_dim + cond_dim + 9
+    return base + 4 if str(feature_version).lower() == "v5" else base
 
 
 def build_risk_summary(
@@ -135,7 +136,7 @@ def build_risk_summary(
     sin_a = derived.global_cond[:, 0]
     abs_sin_a = torch.sqrt(sin_a * sin_a + 1e-6)
 
-    if fv in ("v3", "v4"):
+    if fv in ("v3", "v4", "v5"):
         gv0 = (w_norm * derived.geom_features[..., 8]).sum(dim=1)   # tc_loc
         gv1 = (w_norm * derived.geom_features[..., 9]).sum(dim=1)   # cos_lam_le
         gv2 = (w_norm * derived.geom_features[..., 11]).sum(dim=1)  # psi_crease
@@ -183,6 +184,9 @@ def build_risk_summary(
         (gv0, gv1, gv2, abs_sin_a, dcp_rms, dcp_l4, dcf_rms, abs_dcd_100cts, maha),
         dim=-1,
     )
+    if fv == "v5":
+        disk_rms = torch.sqrt((w_norm.unsqueeze(-1) * derived.geom_features[..., 12:16].square()).sum(dim=1) + 1e-6)
+        return torch.cat((trust_vec, extra, disk_rms), dim=-1)
     return torch.cat((trust_vec, extra), dim=-1)
 
 

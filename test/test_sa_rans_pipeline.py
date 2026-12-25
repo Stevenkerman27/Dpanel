@@ -233,6 +233,7 @@ def test_unified_dpanel_l1_and_window_avg_props(manifest: dict, tmp_path: Path) 
         macro_path=SA_DIR / "macros" / "RunSaRansCase.java",
         starccm_exe="starccm+",
         np_cores=14,
+        conv_tier="precision",
         props_out_path=p_geo,
     )
     kv = dict(
@@ -493,6 +494,86 @@ def test_propon_pilot_manifest_and_vdm_properties(tmp_path: Path) -> None:
     assert "case.prop_mesh_count=2" in txt_on and "case.prop_active=true" in txt_on
     assert "case.prop_mesh_count=2" in txt_off and "case.prop_active=false" in txt_off
     assert "case.prop.0.handedness=RIGHT_HANDED" in txt_on
+
+
+def test_conv_tier_serialization_and_defaults(manifest: dict, tmp_path: Path) -> None:
+    batch_mod = _load_sa_module("sa_batch_runner_tiers", "run_starccm_batch.py")
+    assert batch_mod.DEFAULT_CONV_TIER == "dataset"
+    c0 = manifest["cases"][0]
+    for tier, exp_cl, exp_cd, exp_max in (
+        ("dataset", "3.00000000e-03", "5.00000000e-04", "580"),
+        ("precision", "1.00000000e-03", "1.00000000e-04", "850"),
+        ("screening", "5.00000000e-03", "1.00000000e-03", "420"),
+    ):
+        pp = tmp_path / f"{tier}.properties"
+        batch_mod.build_starccm_geometry_command(
+            [c0], sa_dir=SA_DIR, results_dir=tmp_path / "r",
+            macro_path=SA_DIR / "macros" / "RunSaRansCase.java", starccm_exe="starccm+",
+            np_cores=14, conv_tier=tier, props_out_path=pp,
+        )
+        txt = pp.read_text(encoding="utf-8")
+        assert f"case.conv_tier={tier}" in txt
+        assert f"case.l1_tol_cl={exp_cl}" in txt
+        assert f"case.l1_tol_cd={exp_cd}" in txt
+        assert f"case.max_iters={exp_max}" in txt
+        assert "case.decouple_std_propon=" in txt
+
+
+def test_standalone_geom_sampler_and_rans_ops_status() -> None:
+    import subprocess
+    from panel.universal_mesher import eval_kulfan_cst, mesh_geometry_universal
+
+    # Verify zero freeAss dependency inside standalone_geom_sampler in a clean Python process
+    chk_imp = subprocess.run(
+        [
+            sys.executable, "-B", "-c",
+            f"import sys; sys.path.insert(0, {str(SA_DIR)!r}); import standalone_geom_sampler; "
+            "bad = [m for m in sys.modules if 'freeass' in m.lower() or 'assembly_teacher_dataset' in m.lower()]; "
+            "assert not bad, f'Unexpected freeAss imports: {bad}'",
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    assert chk_imp.returncode == 0
+    sg = _load_sa_module("sa_standalone_geom_sampler", "standalone_geom_sampler.py")
+
+    xi = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, 33)))
+    for kw in (
+        {"tc": 0.06, "camber": 0.0},
+        {"tc": 0.14, "camber": 0.04, "aft_loading": 0.025},
+        {"tc": 0.20, "camber": 0.015, "aft_loading": -0.020, "r_le_scale": 1.35},
+    ):
+        cst, meta = sg.synthesize_cst18_airfoil(**kw)
+        assert cst.shape == (18,) and np.all(np.isfinite(cst))
+        zu, zl = eval_kulfan_cst(cst, xi, closed_te=True)
+        assert float(np.min(zu[1:-1] - zl[1:-1])) > 2.5e-4
+        assert meta["min_interior_thick"] > 1.0e-4
+
+    # Build a multi-wing positive-y aircraft with tractor prop and mesh it cleanly
+    ac = sg.sample_standalone_aircraft("canard_wing", seed=12345, prop_mode="wing_tractor", ct_aircraft=0.075)
+    assert ac["half_model"] is True and ac["symmetry_factor"] == 2.0
+    assert len(ac["prop_disks"]) == 1 and len(ac["dpanel_disks"]) == 1
+    xyz_h, faces_h, meta_m = mesh_geometry_universal(ac["geometry3d"], half_model=True, target_faces=600, return_meta=True)
+    assert len(faces_h) > 100 and float(xyz_h[:, 1].min()) >= -1e-5
+    assert meta_m.get("half_model", True) is True
+
+    # Test acquisition selector in both physics_maxpro and hybrid_active modes
+    pool = []
+    for i in range(6):
+        c_i = sg.sample_standalone_aircraft(sg.STANDALONE_FAMILIES[i % len(sg.STANDALONE_FAMILIES)], seed=900 + i)
+        c_i["uncertainty_score"] = float(i) / 5.0
+        pool.append(c_i)
+    sel_mp, rep_mp = sg.select_gap_candidates_standalone(pool, 3, mode="physics_maxpro", seed=0)
+    sel_ha, rep_ha = sg.select_gap_candidates_standalone(pool, 3, mode="hybrid_active", lambda_unc=0.30, seed=0)
+    assert len(sel_mp) == 3 and rep_mp["mode"] == "physics_maxpro"
+    assert len(sel_ha) == 3 and rep_ha["mode"] == "hybrid_active"
+
+    # Verify rans_ops.py status --json executes cleanly
+    proc = subprocess.run(
+        [sys.executable, "-B", str(SA_DIR / "rans_ops.py"), "status", "--fold", "0", "--json"],
+        capture_output=True, text=True, check=True,
+    )
+    st = json.loads(proc.stdout)
+    assert st["fold_filter"] == 0 and st["n_geometries"] == 5 and st["n_cases_total"] == 20
 
 
 def test_java_macro_compiles_with_local_starccm(tmp_path: Path) -> None:
