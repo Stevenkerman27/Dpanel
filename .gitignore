@@ -98,6 +98,7 @@ test/_tmp/*/
 
 # S-A RANS large CAD/mesh/solver outputs (keep manifest JSON & scripts tracked)
 S-A RANS/geometries/
+S-A RANS/meshes/
 S-A RANS/results/
 S-A RANS/*.sim*
 !S-A RANS/manifest_100_cases.json

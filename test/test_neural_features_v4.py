@@ -203,3 +203,90 @@ def test_fast_and_exact_v4_parity_and_vjp_differentiable():
     assert o_ex_d.phi is not None
     (g_phi,) = torch.autograd.grad(o_ex_d.phi.square().sum(), xyz_64)
     assert torch.isfinite(g_phi).all() and float(g_phi.abs().max()) > 0.0
+
+
+def test_panel_surrogate_gothert_wrapper_scheme_a():
+    """Scheme A: pure M=0 Laplace surrogate trunk + exact differentiable 3D Göthert wrapper."""
+    import math
+    from panel.compressibility import gothert_alpha_deg, gothert_transform_mesh
+    from panel.neural import gothert_pullback_outlet, gothert_transform_surface_geometry
+    from panel.neural.exact_bridge import _gothert_velocity_to_physical
+
+    m_single = _single_half_wing_mesh(chord_panels=3, span_panels=3)
+    mach = 0.62
+    alpha_deg = 7.5
+    beta = math.sqrt(1.0 - mach * mach)
+    m_g = gothert_transform_mesh(m_single, mach)
+    alpha_g_ref = gothert_alpha_deg(alpha_deg, mach)
+
+    xyz_64 = torch.tensor(m_single.xyz, dtype=torch.float64)
+    faces_t = torch.tensor(m_single.faces, dtype=torch.long)
+    xyz_g_ref = torch.tensor(m_g.xyz, dtype=torch.float64)
+    g_phys = surface_geometry_from_xyz(
+        xyz_64, faces_t,
+        ref_area=float(m_single.reference_area),
+        ref_chord=float(m_single.reference_chord),
+        ref_point=tuple(float(v) for v in m_single.reference_point),
+    )
+    g_ref = surface_geometry_from_xyz(
+        xyz_g_ref, faces_t,
+        ref_area=float(m_g.reference_area),
+        ref_chord=float(m_g.reference_chord),
+        ref_point=tuple(float(v) for v in m_g.reference_point),
+    )
+
+    g_got, a_got, beta_t = gothert_transform_surface_geometry(g_phys, alpha_deg, mach)
+    assert abs(float(a_got.item()) - alpha_g_ref) < 1e-12
+    assert abs(float(beta_t.item()) - beta) < 1e-12
+    torch.testing.assert_close(g_got.centers, g_ref.centers, atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(g_got.normals, g_ref.normals, atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(g_got.areas, g_ref.areas, atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(g_got.ref_area, g_ref.ref_area, atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(g_got.ref_point, g_ref.ref_point, atol=1e-12, rtol=1e-12)
+
+    # Pullback outlet velocity matches exact_bridge._gothert_velocity_to_physical to < 1e-12
+    rng = torch.Generator().manual_seed(7)
+    u_g = torch.randn(g_got.normals.shape, dtype=torch.float64, generator=rng)
+    u_g = u_g - (u_g * g_got.normals).sum(dim=-1, keepdim=True) * g_got.normals
+    cp_g = torch.randn(g_got.areas.shape, dtype=torch.float64, generator=rng)
+    phi_g = torch.randn(g_got.areas.shape, dtype=torch.float64, generator=rng)
+    o_phys = gothert_pullback_outlet(PanelOutlet(cp=cp_g, u_e=u_g, phi=phi_g), g_phys, alpha_deg, a_got, beta_t)
+    u_ref = _gothert_velocity_to_physical(u_g[0], g_phys.normals[0], alpha_deg, mach)
+    torch.testing.assert_close(o_phys.u_e[0], u_ref, atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(o_phys.cp, cp_g / (beta * beta), atol=1e-12, rtol=1e-12)
+    assert float(((o_phys.phi * g_phys.areas).sum() / g_phys.areas.sum()).abs()) < 1e-12
+
+    # Surrogate with gothert_wrapper=True has zero Mach input channel (13 = 12 geom + 1 sin_alpha_g)
+    surr = PanelSurrogateNet(
+        width=24, heads=4, layers=2, slices=(6, 4),
+        use_local_k3=True, edge_width=8, feature_version="v4", gothert_wrapper=True,
+    ).double()
+    assert surr.gothert_wrapper is True
+    assert surr.inviscid_cond_dim == 1
+    assert tuple(surr.in_mean.shape) == (13,)
+
+    # At M=0, wrapper forward is identical to raw incompressible trunk forward
+    out_m0 = surr(g_phys, alpha_deg, 0.0)
+    _, gf0, ic0, _, _ = surr.build_surrogate_inputs(g_phys, alpha_deg, 0.0)
+    assert tuple(ic0.shape) == (1, 1)
+    h0, _ = surr.encode_trunk(
+        torch.cat((gf0, ic0[:, None, :].expand(-1, gf0.shape[1], -1)), dim=-1),
+        g_phys, global_cond=ic0, use_k3=True, include_normal_dot=False,
+    )
+    r0 = surr.head(h0) * surr.out_std + surr.out_mean
+    torch.testing.assert_close(out_m0.cp, r0[..., 0], atol=1e-12, rtol=1e-12)
+
+    # At M=0.62, tangency holds on physical normals and autograd flows w.r.t. xyz and mach
+    xyz_leaf = xyz_64.clone().detach().requires_grad_(True)
+    m_leaf = torch.tensor([mach], dtype=torch.float64, requires_grad=True)
+    g_leaf = surface_geometry_from_xyz(
+        xyz_leaf, faces_t,
+        ref_area=float(m_single.reference_area),
+        ref_chord=float(m_single.reference_chord),
+        ref_point=tuple(float(v) for v in m_single.reference_point),
+    )
+    out_m = surr(g_leaf, alpha_deg, m_leaf)
+    assert float((out_m.u_e * g_leaf.normals).sum(dim=-1).abs().max()) < 1e-12
+    g_xyz, g_m = torch.autograd.grad(out_m.cp.square().sum() + out_m.u_e.square().sum(), (xyz_leaf, m_leaf))
+    assert torch.isfinite(g_xyz).all() and float(g_xyz.abs().max()) > 0.0
+    assert torch.isfinite(g_m).all() and float(g_m.abs().max()) > 0.0

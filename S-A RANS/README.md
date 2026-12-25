@@ -1,63 +1,66 @@
-# Multi-Wing Pure-Airframe S-A RANS Pipeline (STAR-CCM+ -> DPanel)
+# Multi-Wing Pure-Airframe S-A RANS Pipeline (STAR-CCM+ 2602 -> DPanel)
 
-Turnkey preparation, batch automation, and DPanel ingestion pipeline for **23 `freeAss` multi-wing/strut geometries × 4–5 flow states = 100 S-A RANS snapshots**.
+Turnkey gap-filling DoE, meshing, batch automation, and DPanel ingestion pipeline for **25 `freeAss` multi-wing/multi-body geometries × 4 AoAs = 100 S-A RANS snapshots**.
 
-## Strict Conventions
+## Strict Conventions & Physics Specs
 
-- **Positive-`y` symmetric half-model (`y >= 0`)**:
+- **Positive-`y` hemispherical half-model (`y >= 0`)**:
   - `half_model=True, symmetry=True, symmetry_factor=2.0`.
-  - `y = 0` is an analytical **Symmetry** plane (`|y| < 1e-5 * c_ref`, `|n_y| > 0.999`), **NOT** a wet wall.
+  - Hemispherical outer boundary (`R_far = max(30 * c_ref, 15 * airframe_extent)`) = `Freestream` BC; `y = 0` plane = `Symmetry` BC (`mean(|n_y|) > 0.999`).
   - Wet-wall surface CSV exports strictly `Airframe_Wall` faces (`x, y, z, area, nx, ny, nz, Cp, Cf_x, Cf_y, Cf_z`).
-  - Integrated loads `(CL, CD, CM_y)` are **full-aircraft** normalized by `(ref_area, ref_chord, ref_point)` using `symmetry_factor = 2.0` (`CL = 2 * F_L_half / (q_inf * S_ref_full)`).
-- **Pure airframe CFD**: all actuator disks (`component type == 2`) are stripped before CAD lofting, `.step` export, and DPanel surface meshing.
-- **Pure 5-fold CV split**: strictly grouped by `geom_id`, zero separate holdout `test` split:
-  - **All 23 geometries / 100 snapshots** directly assigned to `cv_fold` in `0..4` (`split="fold_0".."fold_4"`, 4–5 geometries / 17–22 snapshots per fold).
-- **Family note (`detached_tandem`)**: `D:/3D/Projects/freeAss` `ARCHETYPE_FAMILIES` does not contain `detached_tandem`. Slots `A06` and `A07` transparently use `canard_layout` (closest forward+aft two-wing archetype) with `requested_family="detached_tandem"`, `actual_family="canard_layout"`, and an explicit `substitution_note` in `manifest_100_cases.json`.
+  - Integrated loads `(CL, CD, CM_y)` are **full-aircraft** normalized by `(ref_area, ref_chord, ref_point)` using `symmetry_factor = 2.0`.
+- **STAR-CCM+ `2602 (21.02.007-R8)` Solver & Meshing Specs**:
+  - Coupled ideal-gas flow + Sutherland viscosity + Spalart–Allmaras (`SaTurbModel` with curvature correction + `SaAllYplusWallTreatment`).
+  - Target **`y+ ≈ 30`** log-law wall-function prism stack (`prism_first_layer_thickness_m = 2 * 30 * y_plus1_centroid`, 10–16 adaptive layers, stretch `1.25`).
+  - **Quad-Dominant (`QUAD`) + Parallel (`PARALLEL`) + Polyhedral (`EnhancedConformality`)** volume mesh with hard **`< 3,000,000` cell cap** (auto-coarsens & re-meshes if exceeded).
+  - Pre-Boolean named routing + `verifyWetWallPhysicalArea` SI meter unit check (`Geometry.OCCTargetUnit="M"` in STEP export).
+  - Runtime config is passed cleanly via `DPANEL_CASE_PROPS` UTF-8 `.properties` file (not `-D` CLI flags, which `starccm+` rejects); Windows launcher auto-resolves `star/bin/starccm+.bat` with `-graphics mesa` in `--mesh-only` mode and `--np 16` physical cores.
+- **Pure airframe & pure 5-fold CV**: all actuator disks (`type == 2`) are stripped prior to CAD/meshing. All 25 geometries / 100 snapshots are assigned strictly by `geom_id` to `fold_0..fold_4` (**5 geometries / 20 cases per fold**, zero separate holdout `test`).
 
-## Campaign Regimes (100 Snapshots)
+## Gap-Filling DoE (`doe_gap_sampler.py`, `doe_gap_report.json`)
 
-| Regime | Count | Families (geoms) | AoAs (deg) |
-| --- | ---: | --- | --- |
-| A | 35 | `canard_layout` (3), `three_surface_layout` (2), `detached_tandem`→`canard_layout` (2) | `[-2, 4, 10, 15, 19]` |
-| B | 24 | `conventional_wing_prop` clean (2), `t_tail_layout` (2), `v_tail_layout` (2) | `[0, 6, 13, 18]` |
-| C | 24 | `strut_braced_multi_prop` clean (3), `box_joined_wing` (3) | `[0, 5, 11, 16]` |
-| D | 17 | `twin_boom_bridge` (2: 1×5 + 1×4), `twin_fuselage` (2: 2×4) | `[-2,4,10,15,19]` / `[0,5,11,16]` |
+Two-stage **Conditional MaxPro** (Joseph, Gul & Ba 2015, *Biometrika*) conditioned on the existing 13,234-case single-body RANS database $\mathcal{D}_0$ + **DPanel Fixed-Wake + 3D Göthert Subcritical Envelope** (`q0.98(M_loc) <= 0.90`):
 
-Flow states are sampled deterministically via scrambled Sobol (`random_base2`) over `M in [0.18, 0.58]` and `Re_c in [1.5e6, 1.2e7]` with exact Sutherland ideal-gas SI states (`mu_ref=1.716e-5 Pa·s, T_ref=273.15 K, S=110.4 K, gamma=1.4, R=287.058 J/(kg·K), T_inf=288.15 K`).
+- **10 multi-component families**: `canard_layout` (3), `three_surface_layout` (3), `conventional_wing_prop` (2), `conventional_center_prop` (2), `t_tail_layout` (2), `v_tail_layout` (2), `strut_braced_multi_prop` (3), `box_joined_wing` (3), `twin_boom_bridge` (3), `twin_fuselage` (2).
+- **Void coverage**: `25/25` multi-component (`I_wake > 0.09`), `25/25` `AR > 5` (`5.19..14.23`, median `8.52`), `48` cases at $M \ge 0.50$ (`24` at $\alpha < 2^\circ$), `52` cases at $\log_{10} Re \le 6.25$.
+- **Honest limit**: `B03` (`M=0.502, α=4.5°`) has predicted `q0.98(M_loc) = 0.912` (still below the `0.95` shock gate); sharp-LE nose triangles (`<0.5%` area) can spike inviscid `q0.995` (e.g. `D01` `1.539`), re-checked by actual RANS `q0.995(M_loc) < 0.95` at ingestion.
+
+## Pre-Solve Mesh Verification (3 Representative Meshes, Zero CFD Iterations)
+
+| Geom | Family | Volume Cells | Wet-Wall Faces | Quad % | `\|n_y\|` | Hemi Err | Total Time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `A01` | `canard_layout` | 622,389 | 34,258 | 99.93% | 1.00000 | 0.27% | 115.9 s (mesh 32.7 s) |
+| `C04` | `box_joined_wing` | 1,002,911 | 56,391 | 99.95% | 1.00000 | 0.28% | 131.3 s (mesh 49.0 s) |
+| `D01` | `twin_boom_bridge` | 867,250 | 58,509 | 99.96% | 1.00000 | 0.31% | 135.2 s (mesh 52.0 s) |
 
 ## Files
 
-- `generate_multiwing_campaign.py` — samples `freeAss` geometries (read-only), strips props, exports positive-`y` B-Rep `.step` (`occ.addBox` + `occ.intersect`), builds DPanel `y >= 0` surface meshes (`_dpanel_half.npz`), and writes `manifest_100_cases.{json,csv}`.
-- `macros/RunSaRansCase.java` — parametric STAR-CCM+ Java macro (`R = 40 * c_ref` half-dome farfield, polyhedral + prism layer mesh for `y+ ~ 1`, coupled ideal-gas + Sutherland + `SA-RC` + All-y+, Cauchy asymptotic stopping on `CL` & `CD`, exports `<case_id>_loads.json` & `<case_id>_wall_surface.csv`).
-- `run_starccm_batch.py` — shardable batch runner (`--manifest`, `--cases`, `--shard i/N`, `--np`, `--starccm-exe`, `--resume`, `--dry-run`).
-- `ingest_to_dpanel.py` — validates completed runs via 6 physical sanity gates and returns `AeroCaseSpec` records ready for `tools.neural.precompute_engine`.
-- `geometries/` *(gitignored)* — 23 `.step` solids and 23 `_dpanel_half.npz` meshes.
-- `results/` *(gitignored)* — STAR-CCM+ outputs (`<case_id>/<case_id>_{loads.json,wall_surface.csv}`).
+- `doe_gap_sampler.py` / `doe_gap_report.json` — Conditional MaxPro two-stage sampler and quantified void-filling report.
+- `generate_multiwing_campaign.py` — samples `freeAss` (read-only), exports meter-scaled positive-`y` `.step` + DPanel `_dpanel_half.npz`, validates `build_panel_mesh`, writes `manifest_100_cases.{json,csv}`.
+- `plot_campaign_audit.py` — renders `meshes/doe_coverage_audit.png` and `meshes/dpanel_25_geometries_gallery.png`.
+- `macros/RunSaRansCase.java` — STAR-CCM+ `2602` macro supporting `--mesh-only` (audit JSON + `_meshed.sim` + 3× 1600×1000 PNG views) and `--use-meshed-sim` multi-AoA warm-start solving.
+- `run_starccm_batch.py` — resumable batch launcher (`--mesh-only`, `--use-meshed-sim`, `--mode by-geometry|per-case`, `--geoms`, `--fold`, `--shard i/N`, `--np 16`).
+- `ingest_to_dpanel.py` — 6 physical sanity gates (`converged_cauchy`, `8 <= mean(y+) <= 110`, `volume_cell_count <= 3,000,000`, `q0.995(M_loc) < 0.95`, 2% wet-wall force re-integration, `Cf · n ~ 0`, load-preserving projection).
 
 ## Commands
 
 ```powershell
-# 1. Generate all 23 STEP/NPZ files and manifest_100_cases.{json,csv}
-C:/Users/zyx20/anaconda3/envs/myml/python.exe -B "S-A RANS/generate_multiwing_campaign.py"
+# 1. Generate 25-geom / 100-snapshot Conditional MaxPro campaign
+C:/Users/zyx20/anaconda3/envs/myml/python.exe -B "S-A RANS/generate_multiwing_campaign.py" --no-reuse-existing-geoms --screen-workers 6
 
-# 2. Preview STAR-CCM+ commands (auto-detects local Windows STAR-CCM+ 2602 install)
-C:/Users/zyx20/anaconda3/envs/myml/python.exe -B "S-A RANS/run_starccm_batch.py" --shard 0/5 --np 16 --dry-run
+# 2. Pre-solve meshing ONLY (zero CFD solver iterations)
+C:/Users/zyx20/anaconda3/envs/myml/python.exe -B "S-A RANS/run_starccm_batch.py" --mesh-only --geoms A01,C04,D01 --np 16
 
-# 3. Execute locally or on CFD cluster (resumable)
-C:/Users/zyx20/anaconda3/envs/myml/python.exe -B "S-A RANS/run_starccm_batch.py" --shard 0/5 --np 16 --resume
+# 3. After user approval: warm-start solve reusing approved .sim meshes (4 AoAs per geometry)
+C:/Users/zyx20/anaconda3/envs/myml/python.exe -B "S-A RANS/run_starccm_batch.py" --use-meshed-sim --resume --np 16
 
-# 4. Validate & ingest completed runs into DPanel AeroCaseSpec records
+# 4. Validate & ingest completed runs
 C:/Users/zyx20/anaconda3/envs/myml/python.exe -B "S-A RANS/ingest_to_dpanel.py"
 
-# 5. Fast pipeline unit tests (< 3s)
+# 5. Fast pipeline unit tests
 C:/Users/zyx20/anaconda3/envs/myml/python.exe -B -m pytest test/test_sa_rans_pipeline.py -v
 ```
 
-## 6 Physical Ingestion Gates (`ingest_to_dpanel.py`)
+## Orchestration Recommendation
 
-1. Cauchy asymptotic convergence (`converged_cauchy == True`, both `CL` & `CD` satisfied).
-2. Wall resolution (`mean(y+) <= 3.0`).
-3. Subsonic validity (`q0.995(M_loc) < 0.95`).
-4. Wet-wall CSV re-integration vs reported `(CL, CD, CM_y)` within `2%` (`symmetry_factor=2.0`, auto-detects fluid-outward vs solid-outward normal sign and records `normal_flipped`).
-5. Skin-friction tangency (`Cf · n ~ 0`: weighted RMS `<= 5e-4` and relative RMS `<= 0.05`).
-6. Load-preserving projection onto `<geom_id>_dpanel_half.npz` via `panel.neural.sensors.project_surface_rans_to_panel` (re-integrated projected loads within `2%`).
+**Hybrid mode** is optimal: run the deterministic `by-geometry` warm-start script (`run_starccm_batch.py --use-meshed-sim --resume --np 16`) for execution (zero LLM token cost, exact reproducibility, automatic 6-gate triage into `batch_status.json`/`failed_cases.json`), and invoke a subagent on-demand **only** to diagnose specific failures listed in `failed_cases.json`.

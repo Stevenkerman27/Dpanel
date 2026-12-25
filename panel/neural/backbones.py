@@ -22,6 +22,8 @@ from .features import (
     _reflect_y_on_mask,
     build_geometry_features,
     feature_dims,
+    gothert_pullback_outlet,
+    gothert_transform_surface_geometry,
     feature_mach_index,
     local_isentropic_mach,
     saturate_panel_cp,
@@ -453,13 +455,17 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
         edge_width: int | None = None,
         include_normal_dot: bool = False,
         feature_version: str = "v2",
+        gothert_wrapper: bool = False,
     ) -> None:
         slice_list = [slices] * layers if isinstance(slices, int) else list(slices)
         if len(slice_list) != layers:
             raise ValueError("slices length must match layers")
         fv = str(feature_version).lower()
+        gw = bool(gothert_wrapper)
+        if gw and fv not in ("v3", "v4"):
+            raise ValueError(f"gothert_wrapper=True requires feature_version in ('v3', 'v4'), got {fv!r}")
         geom_dim, _, _ = feature_dims(fv)
-        inviscid_cond_dim = 2 if fv in ("v3", "v4") else 4
+        inviscid_cond_dim = 1 if gw else (2 if fv in ("v3", "v4") else 4)
         in_dim = geom_dim + inviscid_cond_dim
         super().__init__(
             in_dim=in_dim,
@@ -477,20 +483,59 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
         self.use_local_k3 = bool(use_local_k3)
         self.include_normal_dot = bool(include_normal_dot)
         self.feature_version = fv
+        self.gothert_wrapper = gw
         self.inviscid_cond_dim = inviscid_cond_dim
         self.predict_phi = self.feature_version == "v4"
         self.out_channels = 5 if self.predict_phi else 4
-        self.config = dict(
+        cfg: dict[str, object] = dict(
             width=int(width), heads=int(heads), layers=int(layers),
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), dropout=float(dropout),
             use_local_k3=self.use_local_k3, edge_width=edge_width,
             include_normal_dot=self.include_normal_dot,
             feature_version=self.feature_version,
         )
+        if self.gothert_wrapper:
+            cfg["gothert_wrapper"] = True
+        self.config = cfg
         self.head = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, self.out_channels))
         self.register_buffer("out_mean", torch.zeros(self.out_channels))
         self.register_buffer("out_std", torch.ones(self.out_channels))
         _init_linear_weights(self)
+
+    def build_surrogate_inputs(
+        self,
+        geom: SurfaceGeometry,
+        alpha_deg: float | torch.Tensor,
+        mach: float | torch.Tensor,
+        *,
+        precomputed_geom: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    ) -> tuple[SurfaceGeometry, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Prepare trunk geometry and inviscid condition inputs (applying Göthert contraction when wrapped)."""
+        if self.gothert_wrapper:
+            geom_g, alpha_g_deg, beta = gothert_transform_surface_geometry(geom, alpha_deg, mach)
+            geom_feat_g, global_cond_g, _, _ = build_geometry_features(
+                geom_g, alpha_g_deg, torch.zeros_like(alpha_g_deg), reynolds=1e6, feature_version=self.feature_version
+            )
+            return geom_g, geom_feat_g, global_cond_g[:, :1], alpha_g_deg, beta
+
+        if precomputed_geom is None:
+            geom_feat, global_cond, _, _ = build_geometry_features(
+                geom, alpha_deg, mach, reynolds=1e6, feature_version=self.feature_version
+            )
+        else:
+            geom_feat, global_cond, _, _ = precomputed_geom
+        inviscid_cond = global_cond[:, : self.inviscid_cond_dim]
+        bsz = geom.centers.shape[0]
+        dtype, device = geom.centers.dtype, geom.centers.device
+        a_t = (
+            alpha_deg.to(dtype=dtype, device=device)
+            if torch.is_tensor(alpha_deg)
+            else torch.full((bsz,), float(alpha_deg), dtype=dtype, device=device)
+        )
+        if a_t.ndim == 0:
+            a_t = a_t.expand(bsz)
+        ones = torch.ones((bsz,), dtype=dtype, device=device)
+        return geom, geom_feat, inviscid_cond, a_t, ones
 
     def forward(
         self,
@@ -501,18 +546,14 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
         precomputed_geom: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
         return_balance: bool = False,
     ) -> PanelOutlet | tuple[PanelOutlet, torch.Tensor]:
-        if precomputed_geom is None:
-            geom_feat, global_cond, _, _ = build_geometry_features(
-                geom, alpha_deg, mach, reynolds=1e6, feature_version=self.feature_version
-            )
-        else:
-            geom_feat, global_cond, _, _ = precomputed_geom
-        inviscid_cond = global_cond[:, : self.inviscid_cond_dim]
+        work_geom, geom_feat, inviscid_cond, alpha_g_deg, beta = self.build_surrogate_inputs(
+            geom, alpha_deg, mach, precomputed_geom=precomputed_geom
+        )
         cond_exp = inviscid_cond[:, None, :].expand(-1, geom_feat.shape[1], -1)
         x_raw = torch.cat((geom_feat, cond_exp), dim=-1)
         hidden, bal_mean = self.encode_trunk(
             x_raw,
-            geom,
+            work_geom,
             global_cond=inviscid_cond,
             use_k3=self.use_local_k3,
             include_normal_dot=self.include_normal_dot,
@@ -520,18 +561,20 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
         )
 
         raw_out = self.head(hidden) * self.out_std.to(hidden) + self.out_mean.to(hidden)
-        valid_2d = geom.valid.to(dtype=hidden.dtype)
+        valid_2d = work_geom.valid.to(dtype=hidden.dtype)
         valid_f = valid_2d.unsqueeze(-1)
         cp = raw_out[..., 0] * valid_2d
         u_raw = raw_out[..., 1:4]
-        u_tan = (u_raw - (u_raw * geom.normals).sum(dim=-1, keepdim=True) * geom.normals) * valid_f
+        u_tan = (u_raw - (u_raw * work_geom.normals).sum(dim=-1, keepdim=True) * work_geom.normals) * valid_f
         phi_out: torch.Tensor | None = None
         if self.predict_phi:
             phi_raw = raw_out[..., 4] * valid_2d
-            w_a = (geom.areas * valid_2d).clamp_min(0.0)
+            w_a = (work_geom.areas * valid_2d).clamp_min(0.0)
             phi_mean = (phi_raw * w_a).sum(dim=1, keepdim=True) / w_a.sum(dim=1, keepdim=True).clamp_min(1e-12)
             phi_out = (phi_raw - phi_mean) * valid_2d
         outlet = PanelOutlet(cp=cp, u_e=u_tan, phi=phi_out)
+        if self.gothert_wrapper:
+            outlet = gothert_pullback_outlet(outlet, geom, alpha_deg, alpha_g_deg, beta)
         if return_balance:
             return outlet, bal_mean
         return outlet

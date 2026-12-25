@@ -1594,3 +1594,112 @@ def extract_mesh_wake_seam_meta(
         "te_comp_id": torch.zeros((0,), dtype=torch.long),
         "te_valid": torch.zeros((0,), dtype=torch.bool),
     }
+
+
+def gothert_transform_surface_geometry(
+    geom: SurfaceGeometry,
+    alpha_deg: float | torch.Tensor,
+    mach: float | torch.Tensor,
+) -> tuple[SurfaceGeometry, torch.Tensor, torch.Tensor]:
+    """Differentiable 3D Göthert coordinate contraction ``(x', y', z') = (x, beta*y, beta*z)``.
+
+    Matches ``panel.compressibility.gothert_transform_mesh`` and ``gothert_alpha_deg`` exactly
+    while remaining C^inf differentiable w.r.t. vertex positions, ``alpha_deg``, and ``mach``.
+    Returns ``(geom_g, alpha_g_deg, beta)``.
+    """
+    bsz = geom.centers.shape[0]
+    dtype, device = geom.centers.dtype, geom.centers.device
+    m = _as_batch_1d(mach, bsz, dtype=dtype, device=device)
+    a_deg = _as_batch_1d(alpha_deg, bsz, dtype=dtype, device=device)
+    beta = torch.sqrt((1.0 - m * m).clamp_min(1e-6))
+    s = torch.stack((torch.ones_like(beta), beta, beta), dim=-1)  # [B, 3]
+
+    # Exact cofactor transform for area-weighted normals under diag(1, beta, beta):
+    #   (A' n') = (beta^2 n_x, beta n_y, beta n_z) * A.
+    n = geom.normals
+    an_vec = geom.areas.unsqueeze(-1) * torch.stack(
+        (
+            (beta * beta)[:, None] * n[..., 0],
+            beta[:, None] * n[..., 1],
+            beta[:, None] * n[..., 2],
+        ),
+        dim=-1,
+    )
+    areas_g_raw = torch.linalg.norm(an_vec, dim=-1)
+    valid_2d = geom.valid
+    normals_g = torch.where(
+        valid_2d.unsqueeze(-1),
+        an_vec / areas_g_raw.clamp_min(1e-30).unsqueeze(-1),
+        n,
+    )
+    areas_g = torch.where(valid_2d, areas_g_raw, torch.zeros_like(areas_g_raw))
+
+    centers_g = geom.centers * s[:, None, :]
+    ref_area_g = geom.ref_area * beta
+    ref_point_g = geom.ref_point * s
+    te_pos_a_g = (geom.te_pos_a * s[:, None, :]) if geom.te_pos_a is not None else None
+    te_pos_b_g = (geom.te_pos_b * s[:, None, :]) if geom.te_pos_b is not None else None
+
+    alpha_g_deg = torch.rad2deg(torch.atan(beta * torch.tan(torch.deg2rad(a_deg))))
+    geom_g = SurfaceGeometry(
+        centers=centers_g,
+        normals=normals_g,
+        areas=areas_g,
+        neighbors=geom.neighbors,
+        neighbor_mask=geom.neighbor_mask,
+        valid=geom.valid,
+        ref_area=ref_area_g,
+        ref_chord=geom.ref_chord,
+        ref_length=geom.ref_length,
+        ref_point=ref_point_g,
+        component_id=geom.component_id,
+        symmetry_factor=geom.symmetry_factor,
+        te_top_face=geom.te_top_face,
+        te_bot_face=geom.te_bot_face,
+        te_pos_a=te_pos_a_g,
+        te_pos_b=te_pos_b_g,
+        te_comp_id=geom.te_comp_id,
+        te_valid=geom.te_valid,
+    )
+    return geom_g, alpha_g_deg, beta
+
+
+def gothert_pullback_outlet(
+    outlet_g: PanelOutlet,
+    phys_geom: SurfaceGeometry,
+    alpha_deg: float | torch.Tensor,
+    alpha_g_deg: torch.Tensor,
+    beta: torch.Tensor,
+) -> PanelOutlet:
+    """Pull an incompressible Göthert-space ``PanelOutlet`` back to physical compressible space.
+
+    Matches ``panel.compressibility.apply_gothert_loads`` and
+    ``panel.neural.exact_bridge._gothert_velocity_to_physical`` exactly.
+    """
+    bsz = phys_geom.centers.shape[0]
+    dtype, device = outlet_g.cp.dtype, outlet_g.cp.device
+    valid_2d = phys_geom.valid.to(dtype=dtype)
+    valid_f = valid_2d.unsqueeze(-1)
+    beta_t = beta.to(dtype=dtype, device=device)
+    ag_rad = torch.deg2rad(alpha_g_deg.to(dtype=dtype, device=device))
+    a_rad = torch.deg2rad(_as_batch_1d(alpha_deg, bsz, dtype=dtype, device=device))
+
+    inv_b = 1.0 / beta_t
+    inv_b2 = inv_b * inv_b
+    cp_phys = (outlet_g.cp * inv_b2[:, None]) * valid_2d
+
+    u_inf_phys = torch.stack((torch.cos(a_rad), torch.zeros_like(a_rad), torch.sin(a_rad)), dim=-1)
+    u_inf_g = torch.stack((torch.cos(ag_rad), torch.zeros_like(ag_rad), torch.sin(ag_rad)), dim=-1)
+    u_scale = torch.stack((inv_b2, inv_b, inv_b), dim=-1)
+    u_phys_raw = u_inf_phys[:, None, :] + (outlet_g.u_e - u_inf_g[:, None, :]) * u_scale[:, None, :]
+    n_phys = phys_geom.normals.to(dtype=dtype)
+    u_e_phys = (u_phys_raw - (u_phys_raw * n_phys).sum(dim=-1, keepdim=True) * n_phys) * valid_f
+
+    phi_phys: torch.Tensor | None = None
+    if outlet_g.phi is not None:
+        phi_raw = (outlet_g.phi * inv_b2[:, None]) * valid_2d
+        w_a = (phys_geom.areas.to(dtype=dtype) * valid_2d).clamp_min(0.0)
+        phi_mean = (phi_raw * w_a).sum(dim=1, keepdim=True) / w_a.sum(dim=1, keepdim=True).clamp_min(1e-12)
+        phi_phys = (phi_raw - phi_mean) * valid_2d
+
+    return PanelOutlet(cp=cp_phys, u_e=u_e_phys, phi=phi_phys)

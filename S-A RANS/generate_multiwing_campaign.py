@@ -50,6 +50,16 @@ from tools.neural.freeass_sampler import (  # noqa: E402
     compute_reference_geometry_from_components,
     sample_freeass_aircraft_spec,
 )
+from doe_gap_sampler import (  # noqa: E402
+    FAMILY_QUOTA_MAP,
+    FAMILY_TO_REGIME,
+    TARGET_FAMILIES,
+    assign_subcritical_flow_conditions,
+    build_d0_empirical_anchors,
+    refine_subcritical_aoa_with_dpanel,
+    run_candidate_screening,
+    select_geometries_conditional_maxpro,
+)
 
 # Physical constants for Sutherland ideal-gas freestream state
 MU_REF_PAS = 1.716e-5
@@ -58,6 +68,9 @@ S_SUTH_K = 110.4
 GAMMA_AIR = 1.4
 R_GAS_J_KGK = 287.058
 DEFAULT_T_INF_K = 288.15  # ISA sea-level static temperature
+DEFAULT_TARGET_YPLUS = 30.0
+DEFAULT_PRISM_STRETCH = 1.25
+DEFAULT_MAX_VOLUME_CELLS = 3_000_000
 
 # Campaign geometry slots (23 geometries -> exactly 100 S-A RANS snapshots)
 # Split policy: pure 5-fold CV (all 23 geometries / 100 snapshots directly assigned to
@@ -142,12 +155,17 @@ def compute_freestream_si(
     ref_chord_m: float,
     *,
     T_inf_K: float = DEFAULT_T_INF_K,
+    target_yplus: float = DEFAULT_TARGET_YPLUS,
+    prism_stretch: float = DEFAULT_PRISM_STRETCH,
 ) -> dict[str, float]:
-    """Compute exact SI freestream quantities to match (M, Re_c) under Sutherland ideal-gas air."""
+    """Compute exact SI freestream quantities and y+~30 prism stack sizing under Sutherland ideal-gas air."""
     M = float(mach)
     Re = float(reynolds)
     c_ref = max(float(ref_chord_m), 1e-6)
     T = float(T_inf_K)
+    y_tgt = max(float(target_yplus), 0.5)
+    stretch = max(float(prism_stretch), 1.05)
+
     a_inf = math.sqrt(GAMMA_AIR * R_GAS_J_KGK * T)
     U_inf = M * a_inf
     mu_inf = sutherland_viscosity(T)
@@ -159,10 +177,20 @@ def compute_freestream_si(
     cf_est = (2.0 * math.log10(max(Re, 1.0e5)) - 0.65) ** (-2.3)
     tau_w = q_inf * cf_est
     u_tau = math.sqrt(tau_w / max(rho_inf, 1e-30))
-    # Wall distance to first cell centroid for y+ = 1.0
+    # Wall distance to first cell centroid for y+ = 1.0 (kept for physical reference)
     y_plus1_centroid_m = mu_inf / max(rho_inf * u_tau, 1e-30)
-    # Full first-prism-layer thickness is ~2 * centroid distance
-    prism_first_layer_thickness_m = 2.0 * y_plus1_centroid_m
+    # Wall distance to first cell centroid for target y+ (~30.0 log-law wall-function region)
+    first_layer_y_m_target = y_tgt * y_plus1_centroid_m
+    # Full first-prism-layer cell thickness is ~2 * centroid distance
+    prism_first_layer_thickness_m = 2.0 * first_layer_y_m_target
+    # Boundary-layer thickness estimate (turbulent flat plate delta99 ~ 0.37 c Re^-0.2)
+    delta99_est_m = 0.37 * c_ref * (max(Re, 1.0e5) ** -0.2)
+    target_total = 1.15 * delta99_est_m
+    raw_layers = math.log(
+        1.0 + (stretch - 1.0) * target_total / max(prism_first_layer_thickness_m, 1e-12)
+    ) / math.log(stretch)
+    prism_layers = int(min(16, max(10, round(raw_layers))))
+    prism_total_thickness_m = prism_first_layer_thickness_m * ((stretch ** prism_layers) - 1.0) / (stretch - 1.0)
 
     return {
         "T_inf_K": T,
@@ -173,8 +201,14 @@ def compute_freestream_si(
         "mu_inf_Pas": mu_inf,
         "q_inf_Pa": q_inf,
         "cf_est_schlichting": cf_est,
+        "target_yplus": y_tgt,
         "first_layer_y_m_for_yplus1": y_plus1_centroid_m,
+        "first_layer_y_m_target": first_layer_y_m_target,
         "prism_first_layer_thickness_m": prism_first_layer_thickness_m,
+        "prism_stretch": stretch,
+        "prism_layers": prism_layers,
+        "prism_total_thickness_m": prism_total_thickness_m,
+        "delta99_est_m": delta99_est_m,
         "mach_check": U_inf / a_inf,
         "reynolds_check": rho_inf * U_inf * c_ref / mu_inf,
     }
@@ -364,173 +398,178 @@ def export_positive_y_step(geometry: Geometry3D, step_path: Path) -> dict[str, A
         step_path.unlink()
 
     with _gmsh_isolated_model(gmsh, "sa_rans_step_export"):
-        occ = gmsh.model.occ
+        prev_occ_unit = gmsh.option.getString("Geometry.OCCTargetUnit")
+        gmsh.option.setString("Geometry.OCCTargetUnit", "M")
+        try:
+            occ = gmsh.model.occ
 
-        def _make_occ_wire(ring: np.ndarray, *, sharp_te: bool, shift=None, scale_t: float = 1.0, scale_c: float = 1.0):
-            pts_r = ring.copy()
-            if scale_t != 1.0 or scale_c != 1.0:
-                ctr = pts_r.mean(axis=0)
-                pts_r = ctr[None, :] + float(scale_c) * (pts_r - ctr[None, :])
-            if shift is not None:
-                pts_r = pts_r + shift[None, :]
-            if sharp_te:
-                i_te = int(np.argmax(pts_r[:, 0]))
-                i_le = int(np.argmin(pts_r[:, 0]))
-                m = len(pts_r)
-                n_a = (i_le - i_te) % m
-                n_b = (i_te - i_le) % m
-                if n_a >= 2 and n_b >= 2:
-                    up_r = [pts_r[(i_te + k) % m] for k in range(n_a + 1)]
-                    lo_r = [pts_r[(i_le + k) % m] for k in range(n_b + 1)]
-                    pu = [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in up_r]
-                    pl = [pu[-1]] + [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in lo_r[1:-1]] + [pu[0]]
-                    return occ.addWire([occ.addBSpline(pu), occ.addBSpline(pl)])
-            pt_tags = [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in pts_r]
-            return occ.addWire([occ.addBSpline(pt_tags + [pt_tags[0]])])
+            def _make_occ_wire(ring: np.ndarray, *, sharp_te: bool, shift=None, scale_t: float = 1.0, scale_c: float = 1.0):
+                pts_r = ring.copy()
+                if scale_t != 1.0 or scale_c != 1.0:
+                    ctr = pts_r.mean(axis=0)
+                    pts_r = ctr[None, :] + float(scale_c) * (pts_r - ctr[None, :])
+                if shift is not None:
+                    pts_r = pts_r + shift[None, :]
+                if sharp_te:
+                    i_te = int(np.argmax(pts_r[:, 0]))
+                    i_le = int(np.argmin(pts_r[:, 0]))
+                    m = len(pts_r)
+                    n_a = (i_le - i_te) % m
+                    n_b = (i_te - i_le) % m
+                    if n_a >= 2 and n_b >= 2:
+                        up_r = [pts_r[(i_te + k) % m] for k in range(n_a + 1)]
+                        lo_r = [pts_r[(i_le + k) % m] for k in range(n_b + 1)]
+                        pu = [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in up_r]
+                        pl = [pu[-1]] + [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in lo_r[1:-1]] + [pu[0]]
+                        return occ.addWire([occ.addBSpline(pu), occ.addBSpline(pl)])
+                pt_tags = [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in pts_r]
+                return occ.addWire([occ.addBSpline(pt_tags + [pt_tags[0]])])
 
-        solids: list[tuple[int, int]] = []
-        for idx, info in enumerate(raw_infos):
-            secs = solid_secs[idx]
-            if len(secs) > 10:
-                le_s = info["le_arr"]
-                te_s = info["te_arr"]
-                n_s = len(secs)
-                keep_idx: set[int] = {0, n_s - 1}
-                for j_s in range(1, n_s - 1):
-                    v0_l = le_s[j_s] - le_s[j_s - 1]
-                    v1_l = le_s[j_s + 1] - le_s[j_s]
-                    v0_t = te_s[j_s] - te_s[j_s - 1]
-                    v1_t = te_s[j_s + 1] - te_s[j_s]
-                    n0_l, n1_l = float(np.linalg.norm(v0_l)), float(np.linalg.norm(v1_l))
-                    n0_t, n1_t = float(np.linalg.norm(v0_t)), float(np.linalg.norm(v1_t))
-                    ang_l = math.acos(float(np.clip(np.dot(v0_l, v1_l) / max(n0_l * n1_l, 1e-12), -1.0, 1.0)))
-                    ang_t = math.acos(float(np.clip(np.dot(v0_t, v1_t) / max(n0_t * n1_t, 1e-12), -1.0, 1.0)))
-                    if max(ang_l, ang_t) > math.radians(8.0):
-                        keep_idx.add(j_s)
-                if len(keep_idx) > 9:
-                    mid_sorted = sorted(k for k in keep_idx if k not in (0, n_s - 1))
-                    pick = [mid_sorted[int(round(q * (len(mid_sorted) - 1) / 6.0))] for q in range(7)]
-                    keep_idx = {0, n_s - 1, *pick}
+            solids: list[tuple[int, int]] = []
+            for idx, info in enumerate(raw_infos):
+                secs = solid_secs[idx]
+                if len(secs) > 10:
+                    le_s = info["le_arr"]
+                    te_s = info["te_arr"]
+                    n_s = len(secs)
+                    keep_idx: set[int] = {0, n_s - 1}
+                    for j_s in range(1, n_s - 1):
+                        v0_l = le_s[j_s] - le_s[j_s - 1]
+                        v1_l = le_s[j_s + 1] - le_s[j_s]
+                        v0_t = te_s[j_s] - te_s[j_s - 1]
+                        v1_t = te_s[j_s + 1] - te_s[j_s]
+                        n0_l, n1_l = float(np.linalg.norm(v0_l)), float(np.linalg.norm(v1_l))
+                        n0_t, n1_t = float(np.linalg.norm(v0_t)), float(np.linalg.norm(v1_t))
+                        ang_l = math.acos(float(np.clip(np.dot(v0_l, v1_l) / max(n0_l * n1_l, 1e-12), -1.0, 1.0)))
+                        ang_t = math.acos(float(np.clip(np.dot(v0_t, v1_t) / max(n0_t * n1_t, 1e-12), -1.0, 1.0)))
+                        if max(ang_l, ang_t) > math.radians(8.0):
+                            keep_idx.add(j_s)
+                    if len(keep_idx) > 9:
+                        mid_sorted = sorted(k for k in keep_idx if k not in (0, n_s - 1))
+                        pick = [mid_sorted[int(round(q * (len(mid_sorted) - 1) / 6.0))] for q in range(7)]
+                        keep_idx = {0, n_s - 1, *pick}
+                    else:
+                        ctrs_s = np.asarray([s.mean(axis=0) for s in secs], dtype=np.float64)
+                        arc_s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(ctrs_s, axis=0), axis=1))]
+                        tot_s = float(arc_s[-1])
+                        if tot_s > 1e-12:
+                            need = max(0, 9 - len(keep_idx))
+                            for t_q in np.linspace(0.0, tot_s, need + 2)[1:-1]:
+                                cand_i = int(np.argmin(np.abs(arc_s - t_q)))
+                                if len(keep_idx) < 9:
+                                    keep_idx.add(cand_i)
+                    secs = [secs[k_i] for k_i in sorted(keep_idx)]
+                wires = []
+                if info["is_foil"]:
+                    p0 = foil_end_plugs.get((idx, 0))
+                    if p0 is not None:
+                        wires.append(_make_occ_wire(secs[0], sharp_te=True, shift=p0[0], scale_t=p0[1], scale_c=p0[2]))
+                    for ring in secs:
+                        wires.append(_make_occ_wire(ring, sharp_te=True))
+                    p1 = foil_end_plugs.get((idx, 1))
+                    if p1 is not None:
+                        wires.append(_make_occ_wire(secs[-1], sharp_te=True, shift=p1[0], scale_t=p1[1], scale_c=p1[2]))
                 else:
-                    ctrs_s = np.asarray([s.mean(axis=0) for s in secs], dtype=np.float64)
-                    arc_s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(ctrs_s, axis=0), axis=1))]
-                    tot_s = float(arc_s[-1])
-                    if tot_s > 1e-12:
-                        need = max(0, 9 - len(keep_idx))
-                        for t_q in np.linspace(0.0, tot_s, need + 2)[1:-1]:
-                            cand_i = int(np.argmin(np.abs(arc_s - t_q)))
-                            if len(keep_idx) < 9:
-                                keep_idx.add(cand_i)
-                secs = [secs[k_i] for k_i in sorted(keep_idx)]
-            wires = []
-            if info["is_foil"]:
-                p0 = foil_end_plugs.get((idx, 0))
-                if p0 is not None:
-                    wires.append(_make_occ_wire(secs[0], sharp_te=True, shift=p0[0], scale_t=p0[1], scale_c=p0[2]))
-                for ring in secs:
-                    wires.append(_make_occ_wire(ring, sharp_te=True))
-                p1 = foil_end_plugs.get((idx, 1))
-                if p1 is not None:
-                    wires.append(_make_occ_wire(secs[-1], sharp_te=True, shift=p1[0], scale_t=p1[1], scale_c=p1[2]))
-            else:
-                for ring in secs:
-                    wires.append(_make_occ_wire(ring, sharp_te=False))
-            for s in occ.addThruSections(wires, makeSolid=True, makeRuled=True):
-                if s[0] == 3:
-                    solids.append(s)
-                    if info["y_cent"] < -1e-3 * scale_m and mirror_twin_needed[idx]:
-                        cp_s = occ.copy([s])
-                        occ.mirror(cp_s, 0, 1, 0, 0)
-                        solids.extend([c for c in cp_s if c[0] == 3])
+                    for ring in secs:
+                        wires.append(_make_occ_wire(ring, sharp_te=False))
+                for s in occ.addThruSections(wires, makeSolid=True, makeRuled=True):
+                    if s[0] == 3:
+                        solids.append(s)
+                        if info["y_cent"] < -1e-3 * scale_m and mirror_twin_needed[idx]:
+                            cp_s = occ.copy([s])
+                            occ.mirror(cp_s, 0, 1, 0, 0)
+                            solids.extend([c for c in cp_s if c[0] == 3])
 
-        if not solids:
-            raise ValueError("No valid OCC solids built from Geometry3D")
-        occ.synchronize()
-
-        bbs = [occ.getBoundingBox(d_s, t_s) for d_s, t_s in solids]
-        bb = (
-            min(b[0] for b in bbs), min(b[1] for b in bbs), min(b[2] for b in bbs),
-            max(b[3] for b in bbs), max(b[4] for b in bbs), max(b[5] for b in bbs),
-        )
-        pad = max(scale_m, 1.0)
-        y_pos_len = max(abs(bb[4]), scale_m) + 2.0 * pad
-
-        # Explicit positive-y half-space clipping via occ.addBox + occ.intersect
-        half_solids: list[tuple[int, int]] = []
-        for s_ent in solids:
-            s_bb = occ.getBoundingBox(s_ent[0], s_ent[1])
-            if float(s_bb[4]) <= tol:
-                occ.remove([s_ent], recursive=True)
-                continue
-            if float(s_bb[1]) < -tol:
-                half_box = occ.addBox(
-                    bb[0] - pad, 0.0, bb[2] - pad,
-                    (bb[3] - bb[0]) + 2.0 * pad, y_pos_len, (bb[5] - bb[2]) + 2.0 * pad,
-                )
-                clipped, _ = occ.intersect([s_ent], [(3, half_box)], removeObject=True, removeTool=True)
-                half_solids.extend([c for c in clipped if c[0] == 3])
-            else:
-                half_solids.append(s_ent)
-
-        if not half_solids:
-            raise ValueError("No y >= 0 solids remained after OCC half-space intersect")
-        occ.synchronize()
-
-        half_vol = half_solids[:1]
-        for nxt_s in half_solids[1:]:
-            half_vol, _ = occ.fuse(half_vol, [nxt_s], removeObject=True, removeTool=True)
+            if not solids:
+                raise ValueError("No valid OCC solids built from Geometry3D")
             occ.synchronize()
-        occ.removeAllDuplicates()
-        occ.synchronize()
 
-        # Verify positive finite solid volume and valid y >= 0 bounding box
-        vols = [float(occ.getMass(dim, tag)) for dim, tag in half_vol if dim == 3]
-        total_vol = float(sum(vols))
-        if not vols or not math.isfinite(total_vol) or total_vol <= 1e-9:
-            raise ValueError(f"Invalid OCC solid volume after fuse: vols={vols}, total={total_vol}")
-
-        vbbs = [occ.getBoundingBox(dim, tag) for dim, tag in half_vol if dim == 3]
-        occ_bbox_min = [min(b[0] for b in vbbs), min(b[1] for b in vbbs), min(b[2] for b in vbbs)]
-        occ_bbox_max = [max(b[3] for b in vbbs), max(b[4] for b in vbbs), max(b[5] for b in vbbs)]
-        if not all(math.isfinite(v) for v in (*occ_bbox_min, *occ_bbox_max)):
-            raise ValueError(f"Non-finite OCC bounding box: min={occ_bbox_min}, max={occ_bbox_max}")
-
-        surfs = gmsh.model.getBoundary(half_vol, combined=True, oriented=False)
-        n_surfs = sum(1 for d, _ in surfs if d == 2)
-        edges = gmsh.model.getBoundary(surfs, combined=False, oriented=False)
-        n_edges = len({abs(t) for d, t in edges if d == 1})
-
-        # Write clean B-Rep STEP before running exact trimmed-surface bounding-box verification
-        gmsh.write(str(step_path))
-
-        # Verify exact trimmed boundary-triangle coordinates (OCC Bnd_Box and untrimmed 0D seam
-        # control points can lie at y < 0 even after exact y >= 0 half-space clipping).
-        gmsh.option.setNumber("Mesh.Algorithm", 6)
-        gmsh.option.setNumber("Mesh.MeshSizeMin", max(0.02 * scale_m, 1e-4))
-        gmsh.option.setNumber("Mesh.MeshSizeMax", max(0.15 * scale_m, 1e-3))
-        gmsh.model.mesh.generate(2)
-        ntags, ncoords, _ = gmsh.model.mesh.getNodes()
-        n_map = {int(t): i for i, t in enumerate(ntags)}
-        all_pts = np.asarray(ncoords, dtype=np.float64).reshape(-1, 3)
-        used_idx: list[int] = []
-        for dim_b, tag_b in surfs:
-            if dim_b != 2:
-                continue
-            _, enodes = gmsh.model.mesh.getElementsByType(2, abs(tag_b))
-            if len(enodes):
-                used_idx.extend(n_map[int(v)] for v in enodes)
-        if not used_idx:
-            raise ValueError("Verification tessellation of half-model STEP returned zero boundary triangles")
-        chk_pts = all_pts[np.unique(np.asarray(used_idx, dtype=np.int64))]
-        bbox_min = [float(v) for v in chk_pts.min(axis=0)]
-        bbox_max = [float(v) for v in chk_pts.max(axis=0)]
-        if bbox_min[1] < -max(2.0 * tol, 1e-4 * scale_m):
-            raise ValueError(
-                f"Half-model STEP violates y >= 0 (exact boundary triangles): "
-                f"min_y={bbox_min[1]:.6g}, occ_min_y={occ_bbox_min[1]:.6g} (tol={tol:.6g})"
+            bbs = [occ.getBoundingBox(d_s, t_s) for d_s, t_s in solids]
+            bb = (
+                min(b[0] for b in bbs), min(b[1] for b in bbs), min(b[2] for b in bbs),
+                max(b[3] for b in bbs), max(b[4] for b in bbs), max(b[5] for b in bbs),
             )
-        if bbox_max[1] <= tol:
-            raise ValueError(f"Half-model STEP has degenerate +y span: max_y={bbox_max[1]}")
+            pad = max(scale_m, 1.0)
+            y_pos_len = max(abs(bb[4]), scale_m) + 2.0 * pad
+
+            # Explicit positive-y half-space clipping via occ.addBox + occ.intersect
+            half_solids: list[tuple[int, int]] = []
+            for s_ent in solids:
+                s_bb = occ.getBoundingBox(s_ent[0], s_ent[1])
+                if float(s_bb[4]) <= tol:
+                    occ.remove([s_ent], recursive=True)
+                    continue
+                if float(s_bb[1]) < -tol:
+                    half_box = occ.addBox(
+                        bb[0] - pad, 0.0, bb[2] - pad,
+                        (bb[3] - bb[0]) + 2.0 * pad, y_pos_len, (bb[5] - bb[2]) + 2.0 * pad,
+                    )
+                    clipped, _ = occ.intersect([s_ent], [(3, half_box)], removeObject=True, removeTool=True)
+                    half_solids.extend([c for c in clipped if c[0] == 3])
+                else:
+                    half_solids.append(s_ent)
+
+            if not half_solids:
+                raise ValueError("No y >= 0 solids remained after OCC half-space intersect")
+            occ.synchronize()
+
+            half_vol = half_solids[:1]
+            for nxt_s in half_solids[1:]:
+                half_vol, _ = occ.fuse(half_vol, [nxt_s], removeObject=True, removeTool=True)
+                occ.synchronize()
+            occ.removeAllDuplicates()
+            occ.synchronize()
+
+            # Verify positive finite solid volume and valid y >= 0 bounding box
+            vols = [float(occ.getMass(dim, tag)) for dim, tag in half_vol if dim == 3]
+            total_vol = float(sum(vols))
+            if not vols or not math.isfinite(total_vol) or total_vol <= 1e-9:
+                raise ValueError(f"Invalid OCC solid volume after fuse: vols={vols}, total={total_vol}")
+
+            vbbs = [occ.getBoundingBox(dim, tag) for dim, tag in half_vol if dim == 3]
+            occ_bbox_min = [min(b[0] for b in vbbs), min(b[1] for b in vbbs), min(b[2] for b in vbbs)]
+            occ_bbox_max = [max(b[3] for b in vbbs), max(b[4] for b in vbbs), max(b[5] for b in vbbs)]
+            if not all(math.isfinite(v) for v in (*occ_bbox_min, *occ_bbox_max)):
+                raise ValueError(f"Non-finite OCC bounding box: min={occ_bbox_min}, max={occ_bbox_max}")
+
+            surfs = gmsh.model.getBoundary(half_vol, combined=True, oriented=False)
+            n_surfs = sum(1 for d, _ in surfs if d == 2)
+            edges = gmsh.model.getBoundary(surfs, combined=False, oriented=False)
+            n_edges = len({abs(t) for d, t in edges if d == 1})
+
+            # Write clean B-Rep STEP before running exact trimmed-surface bounding-box verification
+            gmsh.write(str(step_path))
+
+            # Verify exact trimmed boundary-triangle coordinates (OCC Bnd_Box and untrimmed 0D seam
+            # control points can lie at y < 0 even after exact y >= 0 half-space clipping).
+            gmsh.option.setNumber("Mesh.Algorithm", 6)
+            gmsh.option.setNumber("Mesh.MeshSizeMin", max(0.02 * scale_m, 1e-4))
+            gmsh.option.setNumber("Mesh.MeshSizeMax", max(0.15 * scale_m, 1e-3))
+            gmsh.model.mesh.generate(2)
+            ntags, ncoords, _ = gmsh.model.mesh.getNodes()
+            n_map = {int(t): i for i, t in enumerate(ntags)}
+            all_pts = np.asarray(ncoords, dtype=np.float64).reshape(-1, 3)
+            used_idx: list[int] = []
+            for dim_b, tag_b in surfs:
+                if dim_b != 2:
+                    continue
+                _, enodes = gmsh.model.mesh.getElementsByType(2, abs(tag_b))
+                if len(enodes):
+                    used_idx.extend(n_map[int(v)] for v in enodes)
+            if not used_idx:
+                raise ValueError("Verification tessellation of half-model STEP returned zero boundary triangles")
+            chk_pts = all_pts[np.unique(np.asarray(used_idx, dtype=np.int64))]
+            bbox_min = [float(v) for v in chk_pts.min(axis=0)]
+            bbox_max = [float(v) for v in chk_pts.max(axis=0)]
+            if bbox_min[1] < -max(2.0 * tol, 1e-4 * scale_m):
+                raise ValueError(
+                    f"Half-model STEP violates y >= 0 (exact boundary triangles): "
+                    f"min_y={bbox_min[1]:.6g}, occ_min_y={occ_bbox_min[1]:.6g} (tol={tol:.6g})"
+                )
+            if bbox_max[1] <= tol:
+                raise ValueError(f"Half-model STEP has degenerate +y span: max_y={bbox_max[1]}")
+        finally:
+            gmsh.option.setString("Geometry.OCCTargetUnit", prev_occ_unit)
 
     if not step_path.is_file() or step_path.stat().st_size < 1000:
         raise RuntimeError(f"Exported STEP missing or unexpectedly small: {step_path}")
@@ -641,8 +680,14 @@ def _write_csv(csv_path: Path, cases: list[dict[str, Any]]) -> None:
         "U_inf_mps",
         "mu_inf_Pas",
         "q_inf_Pa",
+        "target_yplus",
         "first_layer_y_m_for_yplus1",
+        "first_layer_y_m_target",
         "prism_first_layer_thickness_m",
+        "prism_layers",
+        "prism_stretch",
+        "prism_total_thickness_m",
+        "airframe_extent_m",
         "ref_area",
         "ref_chord",
         "ref_x",
@@ -676,8 +721,14 @@ def _write_csv(csv_path: Path, cases: list[dict[str, Any]]) -> None:
                     "U_inf_mps": c["U_inf_mps"],
                     "mu_inf_Pas": c["mu_inf_Pas"],
                     "q_inf_Pa": c["q_inf_Pa"],
+                    "target_yplus": c["target_yplus"],
                     "first_layer_y_m_for_yplus1": c["first_layer_y_m_for_yplus1"],
+                    "first_layer_y_m_target": c["first_layer_y_m_target"],
                     "prism_first_layer_thickness_m": c["prism_first_layer_thickness_m"],
+                    "prism_layers": c["prism_layers"],
+                    "prism_stretch": c["prism_stretch"],
+                    "prism_total_thickness_m": c["prism_total_thickness_m"],
+                    "airframe_extent_m": c.get("airframe_extent_m", 4.0 * float(c["ref_chord"])),
                     "ref_area": c["ref_area"],
                     "ref_chord": c["ref_chord"],
                     "ref_x": rp[0],
@@ -695,219 +746,344 @@ def generate_campaign(
     out_dir: Path = SA_DIR,
     target_faces: int | None = None,
     max_retries: int = 0,
-    sobol_seed: int = 20261224,
+    sobol_seed: int = 20261225,
+    seeds_per_family: int = 8,
+    screen_workers: int = 6,
+    target_yplus: float = DEFAULT_TARGET_YPLUS,
+    prism_stretch: float = DEFAULT_PRISM_STRETCH,
     only_slots: set[str] | None = None,
-    reuse_existing_geoms: bool = True,
+    reuse_existing_geoms: bool = False,
 ) -> dict[str, Any]:
-    _verify_split_counts(CAMPAIGN_SLOTS)
-
+    """Generate the 25-geometry / 100-snapshot gap-filling multi-wing S-A RANS campaign."""
     geom_dir = out_dir / "geometries"
     geom_dir.mkdir(parents=True, exist_ok=True)
-    flow_pairs = _sample_sobol_flow_conditions(len(CAMPAIGN_SLOTS), seed=sobol_seed)
-    prev_geom_map: dict[str, dict[str, Any]] = {}
-    prev_manifest_path = out_dir / "manifest_100_cases.json"
-    if reuse_existing_geoms and prev_manifest_path.is_file():
-        try:
-            prev_doc = json.loads(prev_manifest_path.read_text(encoding="utf-8"))
-            prev_geom_map = {str(g["geom_id"]): g for g in prev_doc.get("geometries", [])}
-        except Exception:
-            prev_geom_map = {}
 
-    geometries_meta: list[dict[str, Any]] = []
-    cases_meta: list[dict[str, Any]] = []
-    failures: list[dict[str, Any]] = []
+    print(
+        f"[DoE] Stage 0: Building D0 empirical anchor cloud (13,234 planned cases) ...",
+        flush=True,
+    )
+    z0_full, w0, d0_summary = build_d0_empirical_anchors(seed=sobol_seed)
+    z0_geom = z0_full[:, [0, 1, 2, 3]]  # (AR, sweep_deg, eta_multi, i_wake)
 
-    for idx_s, slot_cfg in enumerate(CAMPAIGN_SLOTS):
-        slot_id = slot_cfg["slot"]
+    print(
+        f"[DoE] Stage 1: Screening {len(TARGET_FAMILIES) * seeds_per_family} pure-airframe candidates "
+        f"across {len(TARGET_FAMILIES)} families ({screen_workers} workers) ...",
+        flush=True,
+    )
+    good_cands, bad_cands = run_candidate_screening(
+        seeds_per_family=seeds_per_family,
+        base_seed=51000 + (sobol_seed % 997),
+        target_faces=target_faces,
+        workers=screen_workers,
+    )
+    print(
+        f"[DoE]   Screened: ok={len(good_cands)}, rejected={len(bad_cands)}",
+        flush=True,
+    )
+    selected_cands, stage1_diag = select_geometries_conditional_maxpro(
+        good_cands, z0_geom, w0, quotas=FAMILY_QUOTA_MAP, seed=sobol_seed
+    )
+    print(
+        f"[DoE]   Conditional MaxPro selected {len(selected_cands)} geoms: "
+        f"score={stage1_diag['cmaxpro_score_selected']:.4f} "
+        f"(vs naive={stage1_diag['cmaxpro_score_naive_first_seeds']:.4f}, "
+        f"impr={stage1_diag['cmaxpro_improvement_pct']:+.1f}%), "
+        f"AR={stage1_diag['ar_min_max_med'][0]:.2f}..{stage1_diag['ar_min_max_med'][1]:.2f} "
+        f"(med={stage1_diag['ar_min_max_med'][2]:.2f}, AR>5: {stage1_diag['ar_gt_5_count']}/25)",
+        flush=True,
+    )
+
+    # Export OCC STEP + DPanel half NPZ for each selected geometry; swap to backup candidate on OCC failure
+    used_keys = {(c["family"], c["seed"]) for c in selected_cands}
+    backups_by_fam: dict[str, list[dict[str, Any]]] = {f: [] for f in TARGET_FAMILIES}
+    for c in good_cands:
+        if (c["family"], c["seed"]) not in used_keys:
+            backups_by_fam[c["family"]].append(c)
+    for f in backups_by_fam:
+        backups_by_fam[f].sort(key=lambda r: (r["i_wake"], r["ar"]), reverse=True)
+
+    # Assign clean slot IDs per regime (A01..A06, B01..B08, C01..C06, D01..D05)
+    reg_counter = {"A": 0, "B": 0, "C": 0, "D": 0}
+    exported_entries: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = list(bad_cands)
+    active_files: set[str] = set()
+
+    for idx_sel, cand in enumerate(selected_cands):
+        fam = cand["family"]
+        reg = cand["regime"]
+        reg_counter[reg] += 1
+        slot_id = f"{reg}{reg_counter[reg]:02d}"
         if only_slots is not None and slot_id not in only_slots:
             continue
-        actual_fam = slot_cfg["actual_family"]
-        req_fam = slot_cfg["requested_family"]
-        base_seed = int(slot_cfg["seed"])
-        mach, reynolds = flow_pairs[idx_s]
 
+        trials = [cand] + backups_by_fam[fam]
         ok = False
         last_err: str | None = None
-        for attempt in range(max_retries + 1):
-            used_seed = base_seed + 100 * attempt
-            geom_id = f"{slot_id}_{actual_fam}_s{used_seed}"
+        for attempt, tr in enumerate(trials):
+            used_seed = int(tr["seed"])
+            geom_id = f"{slot_id}_{fam}_s{used_seed}"
             step_path = geom_dir / f"{geom_id}.step"
             npz_path = geom_dir / f"{geom_id}_dpanel_half.npz"
             try:
-                can_reuse = (
-                    reuse_existing_geoms
-                    and attempt == 0
-                    and step_path.is_file()
-                    and step_path.stat().st_size > 1000
-                    and npz_path.is_file()
-                    and npz_path.stat().st_size > 1000
+                raw_spec = sample_freeass_aircraft_spec(fam, seed=used_seed)
+                clean_spec = strip_actuator_disks(raw_spec)
+                if clean_spec["counts"]["propulsors"] != 0:
+                    raise RuntimeError("Actuator disks were not completely stripped")
+
+                geom3d = freeass_spec_to_geometry3d(clean_spec)
+                ref_area = float(clean_spec["reference_area"])
+                ref_chord = float(clean_spec["reference_chord"])
+                ref_point = [float(v) for v in clean_spec["reference_point"]]
+
+                step_info = export_positive_y_step(geom3d, step_path)
+                xyz_h, faces_h, mesh_meta = mesh_geometry_universal(
+                    geom3d,
+                    target_faces=target_faces,
+                    half_model=True,
+                    return_meta=True,
                 )
-                if can_reuse:
-                    with np.load(npz_path, allow_pickle=False) as d:
-                        xyz_chk = np.asarray(d["xyz"], dtype=np.float64)
-                        if float(xyz_chk[:, 1].min()) < -1e-6:
-                            raise ValueError(f"Cached NPZ violates y >= 0: min_y={xyz_chk[:, 1].min()}")
-                        ref_area = float(d["ref_area"])
-                        ref_chord = float(d["ref_chord"])
-                        ref_point = [float(v) for v in np.asarray(d["ref_point"], dtype=np.float64)]
-                        npz_info = {
-                            "n_verts": int(len(xyz_chk)),
-                            "n_faces_half": int(len(d["faces"])),
-                            "n_components": int(d["n_components"]) if "n_components" in d else 1,
-                            "watertight": bool(d["watertight"]) if "watertight" in d else False,
-                            "min_y": float(xyz_chk[:, 1].min()),
-                            "max_y": float(xyz_chk[:, 1].max()),
-                            "npz_bytes": int(npz_path.stat().st_size),
-                        }
-                    prev_g = prev_geom_map.get(geom_id) or {}
-                    step_info = dict(prev_g.get("step_diagnostics") or {"volume_m3": 1.0, "bbox_min": [0.0, 0.0, 0.0], "step_bytes": int(step_path.stat().st_size)})
-                    clean_spec = {
-                        "sampler_source": prev_g.get("sampler_source", "cached"),
-                        "stripped_actuator_disks": int(prev_g.get("stripped_actuator_disks", 0)),
-                        "counts": prev_g.get("counts", {"fuselages": 0, "wings": 0, "propulsors": 0}),
-                        "scale_m": float(prev_g.get("scale_m", 1.0)),
+                from panel.neural import build_panel_mesh, compact_surface_mesh
+
+                xyz_h, faces_h, _ = compact_surface_mesh(xyz_h, faces_h)
+                comp_id = np.asarray(mesh_meta.get("face_component_id", np.zeros(len(faces_h), dtype=np.int64)), dtype=np.int64)
+                pmesh = build_panel_mesh(
+                    xyz_h,
+                    faces_h,
+                    ref_area=ref_area,
+                    ref_chord=ref_chord,
+                    ref_point=tuple(ref_point),
+                    symmetry=True,
+                    component_id=comp_id,
+                )
+                npz_info = _save_dpanel_half_npz(
+                    npz_path,
+                    xyz_h,
+                    faces_h,
+                    mesh_meta,
+                    geom_id=geom_id,
+                    family=fam,
+                    regime=reg,
+                    ref_area=ref_area,
+                    ref_chord=ref_chord,
+                    ref_point=ref_point,
+                )
+                active_files.add(step_path.name)
+                active_files.add(npz_path.name)
+                tr_out = dict(tr)
+                tr_out.update(
+                    {
+                        "slot_id": slot_id,
+                        "geom_id": geom_id,
+                        "cv_fold": int(cand["cv_fold"]),
+                        "split": str(cand["split"]),
+                        "step_path": step_path,
+                        "npz_path": npz_path,
+                        "step_info": step_info,
+                        "npz_info": npz_info,
+                        "clean_spec": clean_spec,
+                        "xyz_h": xyz_h,
+                        "faces_h": faces_h,
+                        "comp_id": comp_id,
+                        "pmesh": pmesh,
                     }
-                else:
-                    raw_spec = sample_freeass_aircraft_spec(actual_fam, seed=used_seed)
-                    clean_spec = strip_actuator_disks(raw_spec)
-                    if clean_spec["counts"]["propulsors"] != 0:
-                        raise RuntimeError("Actuator disks were not completely stripped")
+                )
+                exported_entries.append(tr_out)
+                selected_cands[idx_sel] = {
+                    k: v for k, v in tr_out.items()
+                    if k not in ("step_path", "npz_path", "step_info", "npz_info", "clean_spec", "xyz_h", "faces_h", "comp_id", "pmesh")
+                }
+                ok = True
+                print(
+                    f"[EXPORT OK] {slot_id} ({fam}, seed={used_seed}, {cand['split']}): "
+                    f"AR={tr['ar']:.2f}, sweep={tr['sweep_deg']:.1f}°, eta={tr['eta_multi']:.2f}, "
+                    f"Iwake={tr['i_wake']:.3f}, vol={step_info['volume_m3']:.4f} m3, "
+                    f"STEP={step_info['step_bytes']/1024:.0f}KB, NPZ={npz_info['n_faces_half']}f",
+                    flush=True,
+                )
+                break
+            except Exception as exc:
+                last_err = f"{type(exc).__name__}: {exc}"
+                failures.append(
+                    {"slot": slot_id, "family": fam, "seed": used_seed, "attempt": attempt, "error": last_err}
+                )
+                print(f"[EXPORT FAIL] {slot_id} ({fam}, seed={used_seed}): {last_err}", flush=True)
+                for p in (step_path, npz_path):
+                    if p.exists():
+                        p.unlink()
+        if not ok:
+            raise RuntimeError(f"Slot {slot_id} ({fam}) failed OCC STEP export on all candidates: {last_err}")
 
-                    geom3d = freeass_spec_to_geometry3d(clean_spec)
-                    ref_area = float(clean_spec["reference_area"])
-                    ref_chord = float(clean_spec["reference_chord"])
-                    ref_point = [float(v) for v in clean_spec["reference_point"]]
+    # Stage 2: Subcritical Conditional MaxPro (M, log10Re) + 4-point AoA sweep per geometry
+    print(f"[DoE] Stage 2: Optimizing 25 (Mach, log10Re) & subcritical 4-AoA polar sweeps ...", flush=True)
+    flow_assign, stage2_diag = assign_subcritical_flow_conditions(
+        exported_entries, z0_full, w0, seed=sobol_seed
+    )
 
-                    step_info = export_positive_y_step(geom3d, step_path)
-                    xyz_h, faces_h, mesh_meta = mesh_geometry_universal(
-                        geom3d,
-                        target_faces=target_faces,
-                        half_model=True,
-                        return_meta=True,
-                    )
-                    npz_info = _save_dpanel_half_npz(
-                        npz_path,
-                        xyz_h,
-                        faces_h,
-                        mesh_meta,
-                        geom_id=geom_id,
-                        family=actual_fam,
-                        regime=slot_cfg["regime"],
-                        ref_area=ref_area,
-                        ref_chord=ref_chord,
-                        ref_point=ref_point,
-                    )
+    geometries_meta: list[dict[str, Any]] = []
+    cases_meta: list[dict[str, Any]] = []
+    for entry, (mach, reynolds, aoas_init, _a_max_init) in zip(exported_entries, flow_assign):
+        # Verify upper AoA (and Mach if needed) against actual DPanel Fixed-Wake + 3D Göthert local Mach q0.98 <= 0.90
+        aoas_fin, a_max_fin, mach_fin, q98_top, q995_top = refine_subcritical_aoa_with_dpanel(
+            entry["xyz_h"],
+            entry["faces_h"],
+            entry["comp_id"],
+            float(entry["ref_area"]),
+            float(entry["ref_chord"]),
+            list(entry["ref_point"]),
+            mach,
+            aoas_init,
+            pmesh=entry["pmesh"],
+        )
+        mach = float(mach_fin)
+        ref_area = float(entry["ref_area"])
+        ref_chord = float(entry["ref_chord"])
+        ref_point = [float(v) for v in entry["ref_point"]]
+        airframe_extent = float(entry["airframe_extent_m"])
+        fs = compute_freestream_si(
+            mach, reynolds, ref_chord, target_yplus=target_yplus, prism_stretch=prism_stretch
+        )
+        clean_spec = entry["clean_spec"]
+        geom_id = entry["geom_id"]
+        slot_id = entry["slot_id"]
+        fam = entry["family"]
+        reg = entry["regime"]
+        step_path = entry["step_path"]
+        npz_path = entry["npz_path"]
 
-                fs = compute_freestream_si(mach, reynolds, ref_chord)
-                g_rec: dict[str, Any] = {
+        g_rec: dict[str, Any] = {
+            "geom_id": geom_id,
+            "slot": slot_id,
+            "regime": reg,
+            "requested_family": fam,
+            "actual_family": fam,
+            "sampler_source": clean_spec.get("sampler_source", "unknown"),
+            "source_seed": int(entry["seed"]),
+            "split": entry["split"],
+            "cv_fold": int(entry["cv_fold"]),
+            "pure_airframe": True,
+            "stripped_actuator_disks": int(clean_spec["stripped_actuator_disks"]),
+            "counts": clean_spec["counts"],
+            "scale_m": float(clean_spec.get("scale_m", 1.0)),
+            "airframe_extent_m": airframe_extent,
+            "ref_area": ref_area,
+            "ref_chord": ref_chord,
+            "ref_point": ref_point,
+            "half_model": True,
+            "symmetry": True,
+            "symmetry_factor": 2.0,
+            "mach": mach,
+            "reynolds": reynolds,
+            "aoas_deg": [float(a) for a in aoas_fin],
+            "subcritical_envelope": {
+                "alpha_max_deg": float(a_max_fin),
+                "q98_local_mach_at_alpha_max": float(q98_top),
+                "q995_local_mach_at_alpha_max": float(q995_top),
+            },
+            "doe_descriptors": {
+                "ar": float(entry["ar"]),
+                "sweep_deg": float(entry["sweep_deg"]),
+                "eta_multi": float(entry["eta_multi"]),
+                "i_wake": float(entry["i_wake"]),
+                "n_components": int(entry["n_components"]),
+            },
+            "freestream_si": fs,
+            "step_file": f"geometries/{step_path.name}",
+            "dpanel_npz": f"geometries/{npz_path.name}",
+            "step_diagnostics": entry["step_info"],
+            "dpanel_mesh_diagnostics": entry["npz_info"],
+        }
+        geometries_meta.append(g_rec)
+
+        for aoa_idx, alpha_deg in enumerate(aoas_fin):
+            case_id = f"{geom_id}_a{alpha_deg:+05.1f}".replace("+", "p").replace("-", "m").replace(".", "d")
+            cases_meta.append(
+                {
+                    "case_id": case_id,
                     "geom_id": geom_id,
                     "slot": slot_id,
-                    "regime": slot_cfg["regime"],
-                    "requested_family": req_fam,
-                    "actual_family": actual_fam,
-                    "sampler_source": clean_spec.get("sampler_source", "unknown"),
-                    "source_seed": used_seed,
-                    "split": slot_cfg["split"],
-                    "cv_fold": int(slot_cfg["cv_fold"]),
-                    "pure_airframe": True,
-                    "stripped_actuator_disks": int(clean_spec["stripped_actuator_disks"]),
-                    "counts": clean_spec["counts"],
-                    "scale_m": float(clean_spec.get("scale_m", 1.0)),
+                    "regime": reg,
+                    "requested_family": fam,
+                    "actual_family": fam,
+                    "split": entry["split"],
+                    "cv_fold": int(entry["cv_fold"]),
+                    "aoa_index": aoa_idx,
+                    "alpha_deg": float(alpha_deg),
+                    "mach": mach,
+                    "reynolds": reynolds,
+                    "airframe_extent_m": airframe_extent,
+                    **fs,
                     "ref_area": ref_area,
                     "ref_chord": ref_chord,
                     "ref_point": ref_point,
                     "half_model": True,
                     "symmetry": True,
                     "symmetry_factor": 2.0,
-                    "mach": mach,
-                    "reynolds": reynolds,
-                    "freestream_si": fs,
+                    "pure_airframe": True,
                     "step_file": f"geometries/{step_path.name}",
                     "dpanel_npz": f"geometries/{npz_path.name}",
-                    "step_diagnostics": step_info,
-                    "dpanel_mesh_diagnostics": npz_info,
                 }
-                if "substitution_note" in slot_cfg:
-                    g_rec["substitution_note"] = slot_cfg["substitution_note"]
-                geometries_meta.append(g_rec)
+            )
+        print(
+            f"[FLOW] {slot_id} ({fam}): M={mach:.3f}, Re={reynolds:.2e}, aoas={list(aoas_fin)}, "
+            f"q98@{a_max_fin:.1f}°={q98_top:.3f} (q995={q995_top:.3f}), y+30_h1={fs['prism_first_layer_thickness_m']:.2e}m, "
+            f"layers={fs['prism_layers']}",
+            flush=True,
+        )
 
-                for aoa_idx, alpha_deg in enumerate(slot_cfg["aoas"]):
-                    case_id = f"{geom_id}_a{alpha_deg:+05.1f}".replace("+", "p").replace("-", "m").replace(".", "d")
-                    cases_meta.append(
-                        {
-                            "case_id": case_id,
-                            "geom_id": geom_id,
-                            "slot": slot_id,
-                            "regime": slot_cfg["regime"],
-                            "requested_family": req_fam,
-                            "actual_family": actual_fam,
-                            "split": slot_cfg["split"],
-                            "cv_fold": int(slot_cfg["cv_fold"]),
-                            "aoa_index": aoa_idx,
-                            "alpha_deg": float(alpha_deg),
-                            "mach": mach,
-                            "reynolds": reynolds,
-                            **fs,
-                            "ref_area": ref_area,
-                            "ref_chord": ref_chord,
-                            "ref_point": ref_point,
-                            "half_model": True,
-                            "symmetry": True,
-                            "symmetry_factor": 2.0,
-                            "pure_airframe": True,
-                            "step_file": f"geometries/{step_path.name}",
-                            "dpanel_npz": f"geometries/{npz_path.name}",
-                        }
-                    )
+    # Clean stale old geometry files only on full campaign regeneration
+    n_removed_stale = 0
+    if only_slots is None:
+        for p in geom_dir.iterdir():
+            if p.is_file() and (p.suffix in (".step", ".npz")) and p.name not in active_files:
+                p.unlink()
+                n_removed_stale += 1
 
-                print(
-                    f"[OK] {slot_id} ({req_fam}->{actual_fam}, seed={used_seed}, {slot_cfg['split']}/f{slot_cfg['cv_fold']}): "
-                    f"vol={step_info['volume_m3']:.4f} m3, min_y={step_info['bbox_min'][1]:.2e}, "
-                    f"STEP={step_info['step_bytes']/1024:.1f}KB, NPZ={npz_info['n_faces_half']}f "
-                    f"wt={npz_info['watertight']}, M={mach:.3f}, Re={reynolds:.2e}, y1+={fs['first_layer_y_m_for_yplus1']:.2e}m"
-                )
-                ok = True
-                break
-            except Exception as exc:
-                last_err = f"{type(exc).__name__}: {exc}"
-                failures.append(
-                    {
-                        "slot": slot_id,
-                        "requested_family": req_fam,
-                        "actual_family": actual_fam,
-                        "seed": used_seed,
-                        "attempt": attempt,
-                        "error": last_err,
-                    }
-                )
-                print(f"[FAIL] {slot_id} ({actual_fam}, seed={used_seed}, attempt={attempt}): {last_err}")
-                for p in (step_path, npz_path):
-                    if p.exists():
-                        p.unlink()
-
-        if not ok:
-            print(f"[UNRESOLVED] {slot_id} ({actual_fam}) failed all {max_retries + 1} attempt(s): {last_err}")
+    doe_report = {
+        "schema": "dpanel.sa_rans_doe_report.v1",
+        "method": "Two-Stage Physics-Guided Conditional MaxPro (Joseph, Gul & Ba 2015, Biometrika) + DPanel Fixed-Wake Subcritical Envelope",
+        "seed": int(sobol_seed),
+        "d0_summary": d0_summary,
+        "stage1_geometry_selection": stage1_diag,
+        "stage2_flow_assignment": stage2_diag,
+        "after_campaign_coverage": {
+            "n_geometries": len(geometries_meta),
+            "n_cases": len(cases_meta),
+            "n_families": len({g["actual_family"] for g in geometries_meta}),
+            "multi_component_geoms": sum(1 for g in geometries_meta if g["doe_descriptors"]["n_components"] >= 2),
+            "ar_gt_5_geoms": sum(1 for g in geometries_meta if g["doe_descriptors"]["ar"] > 5.0),
+            "high_subsonic_M_ge_0p50_cases": sum(1 for c in cases_meta if c["mach"] >= 0.50),
+            "high_subsonic_M_ge_0p50_alpha_lt_2_cases": sum(1 for c in cases_meta if c["mach"] >= 0.50 and c["alpha_deg"] < 2.0),
+            "low_re_log10_le_6p25_cases": sum(1 for c in cases_meta if math.log10(c["reynolds"]) <= 6.25),
+            "max_q98_local_mach_predicted": float(max(g["subcritical_envelope"]["q98_local_mach_at_alpha_max"] for g in geometries_meta)) if geometries_meta else 0.0,
+            "max_q995_local_mach_predicted": float(max(g["subcritical_envelope"]["q995_local_mach_at_alpha_max"] for g in geometries_meta)) if geometries_meta else 0.0,
+        },
+        "n_stale_geometry_files_removed": n_removed_stale,
+    }
 
     manifest: dict[str, Any] = {
-        "schema": "dpanel.sa_rans_campaign.v1",
-        "campaign_name": "multiwing_100_sa_rans",
+        "schema": "dpanel.sa_rans_campaign.v2",
+        "campaign_name": "multiwing_100_sa_rans_gap_maxpro",
+        "doe_method": "conditional_maxpro_subcritical_v1",
+        "target_yplus": float(target_yplus),
+        "max_volume_cells": DEFAULT_MAX_VOLUME_CELLS,
+        "meshing_strategy": "polyhedral_quad_dominant_parallel_prism_yplus30_hemisphere",
         "pure_airframe": True,
         "half_model": True,
         "symmetry": True,
         "symmetry_factor": 2.0,
         "available_freeass_families": list(ARCHETYPE_FAMILIES),
         "notes": [
+            "Two-stage Conditional MaxPro gap-filling DoE conditioned on 13,234 existing single-body RANS cases (see doe_gap_report.json).",
             "Pure airframe CFD: all actuator disks (component type == 2) stripped before CAD/mesh export.",
-            "Global positive-y symmetric half-model convention (y >= 0; y = 0 is Symmetry plane, NOT a wet wall).",
+            "Global positive-y symmetric half-model convention (y >= 0; y = 0 is Symmetry plane, hemispherical outer boundary is Freestream).",
+            "S-A turbulence with All-y+ wall treatment sized for y+ ~ 30 log-law wall functions (prism_first_layer_thickness_m = 2 * 30 * y_plus1_centroid).",
+            "Quad-Dominant Parallel Polyhedral volume mesh with EnhancedConformality and hard < 3,000,000 cell cap.",
             "All loads (CL, CD, CM_y) normalized by full-aircraft (ref_area, ref_chord, ref_point) with symmetry_factor=2.0.",
-            "freeAss ARCHETYPE_FAMILIES does not include 'detached_tandem'; slots A06 and A07 use 'canard_layout' (closest forward+aft two-wing archetype) and preserve requested_family='detached_tandem' transparently.",
-            "Sutherland air constants: mu_ref=1.716e-5 Pa*s, T_ref=273.15 K, S=110.4 K, gamma=1.4, R=287.058 J/(kg*K), T_inf=288.15 K.",
-            "first_layer_y_m_for_yplus1 is the centroid wall distance for y+=1 (Schlichting flat-plate estimate); prism_first_layer_thickness_m = 2 * centroid distance.",
         ],
         "summary": {
-            "n_geometries_target": len(CAMPAIGN_SLOTS),
+            "n_geometries_target": sum(FAMILY_QUOTA_MAP.values()),
             "n_geometries_generated": len(geometries_meta),
-            "n_cases_target": sum(len(s["aoas"]) for s in CAMPAIGN_SLOTS),
+            "n_cases_target": 4 * sum(FAMILY_QUOTA_MAP.values()),
             "n_cases_generated": len(cases_meta),
             "n_folds": 5,
             "n_test_geometries": 0,
@@ -915,6 +1091,7 @@ def generate_campaign(
             "n_cv5_geometries": len(geometries_meta),
             "n_cv5_cases": len(cases_meta),
             "n_attempt_failures": len(failures),
+            "n_families": len({g["actual_family"] for g in geometries_meta}),
             "regime_counts": {
                 r: sum(1 for c in cases_meta if c["regime"] == r) for r in ("A", "B", "C", "D")
             },
@@ -933,23 +1110,31 @@ def generate_campaign(
     if only_slots is None:
         json_path = out_dir / "manifest_100_cases.json"
         csv_path = out_dir / "manifest_100_cases.csv"
+        doe_path = out_dir / "doe_gap_report.json"
         json_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        doe_path.write_text(json.dumps(doe_report, indent=2), encoding="utf-8")
         _write_csv(csv_path, cases_meta)
         print(
-            f"\nWrote {json_path} and {csv_path}\n"
-            f"Summary: {json.dumps(manifest['summary'], indent=2)}"
+            f"\nWrote {json_path}, {csv_path}, and {doe_path}\n"
+            f"Summary: {json.dumps(manifest['summary'], indent=2)}\n"
+            f"Coverage: {json.dumps(doe_report['after_campaign_coverage'], indent=2)}",
+            flush=True,
         )
     return manifest
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate 100-snapshot multi-wing S-A RANS campaign.")
+    parser = argparse.ArgumentParser(description="Generate 25-geom / 100-snapshot gap-filling multi-wing S-A RANS campaign.")
     parser.add_argument("--out-dir", type=Path, default=SA_DIR)
     parser.add_argument("--target-faces", type=int, default=None)
     parser.add_argument("--max-retries", type=int, default=0)
-    parser.add_argument("--sobol-seed", type=int, default=20261224)
+    parser.add_argument("--sobol-seed", type=int, default=20261225)
+    parser.add_argument("--seeds-per-family", type=int, default=8)
+    parser.add_argument("--screen-workers", type=int, default=6)
+    parser.add_argument("--target-yplus", type=float, default=DEFAULT_TARGET_YPLUS)
+    parser.add_argument("--prism-stretch", type=float, default=DEFAULT_PRISM_STRETCH)
     parser.add_argument("--only-slots", type=str, default="", help="Comma-separated slot IDs for smoke test.")
-    parser.add_argument("--no-reuse-existing-geoms", action="store_true", help="Rebuild all STEP/NPZ geometries from scratch.")
+    parser.add_argument("--no-reuse-existing-geoms", action="store_true", help="Accepted for CLI compatibility.")
     args = parser.parse_args()
 
     only = {s.strip() for s in args.only_slots.split(",") if s.strip()} if args.only_slots.strip() else None
@@ -958,11 +1143,15 @@ def main() -> int:
         target_faces=args.target_faces,
         max_retries=args.max_retries,
         sobol_seed=args.sobol_seed,
+        seeds_per_family=args.seeds_per_family,
+        screen_workers=args.screen_workers,
+        target_yplus=args.target_yplus,
+        prism_stretch=args.prism_stretch,
         only_slots=only,
         reuse_existing_geoms=not args.no_reuse_existing_geoms,
     )
     if only is None and (
-        manifest["summary"]["n_geometries_generated"] != 23 or manifest["summary"]["n_cases_generated"] != 100
+        manifest["summary"]["n_geometries_generated"] != 25 or manifest["summary"]["n_cases_generated"] != 100
     ):
         return 2
     return 0

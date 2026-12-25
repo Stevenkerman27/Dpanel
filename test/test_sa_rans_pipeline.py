@@ -34,7 +34,10 @@ def manifest() -> dict:
 
 
 def test_manifest_counts_and_zero_leakage_split(manifest: dict) -> None:
-    assert manifest["schema"] == "dpanel.sa_rans_campaign.v1"
+    assert manifest["schema"] == "dpanel.sa_rans_campaign.v2"
+    assert manifest["doe_method"] == "conditional_maxpro_subcritical_v1"
+    assert manifest["target_yplus"] == pytest.approx(30.0)
+    assert manifest["max_volume_cells"] == 3_000_000
     assert manifest["pure_airframe"] is True
     assert manifest["half_model"] is True
     assert manifest["symmetry"] is True
@@ -42,17 +45,24 @@ def test_manifest_counts_and_zero_leakage_split(manifest: dict) -> None:
 
     geoms = manifest["geometries"]
     cases = manifest["cases"]
-    assert len(geoms) == 23
+    assert len(geoms) == 25
     assert len(cases) == 100
 
     geom_ids = [g["geom_id"] for g in geoms]
-    assert len(set(geom_ids)) == 23
+    assert len(set(geom_ids)) == 25
     case_ids = [c["case_id"] for c in cases]
     assert len(set(case_ids)) == 100
 
-    # Regime breakdown
-    regime_counts = {r: sum(1 for c in cases if c["regime"] == r) for r in ("A", "B", "C", "D")}
-    assert regime_counts == {"A": 35, "B": 24, "C": 24, "D": 17}
+    # All 10 multi-component families represented
+    fams = {g["actual_family"] for g in geoms}
+    assert len(fams) == 10
+
+    # Gap-filling coverage assertions vs D0 voids
+    assert sum(1 for c in cases if c["mach"] >= 0.50) >= 28
+    assert sum(1 for c in cases if math.log10(c["reynolds"]) <= 6.25) >= 20
+    assert sum(1 for g in geoms if g["doe_descriptors"]["ar"] > 5.0) >= 12
+    assert all(g["doe_descriptors"]["n_components"] >= 2 for g in geoms)
+    assert (SA_DIR / "doe_gap_report.json").is_file()
 
     # Pure airframe (no actuator disks left)
     for g in geoms:
@@ -61,11 +71,12 @@ def test_manifest_counts_and_zero_leakage_split(manifest: dict) -> None:
         assert g["half_model"] is True
         assert g["symmetry_factor"] == 2.0
 
-    # Zero-leakage pure 5-fold CV split strictly grouped by geom_id (zero separate test holdout)
+    # Zero-leakage pure 5-fold CV split strictly grouped by geom_id (5 geoms / 20 cases per fold)
     fold_sets = {k: {g["geom_id"] for g in geoms if g["cv_fold"] == k} for k in range(5)}
     all_assigned = set()
     for k in range(5):
-        assert len(fold_sets[k]) >= 4
+        assert len(fold_sets[k]) == 5
+        assert sum(1 for c in cases if c["cv_fold"] == k) == 20
         for j in range(k + 1, 5):
             assert fold_sets[k].isdisjoint(fold_sets[j])
         all_assigned |= fold_sets[k]
@@ -93,8 +104,8 @@ def test_freestream_sutherland_physics(manifest: dict) -> None:
     gamma, r_gas = 1.4, 287.058
     mu_ref, t_ref, s_suth = 1.716e-5, 273.15, 110.4
     for c in manifest["cases"]:
-        assert 0.18 <= c["mach"] <= 0.58
-        assert 1.5e6 <= c["reynolds"] <= 1.2e7
+        assert 0.14 <= c["mach"] <= 0.64
+        assert 4.4e5 <= c["reynolds"] <= 2.3e7
         t_inf = c["T_inf_K"]
         a_inf = math.sqrt(gamma * r_gas * t_inf)
         mu_exp = mu_ref * ((t_inf / t_ref) ** 1.5) * ((t_ref + s_suth) / (t_inf + s_suth))
@@ -103,12 +114,18 @@ def test_freestream_sutherland_physics(manifest: dict) -> None:
         re_rec = c["rho_inf"] * c["U_inf_mps"] * c["ref_chord"] / c["mu_inf_Pas"]
         assert re_rec == pytest.approx(c["reynolds"], rel=1e-6)
         assert c["P_inf_Pa"] == pytest.approx(c["rho_inf"] * r_gas * t_inf, rel=1e-6)
+        assert c["target_yplus"] == pytest.approx(30.0)
         assert c["first_layer_y_m_for_yplus1"] > 0.0
-        assert c["prism_first_layer_thickness_m"] == pytest.approx(2.0 * c["first_layer_y_m_for_yplus1"], rel=1e-9)
+        assert c["first_layer_y_m_target"] == pytest.approx(30.0 * c["first_layer_y_m_for_yplus1"], rel=1e-9)
+        assert c["prism_first_layer_thickness_m"] == pytest.approx(2.0 * c["first_layer_y_m_target"], rel=1e-9)
+        assert 10 <= int(c["prism_layers"]) <= 16
 
 
-def test_all_23_step_and_npz_artifacts_exist(manifest: dict) -> None:
-    for g in manifest["geometries"]:
+def test_all_25_step_and_npz_artifacts_exist(manifest: dict) -> None:
+    import re
+
+    cp_re = re.compile(r"CARTESIAN_POINT\('',\(([^,)\n]+),([^,)\n]+),([^,)\n]+)\)\)")
+    for idx_g, g in enumerate(manifest["geometries"]):
         step_p = SA_DIR / g["step_file"]
         npz_p = SA_DIR / g["dpanel_npz"]
         assert step_p.is_file() and step_p.stat().st_size > 1000, f"Invalid STEP: {step_p}"
@@ -116,6 +133,21 @@ def test_all_23_step_and_npz_artifacts_exist(manifest: dict) -> None:
         assert g["step_diagnostics"]["volume_m3"] > 0.0
         assert math.isfinite(g["step_diagnostics"]["volume_m3"])
         assert g["step_diagnostics"]["bbox_min"][1] >= -1e-3
+
+        aoas = [float(a) for a in g["aoas_deg"]]
+        assert len(aoas) == 4
+        assert all((aoas[k + 1] - aoas[k]) >= 1.0 for k in range(3)), f"Invalid AoAs for {g['geom_id']}: {aoas}"
+
+        if idx_g == 0:
+            step_txt = step_p.read_text(encoding="utf-8", errors="ignore")
+            max_mag = 0.0
+            for m in cp_re.finditer(step_txt):
+                for val_s in m.groups():
+                    max_mag = max(max_mag, abs(float(val_s.strip())))
+            # STEP header uses SI_UNIT(.MILLI.,.METRE.); meter-scaled geometry must exceed 100 * c_ref.
+            assert max_mag > 100.0 * float(g["ref_chord"]), (
+                f"STEP coordinates look unscaled (raw meters labeled as mm?): max_mag={max_mag}, c_ref={g['ref_chord']}"
+            )
 
         with np.load(npz_p, allow_pickle=False) as d:
             xyz = d["xyz"]
@@ -132,7 +164,7 @@ def test_all_23_step_and_npz_artifacts_exist(manifest: dict) -> None:
             assert float(d["ref_chord"]) == pytest.approx(g["ref_chord"], rel=1e-9)
 
 
-def test_batch_runner_shards_and_command_builder(manifest: dict) -> None:
+def test_batch_runner_shards_and_command_builder(manifest: dict, tmp_path: Path) -> None:
     batch_mod = _load_sa_module("sa_batch_runner", "run_starccm_batch.py")
     seen: list[str] = []
     for i in range(4):
@@ -141,18 +173,44 @@ def test_batch_runner_shards_and_command_builder(manifest: dict) -> None:
         seen.extend(c["case_id"] for c in sub)
     assert len(set(seen)) == 100
 
-    cmd = batch_mod.build_starccm_command(
+    p_single = tmp_path / "single.properties"
+    cmd_single = batch_mod.build_starccm_command(
         manifest["cases"][0],
         sa_dir=SA_DIR,
         results_dir=SA_DIR / "results",
         macro_path=SA_DIR / "macros" / "RunSaRansCase.java",
         starccm_exe="starccm+",
-        np_cores=16,
+        np_cores=24,
+        props_out_path=p_single,
     )
-    assert cmd[0] == "starccm+"
-    assert "-batch" in cmd and "-power" in cmd
-    assert any(tok.startswith("-Dcase.id=") for tok in cmd)
-    assert any(tok.startswith("-Dcase.y_plus1_centroid=") for tok in cmd)
+    assert cmd_single[0] == "starccm+"
+    assert "-batch" in cmd_single and "-power" in cmd_single
+    assert not any(tok.startswith("-Dcase.") for tok in cmd_single)
+    txt_single = p_single.read_text(encoding="utf-8")
+    assert "case.id=" in txt_single
+    assert "case.target_yplus=30.00" in txt_single
+    assert "case.max_cells=3000000" in txt_single
+
+    gid0 = manifest["geometries"][0]["geom_id"]
+    g_cases = [c for c in manifest["cases"] if c["geom_id"] == gid0]
+    p_geo = tmp_path / "geo.properties"
+    cmd_geo = batch_mod.build_starccm_geometry_command(
+        g_cases,
+        sa_dir=SA_DIR,
+        results_dir=SA_DIR / "results",
+        macro_path=SA_DIR / "macros" / "RunSaRansCase.java",
+        starccm_exe="starccm+",
+        np_cores=24,
+        mesh_only=True,
+        props_out_path=p_geo,
+    )
+    assert "-new" in cmd_geo
+    assert "-graphics" in cmd_geo and "mesa" in cmd_geo
+    txt_geo = p_geo.read_text(encoding="utf-8")
+    assert "case.id_list=" in txt_geo
+    assert "case.alpha_list=" in txt_geo
+    assert "case.results_root=" in txt_geo
+    assert "case.mesh_only=true" in txt_geo
 
 
 def _write_mock_case(
@@ -161,7 +219,8 @@ def _write_mock_case(
     *,
     flip_normals: bool = False,
     converged: bool = True,
-    mean_yplus: float = 0.85,
+    mean_yplus: float = 28.5,
+    volume_cell_count: int = 1_450_000,
     q995_mach: float = 0.52,
     cf_normal_noise: float = 0.0,
 ) -> Path:
@@ -238,10 +297,12 @@ def _write_mock_case(
                     "CM_y": loads["CMy"],
                 },
                 "diagnostics": {
+                    "target_yplus": 30.0,
                     "mean_yplus": mean_yplus,
                     "max_yplus": mean_yplus * 2.1,
                     "q995_local_mach": q995_mach,
                     "max_local_mach": q995_mach + 0.05,
+                    "volume_cell_count": volume_cell_count,
                 },
                 "wall_surface_csv": wall_csv.name,
             },
@@ -269,8 +330,8 @@ def test_ingest_mock_end_to_end_and_gates(manifest: dict, tmp_path: Path) -> Non
     _write_mock_case(res_dir, c0, flip_normals=False)
     # c1: valid with STAR-CCM+ fluid-outward normals (auto-detected & flipped cleanly)
     _write_mock_case(res_dir, c1, flip_normals=True)
-    # c2: fails y+ gate
-    _write_mock_case(res_dir, c2, mean_yplus=4.5)
+    # c2: fails y+ gate (below 8 or above 110) and volume cell budget gate
+    _write_mock_case(res_dir, c2, mean_yplus=4.5, volume_cell_count=3_500_000)
     # c3: fails tangency + Mach + convergence gates
     _write_mock_case(res_dir, c3, converged=False, q995_mach=0.98, cf_normal_noise=2e-3)
 
@@ -301,6 +362,7 @@ def test_ingest_mock_end_to_end_and_gates(manifest: dict, tmp_path: Path) -> Non
     # Rejected cases report exact failing gates
     rej_map = {r["case_id"]: r for r in rejected}
     assert rej_map[c2["case_id"]]["gates"]["yplus_mean"]["passed"] is False
+    assert rej_map[c2["case_id"]]["gates"]["cell_budget"]["passed"] is False
     assert rej_map[c3["case_id"]]["gates"]["cauchy_converged"]["passed"] is False
     assert rej_map[c3["case_id"]]["gates"]["subsonic_mach_q995"]["passed"] is False
     assert rej_map[c3["case_id"]]["gates"]["cf_tangency"]["passed"] is False
@@ -327,6 +389,7 @@ def test_java_macro_compiles_with_local_starccm(tmp_path: Path) -> None:
         [str(javacs[0]), "-proc:none", "-cp", cp, "-d", str(out_cls), str(macro)],
         capture_output=True,
         text=True,
+        errors="replace",
         check=False,
     )
     assert proc.returncode == 0, f"RunSaRansCase.java compile failed:\n{proc.stderr}\n{proc.stdout}"

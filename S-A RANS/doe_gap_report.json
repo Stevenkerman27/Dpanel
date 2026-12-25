@@ -1,0 +1,95 @@
+{
+  "schema": "dpanel.sa_rans_doe_report.v1",
+  "method": "Two-Stage Physics-Guided Conditional MaxPro (Joseph, Gul & Ba 2015, Biometrika) + DPanel Fixed-Wake Subcritical Envelope",
+  "seed": 20261225,
+  "d0_summary": {
+    "n_anchors": 200,
+    "d0_total_planned_cases": 13234,
+    "d0_fold0_converged_measured": 2609,
+    "voids_identified": {
+      "multi_component_dense_pct": 0.0,
+      "nonzero_wake_crossflow_pct": 0.0,
+      "ar_gt_4p1_dense_pct": 0.0,
+      "high_subsonic_M_ge_0p50_dense_cases": 0,
+      "high_subsonic_M_ge_0p50_alpha_lt_2_cases": 0,
+      "high_subsonic_M_ge_0p50_alpha_gt_10_cases": 0,
+      "low_re_log10_le_6p25_fold0_pct": 4.0
+    },
+    "source_note": "Quantified from unified_track1_v4 fold_0 shards (blendednet=1887, double_delta=457, mf_vortexnet=97, optiwing3d=168). OptiWing3D carries weight=0.25 because it provides sparse pressure taps only (no full Cp/Cf/CMy)."
+  },
+  "stage1_geometry_selection": {
+    "n_candidates_valid": 71,
+    "n_selected": 25,
+    "cmaxpro_score_selected": 556.4201447545629,
+    "cmaxpro_score_naive_first_seeds": 936.5095533821601,
+    "cmaxpro_improvement_pct": 40.58574813838494,
+    "per_family_valid_candidates": {
+      "canard_layout": 8,
+      "three_surface_layout": 8,
+      "conventional_wing_prop": 7,
+      "conventional_center_prop": 8,
+      "t_tail_layout": 7,
+      "v_tail_layout": 8,
+      "strut_braced_multi_prop": 5,
+      "box_joined_wing": 8,
+      "twin_boom_bridge": 6,
+      "twin_fuselage": 6
+    },
+    "per_family_selected": {
+      "canard_layout": 3,
+      "three_surface_layout": 3,
+      "conventional_wing_prop": 2,
+      "conventional_center_prop": 2,
+      "t_tail_layout": 2,
+      "v_tail_layout": 2,
+      "strut_braced_multi_prop": 3,
+      "box_joined_wing": 3,
+      "twin_boom_bridge": 3,
+      "twin_fuselage": 2
+    },
+    "ar_min_max_med": [
+      5.188257975668839,
+      14.231635359514254,
+      8.521446000936939
+    ],
+    "ar_gt_5_count": 25,
+    "i_wake_min_max_med": [
+      0.0964503362774849,
+      0.6574299931526184,
+      0.3105343282222748
+    ]
+  },
+  "stage2_flow_assignment": {
+    "cmaxpro_4d_selected": 307.7857669362239,
+    "cmaxpro_4d_naive_sobol": 594.6775108073588,
+    "high_mach_ge_0p50_geoms": 12,
+    "high_mach_ge_0p50_cases": 48,
+    "low_re_log10_le_6p25_geoms": 13,
+    "low_re_log10_le_6p25_cases": 52,
+    "mach_min_max": [
+      0.1495,
+      0.6
+    ],
+    "log10_re_min_max": [
+      5.650307523131937,
+      7.297278910233113
+    ],
+    "alpha_min_max": [
+      -3.5,
+      19.0
+    ]
+  },
+  "after_campaign_coverage": {
+    "n_geometries": 25,
+    "n_cases": 100,
+    "n_families": 10,
+    "multi_component_geoms": 25,
+    "ar_gt_5_geoms": 25,
+    "high_subsonic_M_ge_0p50_cases": 48,
+    "high_subsonic_M_ge_0p50_alpha_lt_2_cases": 24,
+    "low_re_log10_le_6p25_cases": 52,
+    "max_q98_local_mach_predicted": 0.9119095206260681,
+    "max_q995_local_mach_predicted": 1.5386886596679688
+  },
+  "n_stale_geometry_files_removed": 46
+}

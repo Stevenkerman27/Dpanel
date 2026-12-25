@@ -42,8 +42,10 @@ from tools.neural.precompute_engine import AeroCaseSpec  # noqa: E402
 DATASET_NAME = "multiwing_sa_rans"
 REQUIRED_CSV_COLUMNS = ("x", "y", "z", "area", "nx", "ny", "nz", "Cp", "Cf_x", "Cf_y", "Cf_z")
 
-# Default gate thresholds
-MAX_MEAN_YPLUS = 3.0
+# Default gate thresholds (y+ ~ 30 wall-function S-A RANS, < 3M polyhedral cells)
+MIN_MEAN_YPLUS = 8.0
+MAX_MEAN_YPLUS = 110.0
+MAX_VOLUME_CELLS = 3_000_000
 MAX_Q995_MACH = 0.95
 MAX_LOAD_REL_ERR = 0.02
 MAX_CF_NORMAL_RMS = 5.0e-4
@@ -178,7 +180,9 @@ def evaluate_case_gates(
     case_dir: Path,
     *,
     sa_dir: Path = SA_DIR,
+    min_mean_yplus: float = MIN_MEAN_YPLUS,
     max_mean_yplus: float = MAX_MEAN_YPLUS,
+    max_volume_cells: int = MAX_VOLUME_CELLS,
     max_q995_mach: float = MAX_Q995_MACH,
     max_load_rel_err: float = MAX_LOAD_REL_ERR,
     max_cf_normal_rms: float = MAX_CF_NORMAL_RMS,
@@ -213,9 +217,14 @@ def evaluate_case_gates(
     if "cd_asymptotic_satisfied" in conv:
         cauchy_ok = cauchy_ok and bool(conv["cd_asymptotic_satisfied"])
 
-    # Gate 2: Wall y+ resolution
+    # Gate 2: Wall y+ resolution (wall-function log-law target y+ ~ 30)
     mean_yplus = float(diag.get("mean_yplus", float("inf")))
-    yplus_ok = bool(np.isfinite(mean_yplus) and mean_yplus <= max_mean_yplus)
+    yplus_ok = bool(np.isfinite(mean_yplus) and (min_mean_yplus <= mean_yplus <= max_mean_yplus))
+
+    # Gate 2b: Volume cell budget (when reported by STAR-CCM+ 2602 macro)
+    vol_cells_raw = diag.get("volume_cell_count")
+    vol_cells = int(vol_cells_raw) if vol_cells_raw is not None else None
+    cell_budget_ok = True if vol_cells is None else (0 < vol_cells <= int(max_volume_cells))
 
     # Gate 3: Subsonic local Mach
     q995_mach = float(diag.get("q995_local_mach", float("inf")))
@@ -298,7 +307,8 @@ def evaluate_case_gates(
 
     gates = {
         "cauchy_converged": {"passed": cauchy_ok, "iterations": int(conv.get("iterations", -1))},
-        "yplus_mean": {"passed": yplus_ok, "value": mean_yplus, "limit": max_mean_yplus},
+        "cell_budget": {"passed": cell_budget_ok, "volume_cell_count": vol_cells, "limit": int(max_volume_cells)},
+        "yplus_mean": {"passed": yplus_ok, "value": mean_yplus, "min": min_mean_yplus, "limit": max_mean_yplus},
         "subsonic_mach_q995": {"passed": mach_ok, "value": q995_mach, "limit": max_q995_mach},
         "wet_wall_reintegration": {
             "passed": reint_ok,

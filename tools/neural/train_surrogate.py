@@ -33,6 +33,7 @@ from panel.neural import (
     build_geometry_features,
     count_parameters,
     fit_masked_zscore,
+    gothert_transform_surface_geometry,
     integrate_surface_loads,
     pool_trust_summary,
     project_tangential,
@@ -62,21 +63,37 @@ from tools.neural.training_common import (
 def _fit_surrogate_normalizers(model: PanelSurrogateNet, loader: DataLoader, device: torch.device) -> None:
     in_sum = in_sq = out_sum = out_sq = None
     count = 0
-    fv = str(getattr(model, "feature_version", "v2"))
-    cond_dim = int(getattr(model, "inviscid_cond_dim", 4))
+    is_gw = bool(getattr(model, "gothert_wrapper", False))
     for raw in loader:
         b = _to_device(raw, device)
         g = b["geom"]
         valid = g.valid
-        geom_feat, global_cond, _, _ = build_geometry_features(
-            g, b["alpha_deg"], b["mach"], reynolds=1e6, feature_version=fv
+        geom_g, geom_feat, inviscid_cond, alpha_g_deg, beta = model.build_surrogate_inputs(
+            g, b["alpha_deg"], b["mach"]
         )
-        cond_exp = global_cond[:, None, :cond_dim].expand(-1, geom_feat.shape[1], -1)
+        cond_exp = inviscid_cond[:, None, :].expand(-1, geom_feat.shape[1], -1)
         x_raw = torch.cat((geom_feat, cond_exp), dim=-1)[valid].double()
-        y_parts = [b["outlet"].cp.unsqueeze(-1), b["outlet"].u_e]
-        if getattr(model, "predict_phi", False):
-            phi_t = b["outlet"].phi if b["outlet"].phi is not None else torch.zeros_like(b["outlet"].cp)
-            y_parts.append(phi_t.unsqueeze(-1))
+
+        if is_gw:
+            b2 = (beta * beta).clamp_min(1e-6)
+            cp_tgt = b["outlet"].cp * b2[:, None]
+            a_rad = torch.deg2rad(b["alpha_deg"])
+            ag_rad = torch.deg2rad(alpha_g_deg)
+            u_inf_phys = torch.stack((torch.cos(a_rad), torch.zeros_like(a_rad), torch.sin(a_rad)), dim=-1)
+            u_inf_g = torch.stack((torch.cos(ag_rad), torch.zeros_like(ag_rad), torch.sin(ag_rad)), dim=-1)
+            u_scale = torch.stack((b2, beta, beta), dim=-1)
+            u_g_raw = u_inf_g[:, None, :] + (b["outlet"].u_e - u_inf_phys[:, None, :]) * u_scale[:, None, :]
+            u_tgt = project_tangential(u_g_raw, geom_g.normals)
+            y_parts = [cp_tgt.unsqueeze(-1), u_tgt]
+            if getattr(model, "predict_phi", False):
+                phi_t = b["outlet"].phi if b["outlet"].phi is not None else torch.zeros_like(b["outlet"].cp)
+                y_parts.append((phi_t * b2[:, None]).unsqueeze(-1))
+        else:
+            y_parts = [b["outlet"].cp.unsqueeze(-1), b["outlet"].u_e]
+            if getattr(model, "predict_phi", False):
+                phi_t = b["outlet"].phi if b["outlet"].phi is not None else torch.zeros_like(b["outlet"].cp)
+                y_parts.append(phi_t.unsqueeze(-1))
+
         y_raw = torch.cat(y_parts, dim=-1)[valid].double()
         if in_sum is None:
             in_sum, in_sq = x_raw.sum(0), x_raw.square().sum(0)
@@ -447,6 +464,11 @@ def main() -> None:
     parser.add_argument("--layers", type=int, default=2)
     parser.add_argument("--use-k3", action="store_true", help="Enable K=3 local geometric edge residual")
     parser.add_argument("--feature-version", choices=("v2", "v3", "v4"), default="v3")
+    gw_grp = parser.add_mutually_exclusive_group()
+    gw_grp.add_argument("--gothert-wrapper", dest="gothert_wrapper", action="store_true", default=None,
+                        help="Wrap pure M=0 Laplace trunk with exact 3D Göthert transform (default ON for v4)")
+    gw_grp.add_argument("--no-gothert-wrapper", dest="gothert_wrapper", action="store_false",
+                        help="Disable Göthert wrapper and pass Mach directly to trunk")
     parser.add_argument("--edge-width", type=int, default=24)
     parser.add_argument("--no-normal-dot", action="store_true", help="Disable n_i·n_j crease feature on K=3 edges")
     parser.add_argument("--epochs", type=int, default=80)
@@ -547,6 +569,7 @@ def main() -> None:
     )
 
     slices = (16, 8) if args.layers == 2 else tuple([16] * args.layers)
+    use_gw = (args.feature_version == "v4") if args.gothert_wrapper is None else bool(args.gothert_wrapper)
     model = PanelSurrogateNet(
         width=args.width,
         heads=args.heads,
@@ -556,6 +579,7 @@ def main() -> None:
         edge_width=args.edge_width if args.use_k3 else None,
         include_normal_dot=(not args.no_normal_dot) if args.use_k3 else False,
         feature_version=args.feature_version,
+        gothert_wrapper=use_gw,
     ).to(dev)
     _fit_surrogate_normalizers(model, fit_loader, dev)
 

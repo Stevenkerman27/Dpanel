@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""Batch automation launcher for STAR-CCM+ S-A RANS multi-wing campaign.
+"""Batch automation launcher for STAR-CCM+ 2602 S-A RANS multi-wing campaign.
 
 Supports:
-  --manifest     Path to manifest_100_cases.json
-  --cases        Comma-separated subset of case_ids (optional)
-  --shard i/N    Deterministic shard selection (0 <= i < N)
-  --np           MPI core count passed to STAR-CCM+
-  --starccm-exe  Path/name of starccm+ executable
-  --resume       Skip cases whose <case_id>_loads.json & <case_id>_wall_surface.csv already exist
-  --dry-run      Print exact STAR-CCM+ command lines without launching
-  --save-sim     Pass -Dcase.save_sim=true to retain .sim checkpoints
+  --mode by-geometry   Group pending cases by geom_id and warm-start across AoAs (default, 4x fewer meshes!)
+  --mode per-case      Invoke STAR-CCM+ separately per snapshot
+  --manifest           Path to manifest_100_cases.json
+  --cases              Comma-separated subset of case_ids (optional)
+  --shard i/N          Deterministic shard selection (0 <= i < N)
+  --np                 MPI core count passed to STAR-CCM+ (default: min(24, max(8, cpu_count-4)))
+  --starccm-exe        Path/name of starccm+ executable ('auto' detects local Windows install)
+  --resume             Skip cases whose <case_id>_loads.json & <case_id>_wall_surface.csv already exist
+  --dry-run            Print exact STAR-CCM+ command lines without launching
+  --save-sim           Pass -Dcase.save_sim=true to retain .sim checkpoints
 """
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import json
 import os
 from pathlib import Path
@@ -28,6 +31,8 @@ SA_DIR = Path(__file__).resolve().parent
 DEFAULT_MANIFEST = SA_DIR / "manifest_100_cases.json"
 DEFAULT_MACRO = SA_DIR / "macros" / "RunSaRansCase.java"
 DEFAULT_RESULTS_DIR = SA_DIR / "results"
+DEFAULT_MESHES_DIR = SA_DIR / "meshes"
+DEFAULT_NP = min(16, max(8, (os.cpu_count() or 16) // 2))
 
 
 def _parse_shard(shard_str: str) -> tuple[int, int]:
@@ -60,41 +65,53 @@ def find_starccm_executable(requested: str = "auto") -> str:
     cands: list[Path] = []
     for base in (Path("D:/Program Files/Siemens"), Path("C:/Program Files/Siemens"), Path("C:/Program Files/CD-adapco")):
         if base.is_dir():
+            cands.extend(base.rglob("starccm+.bat"))
             cands.extend(base.rglob("starccm+.exe"))
     if cands:
-        cands.sort(key=lambda p: str(p), reverse=True)
+        # Strongly prefer star/bin/starccm+.bat over internal lib/.../starccm+.exe
+        cands.sort(
+            key=lambda p: (
+                1 if ("\\star\\bin\\" in str(p).lower() or "/star/bin/" in str(p).lower()) else 0,
+                1 if p.suffix.lower() == ".bat" else 0,
+                str(p),
+            ),
+            reverse=True,
+        )
         return str(cands[0])
     return "starccm+"
 
 
-def build_starccm_command(
+def write_case_properties_file(props_path: Path, props: dict[str, str]) -> Path:
+    """Write UTF-8 Java .properties file consumed by RunSaRansCase.java via DPANEL_CASE_PROPS."""
+    props_path.parent.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = []
+    for k, v in props.items():
+        esc = str(v).replace("\\", "\\\\")
+        lines.append(f"{k}={esc}")
+    props_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return props_path
+
+
+def _common_props(
     case: dict[str, Any],
     *,
     sa_dir: Path,
-    results_dir: Path,
-    macro_path: Path,
-    starccm_exe: str,
-    np_cores: int,
-    max_iters: int = 2500,
-    farfield_mult: float = 40.0,
-    save_sim: bool = False,
-    power_license: bool = True,
-) -> list[str]:
-    case_id = str(case["case_id"])
+    max_iters: int,
+    farfield_mult: float,
+    max_cells: int,
+    save_sim: bool,
+) -> dict[str, str]:
     step_path = (sa_dir / str(case["step_file"])).resolve()
-    case_out = (results_dir / case_id).resolve()
     rp = case["ref_point"]
-
-    cmd: list[str] = [starccm_exe, "-batch", str(macro_path.resolve()), "-np", str(int(np_cores))]
-    if power_license:
-        cmd.append("-power")
-
-    props = {
-        "case.id": case_id,
+    target_yp = float(case.get("target_yplus", 30.0))
+    y1 = float(case["first_layer_y_m_for_yplus1"])
+    h1 = float(case.get("prism_first_layer_thickness_m", 2.0 * target_yp * y1))
+    layers = int(case.get("prism_layers", 13))
+    stretch = float(case.get("prism_stretch", 1.25))
+    extent = float(case.get("airframe_extent_m", max(4.0 * float(case["ref_chord"]), 0.5)))
+    return {
         "case.geom_id": str(case["geom_id"]),
         "case.step_path": str(step_path),
-        "case.out_dir": str(case_out),
-        "case.alpha_deg": f"{float(case['alpha_deg']):.6f}",
         "case.mach": f"{float(case['mach']):.6f}",
         "case.reynolds": f"{float(case['reynolds']):.6e}",
         "case.p_inf": f"{float(case['P_inf_Pa']):.6f}",
@@ -108,103 +125,375 @@ def build_starccm_command(
         "case.x_ref": f"{float(rp[0]):.8f}",
         "case.y_ref": f"{float(rp[1]):.8f}",
         "case.z_ref": f"{float(rp[2]):.8f}",
-        "case.y_plus1_centroid": f"{float(case['first_layer_y_m_for_yplus1']):.8e}",
-        "case.prism_first_layer": f"{float(case['prism_first_layer_thickness_m']):.8e}",
+        "case.airframe_extent": f"{extent:.6f}",
+        "case.target_yplus": f"{target_yp:.2f}",
+        "case.y_plus1_centroid": f"{y1:.8e}",
+        "case.prism_first_layer": f"{h1:.8e}",
+        "case.prism_layers": str(layers),
+        "case.prism_stretch": f"{stretch:.4f}",
+        "case.max_cells": str(int(max_cells)),
         "case.max_iters": str(int(max_iters)),
         "case.farfield_mult": f"{float(farfield_mult):.2f}",
         "case.save_sim": "true" if save_sim else "false",
     }
-    for k, v in props.items():
-        cmd.append(f"-D{k}={v}")
+
+
+def build_starccm_command(
+    case: dict[str, Any],
+    *,
+    sa_dir: Path,
+    results_dir: Path,
+    macro_path: Path,
+    starccm_exe: str,
+    np_cores: int,
+    max_iters: int = 1800,
+    farfield_mult: float = 30.0,
+    max_cells: int = 3_000_000,
+    save_sim: bool = False,
+    power_license: bool = True,
+    props_out_path: Path | None = None,
+) -> list[str]:
+    case_id = str(case["case_id"])
+    case_out = (results_dir / case_id).resolve()
+    cmd: list[str] = [starccm_exe, "-batch", str(macro_path.resolve()), "-np", str(int(np_cores))]
+    if power_license:
+        cmd.append("-power")
+    props = {
+        "case.id": case_id,
+        "case.out_dir": str(case_out),
+        "case.alpha_deg": f"{float(case['alpha_deg']):.6f}",
+        **_common_props(
+            case, sa_dir=sa_dir, max_iters=max_iters,
+            farfield_mult=farfield_mult, max_cells=max_cells, save_sim=save_sim,
+        ),
+    }
+    if props_out_path is not None:
+        write_case_properties_file(props_out_path, props)
     return cmd
+
+
+def build_starccm_geometry_command(
+    cases: list[dict[str, Any]],
+    *,
+    sa_dir: Path,
+    results_dir: Path,
+    macro_path: Path,
+    starccm_exe: str,
+    np_cores: int,
+    max_iters: int = 1800,
+    farfield_mult: float = 30.0,
+    max_cells: int = 3_000_000,
+    save_sim: bool = False,
+    power_license: bool = True,
+    mesh_only: bool = False,
+    use_mesa: bool = True,
+    mesh_out_dir: Path | None = None,
+    premeshed_sim: Path | None = None,
+    props_out_path: Path | None = None,
+) -> list[str]:
+    ordered = sorted(cases, key=lambda c: float(c["alpha_deg"]))
+    cmd: list[str] = [starccm_exe]
+    if premeshed_sim is not None and not mesh_only:
+        cmd.append(str(premeshed_sim.resolve()))
+    else:
+        cmd.append("-new")
+    cmd.extend(["-batch", str(macro_path.resolve()), "-np", str(int(np_cores))])
+    if mesh_only and use_mesa:
+        cmd.extend(["-graphics", "mesa"])
+    if power_license:
+        cmd.append("-power")
+    props = {
+        "case.id_list": ",".join(str(c["case_id"]) for c in ordered),
+        "case.alpha_list": ",".join(f"{float(c['alpha_deg']):.6f}" for c in ordered),
+        "case.results_root": str(results_dir.resolve()),
+        "case.mesh_only": "true" if mesh_only else "false",
+        "case.premeshed": "true" if (premeshed_sim is not None and not mesh_only) else "false",
+        **_common_props(
+            ordered[0], sa_dir=sa_dir, max_iters=max_iters,
+            farfield_mult=farfield_mult, max_cells=max_cells, save_sim=save_sim,
+        ),
+    }
+    if mesh_out_dir is not None:
+        props["case.mesh_out_dir"] = str(mesh_out_dir.resolve())
+    if props_out_path is not None:
+        write_case_properties_file(props_out_path, props)
+    return cmd
+
+
+def _is_mesh_completed(mesh_dir: Path, geom_id: str) -> bool:
+    audit = mesh_dir / f"{geom_id}_mesh_audit.json"
+    sim_f = mesh_dir / f"{geom_id}_meshed.sim"
+    return audit.is_file() and audit.stat().st_size > 80 and sim_f.is_file() and sim_f.stat().st_size > 1000
 
 
 def select_cases(
     manifest: dict[str, Any],
     *,
     case_filter: set[str] | None = None,
+    geom_filter: set[str] | None = None,
+    fold_filter: int | None = None,
     shard: tuple[int, int] | None = None,
 ) -> list[dict[str, Any]]:
     cases = list(manifest.get("cases", []))
     if case_filter is not None:
         cases = [c for c in cases if str(c["case_id"]) in case_filter]
+    if geom_filter is not None:
+        cases = [
+            c for c in cases
+            if str(c["geom_id"]) in geom_filter or str(c.get("slot", "")) in geom_filter
+        ]
+    if fold_filter is not None:
+        cases = [c for c in cases if int(c.get("cv_fold", -1)) == int(fold_filter)]
     if shard is not None:
         idx, total = shard
         cases = [c for i, c in enumerate(cases) if (i % total) == idx]
     return cases
 
 
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _auto_gate_check(case: dict[str, Any], results_dir: Path, sa_dir: Path) -> dict[str, Any] | None:
+    case_id = str(case["case_id"])
+    case_out = results_dir / case_id
+    if not _is_case_completed(case_out, case_id):
+        return None
+    try:
+        if str(SA_DIR) not in sys.path:
+            sys.path.insert(0, str(SA_DIR))
+        import ingest_to_dpanel
+
+        return ingest_to_dpanel.evaluate_case_gates(case, case_out, sa_dir=sa_dir)
+    except Exception as exc:
+        return {"case_id": case_id, "passed": False, "reason": f"gate_error:{type(exc).__name__}:{exc}", "gates": {}}
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run STAR-CCM+ S-A RANS batch cases from campaign manifest.")
+    parser = argparse.ArgumentParser(description="Run STAR-CCM+ 2602 S-A RANS batch cases from campaign manifest.")
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--macro", type=Path, default=DEFAULT_MACRO)
     parser.add_argument("--results-dir", type=Path, default=DEFAULT_RESULTS_DIR)
+    parser.add_argument("--meshes-dir", type=Path, default=DEFAULT_MESHES_DIR)
+    parser.add_argument("--mesh-only", action="store_true", help="Generate meshes, audit JSON, and PNG previews ONLY (zero CFD iterations).")
+    parser.add_argument("--use-meshed-sim", action="store_true", help="Reuse <meshes_dir>/<geom_id>/<geom_id>_meshed.sim when solving.")
+    parser.add_argument("--mode", choices=("by-geometry", "per-case"), default="by-geometry")
     parser.add_argument("--cases", type=str, default="", help="Comma-separated case_id subset.")
+    parser.add_argument("--geoms", type=str, default="", help="Comma-separated geom_id or slot (e.g. A01,B01) subset.")
+    parser.add_argument("--fold", type=int, default=-1, help="Filter by CV fold 0..4 (-1 = all).")
     parser.add_argument("--shard", type=str, default="", help="Shard selector i/N (0 <= i < N).")
-    parser.add_argument("--np", dest="np_cores", type=int, default=16, help="MPI ranks per STAR-CCM+ run.")
+    parser.add_argument("--np", dest="np_cores", type=int, default=DEFAULT_NP, help="MPI ranks per STAR-CCM+ run.")
     parser.add_argument("--starccm-exe", type=str, default="auto", help="STAR-CCM+ executable path or 'auto'.")
-    parser.add_argument("--max-iters", type=int, default=2500)
-    parser.add_argument("--farfield-mult", type=float, default=40.0)
-    parser.add_argument("--resume", action="store_true", help="Skip already-completed cases.")
-    parser.add_argument("--save-sim", action="store_true", help="Save .sim checkpoint per case.")
+    parser.add_argument("--max-iters", type=int, default=1800)
+    parser.add_argument("--farfield-mult", type=float, default=30.0)
+    parser.add_argument("--max-cells", type=int, default=3_000_000)
+    parser.add_argument("--resume", action="store_true", help="Skip already-completed cases/meshes.")
+    parser.add_argument("--save-sim", action="store_true", help="Save .sim checkpoint per geometry/case.")
     parser.add_argument("--no-power", action="store_true", help="Omit -power license flag.")
+    parser.add_argument("--no-mesa", action="store_true", help="Omit -mesa flag in --mesh-only mode.")
     parser.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
     args = parser.parse_args()
 
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     sa_dir = args.manifest.resolve().parent
     case_filter = {s.strip() for s in args.cases.split(",") if s.strip()} if args.cases.strip() else None
+    geom_filter = {s.strip() for s in args.geoms.split(",") if s.strip()} if args.geoms.strip() else None
+    fold_filter = args.fold if args.fold >= 0 else None
     shard = _parse_shard(args.shard) if args.shard.strip() else None
-    selected = select_cases(manifest, case_filter=case_filter, shard=shard)
-
+    selected = select_cases(
+        manifest,
+        case_filter=case_filter,
+        geom_filter=geom_filter,
+        fold_filter=fold_filter,
+        shard=shard,
+    )
     starccm_exe = find_starccm_executable(args.starccm_exe)
+    eff_mode = "by-geometry" if args.mesh_only else args.mode
+
     print(
         f"Selected {len(selected)} case(s) from {args.manifest} "
-        f"(exe={starccm_exe}, resume={args.resume}, dry_run={args.dry_run}, np={args.np_cores})"
+        f"(mode={eff_mode}, mesh_only={args.mesh_only}, use_meshed_sim={args.use_meshed_sim}, "
+        f"exe={starccm_exe}, resume={args.resume}, dry_run={args.dry_run}, np={args.np_cores}, max_cells={args.max_cells})"
     )
+
+    jobs: list[tuple[str, list[dict[str, Any]]]] = []
+    if eff_mode == "by-geometry":
+        by_g: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for c in selected:
+            by_g[str(c["geom_id"])].append(c)
+        for gid in sorted(by_g.keys()):
+            jobs.append((gid, sorted(by_g[gid], key=lambda x: float(x["alpha_deg"]))))
+    else:
+        for c in selected:
+            jobs.append((str(c["case_id"]), [c]))
 
     n_skipped = 0
     n_ok = 0
     n_fail = 0
-    for idx, case in enumerate(selected, start=1):
-        case_id = str(case["case_id"])
-        case_out = args.results_dir / case_id
-        if args.resume and _is_case_completed(case_out, case_id):
-            print(f"[{idx}/{len(selected)}] SKIP (already complete): {case_id}")
-            n_skipped += 1
+    status_rows: list[dict[str, Any]] = []
+    failed_rows: list[dict[str, Any]] = []
+
+    for idx, (job_label, job_cases) in enumerate(jobs, start=1):
+        if args.mesh_only:
+            mesh_dir = args.meshes_dir / job_label
+            if args.resume and _is_mesh_completed(mesh_dir, job_label):
+                print(f"[{idx}/{len(jobs)}] SKIP MESH (already complete): {job_label}")
+                n_skipped += 1
+                continue
+            props_path = mesh_dir / f"{job_label}_mesh_case.properties"
+            cmd = build_starccm_geometry_command(
+                job_cases,
+                sa_dir=sa_dir,
+                results_dir=args.results_dir,
+                macro_path=args.macro,
+                starccm_exe=starccm_exe,
+                np_cores=args.np_cores,
+                max_iters=args.max_iters,
+                farfield_mult=args.farfield_mult,
+                max_cells=args.max_cells,
+                save_sim=False,
+                power_license=not args.no_power,
+                mesh_only=True,
+                use_mesa=not args.no_mesa,
+                mesh_out_dir=mesh_dir,
+                props_out_path=None if args.dry_run else props_path,
+            )
+            log_path = mesh_dir / f"{job_label}_mesh_starccm.log"
+            if args.dry_run:
+                print(f"[{idx}/{len(jobs)}] DRY-RUN MESH {job_label}: " + " ".join(shlex.quote(tok) for tok in cmd))
+                n_ok += 1
+                continue
+            mesh_dir.mkdir(parents=True, exist_ok=True)
+            run_env = dict(os.environ)
+            run_env["DPANEL_CASE_PROPS"] = str(props_path.resolve())
+            t0 = time.perf_counter()
+            print(f"[{idx}/{len(jobs)}] MESH_ONLY {job_label} -> {log_path}", flush=True)
+            with log_path.open("w", encoding="utf-8") as log_f:
+                proc = subprocess.run(cmd, stdout=log_f, stderr=subprocess.STDOUT, env=run_env, check=False)
+            elapsed = time.perf_counter() - t0
+            audit_p = mesh_dir / f"{job_label}_mesh_audit.json"
+            if proc.returncode == 0 and _is_mesh_completed(mesh_dir, job_label):
+                audit_doc = json.loads(audit_p.read_text(encoding="utf-8"))
+                n_ok += 1
+                status_rows.append({"geom_id": job_label, "status": "ok", "audit": audit_doc, "elapsed_sec": round(elapsed, 1)})
+                print(
+                    f"[{idx}/{len(jobs)}] MESH OK {job_label}: cells={audit_doc['volume_cell_count']:,} "
+                    f"wall={audit_doc['wet_wall_face_count']:,} |ny|={audit_doc['symmetry_mean_abs_ny']:.5f} "
+                    f"hemiErr={audit_doc['hemisphere_area_rel_err']:.4f} ({elapsed:.1f}s)",
+                    flush=True,
+                )
+            else:
+                n_fail += 1
+                failed_rows.append({"geom_id": job_label, "status": "mesh_failed", "rc": proc.returncode, "log": str(log_path)})
+                print(f"[{idx}/{len(jobs)}] MESH FAIL {job_label} rc={proc.returncode} ({elapsed:.1f}s)", flush=True)
+            _atomic_write_json(args.meshes_dir / "mesh_batch_status.json", {
+                "ok": n_ok, "skipped": n_skipped, "failed": n_fail, "meshes": status_rows, "failures": failed_rows,
+            })
             continue
 
-        cmd = build_starccm_command(
-            case,
-            sa_dir=sa_dir,
-            results_dir=args.results_dir,
-            macro_path=args.macro,
-            starccm_exe=starccm_exe,
-            np_cores=args.np_cores,
-            max_iters=args.max_iters,
-            farfield_mult=args.farfield_mult,
-            save_sim=args.save_sim,
-            power_license=not args.no_power,
-        )
+        pending = [
+            c for c in job_cases
+            if not (args.resume and _is_case_completed(args.results_dir / str(c["case_id"]), str(c["case_id"])))
+        ]
+        if not pending:
+            print(f"[{idx}/{len(jobs)}] SKIP (all {len(job_cases)} complete): {job_label}")
+            n_skipped += len(job_cases)
+            continue
+        n_skipped += len(job_cases) - len(pending)
+
+        gid = str(pending[0]["geom_id"])
+        cand_sim = args.meshes_dir / gid / f"{gid}_meshed.sim"
+        pre_sim = cand_sim if (args.use_meshed_sim and cand_sim.is_file()) else None
+
+        if eff_mode == "by-geometry":
+            props_path = args.results_dir / "_logs" / f"{job_label}_case.properties"
+            cmd = build_starccm_geometry_command(
+                pending,
+                sa_dir=sa_dir,
+                results_dir=args.results_dir,
+                macro_path=args.macro,
+                starccm_exe=starccm_exe,
+                np_cores=args.np_cores,
+                max_iters=args.max_iters,
+                farfield_mult=args.farfield_mult,
+                max_cells=args.max_cells,
+                save_sim=args.save_sim,
+                power_license=not args.no_power,
+                premeshed_sim=pre_sim,
+                props_out_path=None if args.dry_run else props_path,
+            )
+            log_path = args.results_dir / "_logs" / f"{job_label}_starccm.log"
+        else:
+            props_path = args.results_dir / job_label / f"{job_label}_case.properties"
+            cmd = build_starccm_command(
+                pending[0],
+                sa_dir=sa_dir,
+                results_dir=args.results_dir,
+                macro_path=args.macro,
+                starccm_exe=starccm_exe,
+                np_cores=args.np_cores,
+                max_iters=args.max_iters,
+                farfield_mult=args.farfield_mult,
+                max_cells=args.max_cells,
+                save_sim=args.save_sim,
+                power_license=not args.no_power,
+                props_out_path=None if args.dry_run else props_path,
+            )
+            if pre_sim is not None:
+                cmd.insert(1, str(pre_sim.resolve()))
+                write_case_properties_file(props_path, {
+                    "case.id": str(pending[0]["case_id"]),
+                    "case.out_dir": str((args.results_dir / str(pending[0]["case_id"])).resolve()),
+                    "case.alpha_deg": f"{float(pending[0]['alpha_deg']):.6f}",
+                    "case.premeshed": "true",
+                    **_common_props(
+                        pending[0], sa_dir=sa_dir, max_iters=args.max_iters,
+                        farfield_mult=args.farfield_mult, max_cells=args.max_cells, save_sim=args.save_sim,
+                    ),
+                })
+            else:
+                cmd.insert(1, "-new")
+            log_path = args.results_dir / job_label / f"{job_label}_starccm.log"
+
         if args.dry_run:
             printable = " ".join(shlex.quote(tok) for tok in cmd)
-            print(f"[{idx}/{len(selected)}] DRY-RUN {case_id}: {printable}")
-            n_ok += 1
+            print(f"[{idx}/{len(jobs)}] DRY-RUN {job_label} ({len(pending)} cases): {printable}")
+            n_ok += len(pending)
             continue
 
-        case_out.mkdir(parents=True, exist_ok=True)
-        log_path = case_out / f"{case_id}_starccm.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        run_env = dict(os.environ)
+        run_env["DPANEL_CASE_PROPS"] = str(props_path.resolve())
         t0 = time.perf_counter()
-        print(f"[{idx}/{len(selected)}] RUN {case_id} -> {log_path}")
+        print(f"[{idx}/{len(jobs)}] RUN {job_label} ({len(pending)} case(s)) -> {log_path}")
         with log_path.open("w", encoding="utf-8") as log_f:
-            proc = subprocess.run(cmd, stdout=log_f, stderr=subprocess.STDOUT, check=False)
+            proc = subprocess.run(cmd, stdout=log_f, stderr=subprocess.STDOUT, env=run_env, check=False)
         elapsed = time.perf_counter() - t0
-        if proc.returncode == 0 and _is_case_completed(case_out, case_id):
-            print(f"[{idx}/{len(selected)}] OK {case_id} ({elapsed:.1f}s)")
-            n_ok += 1
-        else:
-            print(f"[{idx}/{len(selected)}] FAIL {case_id} (rc={proc.returncode}, {elapsed:.1f}s)")
-            n_fail += 1
+
+        job_ok = 0
+        for c in pending:
+            cid = str(c["case_id"])
+            gate = _auto_gate_check(c, args.results_dir, sa_dir)
+            if proc.returncode == 0 and gate is not None and bool(gate.get("passed", False)):
+                n_ok += 1
+                job_ok += 1
+                status_rows.append({"case_id": cid, "geom_id": job_label, "status": "passed", "gate": gate})
+            elif proc.returncode == 0 and gate is not None:
+                n_ok += 1  # files written; gate warning logged to failed_cases for triage
+                failed_rows.append({"case_id": cid, "geom_id": job_label, "status": "gate_failed", "rc": proc.returncode, "gate": gate})
+            else:
+                n_fail += 1
+                failed_rows.append({"case_id": cid, "geom_id": job_label, "status": "solver_failed", "rc": proc.returncode, "log": str(log_path)})
+
+        print(f"[{idx}/{len(jobs)}] DONE {job_label} rc={proc.returncode} gate_ok={job_ok}/{len(pending)} ({elapsed:.1f}s)")
+        _atomic_write_json(args.results_dir / "batch_status.json", {
+            "mode": args.mode, "ok": n_ok, "skipped": n_skipped, "failed": n_fail, "cases": status_rows,
+        })
+        if failed_rows:
+            _atomic_write_json(args.results_dir / "failed_cases.json", {"failed": failed_rows})
 
     print(f"Summary: ok={n_ok}, skipped={n_skipped}, failed={n_fail}")
     return 0 if n_fail == 0 else 1

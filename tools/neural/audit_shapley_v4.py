@@ -49,7 +49,7 @@ from panel.neural import (
     integrate_surface_loads,
     solve_exact_panel_outlet,
 )
-from panel.neural.features import saturate_panel_cp
+from panel.neural.features import gothert_pullback_outlet, saturate_panel_cp
 from tools.neural.training_common import (
     PrecomputedAeroDataset,
     _collate_cases,
@@ -157,9 +157,15 @@ def eval_surrogate_coalition(
     u_bg: torch.Tensor,
     mask_1d: torch.Tensor,
     alpha_deg: torch.Tensor,
+    *,
+    work_geom: SurfaceGeometry | None = None,
+    alpha_g_deg: torch.Tensor | None = None,
+    beta: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Evaluate ``PanelSurrogateNet`` under feature coalition ``mask_1d`` [14]."""
-    valid_2d = geom.valid.to(dtype=x_full.dtype)
+    """Evaluate ``PanelSurrogateNet`` under feature coalition ``mask_1d`` ([14] or [13] if Göthert-wrapped)."""
+    is_gw = bool(getattr(model, "gothert_wrapper", False))
+    w_geom = work_geom if (is_gw and work_geom is not None) else geom
+    valid_2d = w_geom.valid.to(dtype=x_full.dtype)
     valid_f = valid_2d.unsqueeze(-1)
     bg = u_bg.to(dtype=x_full.dtype, device=x_full.device)
     if bg.ndim == 1:
@@ -168,11 +174,12 @@ def eval_surrogate_coalition(
         bg = bg.unsqueeze(1)
     m_b = mask_1d.to(dtype=torch.bool, device=x_full.device).view(1, 1, -1)
     x_coal = torch.where(m_b, x_full, bg.expand_as(x_full)) * valid_f
-    inviscid_cond = x_coal[:, 0, 12:14]
+    cond_dim = int(getattr(model, "inviscid_cond_dim", 2))
+    inviscid_cond = x_coal[:, 0, 12 : 12 + cond_dim]
 
     hidden, _ = model.encode_trunk(
         x_coal,
-        geom,
+        w_geom,
         global_cond=inviscid_cond,
         use_k3=model.use_local_k3,
         include_normal_dot=model.include_normal_dot,
@@ -181,13 +188,17 @@ def eval_surrogate_coalition(
     raw_out = model.head(hidden) * model.out_std.to(hidden) + model.out_mean.to(hidden)
     cp = raw_out[..., 0] * valid_2d
     u_raw = raw_out[..., 1:4]
-    u_tan = (u_raw - (u_raw * geom.normals).sum(dim=-1, keepdim=True) * geom.normals) * valid_f
+    u_tan = (u_raw - (u_raw * w_geom.normals).sum(dim=-1, keepdim=True) * w_geom.normals) * valid_f
     phi_out = None
     if model.predict_phi:
         phi_raw = raw_out[..., 4] * valid_2d
-        w_a = (geom.areas * valid_2d).clamp_min(0.0)
+        w_a = (w_geom.areas * valid_2d).clamp_min(0.0)
         phi_mean = (phi_raw * w_a).sum(dim=1, keepdim=True) / w_a.sum(dim=1, keepdim=True).clamp_min(1e-12)
         phi_out = (phi_raw - phi_mean) * valid_2d
+    if is_gw:
+        assert alpha_g_deg is not None and beta is not None
+        out_p = gothert_pullback_outlet(PanelOutlet(cp=cp, u_e=u_tan, phi=phi_out), geom, alpha_deg, alpha_g_deg, beta)
+        cp, u_tan, phi_out = out_p.cp, out_p.u_e, out_p.phi
     zero_cf = torch.zeros_like(u_tan)
     loads = integrate_surface_loads(cp, zero_cf, geom, alpha_deg)
     return {
@@ -546,11 +557,11 @@ def _plot_surrogate_shapley(out_path: Path, report: dict) -> None:
     plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
     plt.rcParams["axes.unicode_minus"] = False
 
-    ch_names = list(SURROGATE_V4_CHANNELS)
+    ch_names = list(report["per_channel_sage"]["err_Cp_main_rmse"].keys())
     sage_cp = report["per_channel_sage"]["err_Cp_main_rmse"]
     sage_cl = report["per_channel_sage"]["err_CL_mae"]
     shap_cp = report["per_channel_abs_shap"]["out_cp_rms"]
-    grp_names = list(SURROGATE_V4_GROUPS.keys())
+    grp_names = list(report["grouped_exact_sage"]["err_Cp_main_rmse"].keys())
     grp_sage = report["grouped_exact_sage"]
 
     fig, axes = plt.subplots(1, 3, figsize=(15.5, 5.0), constrained_layout=True)
@@ -739,22 +750,32 @@ def _audit_surrogate(
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=_collate_cases)
 
     # First pass: collect empirical feature pool + sanity-check full-coalition equivalence
+    is_gw = bool(getattr(model, "gothert_wrapper", False))
+    ch_names = SURROGATE_V4_CHANNELS[:13] if is_gw else SURROGATE_V4_CHANNELS
+    grp_map = (
+        {**{k: v for k, v in SURROGATE_V4_GROUPS.items() if k != "inviscid_flow_cond"}, "inviscid_flow_cond": (12,)}
+        if is_gw
+        else SURROGATE_V4_GROUPS
+    )
+    n_ch = len(ch_names)
     batches = [_to_device(raw, device) for raw in loader]
     x_pool: list[np.ndarray] = []
     meta_rows: list[dict] = []
     max_eq_diff = 0.0
     x_full_list: list[torch.Tensor] = []
+    work_meta_list: list[tuple[SurfaceGeometry, torch.Tensor, torch.Tensor]] = []
     tgt_loads_list: list[dict[str, torch.Tensor]] = []
 
     with torch.no_grad():
         for b in batches:
             g = b["geom"]
-            geom_feat, global_cond, _, _ = build_geometry_features(
-                g, b["alpha_deg"], b["mach"], reynolds=1e6, feature_version="v4"
+            geom_w, geom_feat, inviscid_cond, a_g_deg, beta_t = model.build_surrogate_inputs(
+                g, b["alpha_deg"], b["mach"]
             )
-            cond_exp = global_cond[:, None, :2].expand(-1, geom_feat.shape[1], -1)
+            cond_exp = inviscid_cond[:, None, :].expand(-1, geom_feat.shape[1], -1)
             x_raw = torch.cat((geom_feat, cond_exp), dim=-1)
             x_full_list.append(x_raw)
+            work_meta_list.append((geom_w, a_g_deg, beta_t))
             tgt_loads_list.append(integrate_surface_loads(b["outlet"].cp, torch.zeros_like(b["outlet"].u_e), g, b["alpha_deg"]))
             for bi in range(x_raw.shape[0]):
                 vm = g.valid[bi]
@@ -768,9 +789,11 @@ def _audit_surrogate(
                 })
         # Equivalence check on first batch
         ref_out = model(batches[0]["geom"], batches[0]["alpha_deg"], batches[0]["mach"], return_balance=False)
+        gw0, ag0, b0 = work_meta_list[0]
         chk_out = eval_surrogate_coalition(
             model, batches[0]["geom"], x_full_list[0], x_full_list[0][0, 0],
-            torch.ones((14,), dtype=torch.bool, device=device), batches[0]["alpha_deg"],
+            torch.ones((n_ch,), dtype=torch.bool, device=device), batches[0]["alpha_deg"],
+            work_geom=gw0, alpha_g_deg=ag0, beta=b0,
         )
         max_eq_diff = max(
             float((ref_out.cp - chk_out["cp"]).abs().max()),
@@ -795,8 +818,11 @@ def _audit_surrogate(
     def _eval_grp(mask_1d: torch.Tensor) -> dict[str, torch.Tensor]:
         acc: dict[str, list[torch.Tensor]] = {k: [] for k in metric_keys}
         with torch.no_grad():
-            for b, xf, tl in zip(batches, x_full_list, tgt_loads_list):
-                out = eval_surrogate_coalition(model, b["geom"], xf, bg_mean_t, mask_1d, b["alpha_deg"])
+            for b, xf, wm, tl in zip(batches, x_full_list, work_meta_list, tgt_loads_list):
+                out = eval_surrogate_coalition(
+                    model, b["geom"], xf, bg_mean_t, mask_1d, b["alpha_deg"],
+                    work_geom=wm[0], alpha_g_deg=wm[1], beta=wm[2],
+                )
                 mv = _surrogate_metrics_vec(out, b["geom"], b["outlet"], tl)
                 for k in metric_keys:
                     acc[k].append(mv[k])
@@ -805,18 +831,21 @@ def _audit_surrogate(
     def _eval_ch(mask_1d: torch.Tensor, bg_t: torch.Tensor) -> dict[str, torch.Tensor]:
         acc: dict[str, list[torch.Tensor]] = {k: [] for k in metric_keys}
         with torch.no_grad():
-            for b, xf, tl in zip(batches, x_full_list, tgt_loads_list):
-                out = eval_surrogate_coalition(model, b["geom"], xf, bg_t, mask_1d, b["alpha_deg"])
+            for b, xf, wm, tl in zip(batches, x_full_list, work_meta_list, tgt_loads_list):
+                out = eval_surrogate_coalition(
+                    model, b["geom"], xf, bg_t, mask_1d, b["alpha_deg"],
+                    work_geom=wm[0], alpha_g_deg=wm[1], beta=wm[2],
+                )
                 mv = _surrogate_metrics_vec(out, b["geom"], b["outlet"], tl)
                 for k in metric_keys:
                     acc[k].append(mv[k])
         return {k: torch.cat(v, dim=0) for k, v in acc.items()}
 
     grp_res, grp_eff = compute_exact_grouped_shapley(
-        _eval_grp, SURROGATE_V4_GROUPS, 14, metric_keys, err_keys, device
+        _eval_grp, grp_map, n_ch, metric_keys, err_keys, device
     )
     ch_res, ch_eff = compute_antithetic_channel_shapley(
-        _eval_ch, bg_tensors, 14, metric_keys, err_keys, seed=seed, device=device
+        _eval_ch, bg_tensors, n_ch, metric_keys, err_keys, seed=seed, device=device
     )
 
     # Physical directional checks
@@ -824,7 +853,7 @@ def _audit_surrogate(
     machs = np.array([m["mach"] for m in meta_rows])
     tcs = np.array([m["mean_tc"] for m in meta_rows])
     phi_al_cl = ch_res["out_CL"]["signed"][:, 12].numpy()
-    phi_ma_cp = ch_res["out_cp_rms"]["signed"][:, 13].numpy()
+    phi_ma_cp = np.zeros_like(alphas) if is_gw else ch_res["out_cp_rms"]["signed"][:, 13].numpy()
     phi_tc_cp = ch_res["out_cp_rms"]["signed"][:, 8].numpy()
 
     def _safe_corr(a: np.ndarray, b: np.ndarray) -> float:
@@ -835,12 +864,17 @@ def _audit_surrogate(
     low_a = np.abs(alphas) < 3.0
     m_hi = machs >= 0.40
     m_lo = machs < 0.20
-    mach_ratio = float(np.mean(np.abs(phi_ma_cp[m_hi])) / max(np.mean(np.abs(phi_ma_cp[m_lo])), 1e-9)) if (m_hi.any() and m_lo.any()) else 0.0
+    mach_ratio = (
+        float(np.mean(np.abs(phi_ma_cp[m_hi])) / max(np.mean(np.abs(phi_ma_cp[m_lo])), 1e-9))
+        if (not is_gw and m_hi.any() and m_lo.any())
+        else 0.0
+    )
 
-    grp_names = list(SURROGATE_V4_GROUPS.keys())
+    grp_names = list(grp_map.keys())
     return {
         "n_cases": len(meta_rows),
         "n_perms_pairs": n_perms,
+        "gothert_wrapper": is_gw,
         "full_coalition_max_diff": max_eq_diff,
         "exact_grouped_efficiency_max_err": {k: float(v) for k, v in grp_eff.items()},
         "per_channel_efficiency_max_err": {k: float(v) for k, v in ch_eff.items()},
@@ -854,11 +888,11 @@ def _audit_surrogate(
             for k in ("out_CL", "out_CDp", "out_CMy", "out_cp_rms", "out_phi_rms")
         },
         "per_channel_sage": {
-            k: {cn: float(ch_res[k]["signed"][:, ci].mean()) for ci, cn in enumerate(SURROGATE_V4_CHANNELS)}
+            k: {cn: float(ch_res[k]["signed"][:, ci].mean()) for ci, cn in enumerate(ch_names)}
             for k in err_keys
         },
         "per_channel_abs_shap": {
-            k: {cn: float(ch_res[k]["abs"][:, ci].mean()) for ci, cn in enumerate(SURROGATE_V4_CHANNELS)}
+            k: {cn: float(ch_res[k]["abs"][:, ci].mean()) for ci, cn in enumerate(ch_names)}
             for k in ("out_CL", "out_CDp", "out_CMy", "out_cp_rms", "out_phi_rms")
         },
         "physics_checks": {
