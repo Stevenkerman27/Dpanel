@@ -287,6 +287,27 @@ test/
 - [x] 接入真实测点并验证掩码和逐指标有效数；修复空指标与约束误报、数据/模型清单和测试集隔离（`OptiWing3D` + `MF-VortexNet` 真实测点、`max_dist` 翼尖越界掩码与 `(geom_entity, mesh_sha16)` 连通等价类切分已入回归并通过 5 数据集 `joint_v1_manifest.json` 校验）。
 - [x] 基于统一五折数据库 `unified_cv5_manifest.json`（`12,290` 洁净 L1 / `2,165` 几何实体，4 大 RANS 拓扑）完成正交 `features_v3`（零侧滑 24 通道，`max|r|=0.7540`, `max_VIF=6.735`）全量 5 折交叉验证并完成 **Stage C Kirchhoff 物理真空/吸力平滑饱和**（详见 [rans_head/experiment_records.md](../models/rans_head/experiment_records.md)）：`route_c_v3_sat` 5 折 OOF `CL=0.00563±0.00064 / CD=14.32±1.29 cts (P95 54.6) / CMy=0.00427 / Cp=0.0798±0.0013 (med 0.0657, P95 0.168) / taps=0.0795`，全部 5/5 折无尖峰（`fold_4: 0.1461→0.0801`，`double_delta` 最差算例 `dd_19240101XC α=19°` `RMSE 28.67→0.64`）；附着低马赫（`n=3,342`）`CL=0.0012 / CD=4.54 cts / Cp=0.0341`；零样本 `PROWIM` `CL=0.0457±0.0069`（较基线 `0.0732` 降 `37.6%`）；配对快模式 `route_c_v3_sat_fast` `CD=16.53 cts / Cp=0.0809±0.0019`（`PanelSurrogateNet v3-Sat` 冻结尾迹教师 VJP 余弦 `0.942/0.915/0.944`，非 RANS 梯度真值）。
 
+#### Track 1 四模块目标、输入输出契约与物理边界规范（正式 `fold_1..4` 制标前锁定）
+
+为避免“面元法与神经网络职责重叠”或“跑完五折后才发现边界不清”，Track 1 按以下严格正交分工定义（依据 2026-12-25 `fold_0` Shapley/SAGE 与马赫数对照审计）：
+
+| 模块 | 物理目标与求解方程 | 输入 → 输出契约 | 明确覆盖（✅） | 明确排除 / 交给下游（❌） |
+|---|---|---|---|---|
+| **Module 1：DPanel 固定尾迹 + 3D Göthert（$F_p^{\text{exact}}$）** | 求解未变形固定尾迹上的三维线性亚声速势流偏微分方程 $(1-M_\infty^2)\phi_{xx}+\phi_{yy}+\phi_{zz}=0$（`Re` 无关，$M_\infty\in[0,0.7]$） | 正 `y` 半模网格 $\mathbf{X}$ + $(\alpha, M_\infty)$ → 5 通道 `PanelOutlet(cp, u_e_tan, phi)` + `gamma_te` + 3-RHS 冻结尾迹精确 VJP | 全局 3D 椭圆厚度/弯度/迎角耦合、有限展弦比 Helmbold 线性可压缩放大（`M=0.50–0.70` 上较 `M=0` 降误差 `16.7%`）、固定尾迹几何梯度 | 非线性可压缩效应（Kármán–Tsien、驻点 $C_{p,0}(M)\neq 1/\beta^2$、真空极限、激波）、自由尾迹卷起/偏折、边界层黏性/摩阻/分离失速 |
+| **Module 2：`PanelSurrogateNet`（$\hat{F}_p$）** | 纯 `Re` 无关的 Module 1 高速可微替代器（`SurfaceOperatorTrunk` + `K=3`） | `12` 几何特征 + $(\sin\alpha, M_\infty)$ → 5 通道 `(cp, u_e_tan, phi)` + `gamma_te` + Sobolev VJP + 冻结 $F_a$ swap | 无黏势流场与冻结尾迹导数高速拟合（严禁读取 RANS 标签或 $Re$） | 不替代 RANS、不接触 $Re$；注：当前直接拟合有量纲 $C_p$，`Mach` 在 `fold_0` 上易与数据集几何混淆（`SAGE ≈ 0`），全量前可评估改为预测 Göthert 空间 $C_p'$ 或显式 $1/\beta^2$ 缩放 |
+| **Module 3：解析派生与物理基线层** | 零参数 $C^\infty$ 可微物理算子（Exact/Fast 100% 共用） | `SurfaceGeometry` + `PanelOutlet` + $(\alpha, M_\infty, Re_\infty)$ → `cp_base`、`cf_base(Re_s)`、`M_loc`、`phys[0..12]` | 负压真空饱和（`M=0.20–0.35` 单靠饱和降误差 `38.0%`）、Prandtl–Schlichting 平板湍流摩阻基线、局部等熵马赫数与 `q0.995 < 0.95` 激波护栏、上游尾迹因果量（`phi`、`w_wake_cross_n`、`du_wake_deflect_n`、`div_s1`） | **已发现边界**：当前 `cp_stag_cap=2.5` 未将线性 Göthert 正驻点过冲（`1/β²=1.41`）钳回精确等熵驻点 $C_{p,0}(M_\infty)$（`1.07`），待用户拍板是否收紧为物理 $C_{p,0}(M_\infty)$ |
+| **Module 4：`AphynityCorrectionNet`（$F_a$）** | 最小分片光滑 $H^1$ 范数的残差修正头 | `(12 geom, 13 phys, 3 cond)` → 仅预测 $(\Delta C_p, \Delta\mathbf{C}_f) = \text{RANS} - \text{Module 1/3 基线}$ | **局部非线性可压缩**（修正 Göthert $1/\beta^2$ 驻点过冲、超临界吸力 Kármán–Tsien 放大 `psi_sonic`、Van Driest 可压缩摩阻与 $M$ 相关分离）、黏性边界层与失速分离、固定→自由尾迹效应差 | 不重复学习 3D 势流线性主解（仅在 `M_∞` 双入口中负责非线性残差，与 Module 1/2 职责正交） |
+
+**为什么 $M_\infty$ 同时出现在 Module 1/2 与 Module 4？**
+- 在 **Module 1/2**：$M_\infty$ 仅驱动**全局线性 3D Göthert 椭圆缩放**（改变整个机翼的展向/弦向势场分布与升力斜率），无法表达驻点 $C_{p,0}(M_\infty)\neq 1/\beta^2$、局部声速前非线性压缩与激波趋近；
+- 在 **Module 4**：$M_\infty$（配合超临界斜坡 `psi_sonic`）仅用于修正上述**局部非线性可压缩残差**与可压缩黏性效应。`fold_0` `compressibility_mach` 组在 `attached_low_M` 占 CD SAGE `35%`、`p_psi_sonic` 位列 `Cf` SAGE 第 1（`+0.00022`）及 `CD` `+19.52 cts`，证实两者非冗余。
+
+**`fold_0` Shapley/SAGE 可解释性审计暴露的待决策项（`fold_1..4` 启动前确认）**：
+1. 正驻点过冲：`cp_stag_cap=2.5` 下 `M=0.50–0.70` 区间 `DPanel max Cp=1.221`、`Track 1=1.299` 均高于理论等熵 $C_{p,0}=1.075$，建议评估是否改为物理 $C_{p,0}(M_\infty)$；
+2. `F̂_p` 的 `Mach` 通道：输出 SHAP `r=+0.962` 但边缘 `SAGE Cp_main=-0.0012`，可考虑改为显式 Göthert 缩放；
+3. 弱/零通道：`p_w_wake_cross_n` 在单翼 `fold_0` 严格为 `0`（留给 `S-A RANS/` 多翼）；`p_du_wake_deflect_n`（`-0.09 cts`）、`p_cp_rec`（`-0.14 cts`）、`p_stratford`（`-1.47 cts`）与 `p_kappa_aniso`（`-1.68 cts`）在单折样本上边缘贡献微弱；
+4. `OptiWing3D`（`n=39`，占 `fold_0` `6.4%`）上 `panel_cp_crossflow (-9%)`、`v4_wake_causal (-17%)` 对 `taps_rmse` 为负，反映稀疏测压高马赫薄翼权重不足与驻点/特征对齐偏差，值得在全量前复核。
+
 #### Phase 2.5：双轨分工、DRY `SurfaceOperatorTrunk`、`FEATURE_SCHEMA_V4` 与纯五折 `fold_0` 验证（2026-12-25）
 - [x] **双轨解耦**：Track 1（P3 神经网络代理/修正头）切换至快速稳健的**固定尾迹**（`wake_mode="fixed"`），释放自由尾迹高迎角卷起不收敛限制并提速 `~19×`；Track 2 继续推进白盒自由尾迹（`dpanel_solver_v7`），Web UI 所有非数据集算例支持双轨实时切换。
 - [x] **主干 DRY 与简洁因果特征 `v4`**：`panel/neural/backbones.py` 抽离共享 `SurfaceOperatorTrunk`（`PanelSurrogateNet` / `AphynityCorrectionNet` / `DirectAeroNet` 复用）与单 GEMM `NoTokenPhysicsSlice`，移除 5 处重复 `effective_cp_base`；`PanelOutlet` 升级为 **5 通道** $(C_p^{\text{panel}}, \mathbf{u}_e, \tilde{\phi})$ + 后缘环量 `gamma_te` 监督；`FEATURE_SCHEMA_V4` 精简为 **`(12, 13, 3)`**（4 个上游尾迹因果通道：$\operatorname{asinh}(\tilde{\phi})$、跨尾迹法向下洗、尾迹偏折速度与流线曲率散度；移除冗余 `concave_*` / `gamma_shed` / `psi_visc_wake`）。

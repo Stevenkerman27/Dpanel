@@ -11,6 +11,10 @@
   - Exact→Fast 切换偏差：`CL=0.00466 | CD=9.32 cts (P95 37.11) | CMy=0.00312 | Cp=0.0498 | Cf=0.00014`；
   - 端到端 Fast Mode vs RANS：`CL=0.00762 | CD=17.92 cts (P95 68.37) | CMy=0.00539 | Cp=0.0752 | Cf=0.00047 | taps=0.1068`（`fast_risk oob_r2_log_cd=0.410`）。
   - 产物：`best.pt`、`metrics.json`、`train.log`、`training_curves.png`（已拷回本地本目录）。
+- **Shapley/SAGE 可解释性审计（`fold_0` 分层 `n=256`, `16` 对偶置换 + 精确 $2^5=32$ 分组联盟，[`audit_shapley_v4.py`](../../tools/neural/audit_shapley_v4.py)）**：
+  - 数值校验：`eq_diff = 0.00e+00`，精确分组效率误差 `4.55e-13`，逐通道效率误差 `0.00e+00`；
+  - 物理主导结构：`surface_normals` 占 `phi` SAGE **`68%`** / `CL` **`65%`** / `u_e` **`43%`** / `Cp_main` **`39%`**；`13/14` 通道在 `Cp_main` 上均为正 SAGE（Top-4：`n_z +0.210`, `sin_alpha +0.076`, `y_rel +0.057`, `n_x +0.038`），`corr(φ(sin α → CL), α) = +0.904`；
+  - **诚实局限**：`Mach` 输出 SHAP 与马赫数强正相关（`r = +0.962`，`M>=0.40` vs `<0.20` 幅值比 `1.55×`），但边缘 `SAGE Cp_main = -0.00116`（全 14 通道最小），系 `Mach` 与数据集几何分布耦合且直接回归物理 $C_p$ 所致。产物：`shapley_audit.json`、`fig_shapley_surrogate.png`。
 
 ## 当前状态与选型（Stage C 统一五折 `Route D1-Swap v3-Sat` 已验收）
 
