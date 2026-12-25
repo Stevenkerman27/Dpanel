@@ -28,6 +28,10 @@ import time
 from typing import Any
 
 SA_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SA_DIR.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from panel.solver_config import load_dpanel_solver_config  # noqa: E402
 DEFAULT_MANIFEST = SA_DIR / "manifest_100_cases.json"
 DEFAULT_MACRO = SA_DIR / "macros" / "RunSaRansCase.java"
 DEFAULT_RESULTS_DIR = SA_DIR / "results"
@@ -97,18 +101,22 @@ def _common_props(
     *,
     sa_dir: Path,
     max_iters: int,
+    avg_iters: int,
     farfield_mult: float,
+    wake_spread_deg: float,
+    target_cells: int,
     max_cells: int,
     save_sim: bool,
 ) -> dict[str, str]:
     step_path = (sa_dir / str(case["step_file"])).resolve()
     rp = case["ref_point"]
-    target_yp = float(case.get("target_yplus", 30.0))
+    target_yp = float(case.get("target_yplus", 1.0))
     y1 = float(case["first_layer_y_m_for_yplus1"])
     h1 = float(case.get("prism_first_layer_thickness_m", 2.0 * target_yp * y1))
-    layers = int(case.get("prism_layers", 13))
-    stretch = float(case.get("prism_stretch", 1.25))
+    layers = int(case.get("prism_layers", 20))
+    stretch = float(case.get("prism_stretch", 1.30))
     extent = float(case.get("airframe_extent_m", max(4.0 * float(case["ref_chord"]), 0.5)))
+    fw_cfg = load_dpanel_solver_config().free_wake
     return {
         "case.geom_id": str(case["geom_id"]),
         "case.step_path": str(step_path),
@@ -131,8 +139,16 @@ def _common_props(
         "case.prism_first_layer": f"{h1:.8e}",
         "case.prism_layers": str(layers),
         "case.prism_stretch": f"{stretch:.4f}",
+        "case.wake_spread_deg": f"{float(wake_spread_deg):.2f}",
+        "case.target_cells": str(int(target_cells)),
         "case.max_cells": str(int(max_cells)),
         "case.max_iters": str(int(max_iters)),
+        "case.l1_tol_cl": f"{float(fw_cfg.load_cl_tol):.8e}",
+        "case.l1_tol_cd": f"{float(fw_cfg.load_cd_tol):.8e}",
+        "case.l1_tol_cmy": f"{float(fw_cfg.load_cm_tol):.8e}",
+        "case.l1_window_count": str(int(fw_cfg.load_window)),
+        "case.avg_iters": str(int(avg_iters)),
+        "case.chunk_iters": "20",
         "case.farfield_mult": f"{float(farfield_mult):.2f}",
         "case.save_sim": "true" if save_sim else "false",
     }
@@ -146,8 +162,11 @@ def build_starccm_command(
     macro_path: Path,
     starccm_exe: str,
     np_cores: int,
-    max_iters: int = 1800,
+    max_iters: int = 850,
+    avg_iters: int = 50,
     farfield_mult: float = 30.0,
+    wake_spread_deg: float = 10.0,
+    target_cells: int = 900_000,
     max_cells: int = 3_000_000,
     save_sim: bool = False,
     power_license: bool = True,
@@ -163,8 +182,9 @@ def build_starccm_command(
         "case.out_dir": str(case_out),
         "case.alpha_deg": f"{float(case['alpha_deg']):.6f}",
         **_common_props(
-            case, sa_dir=sa_dir, max_iters=max_iters,
-            farfield_mult=farfield_mult, max_cells=max_cells, save_sim=save_sim,
+            case, sa_dir=sa_dir, max_iters=max_iters, avg_iters=avg_iters,
+            farfield_mult=farfield_mult, wake_spread_deg=wake_spread_deg,
+            target_cells=target_cells, max_cells=max_cells, save_sim=save_sim,
         ),
     }
     if props_out_path is not None:
@@ -180,8 +200,11 @@ def build_starccm_geometry_command(
     macro_path: Path,
     starccm_exe: str,
     np_cores: int,
-    max_iters: int = 1800,
+    max_iters: int = 850,
+    avg_iters: int = 50,
     farfield_mult: float = 30.0,
+    wake_spread_deg: float = 10.0,
+    target_cells: int = 900_000,
     max_cells: int = 3_000_000,
     save_sim: bool = False,
     power_license: bool = True,
@@ -209,8 +232,9 @@ def build_starccm_geometry_command(
         "case.mesh_only": "true" if mesh_only else "false",
         "case.premeshed": "true" if (premeshed_sim is not None and not mesh_only) else "false",
         **_common_props(
-            ordered[0], sa_dir=sa_dir, max_iters=max_iters,
-            farfield_mult=farfield_mult, max_cells=max_cells, save_sim=save_sim,
+            ordered[0], sa_dir=sa_dir, max_iters=max_iters, avg_iters=avg_iters,
+            farfield_mult=farfield_mult, wake_spread_deg=wake_spread_deg,
+            target_cells=target_cells, max_cells=max_cells, save_sim=save_sim,
         ),
     }
     if mesh_out_dir is not None:
@@ -253,7 +277,7 @@ def select_cases(
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -267,7 +291,21 @@ def _auto_gate_check(case: dict[str, Any], results_dir: Path, sa_dir: Path) -> d
             sys.path.insert(0, str(SA_DIR))
         import ingest_to_dpanel
 
-        return ingest_to_dpanel.evaluate_case_gates(case, case_out, sa_dir=sa_dir)
+        res = ingest_to_dpanel.evaluate_case_gates(case, case_out, sa_dir=sa_dir)
+        out: dict[str, Any] = {
+            "case_id": str(res.get("case_id", case_id)),
+            "passed": bool(res.get("passed", False)),
+            "gates": res.get("gates", {}),
+        }
+        if "reason" in res:
+            out["reason"] = str(res["reason"])
+        if "reported_loads" in res:
+            out["reported_loads"] = {k: float(v) for k, v in res["reported_loads"].items()}
+        if "reintegrated_loads" in res:
+            out["reintegrated_loads"] = {k: float(v) for k, v in res["reintegrated_loads"].items()}
+        if "normal_flipped" in res:
+            out["normal_flipped"] = bool(res["normal_flipped"])
+        return out
     except Exception as exc:
         return {"case_id": case_id, "passed": False, "reason": f"gate_error:{type(exc).__name__}:{exc}", "gates": {}}
 
@@ -287,8 +325,11 @@ def main() -> int:
     parser.add_argument("--shard", type=str, default="", help="Shard selector i/N (0 <= i < N).")
     parser.add_argument("--np", dest="np_cores", type=int, default=DEFAULT_NP, help="MPI ranks per STAR-CCM+ run.")
     parser.add_argument("--starccm-exe", type=str, default="auto", help="STAR-CCM+ executable path or 'auto'.")
-    parser.add_argument("--max-iters", type=int, default=1800)
+    parser.add_argument("--max-iters", type=int, default=850)
+    parser.add_argument("--avg-iters", type=int, default=50)
     parser.add_argument("--farfield-mult", type=float, default=30.0)
+    parser.add_argument("--wake-spread-deg", type=float, default=10.0)
+    parser.add_argument("--target-cells", type=int, default=900_000)
     parser.add_argument("--max-cells", type=int, default=3_000_000)
     parser.add_argument("--resume", action="store_true", help="Skip already-completed cases/meshes.")
     parser.add_argument("--save-sim", action="store_true", help="Save .sim checkpoint per geometry/case.")
@@ -352,7 +393,10 @@ def main() -> int:
                 starccm_exe=starccm_exe,
                 np_cores=args.np_cores,
                 max_iters=args.max_iters,
+                avg_iters=args.avg_iters,
                 farfield_mult=args.farfield_mult,
+                wake_spread_deg=args.wake_spread_deg,
+                target_cells=args.target_cells,
                 max_cells=args.max_cells,
                 save_sim=False,
                 power_license=not args.no_power,
@@ -418,10 +462,14 @@ def main() -> int:
                 starccm_exe=starccm_exe,
                 np_cores=args.np_cores,
                 max_iters=args.max_iters,
+                avg_iters=args.avg_iters,
                 farfield_mult=args.farfield_mult,
+                wake_spread_deg=args.wake_spread_deg,
+                target_cells=args.target_cells,
                 max_cells=args.max_cells,
                 save_sim=args.save_sim,
                 power_license=not args.no_power,
+                mesh_out_dir=args.meshes_dir / gid,
                 premeshed_sim=pre_sim,
                 props_out_path=None if args.dry_run else props_path,
             )
@@ -436,7 +484,10 @@ def main() -> int:
                 starccm_exe=starccm_exe,
                 np_cores=args.np_cores,
                 max_iters=args.max_iters,
+                avg_iters=args.avg_iters,
                 farfield_mult=args.farfield_mult,
+                wake_spread_deg=args.wake_spread_deg,
+                target_cells=args.target_cells,
                 max_cells=args.max_cells,
                 save_sim=args.save_sim,
                 power_license=not args.no_power,
@@ -450,8 +501,9 @@ def main() -> int:
                     "case.alpha_deg": f"{float(pending[0]['alpha_deg']):.6f}",
                     "case.premeshed": "true",
                     **_common_props(
-                        pending[0], sa_dir=sa_dir, max_iters=args.max_iters,
-                        farfield_mult=args.farfield_mult, max_cells=args.max_cells, save_sim=args.save_sim,
+                        pending[0], sa_dir=sa_dir, max_iters=args.max_iters, avg_iters=args.avg_iters,
+                        farfield_mult=args.farfield_mult, wake_spread_deg=args.wake_spread_deg,
+                        target_cells=args.target_cells, max_cells=args.max_cells, save_sim=args.save_sim,
                     ),
                 })
             else:
@@ -492,8 +544,7 @@ def main() -> int:
         _atomic_write_json(args.results_dir / "batch_status.json", {
             "mode": args.mode, "ok": n_ok, "skipped": n_skipped, "failed": n_fail, "cases": status_rows,
         })
-        if failed_rows:
-            _atomic_write_json(args.results_dir / "failed_cases.json", {"failed": failed_rows})
+        _atomic_write_json(args.results_dir / "failed_cases.json", {"failed": failed_rows})
 
     print(f"Summary: ok={n_ok}, skipped={n_skipped}, failed={n_fail}")
     return 0 if n_fail == 0 else 1

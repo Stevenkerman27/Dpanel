@@ -68,8 +68,9 @@ S_SUTH_K = 110.4
 GAMMA_AIR = 1.4
 R_GAS_J_KGK = 287.058
 DEFAULT_T_INF_K = 288.15  # ISA sea-level static temperature
-DEFAULT_TARGET_YPLUS = 30.0
-DEFAULT_PRISM_STRETCH = 1.25
+DEFAULT_TARGET_YPLUS = 1.0
+DEFAULT_PRISM_STRETCH = 1.30
+DEFAULT_WAKE_SPREAD_DEG = 10.0
 DEFAULT_MAX_VOLUME_CELLS = 3_000_000
 
 # Campaign geometry slots (23 geometries -> exactly 100 S-A RANS snapshots)
@@ -158,7 +159,7 @@ def compute_freestream_si(
     target_yplus: float = DEFAULT_TARGET_YPLUS,
     prism_stretch: float = DEFAULT_PRISM_STRETCH,
 ) -> dict[str, float]:
-    """Compute exact SI freestream quantities and y+~30 prism stack sizing under Sutherland ideal-gas air."""
+    """Compute exact SI freestream quantities and prism stack sizing under Sutherland ideal-gas air."""
     M = float(mach)
     Re = float(reynolds)
     c_ref = max(float(ref_chord_m), 1e-6)
@@ -179,17 +180,20 @@ def compute_freestream_si(
     u_tau = math.sqrt(tau_w / max(rho_inf, 1e-30))
     # Wall distance to first cell centroid for y+ = 1.0 (kept for physical reference)
     y_plus1_centroid_m = mu_inf / max(rho_inf * u_tau, 1e-30)
-    # Wall distance to first cell centroid for target y+ (~30.0 log-law wall-function region)
+    # Wall distance to first cell centroid for target y+ (default y+ = 1.0 wall-resolved sublayer)
     first_layer_y_m_target = y_tgt * y_plus1_centroid_m
     # Full first-prism-layer cell thickness is ~2 * centroid distance
     prism_first_layer_thickness_m = 2.0 * first_layer_y_m_target
     # Boundary-layer thickness estimate (turbulent flat plate delta99 ~ 0.37 c Re^-0.2)
     delta99_est_m = 0.37 * c_ref * (max(Re, 1.0e5) ** -0.2)
-    target_total = 1.15 * delta99_est_m
+    target_total = 1.05 * delta99_est_m
     raw_layers = math.log(
         1.0 + (stretch - 1.0) * target_total / max(prism_first_layer_thickness_m, 1e-12)
     ) / math.log(stretch)
-    prism_layers = int(min(16, max(10, round(raw_layers))))
+    if y_tgt <= 3.0:
+        prism_layers = int(min(28, max(14, round(raw_layers))))
+    else:
+        prism_layers = int(min(16, max(5, round(raw_layers))))
     prism_total_thickness_m = prism_first_layer_thickness_m * ((stretch ** prism_layers) - 1.0) / (stretch - 1.0)
 
     return {
@@ -214,13 +218,18 @@ def compute_freestream_si(
     }
 
 
-def export_positive_y_step(geometry: Geometry3D, step_path: Path) -> dict[str, Any]:
-    """Build a fused y>=0 B-Rep solid using Gmsh OCC (sharp closed TE, zero te_bevel) and write .step.
+def export_positive_y_step(
+    geometry: Geometry3D,
+    step_path: Path,
+    *,
+    te_blunt_frac: float = 0.005,
+) -> dict[str, Any]:
+    """Build a fused y>=0 B-Rep solid using Gmsh OCC (blunt flat TE base for RANS) and write .step.
 
-    Reuses the exact lofting, mirror-twin detection, winding-number end-socketing, and OCC
-    boolean logic from ``panel.universal_mesher._mesh_multibody_occ_gmsh5``, explicitly using
-    ``occ.addBox`` + ``occ.intersect`` with the ``y >= 0`` half-space so ``y = 0`` is a clean
-    analytical symmetry plane.
+    When ``te_blunt_frac > 0`` (default ``0.005`` = 0.5% local chord), opens each lifting-surface
+    section trailing edge with a smooth quadratic wedge + flat vertical base line segment so
+    STAR-CCM+ polyhedral + y+~30 prism meshing avoids high-dihedral sharp-TE pinching.
+    Symmetry-plane (``y=0``) root rings keep ``n_t[1] = 0.0`` to preserve an exact planar cut.
     """
     import gmsh
 
@@ -419,9 +428,44 @@ def export_positive_y_step(geometry: Geometry3D, step_path: Path) -> dict[str, A
                     if n_a >= 2 and n_b >= 2:
                         up_r = [pts_r[(i_te + k) % m] for k in range(n_a + 1)]
                         lo_r = [pts_r[(i_le + k) % m] for k in range(n_b + 1)]
-                        pu = [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in up_r]
-                        pl = [pu[-1]] + [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in lo_r[1:-1]] + [pu[0]]
-                        return occ.addWire([occ.addBSpline(pu), occ.addBSpline(pl)])
+                        p_le = pts_r[i_le]
+                        p_te = pts_r[i_te]
+                        c_vec = p_te - p_le
+                        c_len = float(np.linalg.norm(c_vec))
+                        did_blunt = False
+                        if te_blunt_frac > 1e-5 and c_len > 1e-6:
+                            c_hat = c_vec / c_len
+                            d_skin = up_r[len(up_r) // 2] - lo_r[len(lo_r) // 2]
+                            n_t = d_skin - float(np.dot(d_skin, c_hat)) * c_hat
+                            # Symmetry-plane guard: keep y=0 root ring strictly planar
+                            if float(np.max(np.abs(pts_r[:, 1]))) <= 1e-5 * max(c_len, 1e-3):
+                                n_t[1] = 0.0
+                            t_mid = float(np.linalg.norm(n_t))
+                            if t_mid > 1e-7 * c_len:
+                                n_t_hat = n_t / t_mid
+                                h_te = float(np.clip(te_blunt_frac * c_len, 0.035 * t_mid, 0.16 * t_mid))
+                                up_blunt = []
+                                for k_u, p_u in enumerate(up_r):
+                                    if k_u == len(up_r) - 1:
+                                        up_blunt.append(p_u)
+                                    else:
+                                        xi = float(np.clip(np.dot(p_u - p_le, c_hat) / c_len, 0.0, 1.0))
+                                        up_blunt.append(p_u + 0.5 * h_te * (xi * xi) * n_t_hat)
+                                lo_blunt = []
+                                for k_l, p_l in enumerate(lo_r):
+                                    if k_l == 0:
+                                        lo_blunt.append(p_l)
+                                    else:
+                                        xi = float(np.clip(np.dot(p_l - p_le, c_hat) / c_len, 0.0, 1.0))
+                                        lo_blunt.append(p_l - 0.5 * h_te * (xi * xi) * n_t_hat)
+                                pu = [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in up_blunt]
+                                pl = [pu[-1]] + [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in lo_blunt[1:]]
+                                did_blunt = True
+                                return occ.addWire([occ.addBSpline(pu), occ.addBSpline(pl), occ.addLine(pl[-1], pu[0])])
+                        if not did_blunt:
+                            pu = [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in up_r]
+                            pl = [pu[-1]] + [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in lo_r[1:-1]] + [pu[0]]
+                            return occ.addWire([occ.addBSpline(pu), occ.addBSpline(pl)])
                 pt_tags = [occ.addPoint(float(p[0]), float(p[1]), float(p[2])) for p in pts_r]
                 return occ.addWire([occ.addBSpline(pt_tags + [pt_tags[0]])])
 
@@ -584,6 +628,7 @@ def export_positive_y_step(geometry: Geometry3D, step_path: Path) -> dict[str, A
         "occ_bbox_min": [float(v) for v in occ_bbox_min],
         "occ_bbox_max": [float(v) for v in occ_bbox_max],
         "step_bytes": int(step_path.stat().st_size),
+        "te_blunt_frac": float(te_blunt_frac),
     }
 
 
@@ -1065,8 +1110,10 @@ def generate_campaign(
         "campaign_name": "multiwing_100_sa_rans_gap_maxpro",
         "doe_method": "conditional_maxpro_subcritical_v1",
         "target_yplus": float(target_yplus),
+        "prism_stretch": float(prism_stretch),
+        "wake_spread_angle_deg": float(DEFAULT_WAKE_SPREAD_DEG),
         "max_volume_cells": DEFAULT_MAX_VOLUME_CELLS,
-        "meshing_strategy": "polyhedral_quad_dominant_parallel_prism_yplus30_hemisphere",
+        "meshing_strategy": "polyhedral_quad_dominant_parallel_prism_yplus1_wallthickness_hemisphere",
         "pure_airframe": True,
         "half_model": True,
         "symmetry": True,
@@ -1076,8 +1123,8 @@ def generate_campaign(
             "Two-stage Conditional MaxPro gap-filling DoE conditioned on 13,234 existing single-body RANS cases (see doe_gap_report.json).",
             "Pure airframe CFD: all actuator disks (component type == 2) stripped before CAD/mesh export.",
             "Global positive-y symmetric half-model convention (y >= 0; y = 0 is Symmetry plane, hemispherical outer boundary is Freestream).",
-            "S-A turbulence with All-y+ wall treatment sized for y+ ~ 30 log-law wall functions (prism_first_layer_thickness_m = 2 * 30 * y_plus1_centroid).",
-            "Quad-Dominant Parallel Polyhedral volume mesh with EnhancedConformality and hard < 3,000,000 cell cap.",
+            "S-A turbulence with All-y+ wall treatment sized for wall-resolved y+ ~ 1.0 (WALL_THICKNESS mode locking h1 = 2 * 1.0 * y_plus1_centroid, stretch=1.30, 14-28 layers, < 5% area in buffer [3, 30]).",
+            "Quad-Dominant Parallel Polyhedral volume mesh with EnhancedConformality, 10 deg wake spread angle, lean cell sizing, and hard < 3,000,000 cell cap.",
             "All loads (CL, CD, CM_y) normalized by full-aircraft (ref_area, ref_chord, ref_point) with symmetry_factor=2.0.",
         ],
         "summary": {
@@ -1123,6 +1170,119 @@ def generate_campaign(
     return manifest
 
 
+def refresh_campaign_steps_blunt_te(
+    out_dir: Path = SA_DIR,
+    *,
+    te_blunt_frac: float = 0.005,
+) -> dict[str, Any]:
+    """Re-export all 25 .step solids with blunt TE while keeping sharp-TE _dpanel_half.npz untouched."""
+    manifest_path = out_dir / "manifest_100_cases.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    geoms = manifest["geometries"]
+    failures: list[dict[str, Any]] = []
+    for idx, g in enumerate(geoms, start=1):
+        gid = str(g["geom_id"])
+        fam = str(g["actual_family"])
+        seed = int(g["source_seed"])
+        step_path = out_dir / str(g["step_file"])
+        try:
+            raw_spec = sample_freeass_aircraft_spec(fam, seed=seed)
+            clean_spec = strip_actuator_disks(raw_spec)
+            geom3d = freeass_spec_to_geometry3d(clean_spec)
+            step_info = export_positive_y_step(geom3d, step_path, te_blunt_frac=te_blunt_frac)
+            g["step_diagnostics"] = step_info
+            print(
+                f"[{idx}/{len(geoms)}] BLUNT STEP OK {gid} ({fam}, te={te_blunt_frac*100:.2f}%c): "
+                f"vol={step_info['volume_m3']:.4f} m3, surfs={step_info['n_surfaces']}, "
+                f"STEP={step_info['step_bytes']/1024:.0f}KB",
+                flush=True,
+            )
+        except Exception as exc:
+            err = f"{type(exc).__name__}: {exc}"
+            failures.append({"geom_id": gid, "family": fam, "seed": seed, "error": err})
+            print(f"[{idx}/{len(geoms)}] BLUNT STEP FAIL {gid}: {err}", flush=True)
+
+    if failures:
+        raise RuntimeError(f"Blunt-TE STEP refresh failed on {len(failures)}/{len(geoms)} geometries: {failures}")
+
+    # Remove stale sharp-TE _meshed.sim files so they cannot be accidentally reused
+    removed_sims = 0
+    meshes_dir = out_dir / "meshes"
+    if meshes_dir.is_dir():
+        for sim_p in meshes_dir.rglob("*_meshed.sim"):
+            sim_p.unlink()
+            removed_sims += 1
+        # Also clear stale audit JSONs tied to deleted sharp-TE sims
+        for aud_p in meshes_dir.rglob("*_mesh_audit.json"):
+            aud_p.unlink()
+
+    manifest["te_blunt_frac"] = float(te_blunt_frac)
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    print(f"Refreshed {len(geoms)} blunt-TE STEP files (te_blunt_frac={te_blunt_frac}); removed {removed_sims} stale _meshed.sim file(s).")
+    return manifest
+
+
+def refresh_campaign_prism_sizing(
+    out_dir: Path = SA_DIR,
+    *,
+    target_yplus: float = DEFAULT_TARGET_YPLUS,
+    prism_stretch: float = DEFAULT_PRISM_STRETCH,
+    wake_spread_deg: float = DEFAULT_WAKE_SPREAD_DEG,
+) -> dict[str, Any]:
+    """Recompute prism layer sizing across all 100 manifest cases and remove stale cached meshes."""
+    manifest_path = out_dir / "manifest_100_cases.json"
+    csv_path = out_dir / "manifest_100_cases.csv"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    for c in manifest["cases"]:
+        fs = compute_freestream_si(
+            c["mach"],
+            c["reynolds"],
+            c["ref_chord"],
+            T_inf_K=float(c.get("T_inf_K", DEFAULT_T_INF_K)),
+            target_yplus=target_yplus,
+            prism_stretch=prism_stretch,
+        )
+        c.update(fs)
+
+    manifest["target_yplus"] = float(target_yplus)
+    manifest["prism_stretch"] = float(prism_stretch)
+    manifest["wake_spread_angle_deg"] = float(wake_spread_deg)
+    manifest["meshing_strategy"] = (
+        "polyhedral_quad_dominant_parallel_prism_yplus1_wallthickness_hemisphere"
+        if target_yplus <= 3.0
+        else "polyhedral_quad_dominant_parallel_prism_wallfunction_hemisphere"
+    )
+    manifest["notes"] = [
+        "Two-stage Conditional MaxPro gap-filling DoE conditioned on 13,234 existing single-body RANS cases (see doe_gap_report.json).",
+        "Pure airframe CFD: all actuator disks (component type == 2) stripped before CAD/mesh export.",
+        "Global positive-y symmetric half-model convention (y >= 0; y = 0 is Symmetry plane, hemispherical outer boundary is Freestream).",
+        f"S-A turbulence with All-y+ wall treatment sized for y+ ~ {target_yplus:.1f} (WALL_THICKNESS mode locking h1 = 2 * {target_yplus:.1f} * y_plus1_centroid, stretch={prism_stretch:.2f}, < 5% area in buffer [3, 30]).",
+        f"Quad-Dominant Parallel Polyhedral volume mesh with EnhancedConformality, {wake_spread_deg:.1f} deg wake spread angle, lean cell sizing, and hard < 3,000,000 cell cap.",
+        "All loads (CL, CD, CM_y) normalized by full-aircraft (ref_area, ref_chord, ref_point) with symmetry_factor=2.0.",
+    ]
+
+    removed_sims = 0
+    removed_audits = 0
+    meshes_dir = out_dir / "meshes"
+    if meshes_dir.is_dir():
+        for sim_p in meshes_dir.rglob("*_meshed.sim"):
+            sim_p.unlink()
+            removed_sims += 1
+        for aud_p in meshes_dir.rglob("*_mesh_audit.json"):
+            aud_p.unlink()
+            removed_audits += 1
+
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    _write_csv(csv_path, manifest["cases"])
+    print(
+        f"Refreshed prism sizing for {len(manifest['cases'])} cases "
+        f"(target_yplus={target_yplus}, prism_stretch={prism_stretch}, wake_spread_deg={wake_spread_deg}); "
+        f"removed {removed_sims} _meshed.sim and {removed_audits} _mesh_audit.json file(s)."
+    )
+    return manifest
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate 25-geom / 100-snapshot gap-filling multi-wing S-A RANS campaign.")
     parser.add_argument("--out-dir", type=Path, default=SA_DIR)
@@ -1133,9 +1293,26 @@ def main() -> int:
     parser.add_argument("--screen-workers", type=int, default=6)
     parser.add_argument("--target-yplus", type=float, default=DEFAULT_TARGET_YPLUS)
     parser.add_argument("--prism-stretch", type=float, default=DEFAULT_PRISM_STRETCH)
+    parser.add_argument("--wake-spread-deg", type=float, default=DEFAULT_WAKE_SPREAD_DEG)
+    parser.add_argument("--te-blunt-frac", type=float, default=0.005, help="Blunt trailing-edge thickness as fraction of local chord for STEP export.")
+    parser.add_argument("--refresh-steps-only", action="store_true", help="Re-export all 25 .step solids with blunt TE (keeps .npz & manifest flow states).")
+    parser.add_argument("--refresh-prism-only", action="store_true", help="Recompute prism sizing in manifest JSON/CSV only and clear stale cached meshes.")
     parser.add_argument("--only-slots", type=str, default="", help="Comma-separated slot IDs for smoke test.")
     parser.add_argument("--no-reuse-existing-geoms", action="store_true", help="Accepted for CLI compatibility.")
     args = parser.parse_args()
+
+    if args.refresh_prism_only:
+        refresh_campaign_prism_sizing(
+            out_dir=args.out_dir,
+            target_yplus=args.target_yplus,
+            prism_stretch=args.prism_stretch,
+            wake_spread_deg=args.wake_spread_deg,
+        )
+        return 0
+
+    if args.refresh_steps_only:
+        refresh_campaign_steps_blunt_te(out_dir=args.out_dir, te_blunt_frac=args.te_blunt_frac)
+        return 0
 
     only = {s.strip() for s in args.only_slots.split(",") if s.strip()} if args.only_slots.strip() else None
     manifest = generate_campaign(

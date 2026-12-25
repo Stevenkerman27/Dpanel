@@ -42,9 +42,10 @@ from tools.neural.precompute_engine import AeroCaseSpec  # noqa: E402
 DATASET_NAME = "multiwing_sa_rans"
 REQUIRED_CSV_COLUMNS = ("x", "y", "z", "area", "nx", "ny", "nz", "Cp", "Cf_x", "Cf_y", "Cf_z")
 
-# Default gate thresholds (y+ ~ 30 wall-function S-A RANS, < 3M polyhedral cells)
-MIN_MEAN_YPLUS = 8.0
-MAX_MEAN_YPLUS = 110.0
+# Default gate thresholds (wall-resolved y+ ~ 1.0 S-A RANS, < 3M polyhedral cells)
+MIN_MEAN_YPLUS = 0.0
+MAX_MEAN_YPLUS = 2.0
+MAX_BUFFER_YPLUS_AREA_FRAC = 0.05
 MAX_VOLUME_CELLS = 3_000_000
 MAX_Q995_MACH = 0.95
 MAX_LOAD_REL_ERR = 0.02
@@ -63,8 +64,10 @@ def _sha256_files(*paths: Path) -> str:
 
 
 def load_wall_surface_csv(csv_path: Path) -> dict[str, np.ndarray]:
-    """Load wet-wall CSV exported by RunSaRansCase.java."""
+    """Load wet-wall CSV exported by RunSaRansCase.java (with optional per-face ``yplus``)."""
     rows: list[list[float]] = []
+    yplus_rows: list[float] = []
+    has_yplus = False
     with csv_path.open("r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
         if reader.fieldnames is None:
@@ -72,8 +75,11 @@ def load_wall_surface_csv(csv_path: Path) -> dict[str, np.ndarray]:
         missing = [col for col in REQUIRED_CSV_COLUMNS if col not in reader.fieldnames]
         if missing:
             raise ValueError(f"CSV {csv_path} missing columns: {missing}")
+        has_yplus = "yplus" in reader.fieldnames
         for r in reader:
             rows.append([float(r[col]) for col in REQUIRED_CSV_COLUMNS])
+            if has_yplus:
+                yplus_rows.append(float(r["yplus"]))
     if not rows:
         raise ValueError(f"No data rows in wall surface CSV: {csv_path}")
     arr = np.asarray(rows, dtype=np.float64)
@@ -87,13 +93,34 @@ def load_wall_surface_csv(csv_path: Path) -> dict[str, np.ndarray]:
     normals = normals_raw / n_len
     cp = arr[:, 7]
     cf = arr[:, 8:11]
-    return {
+    out: dict[str, np.ndarray] = {
         "centers": centers,
         "areas": areas,
         "normals": normals,
         "cp": cp,
         "cf": cf,
     }
+    if has_yplus:
+        yp = np.asarray(yplus_rows, dtype=np.float64)
+        if not np.all(np.isfinite(yp)):
+            raise ValueError(f"Non-finite yplus values in wall surface CSV: {csv_path}")
+        out["yplus"] = yp
+    return out
+
+
+def _weighted_quantile_np(values: np.ndarray, weights: np.ndarray, q: float) -> float:
+    if len(values) == 0:
+        return float("nan")
+    w = np.maximum(np.asarray(weights, dtype=np.float64), 0.0)
+    tot = float(w.sum())
+    if tot <= 0.0:
+        return float("nan")
+    order = np.argsort(values)
+    v_s = values[order]
+    cdf = np.cumsum(w[order]) / tot
+    idx = int(np.searchsorted(cdf, q, side="left"))
+    idx = min(max(idx, 0), len(v_s) - 1)
+    return float(v_s[idx])
 
 
 def _rel_err(a: float, b: float, floor: float) -> float:
@@ -182,6 +209,7 @@ def evaluate_case_gates(
     sa_dir: Path = SA_DIR,
     min_mean_yplus: float = MIN_MEAN_YPLUS,
     max_mean_yplus: float = MAX_MEAN_YPLUS,
+    max_buffer_yplus_area_frac: float = MAX_BUFFER_YPLUS_AREA_FRAC,
     max_volume_cells: int = MAX_VOLUME_CELLS,
     max_q995_mach: float = MAX_Q995_MACH,
     max_load_rel_err: float = MAX_LOAD_REL_ERR,
@@ -210,16 +238,18 @@ def evaluate_case_gates(
     ref_point = tuple(float(v) for v in case_meta["ref_point"])
     alpha_deg = float(case_meta["alpha_deg"])
 
-    # Gate 1: Cauchy asymptotic convergence
-    cauchy_ok = bool(conv.get("converged_cauchy", False))
-    if "cl_asymptotic_satisfied" in conv:
-        cauchy_ok = cauchy_ok and bool(conv["cl_asymptotic_satisfied"])
-    if "cd_asymptotic_satisfied" in conv:
-        cauchy_ok = cauchy_ok and bool(conv["cd_asymptotic_satisfied"])
+    # Gate 1: Unified DPanel L1 sliding-window-mean convergence (with legacy Cauchy fallback)
+    if "converged_l1" in conv:
+        cauchy_ok = bool(conv["converged_l1"])
+    else:
+        cauchy_ok = bool(conv.get("converged_cauchy", False))
+        if "cl_asymptotic_satisfied" in conv:
+            cauchy_ok = cauchy_ok and bool(conv["cl_asymptotic_satisfied"])
+        if "cd_asymptotic_satisfied" in conv:
+            cauchy_ok = cauchy_ok and bool(conv["cd_asymptotic_satisfied"])
 
-    # Gate 2: Wall y+ resolution (wall-function log-law target y+ ~ 30)
+    # Gate 2: Wall y+ resolution (wall-resolved y+ ~ 1.0, hard buffer-layer [3, 30] <= 5% area)
     mean_yplus = float(diag.get("mean_yplus", float("inf")))
-    yplus_ok = bool(np.isfinite(mean_yplus) and (min_mean_yplus <= mean_yplus <= max_mean_yplus))
 
     # Gate 2b: Volume cell budget (when reported by STAR-CCM+ 2602 macro)
     vol_cells_raw = diag.get("volume_cell_count")
@@ -247,9 +277,42 @@ def evaluate_case_gates(
     )
     reint_ok = bool(np.isfinite(reint_max_rel_err) and reint_max_rel_err <= max_load_rel_err)
 
-    # Gate 5: Tangential skin friction (Cf . n ~ 0)
+    # Finalize Gate 2 using exact per-face area-weighted y+ when exported
     areas = oriented_surf["areas"]
     a_sum = max(float(areas.sum()), 1e-30)
+    buffer_area_frac: float | None = None
+    lt1_area_frac: float | None = None
+    lt3_area_frac: float | None = None
+    q95_yplus: float | None = None
+    q99_yplus: float | None = None
+    if "yplus" in oriented_surf:
+        yp_arr = oriented_surf["yplus"]
+        lt1_area_frac = float(areas[yp_arr < 1.0].sum() / a_sum)
+        lt3_area_frac = float(areas[yp_arr < 3.0].sum() / a_sum)
+        buffer_area_frac = float(areas[(yp_arr >= 3.0) & (yp_arr <= 30.0)].sum() / a_sum)
+        q95_yplus = _weighted_quantile_np(yp_arr, areas, 0.95)
+        q99_yplus = _weighted_quantile_np(yp_arr, areas, 0.99)
+    elif "area_frac_buffer_3_to_30" in diag:
+        buffer_area_frac = float(diag["area_frac_buffer_3_to_30"])
+        if "area_frac_lt_1" in diag:
+            lt1_area_frac = float(diag["area_frac_lt_1"])
+        if "area_frac_lt_1" in diag and "area_frac_1_to_3" in diag:
+            lt3_area_frac = float(diag["area_frac_lt_1"]) + float(diag["area_frac_1_to_3"])
+        if "q95_yplus" in diag:
+            q95_yplus = float(diag["q95_yplus"])
+        if "q99_yplus" in diag:
+            q99_yplus = float(diag["q99_yplus"])
+
+    yplus_ok = bool(
+        np.isfinite(mean_yplus)
+        and (min_mean_yplus <= mean_yplus <= max_mean_yplus)
+        and (
+            buffer_area_frac is None
+            or (np.isfinite(buffer_area_frac) and buffer_area_frac <= max_buffer_yplus_area_frac)
+        )
+    )
+
+    # Gate 5: Tangential skin friction (Cf . n ~ 0)
     cf = oriented_surf["cf"]
     nrm = oriented_surf["normals"]
     cf_n = np.sum(cf * nrm, axis=1)
@@ -308,7 +371,18 @@ def evaluate_case_gates(
     gates = {
         "cauchy_converged": {"passed": cauchy_ok, "iterations": int(conv.get("iterations", -1))},
         "cell_budget": {"passed": cell_budget_ok, "volume_cell_count": vol_cells, "limit": int(max_volume_cells)},
-        "yplus_mean": {"passed": yplus_ok, "value": mean_yplus, "min": min_mean_yplus, "limit": max_mean_yplus},
+        "yplus_mean": {
+            "passed": yplus_ok,
+            "value": mean_yplus,
+            "min": min_mean_yplus,
+            "limit": max_mean_yplus,
+            "buffer_3_30_area_frac": buffer_area_frac,
+            "limit_buffer_3_30_area_frac": max_buffer_yplus_area_frac,
+            "lt1_area_frac": lt1_area_frac,
+            "lt3_area_frac": lt3_area_frac,
+            "q95_yplus": q95_yplus,
+            "q99_yplus": q99_yplus,
+        },
         "subsonic_mach_q995": {"passed": mach_ok, "value": q995_mach, "limit": max_q995_mach},
         "wet_wall_reintegration": {
             "passed": reint_ok,
@@ -364,7 +438,7 @@ def _make_surface_loader(wall_path: Path, normal_flipped: bool, scale_m: float):
         if normal_flipped:
             surf = dict(surf)
             surf["normals"] = -surf["normals"]
-        return surf
+        return {k: surf[k] for k in ("centers", "areas", "normals", "cp", "cf")}
     return _loader
 
 

@@ -36,7 +36,9 @@ def manifest() -> dict:
 def test_manifest_counts_and_zero_leakage_split(manifest: dict) -> None:
     assert manifest["schema"] == "dpanel.sa_rans_campaign.v2"
     assert manifest["doe_method"] == "conditional_maxpro_subcritical_v1"
-    assert manifest["target_yplus"] == pytest.approx(30.0)
+    assert manifest["target_yplus"] == pytest.approx(1.0)
+    assert manifest["prism_stretch"] == pytest.approx(1.30)
+    assert manifest["wake_spread_angle_deg"] == pytest.approx(10.0)
     assert manifest["max_volume_cells"] == 3_000_000
     assert manifest["pure_airframe"] is True
     assert manifest["half_model"] is True
@@ -114,11 +116,12 @@ def test_freestream_sutherland_physics(manifest: dict) -> None:
         re_rec = c["rho_inf"] * c["U_inf_mps"] * c["ref_chord"] / c["mu_inf_Pas"]
         assert re_rec == pytest.approx(c["reynolds"], rel=1e-6)
         assert c["P_inf_Pa"] == pytest.approx(c["rho_inf"] * r_gas * t_inf, rel=1e-6)
-        assert c["target_yplus"] == pytest.approx(30.0)
+        assert c["target_yplus"] == pytest.approx(1.0)
+        assert c["prism_stretch"] == pytest.approx(1.30)
         assert c["first_layer_y_m_for_yplus1"] > 0.0
-        assert c["first_layer_y_m_target"] == pytest.approx(30.0 * c["first_layer_y_m_for_yplus1"], rel=1e-9)
+        assert c["first_layer_y_m_target"] == pytest.approx(1.0 * c["first_layer_y_m_for_yplus1"], rel=1e-9)
         assert c["prism_first_layer_thickness_m"] == pytest.approx(2.0 * c["first_layer_y_m_target"], rel=1e-9)
-        assert 10 <= int(c["prism_layers"]) <= 16
+        assert 14 <= int(c["prism_layers"]) <= 28
 
 
 def test_all_25_step_and_npz_artifacts_exist(manifest: dict) -> None:
@@ -188,7 +191,9 @@ def test_batch_runner_shards_and_command_builder(manifest: dict, tmp_path: Path)
     assert not any(tok.startswith("-Dcase.") for tok in cmd_single)
     txt_single = p_single.read_text(encoding="utf-8")
     assert "case.id=" in txt_single
-    assert "case.target_yplus=30.00" in txt_single
+    assert "case.target_yplus=1.00" in txt_single
+    assert "case.prism_stretch=1.3000" in txt_single
+    assert "case.wake_spread_deg=10.00" in txt_single
     assert "case.max_cells=3000000" in txt_single
 
     gid0 = manifest["geometries"][0]["geom_id"]
@@ -213,14 +218,45 @@ def test_batch_runner_shards_and_command_builder(manifest: dict, tmp_path: Path)
     assert "case.mesh_only=true" in txt_geo
 
 
+def test_unified_dpanel_l1_and_window_avg_props(manifest: dict, tmp_path: Path) -> None:
+    from panel.solver_config import load_dpanel_solver_config
+
+    batch_mod = _load_sa_module("sa_batch_runner", "run_starccm_batch.py")
+    fw = load_dpanel_solver_config().free_wake
+    gid0 = manifest["geometries"][0]["geom_id"]
+    g_cases = [c for c in manifest["cases"] if c["geom_id"] == gid0]
+    p_geo = tmp_path / "l1.properties"
+    batch_mod.build_starccm_geometry_command(
+        g_cases,
+        sa_dir=SA_DIR,
+        results_dir=SA_DIR / "results",
+        macro_path=SA_DIR / "macros" / "RunSaRansCase.java",
+        starccm_exe="starccm+",
+        np_cores=14,
+        props_out_path=p_geo,
+    )
+    kv = dict(
+        line.split("=", 1)
+        for line in p_geo.read_text(encoding="utf-8").splitlines()
+        if "=" in line
+    )
+    assert float(kv["case.l1_tol_cl"]) == pytest.approx(float(fw.load_cl_tol))
+    assert float(kv["case.l1_tol_cd"]) == pytest.approx(float(fw.load_cd_tol))
+    assert float(kv["case.l1_tol_cmy"]) == pytest.approx(float(fw.load_cm_tol))
+    assert int(kv["case.l1_window_count"]) == int(fw.load_window)
+    assert int(kv["case.avg_iters"]) == 50
+    assert int(kv["case.chunk_iters"]) == 20
+
+
 def _write_mock_case(
     results_dir: Path,
     case_meta: dict,
     *,
     flip_normals: bool = False,
     converged: bool = True,
-    mean_yplus: float = 28.5,
-    volume_cell_count: int = 1_450_000,
+    mean_yplus: float = 0.82,
+    yplus_values: np.ndarray | None = None,
+    volume_cell_count: int = 850_000,
     q995_mach: float = 0.52,
     cf_normal_noise: float = 0.0,
 ) -> Path:
@@ -265,29 +301,40 @@ def _write_mock_case(
     wall_csv = cdir / f"{case_id}_wall_surface.csv"
     with wall_csv.open("w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["x", "y", "z", "area", "nx", "ny", "nz", "Cp", "Cf_x", "Cf_y", "Cf_z"])
-        for i in range(len(centers)):
-            w.writerow([
-                centers[i, 0], centers[i, 1], centers[i, 2],
-                areas[i],
-                export_n[i, 0], export_n[i, 1], export_n[i, 2],
-                cp[i],
-                cf[i, 0], cf[i, 1], cf[i, 2],
-            ])
+        if yplus_values is not None:
+            w.writerow(["x", "y", "z", "area", "nx", "ny", "nz", "Cp", "Cf_x", "Cf_y", "Cf_z", "yplus"])
+            for i in range(len(centers)):
+                w.writerow([
+                    centers[i, 0], centers[i, 1], centers[i, 2],
+                    areas[i],
+                    export_n[i, 0], export_n[i, 1], export_n[i, 2],
+                    cp[i],
+                    cf[i, 0], cf[i, 1], cf[i, 2],
+                    float(yplus_values[i]),
+                ])
+        else:
+            w.writerow(["x", "y", "z", "area", "nx", "ny", "nz", "Cp", "Cf_x", "Cf_y", "Cf_z"])
+            for i in range(len(centers)):
+                w.writerow([
+                    centers[i, 0], centers[i, 1], centers[i, 2],
+                    areas[i],
+                    export_n[i, 0], export_n[i, 1], export_n[i, 2],
+                    cp[i],
+                    cf[i, 0], cf[i, 1], cf[i, 2],
+                ])
 
     loads_json = cdir / f"{case_id}_loads.json"
     loads_json.write_text(
         json.dumps(
             {
-                "schema": "dpanel.sa_rans_case_result.v1",
+                "schema": "dpanel.sa_rans_case_result.v2",
                 "case_id": case_id,
                 "geom_id": case_meta["geom_id"],
                 "convergence": {
-                    "iterations": 850,
-                    "max_iters": 2500,
+                    "iterations": 420,
+                    "max_iters": 850,
+                    "converged_l1": converged,
                     "converged_cauchy": converged,
-                    "cl_asymptotic_satisfied": converged,
-                    "cd_asymptotic_satisfied": converged,
                 },
                 "loads": {
                     "CL": loads["CL"],
@@ -297,7 +344,7 @@ def _write_mock_case(
                     "CM_y": loads["CMy"],
                 },
                 "diagnostics": {
-                    "target_yplus": 30.0,
+                    "target_yplus": 1.0,
                     "mean_yplus": mean_yplus,
                     "max_yplus": mean_yplus * 2.1,
                     "q995_local_mach": q995_mach,
@@ -326,12 +373,20 @@ def test_ingest_mock_end_to_end_and_gates(manifest: dict, tmp_path: Path) -> Non
     c0, c1, c2, c3 = manifest["cases"][0], manifest["cases"][5], manifest["cases"][10], manifest["cases"][15]
 
     res_dir = tmp_path / "results"
-    # c0: clean valid (solid-outward normals)
-    _write_mock_case(res_dir, c0, flip_normals=False)
-    # c1: valid with STAR-CCM+ fluid-outward normals (auto-detected & flipped cleanly)
-    _write_mock_case(res_dir, c1, flip_normals=True)
-    # c2: fails y+ gate (below 8 or above 110) and volume cell budget gate
-    _write_mock_case(res_dir, c2, mean_yplus=4.5, volume_cell_count=3_500_000)
+    # c0: clean valid (solid-outward normals, 12-col CSV with y+ < 3)
+    with np.load(SA_DIR / c0["dpanel_npz"], allow_pickle=False) as d0:
+        n0 = len(d0["faces"])
+    _write_mock_case(res_dir, c0, flip_normals=False, mean_yplus=0.80, yplus_values=np.full(n0, 0.80))
+    # c1: valid with STAR-CCM+ fluid-outward normals (legacy 11-col CSV without yplus)
+    _write_mock_case(res_dir, c1, flip_normals=True, mean_yplus=0.85)
+    # c2: fails y+ gate (mean=1.10 passes mean<=2.0, YET buffer [3, 30] area > 5%!) and volume cell budget gate
+    with np.load(SA_DIR / c2["dpanel_npz"], allow_pickle=False) as d2:
+        tris2 = d2["xyz"][d2["faces"]]
+        a2 = 0.5 * np.linalg.norm(np.cross(tris2[:, 1] - tris2[:, 0], tris2[:, 2] - tris2[:, 0]), axis=1)
+    yp2 = np.full(len(a2), 0.70)
+    cum2 = np.cumsum(a2) / float(a2.sum())
+    yp2[cum2 <= 0.14] = 5.5
+    _write_mock_case(res_dir, c2, mean_yplus=1.10, yplus_values=yp2, volume_cell_count=3_500_000)
     # c3: fails tangency + Mach + convergence gates
     _write_mock_case(res_dir, c3, converged=False, q995_mach=0.98, cf_normal_noise=2e-3)
 
@@ -359,13 +414,31 @@ def test_ingest_mock_end_to_end_and_gates(manifest: dict, tmp_path: Path) -> Non
     spec1 = accepted[1]
     assert spec1.extra_meta["gates"]["wet_wall_reintegration"]["normal_flipped"] is True
 
-    # Rejected cases report exact failing gates
+    # Rejected cases report exact failing gates (including buffer-layer [3, 30] rejection)
     rej_map = {r["case_id"]: r for r in rejected}
     assert rej_map[c2["case_id"]]["gates"]["yplus_mean"]["passed"] is False
+    assert rej_map[c2["case_id"]]["gates"]["yplus_mean"]["buffer_3_30_area_frac"] > 0.05
     assert rej_map[c2["case_id"]]["gates"]["cell_budget"]["passed"] is False
     assert rej_map[c3["case_id"]]["gates"]["cauchy_converged"]["passed"] is False
     assert rej_map[c3["case_id"]]["gates"]["subsonic_mach_q995"]["passed"] is False
     assert rej_map[c3["case_id"]]["gates"]["cf_tangency"]["passed"] is False
+
+
+def test_batch_status_json_serialization_regression(manifest: dict, tmp_path: Path) -> None:
+    """Regression test: _auto_gate_check + _atomic_write_json must not fail on Path/ndarray."""
+    batch_mod = _load_sa_module("sa_batch_runner", "run_starccm_batch.py")
+    c0 = manifest["cases"][0]
+    res_dir = tmp_path / "results"
+    with np.load(SA_DIR / c0["dpanel_npz"], allow_pickle=False) as d0:
+        n0 = len(d0["faces"])
+    _write_mock_case(res_dir, c0, mean_yplus=0.78, yplus_values=np.full(n0, 0.78))
+    gate = batch_mod._auto_gate_check(c0, res_dir, SA_DIR)
+    assert gate is not None and gate["passed"] is True
+    assert "mesh_meta" not in gate and "loads_path" not in gate and "npz_path" not in gate
+    status_p = res_dir / "batch_status.json"
+    batch_mod._atomic_write_json(status_p, {"ok": 1, "skipped": 0, "failed": 0, "cases": [{"gate": gate}]})
+    loaded = json.loads(status_p.read_text(encoding="utf-8"))
+    assert loaded["cases"][0]["gate"]["passed"] is True
 
 
 def test_java_macro_compiles_with_local_starccm(tmp_path: Path) -> None:
