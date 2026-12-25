@@ -14,7 +14,7 @@
 
 | 目录 | 职责 | 状态 |
 |---|---|---|
-| `panel/` | 核心 P1 Galerkin 求解器（固定/自由尾迹）、自动外壁、放样网格、隐式伴随、`panel/neural/` 物理-AI 模块 | **唯一生产主线** |
+| `panel/` | 核心 P1 Galerkin 求解器（固定/自由尾迹 `dpanel_solver_v7`）、自动外壁、放样网格、隐式伴随、`panel/neural/` 物理-AI 模块（共享 `SurfaceOperatorTrunk`、5 通道 `PanelOutlet(cp, u_e, phi)` 与 `(12,13,3)` `FEATURE_SCHEMA_V4`） | **唯一生产主线** |
 | `models/` | 神经网络训练实验目录：`panel_surrogate/`（DPanel 代理 $\hat{F}_p$）与 `rans_head/`（Panel→RANS 头 $F_a$），含各自 `experiment_records.md`；权重/图表/日志 gitignore | **模型产物仓库** |
 | `tools/` | 工程 CLI、基准与验证脚本；`tools/web/` 本地浏览器工作台；`tools/neural/` P3 训练与评估工具 | **活跃** |
 | `vspapi/` | 独立 OpenVSP / VSPAERO 客户端（纯层零依赖） | **外部对照** |

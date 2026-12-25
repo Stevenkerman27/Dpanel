@@ -1,6 +1,18 @@
 # Panel → RANS 修正头（$F_a$）实验记录
 
-更新：2026-12-23。本目录存放 `AphynityCorrectionNet` 与对照基线 `DirectAeroNet` 的所有训练实验权重（`best.pt`）、指标（`metrics.json`）、日志（`train.log`）与可视化图表（`*.png`）。
+更新：2026-12-25。本目录存放 `AphynityCorrectionNet` 与对照基线 `DirectAeroNet` 的所有训练实验权重（`best.pt`）、指标（`metrics.json`）、日志（`train.log`）与可视化图表（`*.png`）。
+
+## 20261224_track1_v4_fold0_overfit · Track 1 固定尾迹 + DRY `SurfaceOperatorTrunk` + `features_v4` 单折过拟合（`is_oof=False`）
+
+- **数据口径（`.58` GPU 0，`build_track1_cv5.py`，`wake_mode="fixed"`，`dpanel_solver_v7`，未放宽任何判据）**：
+  - 4 大公开亚声速 RANS 池化零泄漏五折（`13,234` 洁净例）；本实验**仅生产并训练 `fold_0`**（计划 `2,641` 例）：严格验收 **`2,609 / 2,641 (98.79%)`**、**`valid_vjp = 2,609 / 2,609 (100.0%)`**。
+  - 分集接受率：`blendednet 1,887/1,887 (100.00%)`、`optiwing3d 168/168 (100.00%)`、`double_delta 457/472 (96.82%)`（`9` 例 `dd_182100-5WA` 原始 SU2 VTU 折叠隔离至 `mesh_failures.json`；`5` 例 $\alpha=18^\circ\text{–}19^\circ$ `max|Cp|>500`；`1` 例 `dd_19240101YI_a12` `opt_ok=False`）、`mf_vortexnet 97/114 (85.09%)`（`17` 例 `pressure_kutta_rms~1e-13` 但严判 `gradient_relative<=1e-6` 未过，`16` 例集中于 `mfv_delta_sw75_naca0010`）。
+- **配置**：`hybrid_k3` + 共享 `SurfaceOperatorTrunk` + 单 GEMM `NoTokenPhysicsSlice` + `FEATURE_SCHEMA_V4 (12, 13, 3)`（`width=96, edge_width=24, heads=4, layers=2, 171,972` 参数，`60 ep, batch=32, lr=1.5e-3, h1=0.05, balance_temp=0.5`，`17m07s`）。
+- **同折容量拟合结果（`is_oof=False`，**非**五折未见几何 OOF 泛化）**：
+  - 总体 vs 固定尾迹基线：`CL 0.0397→0.00565`、`CD 229.1→13.50 cts (P95 48.76, p=13.25/f=3.12)`、`CMy 0.0458→0.00418`、`Cp_rmse=0.0614`、`Cf_rmse=0.00045`、`taps_rmse=0.0860`、`ood=4.68%`、`risk_25=21.43%`（`oob_r2_log_cd=0.387, scale=2.112`）、`shock=1.34%`。
+  - 分集：`blendednet (1887)` `CL=0.0039 / CD=10.9 (P95 44.9) / Cp=0.0533`；`double_delta (457)` `CL=0.0106 / CD=26.3 (P95 68.0) / Cp=0.0948`；`mf_vortexnet (97)` `CL=0.0040 / CD=11.8 (P95 42.0) / taps=0.1002`；`optiwing3d (168)` `CL=0.0131 / CD=9.4 (P95 23.7) / taps=0.0772`。
+  - 对比 Stage C Free-Wake `v3` `fold_0` 过拟合（`2,452` 例，`CD=13.7 cts, P95=55.3`）：固定尾迹 `v4` 多纳入 `157` 个高难算例且 `CD P95` 降 **`6.5 cts (-11.8%)`**。产物：`best.pt`、`metrics.json`、`train.log`、`training_curves.png`（本地已同步，挂载 Web UI Track 1）。
+- **Web UI `design_crm [track1]`（$M=0.0, \alpha=4^\circ, Re=3\times 10^6$）零样本诊断**：`cp_rans_head`（`[-0.71, +1.04]`、`CL_head=0.2440` vs Track 2 自由尾迹 `0.2481`）与平板基准 `cf_base`（中位 `0.00256`）均正常；摩阻残差 `delta_cf` 偏高（中位 `0.0160`、`CD_friction=0.0885`），根因确认为零样本多部件 OOD——`design_crm` `6.2 c_ref` 圆柱机身导致 `log(c_loc/c_ref)=+1.83`（相对 `fold_0` 单翼/BWB 均值 `-0.41±0.49` 偏离 **`+4.56σ`**），且 `M=0.0` 偏离 `-2.30σ`，并非推理链路缺陷；该现象直接印证补充 `S-A RANS/` 多翼含机身算例五折数据的必要性。
 
 ## 20261223_stability_codesign · 稳定性与 DRY 协同修复及多翼 VSPAERO 复验
 

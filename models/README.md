@@ -6,8 +6,8 @@
 
 | 目录 | 对应模块与物理职责 | 实验记录 |
 |---|---|---|
-| [`panel_surrogate/`](panel_surrogate/) | **DPanel 面板基线代理 $\hat{F}_p$**（`PanelSurrogateNet`：纯 No-Token Transolver，拟合 $F_p^{\text{exact}}$ 4 通道物理出口 $(C_p^{\text{panel}}, \mathbf{u}_e)$ 及顶点梯度 $\partial/\partial\mathbf{X}$） | [panel_surrogate/experiment_records.md](panel_surrogate/experiment_records.md) |
-| [`rans_head/`](rans_head/) | **Panel → RANS 修正预测头 $F_a$**（`AphynityCorrectionNet`：Arm A `no_token` / Arm B `hybrid_k3` + Kirchhoff 乘加头 + APHYNITY $H^1$ 最小范数 + 虚拟传感器） | [rans_head/experiment_records.md](rans_head/experiment_records.md) |
+| [`panel_surrogate/`](panel_surrogate/) | **DPanel 面板基线代理 $\hat{F}_p$**（`PanelSurrogateNet`：复用 `SurfaceOperatorTrunk` 的单 GEMM No-Token Transolver + 可选 $K=3$ 边残差，拟合 $F_p^{\text{exact}}$ **5 通道物理出口** $(C_p^{\text{panel}}, \mathbf{u}_e, \tilde{\phi})$、`gamma_te` 及顶点梯度 $\partial/\partial\mathbf{X}$） | [panel_surrogate/experiment_records.md](panel_surrogate/experiment_records.md) |
+| [`rans_head/`](rans_head/) | **Panel → RANS 修正预测头 $F_a$**（`AphynityCorrectionNet`：复用 `SurfaceOperatorTrunk`，Arm A `no_token` / Arm B `hybrid_k3` + Kirchhoff 饱和乘加头 + `FEATURE_SCHEMA_V4` `(12,13,3)` + APHYNITY $H^1$ 最小范数 + 虚拟传感器） | [rans_head/experiment_records.md](rans_head/experiment_records.md) |
 
 ## 单次实验目录约定
 

@@ -1,6 +1,6 @@
 # P3 路线图：可微智能增广三维面元求解器（亚声速可压缩、黏性与失速）
 
-> **状态**：**Stage A（统一五折 RANS 数据库 + 原始源异常核查 + `k=8, nw=0.08` 去锯齿保载荷投影）与 Stage B（零侧滑正交 24 通道 `features_v3`、`max|r|=0.7540, max_VIF=6.735` + 全量 5 折交叉验证 `Route C v3` / `v2` / `Route A v3` / `Route D1-Swap v3`）已全部验收**（原始 `14,036` → 剔除 `339` 原始缺陷 + 隔离 `755` 跨声速激波 + 单独追踪 `652` 洁净面元 L1 失败 → `12,290` 活跃五折 L1 池 / `2,165` 几何实体；外部零样本 `PROWIM n=86`）。下一步推进 Stage C（Kirchhoff 物理真空极限平滑饱和 + Ma & Zhao 选择感知护栏）与 Stage D/E（25k 多翼合成 DPanel+VJP 库、`GRASS-plane` 吞吐对标与优化闭环审计）。
+> **状态**：**双轨架构已落地（Track 1 固定尾迹 + DRY `SurfaceOperatorTrunk` + `FEATURE_SCHEMA_V4 (12, 13, 3)` + 5 通道 `PanelOutlet(cp, u_e, phi)` vs Track 2 白盒自由尾迹 `dpanel_solver_v7`）**。纯五折交叉验证（零单独 `test` 留出）：`S-A RANS/` 本机 STAR-CCM+ `2602` 多翼 `100` 快照纯五折管线已编译就绪（`a9cbe95`）；Track 1 `fold_0` 固定尾迹 + VJP 预计算 **`2,609 / 2,641 (98.79%)`**（`valid_vjp 100%`）及 1 折过拟合（`20261224_track1_v4_fold0_overfit`, `is_oof=False`: `F_a` `CD=13.50 cts / P95=48.76 / Cp=0.0614`，`F̂_p` `cp_main=0.0823 / vjp_cos=0.930/0.897/0.932 / swapCD=9.32 cts`）已完成；待用户审阅后启动 `fold_1..4` 全量五折制标与正式五折训练。历史 Stage A–C（自由尾迹 `v3-Sat` 统一五折 `12,290` 例，`CD=14.32 cts, Cp=0.0798`）结果保留作基线对照。
 > **前置基线**：P1 自由尾迹闭环、P2-Polar、P2-1 亚声速 3D Göthert 压缩性与 P2-Prop 物理审计 #1–#8 已全部验收（见 [STATUS.md](../STATUS.md)）。  
 > **理论依据**：[Literature-Vault 势流与可微伴随技术路线综述](file:///D:/Literature-Vault/Literature/04-势流与可微伴随/智能增广势流与面元求解器技术路线综述.md)（APHYNITY、No-Token Transolver / ANO、B-GNN、PG-RANS-GNN、VortexNet、SATO、NeuralFoil）。
 
@@ -286,6 +286,13 @@ test/
 - [x] 全量 874 train / 100 val 的[条件评估](../verification/neural/full_blendednet_val_audit.json)，以及 A/D1 验证几何全部 885 行载荷的[独立复算](../verification/neural/README.md)。
 - [x] 接入真实测点并验证掩码和逐指标有效数；修复空指标与约束误报、数据/模型清单和测试集隔离（`OptiWing3D` + `MF-VortexNet` 真实测点、`max_dist` 翼尖越界掩码与 `(geom_entity, mesh_sha16)` 连通等价类切分已入回归并通过 5 数据集 `joint_v1_manifest.json` 校验）。
 - [x] 基于统一五折数据库 `unified_cv5_manifest.json`（`12,290` 洁净 L1 / `2,165` 几何实体，4 大 RANS 拓扑）完成正交 `features_v3`（零侧滑 24 通道，`max|r|=0.7540`, `max_VIF=6.735`）全量 5 折交叉验证并完成 **Stage C Kirchhoff 物理真空/吸力平滑饱和**（详见 [rans_head/experiment_records.md](../models/rans_head/experiment_records.md)）：`route_c_v3_sat` 5 折 OOF `CL=0.00563±0.00064 / CD=14.32±1.29 cts (P95 54.6) / CMy=0.00427 / Cp=0.0798±0.0013 (med 0.0657, P95 0.168) / taps=0.0795`，全部 5/5 折无尖峰（`fold_4: 0.1461→0.0801`，`double_delta` 最差算例 `dd_19240101XC α=19°` `RMSE 28.67→0.64`）；附着低马赫（`n=3,342`）`CL=0.0012 / CD=4.54 cts / Cp=0.0341`；零样本 `PROWIM` `CL=0.0457±0.0069`（较基线 `0.0732` 降 `37.6%`）；配对快模式 `route_c_v3_sat_fast` `CD=16.53 cts / Cp=0.0809±0.0019`（`PanelSurrogateNet v3-Sat` 冻结尾迹教师 VJP 余弦 `0.942/0.915/0.944`，非 RANS 梯度真值）。
+
+#### Phase 2.5：双轨分工、DRY `SurfaceOperatorTrunk`、`FEATURE_SCHEMA_V4` 与纯五折 `fold_0` 验证（2026-12-25）
+- [x] **双轨解耦**：Track 1（P3 神经网络代理/修正头）切换至快速稳健的**固定尾迹**（`wake_mode="fixed"`），释放自由尾迹高迎角卷起不收敛限制并提速 `~19×`；Track 2 继续推进白盒自由尾迹（`dpanel_solver_v7`），Web UI 所有非数据集算例支持双轨实时切换。
+- [x] **主干 DRY 与简洁因果特征 `v4`**：`panel/neural/backbones.py` 抽离共享 `SurfaceOperatorTrunk`（`PanelSurrogateNet` / `AphynityCorrectionNet` / `DirectAeroNet` 复用）与单 GEMM `NoTokenPhysicsSlice`，移除 5 处重复 `effective_cp_base`；`PanelOutlet` 升级为 **5 通道** $(C_p^{\text{panel}}, \mathbf{u}_e, \tilde{\phi})$ + 后缘环量 `gamma_te` 监督；`FEATURE_SCHEMA_V4` 精简为 **`(12, 13, 3)`**（4 个上游尾迹因果通道：$\operatorname{asinh}(\tilde{\phi})$、跨尾迹法向下洗、尾迹偏折速度与流线曲率散度；移除冗余 `concave_*` / `gamma_shed` / `psi_visc_wake`）。
+- [x] **纯五折 CV 纪律 + 本地 STAR-CCM+ `S-A RANS/` 管线**：所有数据直接按几何实体零泄漏划分 5 折（`--cv-mode one_fold_overfit` 单折测容量，`--cv-mode five_fold` 正式五折，不再单设 holdout `test`）。`S-A RANS/` 已通过本机 STAR-CCM+ `2602 (21.02.007-R8)` Java 宏编译，`23` 架无桨正 `y` 半模 / `100` 快照纯五折就绪（不硬依赖未完成 CFD）。
+- [x] **`fold_0` 固定尾迹生产与 1 折过拟合闭环（`tools/neural/build_track1_cv5.py`）**：严格验收 `2,609 / 2,641 (98.79%)`（`blendednet 100%`, `optiwing3d 100%`, `double_delta 96.82%`, `mf_vortexnet 85.09%`, `valid_vjp 100%`；隔离 `dd_182100-5WA` 原始 VTU 缺陷至 `mesh_failures.json`）。`20261224_track1_v4_fold0_overfit`（`is_oof=False`）：`F_a` `CL=0.00565 / CD=13.50 cts (P95 48.76) / Cp=0.0614`，`F̂_p` `cp_main=0.0823 / u_e=0.0329 / vjp_cos=0.930/0.897/0.932 / swapCD=9.32 cts`。
+- [ ] 待用户审阅确认后执行 `fold_1..4` 全量五折固定尾迹 + VJP 预计算及正式五折训练（同步吸纳完成后的 `S-A RANS/` 多翼快照）。
 
 #### Phase 3：免费 DPanel 大规模预训练快代理 $\hat{F}_p$ 与速度/双模切换验收（`.58`）
 - [ ] 用 DPanel 离线合成覆盖 BWB + 翼身 + 1–3 翼多翼构型（兼容 `GRASS-plane` CST 放样）的 2–5 万例自由尾迹基线及成对几何微扰；

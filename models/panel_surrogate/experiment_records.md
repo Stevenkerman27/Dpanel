@@ -1,6 +1,16 @@
 # DPanel 面板代理（$\hat{F}_p$）实验记录
 
-更新：2026-12-20。本目录存放 `PanelSurrogateNet`（纯 No-Token Transolver 及其梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
+更新：2026-12-25。本目录存放 `PanelSurrogateNet`（复用 `SurfaceOperatorTrunk` 的 No-Token Transolver 及其 $K=3$/梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
+
+## 20261224_track1_v4_fold0_overfit · Track 1 5 通道 `phi` + `gamma_te` + VJP + 冻结 $F_a$ swap 单折过拟合（`is_oof=False`）
+
+- **数据与配置**：`.58` GPU 0，`unified_track1_v4` `fold_0`（`2,609` 严格验收固定尾迹 + `2,609` 有效 3-RHS VJP，详情与分集失败台账见 [rans_head 记录](../rans_head/experiment_records.md)）；`PanelSurrogateNet`（`SurfaceOperatorTrunk` + `K=3` + `FEATURE_SCHEMA_V4 (12,13,3)` + 5 通道 `PanelOutlet(cp, u_e, phi)` + `gamma_te` 监督，`width=96, edge_width=24, 166,213` 参数，`60 ep, batch=32, lr=1.5e-3, vjp_w=0.10 every 2, swap_w=0.25`，配对冻结 `rans_head/20261224_track1_v4_fold0_overfit/best.pt`，`53m06s`）。
+- **同折容量拟合结果（`is_oof=False`，非五折 OOF）**：
+  - 面板出口 vs 固定尾迹教师：`cp_rmse=0.2382 (main=0.0823) | u_e_rmse=0.0329 | CL_mae=0.0079 | CDp_mae=9.73 cts | CMy_mae=0.0057`；
+  - 精确冻结尾迹教师 VJP 对齐（`n=2,609`，非 RANS 梯度真值）：`vjp_cos(CL/CDp/CMy) = 0.9303 / 0.8966 / 0.9321 (relL2 = 0.3880)`；
+  - Exact→Fast 切换偏差：`CL=0.00466 | CD=9.32 cts (P95 37.11) | CMy=0.00312 | Cp=0.0498 | Cf=0.00014`；
+  - 端到端 Fast Mode vs RANS：`CL=0.00762 | CD=17.92 cts (P95 68.37) | CMy=0.00539 | Cp=0.0752 | Cf=0.00047 | taps=0.1068`（`fast_risk oob_r2_log_cd=0.410`）。
+  - 产物：`best.pt`、`metrics.json`、`train.log`、`training_curves.png`（已拷回本地本目录）。
 
 ## 当前状态与选型（Stage C 统一五折 `Route D1-Swap v3-Sat` 已验收）
 

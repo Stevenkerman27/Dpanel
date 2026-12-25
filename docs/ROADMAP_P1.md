@@ -17,7 +17,7 @@
 4. **物理趋势**：多翼强干扰构型（鸭翼/串列翼/主翼+平尾）下后翼升力与俯仰力矩相对固定尾迹的变化方向，以及与 VSPAERO 自由尾迹的趋势对比。
 
 ### 本阶段冻结范围（禁止擅自投入工时）
-- 暂停（本清单范围内）：黏性边界层/失速修正与黑盒神经网络代理；P3 智能增广气动已单独立项，按 [ROADMAP_P3_NEURAL.md](ROADMAP_P3_NEURAL.md) 推进。
+- 暂停（本清单范围内）：黏性边界层/失速修正与黑盒神经网络代理；P3 智能增广气动已独立为 **Track 1（固定尾迹 + `features_v4` + 纯五折 CV）**，按 [ROADMAP_P3_NEURAL.md](ROADMAP_P3_NEURAL.md) 推进；本清单聚焦 **Track 2（白盒自由尾迹 `dpanel_solver_v7`）**。
 - 暂停：二维钝后缘变分环量（Taha 理论，`panel/base_pressure.py` 已移除）。
 - 暂停：全势流 P2（`potential/` 已移除）。
 - 暂停：高容差（`1e-9`）自由尾迹全耦合隐式伴随（`panel/material_adjoint.py`）；有需要时以冻结末次自由尾迹伴随（`panel/face_sensitivity.py` 路线）替代。

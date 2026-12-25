@@ -8,7 +8,7 @@
 |---|---|
 | 介质与流动 | 无粘、定常、无旋势流（$\rho = 1, |U| = 1$）；固定尾迹支持 3D Gothert / Prandtl–Glauert 亚声速压缩性（$0 \le M \le 0.7$） |
 | 几何 | 三角面元闭合外壁（升力面 + 非升力机身）+ 尾迹面；P1 线性单元 |
-| 尾迹主线 | 固定尾迹（默认，含隐式梯度与亚声速压缩性）与自由尾迹（材料面片 / 有限核涡线，按 [ROADMAP_P1.md](ROADMAP_P1.md) 推进）；两条主线均支持单/双向作动盘推进耦合 |
+| 冻结尾迹与 P3 双轨 | 固定尾迹（Track 1：默认，含隐式梯度与亚声速压缩性，产出 5 通道 `PanelOutlet(cp, u_e, phi)` 供共享 `SurfaceOperatorTrunk` + `FEATURE_SCHEMA_V4` RANS 修正头/面板代理使用）与自由尾迹（Track 2：材料面片 / 有限核涡线，按 [ROADMAP_P1.md](ROADMAP_P1.md) 推进）；两条主线均支持单/双向作动盘推进耦合 |
 | 后缘 | 尖锐后缘，Kutta 条件 $\Delta p_{\mathrm{TE}} = 0$ |
 | 当前不覆盖 | 跨声速/超声速激波（$M > 0.7$）、粘性、附面层/失速、非定常、地面效应 |
 | 冻结研究模块 | 全势/P2（`potential/`）、旧升力面（`lifting3d/`）、旧 JAX 原型（`core/`）、2D 钝后缘变分试验（`panel/base_pressure.py`） |
