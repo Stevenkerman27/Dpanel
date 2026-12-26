@@ -876,6 +876,41 @@ def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_cro
     return cur_mesh, audit
 
 
+def _bisector_release(mesh, chains, edges, normals, chord):
+    """Try the local trailing-edge bisector when a straight wake hits another wall."""
+    from .p1_filament_free_wake import line_target, structured_wake
+    from .p1_steady_free_wake import with_wake_xyz
+
+    release_length = .25 * chord
+    targets = {}
+    for group, chain in zip(mesh.groups, chains, strict=True):
+        grid = structured_wake(group)
+        lines = group.wake_xyz[grid]
+        avg = np.zeros_like(lines[0])
+        for k, (i, j) in enumerate(zip(chain, chain[1:])):
+            a, b = edges[tuple(sorted((i, j)))]
+            normal = normals[a[0]] + normals[b[0]]
+            if normal[0] > 0:
+                avg[k:k+2] += normal / np.linalg.norm(normal)
+        # Limit the lateral slope near blunt junctions. Relax toward the
+        # downstream axis over the near wake, using the geometric chord.
+        slope = avg / np.maximum(avg[:, :1], 1.)
+        slope[:, 0] = 0.
+        lengths = np.linalg.norm(np.diff(lines, axis=0), axis=2)
+        # A coarse first row can jump over the entire near wake. Cluster
+        # the same number of rows, preserving total filament arclength.
+        if len(lengths) > 1 and lengths[0, 0] > release_length:
+            arc = np.linspace(0., 1., len(lines))**3
+            lengths = np.diff(arc)[:, None] * lengths.sum(axis=0)
+            lines = lines[0] + arc[:, None, None] * (lines[-1] - lines[0])
+        distance = np.vstack((np.zeros_like(lengths[0]), np.cumsum(lengths, axis=0)))
+        trial = lines + slope * (release_length * -np.expm1(-distance / release_length))[..., None]
+        xyz = group.wake_xyz.copy()
+        xyz[grid] = line_target(lines, np.diff(trial, axis=0), lengths)
+        targets[group.name] = xyz
+    return with_wake_xyz(mesh, targets)
+
+
 def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                    reference_point=(0., 0., 0.), max_wedge_deg=55., wake_chords=12.,
                    wake_panels=1, continuous_root=None, symmetry=True, frozen_groups=None,
@@ -1619,6 +1654,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     from .p1_geometry_contact import GeometryGates, geometry_audit, wake_wall_attachments
     from .p1_steady_free_wake import prepare_wake_material
     gates = GeometryGates()
+    straight = mesh
     allow_ig_init = bool(auto_mode and len(groups) >= 2)
     audit = geometry_audit(
         mesh,
@@ -1791,6 +1827,13 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 _excluded_bridge_ids=_excluded_bridge_ids,
                 _chain_trims=new_trims,
             )
+    if ((audit["reason"] or audit["detail"]["contacts"]["pre_existing"])
+            and unstructured_auto_te and frozen_groups is None):
+        seeded = _bisector_release(straight, chains, edge_tbl, normals, reference_chord)
+        candidate, checked = _deflect_wake_clear_of_walls(
+            seeded, reference_chord, allow_inter_group_crossing=allow_ig_init)
+        if not checked["reason"] and not checked["detail"]["contacts"]["pre_existing"]:
+            return candidate
     if audit["reason"] or audit["detail"]["contacts"]["pre_existing"]:
         raise ValueError("Automatic extrusion intersects a wall or wake; provide a conforming cut")
     return mesh

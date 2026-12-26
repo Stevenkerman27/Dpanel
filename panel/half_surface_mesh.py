@@ -1,13 +1,50 @@
-"""Build a half-native panel fixture from an already meshed positive-y CAD fluid domain.
-
-This NumPy-only layer classifies the real exterior/wake topology; it DOES NOT
-clip triangles from an independently triangulated full aircraft. Gmsh must
-provide conforming wall and wake edges. Only the half physical wall and wake
-are exported. The reflecting left side never becomes physical panel data.
+"""Positive-y geometry and field utilities. The CAD panel fixture requires
+conforming Gmsh wall and wake edges. Imports may clip full wall triangles
+and their linear fields before meshing. The symmetry plane is never a wall.
 """
 from __future__ import annotations
 
 import numpy as np
+
+
+def snap_symmetry(vertices):
+    """Resolve only floating point noise at the cut, not physical clearances."""
+    y = vertices[..., 1]
+    tol = 64 * np.finfo(float).eps * np.max(np.abs(y), initial=0.)
+    mask = (y != 0.) & (np.abs(y) <= tol)
+    if mask.any():
+        vertices = vertices.copy()
+        vertices[..., 1][mask] = 0.
+    return vertices
+
+
+def clip_positive(vertices):
+    """Clip triangles including every linear vertex field. Do not cap y=0."""
+    vertices = snap_symmetry(vertices)
+    y = vertices[:, :, 1]
+    whole = (y.min(axis=1) >= 0) & (y.max(axis=1) > 0)
+    parts = [vertices[whole]]
+    crossing = vertices[(y.min(axis=1) < 0) & (y.max(axis=1) > 0)]
+    for count in (1, 2):
+        inside = crossing[:, :, 1] >= 0
+        sel = crossing[inside.sum(1) == count]
+        if not len(sel):
+            continue
+        # Rotate, preserving winding, so that a is the lone inside/outside node.
+        start = ((sel[:, :, 1] >= 0) == (count == 1)).argmax(axis=1)
+        a, b, c = (sel[np.arange(len(sel)), (start + i) % 3] for i in range(3))
+
+        def cut(v):
+            out = a + (v - a) * (a[:, 1] / (a[:, 1] - v[:, 1]))[:, None]
+            out[:, 1] = 0.
+            return out
+        ab, ac = cut(b), cut(c)
+        if count == 1:
+            parts.append(np.stack((a, ab, ac), axis=1))
+        else:
+            parts.append(np.stack((ab, b, c), axis=1)[b[:, 1] > 0])
+            parts.append(np.stack((ab, c, ac), axis=1)[c[:, 1] > 0])
+    return np.concatenate(parts)
 
 
 def half_contact_station_map(stations, intervals, *, tolerance):

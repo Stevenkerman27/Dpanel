@@ -3,6 +3,7 @@ import argparse
 import base64
 import csv
 import json
+import time
 import zlib
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
@@ -11,6 +12,9 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import numpy as np
+
+from panel.half_surface_mesh import clip_positive as _clip_positive
+from panel.skin_mesh import clip_exterior
 
 
 def _decode(elem):
@@ -47,34 +51,6 @@ def _read_vtp(path):
     return xyz, tri, cp, cf
 
 
-def _clip_positive(vertices):
-    """Clip triangles including every linear vertex field. Do not cap y=0."""
-    y = vertices[:, :, 1]
-    whole = (y.min(axis=1) >= 0) & (y.max(axis=1) > 0)
-    parts = [vertices[whole]]
-    crossing = vertices[(y.min(axis=1) < 0) & (y.max(axis=1) > 0)]
-    for count in (1, 2):
-        inside = crossing[:, :, 1] >= 0
-        sel = crossing[inside.sum(1) == count]
-        if not len(sel):
-            continue
-        # Rotate, preserving winding, so that a is the lone inside/outside node.
-        start = ((sel[:, :, 1] >= 0) == (count == 1)).argmax(axis=1)
-        a, b, c = (sel[np.arange(len(sel)), (start + i) % 3] for i in range(3))
-
-        def cut(v):
-            out = a + (v - a) * (a[:, 1] / (a[:, 1] - v[:, 1]))[:, None]
-            out[:, 1] = 0.
-            return out
-        ab, ac = cut(b), cut(c)
-        if count == 1:
-            parts.append(np.stack((a, ab, ac), axis=1))
-        else:
-            parts.append(np.stack((ab, b, c), axis=1)[b[:, 1] > 0])
-            parts.append(np.stack((ab, c, ac), axis=1)[c[:, 1] > 0])
-    return np.concatenate(parts)
-
-
 def _loads(v):
     a, b, c = v[:, 0, :3], v[:, 1, :3], v[:, 2, :3]
     n = np.cross(b - a, c - a) * .5
@@ -92,12 +68,7 @@ def _loads(v):
 def _half_stl(path):
     """Positive-y input for the standard mesher; no force, case or flow metadata."""
     triangles = _stl_vertices(path).reshape(-1, 3, 3).astype(float) * 1.e-3
-    vertices = _clip_positive(triangles).reshape(-1, 3)
-    # Intersecting a shared edge from opposite directions differs by round-off.
-    plane = vertices[:, 1] == 0
-    vertices[plane] = np.round(vertices[plane], decimals=11)
-    xyz, inv = np.unique(vertices, axis=0, return_inverse=True)
-    faces = inv.reshape(-1, 3)
+    xyz, faces = clip_exterior(triangles)
     if not len(faces) or (np.diff(np.sort(faces, axis=1), axis=1) == 0).any():
         raise ValueError("Degenerate clipped triangle")
     return xyz, faces
@@ -114,13 +85,19 @@ def _mesh_probe(path):
         report["source_stats"] = _check_manifold_stats(xyz, faces, allow_y0_boundary=True)
         a, b, c = xyz[faces].transpose(1, 0, 2)
         report["source_volume_m3"] = float(np.sum(a * np.cross(b-a, c-a)) / 6.)
+        t0 = time.perf_counter()
         geometry = Geometry3D.from_surface(xyz, faces)
         x, f, meta = mesh_geometry_universal(geometry, half_model=True, return_meta=True)
         if (not len(f) or not np.isfinite(x).all() or x[:, 1].min() < -1.e-8
                 or not meta.get("half_model")
                 or not _check_manifold_stats(x, f, allow_y0_boundary=True)["watertight"]):
             raise ValueError("Invalid positive-y mesh")
-        report.update(mesh_generated=True, panel_faces=len(f))
+        from panel.mesh_quality import compute_mesh_quality_metrics
+        report.update(mesh_generated=True, panel_faces=len(f), seconds=time.perf_counter()-t0,
+                      method=meta["method"], reduction=meta.get("reduction"),
+                      rejected_passes=meta.get("rejected_passes", []), final_budget=meta.get("final_budget"),
+                      area_ratio=meta.get("area_ratio"), volume_ratio=meta.get("volume_ratio"),
+                      quality=compute_mesh_quality_metrics(x, f))
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
     return report

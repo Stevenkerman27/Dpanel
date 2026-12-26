@@ -204,7 +204,7 @@ def test_freeass_aircraft_watertight_and_wake_valid(family: str):
         wake_chords=6.0,
         symmetry=True,
         min_downstream=0.05,
-        declared_te_polylines=meta["declared_te_polylines"],
+        unstructured_auto_te=True,
     )
     assert cm.half_model is True and cm.n_half_faces == len(faces)
     assert len(cm.groups) >= 1
@@ -398,7 +398,7 @@ def test_exact_outer_envelope_and_gmsh_session_preservation():
         wake_chords=6.0,
         symmetry=True,
         min_downstream=0.05,
-        declared_te_polylines=meta_tb["declared_te_polylines"],
+        unstructured_auto_te=True,
     )
     assert cm_tb.half_model is True and len(cm_tb.groups) >= 1
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from panel.universal_mesher import Geometry3D, freeass_spec_to_geometry3d, mesh_geometry_universal
+from panel.universal_mesher import Geometry3D, exposed_skin, freeass_spec_to_geometry3d, mesh_geometry_universal
 
 
 def _mesh(geometry):
@@ -15,7 +15,7 @@ def _mesh(geometry):
     if (not len(faces) or not np.isfinite(xyz).all() or xyz[:, 1].min() < -1.e-8
             or not meta["half_model"] or not meta["half_stats"]["watertight"]):
         raise ValueError("Invalid half surface")
-    return xyz, faces
+    return xyz, faces, meta["face_component_id"]
 
 
 def _roundtrip(job):
@@ -29,12 +29,18 @@ def _roundtrip(job):
         geometry = freeass_spec_to_geometry3d(spec)
     row["solids"] = len(geometry.bodies)
     try:
-        xyz, faces = _mesh(geometry)
+        xyz, faces, labels = _mesh(geometry)
         row["native_faces"] = len(faces)
-        # No STL conversion, rescaling, clipping, inferred components, or meshing hints.
-        _, remeshed = _mesh(Geometry3D.from_surface(xyz, faces))
+        # Replaying a *finished mesh* is not an identity test. Also replay the
+        # original exposed surface, perturbing only the indexing and order.
+        x, f = exposed_skin(geometry)
+        shuffled = Geometry3D.from_surface(x[::-1], len(x) - 1 - np.roll(f[::-1], 1, axis=1))
+        p, g, ids = _mesh(shuffled)
+        row["same_skin_identical"] = all(np.array_equal(a, b) for a, b in
+                                         ((xyz, p), (faces, g), (labels, ids)))
+        _, remeshed, _ = _mesh(Geometry3D.from_surface(xyz, faces))
         row["surface_faces"] = len(remeshed)
-    except ValueError as exc:
+    except Exception as exc:
         row["error"] = str(exc)
     return row
 
@@ -64,7 +70,7 @@ def main():
     with ProcessPoolExecutor(args.workers) as pool:
         control, *rows = pool.map(_roundtrip, [("rectangular_wing", None, None), *jobs.values()])
     summary = dict(cases=len(rows), native=sum("native_faces" in r for r in rows),
-                   matched_counts=sum(r.get("native_faces") == r["expected_faces"] for r in rows),
+                   identical=sum(r.get("same_skin_identical", False) for r in rows),
                    reentered=sum("surface_faces" in r for r in rows),
                    failures=Counter(r["error"] for r in rows if "error" in r))
     with args.out.open("x", encoding="utf8") as out:
