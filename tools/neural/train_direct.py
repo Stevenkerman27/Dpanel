@@ -34,7 +34,7 @@ from panel.neural import (
     pool_direct_trust_summary,
     project_tangential,
 )
-from tools.neural.precompute_engine import valid_teacher_vjp
+from tools.neural.precompute_engine import TRAINING_WAKE_MODE, valid_teacher_vjp
 from tools.neural.training_common import (
     require_powered_features,
     PrecomputedAeroDataset,
@@ -443,6 +443,7 @@ def main() -> None:
                     "direct_net": model.state_dict(),
                     "teacher_ckpt": str(args.teacher_ckpt),
                     "parent_ckpt_sha256": parent_ckpt_sha256,
+                    "wake_mode": TRAINING_WAKE_MODE,
                     "dataset_fingerprint": dataset_fp,
                     "unified_manifest_sha256": unified_manifest_sha,
                     "cv_mode": cv_mode_rec,
@@ -470,6 +471,7 @@ def main() -> None:
         "args": vars(args),
         "route": route_tag,
         "params": count_parameters(model),
+        "wake_mode": TRAINING_WAKE_MODE,
         "dataset_fingerprint": dataset_fp,
         "unified_manifest_sha256": unified_manifest_sha,
         "cv_mode": cv_mode_rec,

@@ -1,6 +1,6 @@
 """Thin BlendedNet adapter calling the dataset-agnostic DPanel precompute engine.
 
-All DPanel meshing, free-wake solving, frozen-wake VJP, load-preserving 6D
+All DPanel meshing, fixed-wake solving, frozen-wake VJP, load-preserving 6D
 projection, fingerprinting, and resumable sharding live in
 ``tools.neural.precompute_engine``. This file only handles BlendedNet metadata
 parsing and OpenVSP sharp-TE mesh export.
@@ -33,6 +33,7 @@ from tools.neural.blendednet_io import (
 )
 from tools.neural.precompute_engine import (
     PRECOMPUTE_SCHEMA,
+    TRAINING_WAKE_MODE,
     AeroCaseSpec,
     file_sha256,
     merge_worker_splits,
@@ -106,8 +107,8 @@ def precompute_split(
     num_workers: int = 1,
     worker_rank: int = 0,
 ) -> dict[str, object]:
-    if wake_mode not in (None, "fixed", "free_filament"):
-        raise ValueError("Production labels require wake_mode in ('fixed', 'free_filament')")
+    if wake_mode not in (None, TRAINING_WAKE_MODE):
+        raise ValueError("Training requires a fixed-wake teacher")
     cases = load_blendednet_cases(data_root, split, only_existing_vtk=True)
     if max_geoms > 0:
         keep_geoms = set(sorted({c.geom_name for c in cases})[:max_geoms])
@@ -205,12 +206,12 @@ def precompute_split(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Precompute DPanel free-wake baselines on BlendedNet.")
+    parser = argparse.ArgumentParser(description="Precompute DPanel fixed-wake baselines on BlendedNet.")
     parser.add_argument("--data-root", type=str, required=True)
     parser.add_argument("--out", type=str, required=True)
     parser.add_argument("--splits", nargs="+", default=["train", "test"])
     parser.add_argument("--device", type=str, default="cuda")
-    parser.add_argument("--wake-mode", choices=("fixed", "free_filament"), default="free_filament")
+    parser.add_argument("--wake-mode", choices=(TRAINING_WAKE_MODE,), default=TRAINING_WAKE_MODE)
     parser.add_argument("--iterations", type=int, default=None)
     parser.add_argument("--max-nfev", type=int, default=None)
     parser.add_argument("--core-radius", type=float, default=None)

@@ -189,7 +189,7 @@ def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path:
                 extra_meta={"geom_entity": "ent_tr1", "max_local_mach": 1.12, "shock_free_max095": False},
             ),
         ],
-        ds1_dir, "train", dataset_config={"ds": "ds_taps"}, device="cpu", wake_mode="free_filament",
+        ds1_dir, "train", dataset_config={"ds": "ds_taps"}, device="cpu", wake_mode="fixed",
     )
     precompute_cases(
         [
@@ -201,7 +201,7 @@ def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path:
                 extra_meta={"geom_entity": "ent_va1", "max_local_mach": 0.70, "shock_free_max095": True},
             ),
         ],
-        ds1_dir, "val", dataset_config={"ds": "ds_taps"}, device="cpu", wake_mode="free_filament",
+        ds1_dir, "val", dataset_config={"ds": "ds_taps"}, device="cpu", wake_mode="fixed",
     )
 
     ds2_dir = tmp_path / "ds_int"
@@ -215,7 +215,7 @@ def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path:
                 extra_meta={"geom_entity": "ent_tr2"},
             ),
         ],
-        ds2_dir, "train", dataset_config={"ds": "ds_int"}, device="cpu", wake_mode="free_filament",
+        ds2_dir, "train", dataset_config={"ds": "ds_int"}, device="cpu", wake_mode="fixed",
     )
     precompute_cases(
         [
@@ -227,7 +227,7 @@ def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path:
                 extra_meta={"geom_entity": "ent_va2"},
             ),
         ],
-        ds2_dir, "val", dataset_config={"ds": "ds_int"}, device="cpu", wake_mode="free_filament",
+        ds2_dir, "val", dataset_config={"ds": "ds_int"}, device="cpu", wake_mode="fixed",
     )
 
     manifest_p = tmp_path / "joint_manifest.json"

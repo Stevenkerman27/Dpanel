@@ -494,8 +494,8 @@ def test_shard_loader_filtering_taps_mask_and_cache_fingerprint(tmp_path):
         "cp_panel": torch.zeros(n_f, dtype=torch.float32),
         "u_e_panel": torch.zeros((n_f, 3), dtype=torch.float32),
         "converged": True, "has_panel_valid": True,
-        "free_wake_status": "completed",
-        "wake_mode": "free_filament", "half_model": True, "symmetry": True, "symmetry_factor": 2.0,
+        "free_wake_status": "fixed_completed",
+        "wake_mode": "fixed", "half_model": True, "symmetry": True, "symmetry_factor": 2.0,
     }
     rec_unconv = {**base_rec, "case_name": "c_unconv", "converged": False}
     rec_selfint = {**base_rec, "case_name": "c_selfint", "converged": True, "free_wake_status": "invalid_self_intersection"}

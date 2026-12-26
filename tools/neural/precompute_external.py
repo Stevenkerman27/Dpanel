@@ -1,4 +1,4 @@
-"""Unified CLI to precompute DPanel free-wake baselines + exact VJP on external P3 datasets.
+"""Unified CLI to precompute DPanel fixed-wake baselines + exact VJP on external P3 datasets.
 
 All DPanel solving, VJP differentiation, 6D load-preserving surface projection,
 content-signature resume checks, and atomic sharding are delegated to
@@ -40,7 +40,7 @@ from tools.neural.external_adapters import (
     build_optiwing3d_specs,
     build_prowim_specs,
 )
-from tools.neural.precompute_engine import PRECOMPUTE_SCHEMA, merge_worker_splits, precompute_cases
+from tools.neural.precompute_engine import PRECOMPUTE_SCHEMA, TRAINING_WAKE_MODE, merge_worker_splits, precompute_cases
 
 DEFAULT_DATASET_SPLITS: dict[str, dict[str, object]] = {
     "prowim": {"splits": ["train", "val"], "shard_size": 32},
@@ -92,8 +92,8 @@ def precompute_external_dataset(
     num_workers: int = 1,
     worker_rank: int = 0,
 ) -> dict[str, object]:
-    if wake_mode not in (None, "fixed", "free_filament"):
-        raise ValueError("Production labels require wake_mode in ('fixed', 'free_filament')")
+    if wake_mode not in (None, TRAINING_WAKE_MODE):
+        raise ValueError("Training requires a fixed-wake teacher")
     preset = DEFAULT_DATASET_SPLITS[dataset]
     eff_shard = int(preset["shard_size"] if shard_size is None else shard_size)
 
@@ -180,7 +180,7 @@ def main() -> None:
     parser.add_argument("--out", type=str, required=True)
     parser.add_argument("--splits", nargs="+", default=None)
     parser.add_argument("--device", type=str, default="cuda")
-    parser.add_argument("--wake-mode", choices=("fixed", "free_filament"), default="free_filament")
+    parser.add_argument("--wake-mode", choices=(TRAINING_WAKE_MODE,), default=TRAINING_WAKE_MODE)
     parser.add_argument("--iterations", type=int, default=None)
     parser.add_argument("--max-nfev", type=int, default=None)
     parser.add_argument("--core-radius", type=float, default=None)

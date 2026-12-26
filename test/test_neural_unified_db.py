@@ -180,8 +180,8 @@ def _write_dummy_unified_db(tmp_path: Path) -> Path:
                         "converged": True,
                         "has_panel_valid": True, "loads_panel": torch.zeros(3),
                         **{k: cfg[k] for k in ("dpanel_solver_fp", "rans_smoothing_fp")},
-                        "free_wake_status": "completed",
-                        "wake_mode": "free_filament", "half_model": True, "symmetry": True, "symmetry_factor": 2.0,
+                        "free_wake_status": "fixed_completed",
+                        "wake_mode": "fixed", "half_model": True, "symmetry": True, "symmetry_factor": 2.0,
                         "has_valid_vjp": False,
                         "schema": UNIFIED_SCHEMA,
                         "fingerprint": "deadbeefdeadbeef",
@@ -224,6 +224,7 @@ def _write_dummy_unified_db(tmp_path: Path) -> Path:
         json.dumps(
             {
                 "schema": UNIFIED_SCHEMA,
+                "wake_mode": "fixed",
                 "dataset_fingerprint": "deadbeefdeadbeef",
                 "n_folds": 5,
                 "datasets": list(datasets),
@@ -255,14 +256,14 @@ def test_unified_cv_loader_and_cross_fold_leakage_guard(tmp_path: Path):
 
     # Cross-fold surrogate-teacher pairing guard
     assert_cv_ckpt_compatible(
-        {"cv_mode": "five_fold", "cv_fold": 0, "split_hash": loaded["split_hash"]},
+        {"wake_mode": "fixed", "cv_mode": "five_fold", "cv_fold": 0, "split_hash": loaded["split_hash"]},
         expected_cv_mode="five_fold",
         expected_fold=0,
         expected_split_hash=str(loaded["split_hash"]),
     )
     with pytest.raises(ValueError, match="Cross-fold leakage blocked"):
         assert_cv_ckpt_compatible(
-            {"cv_mode": "five_fold", "cv_fold": 1, "split_hash": loaded["split_hash"]},
+            {"wake_mode": "fixed", "cv_mode": "five_fold", "cv_fold": 1, "split_hash": loaded["split_hash"]},
             expected_cv_mode="five_fold",
             expected_fold=0,
             expected_split_hash=str(loaded["split_hash"]),

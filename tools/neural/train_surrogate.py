@@ -39,7 +39,7 @@ from panel.neural import (
     project_tangential,
     surface_gradient_k3,
 )
-from tools.neural.precompute_engine import valid_teacher_vjp
+from tools.neural.precompute_engine import TRAINING_WAKE_MODE, valid_teacher_vjp
 from tools.neural.training_common import (
     require_powered_features,
     PrecomputedAeroDataset,
@@ -690,6 +690,7 @@ def main() -> None:
                     "schema": "dpanel_p3_surrogate_v2",
                     "model_config": model.config,
                     "panel_surrogate": model.state_dict(),
+                    "wake_mode": TRAINING_WAKE_MODE,
                     "dataset_fingerprint": dataset_fp,
                     "unified_manifest_sha256": unified_manifest_sha,
                     "cv_mode": cv_mode_rec,
@@ -723,6 +724,7 @@ def main() -> None:
     summary: dict[str, object] = {
         "args": vars(args),
         "params": count_parameters(model),
+        "wake_mode": TRAINING_WAKE_MODE,
         "dataset_fingerprint": dataset_fp,
         "unified_manifest_sha256": unified_manifest_sha,
         "cv_mode": cv_mode_rec,

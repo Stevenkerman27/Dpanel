@@ -8,7 +8,9 @@
 
 ## 一、定位、物理范围与核心指标
 
-**核心目标**：在 DPanel 可微三维涡线自由尾迹求解器基础上，以公开三维 RANS 与风洞数据打底，自算多翼成对工况补缺，构建支持**亚声速非线性可压缩（无激波）+ 黏性摩阻 + 大迎角失速**的物理-AI 混合气动求解与代理体系，输出**RANS 级别表面场 $(C_p, \mathbf{C}_f)$、整机气动力矩 $(C_L, C_D, C_{M,y})$ 及全几何敏感性 $\partial/\partial\mathbf{X}$**，并可直接作为上游生成式飞行器设计模型（如 `GRASS-plane`）的高速可微气动评价器。
+**工程评价**：优先物理一致、未见构型上的实用误差和端到端速度。约 3% 作为相对误差参考；接近零的载荷另报绝对误差，阻力同时报 counts。训练折内拟合不等于未见几何精度。
+
+**核心目标**：在 DPanel 可微固定尾迹求解器基础上，以公开三维 RANS 与风洞数据打底，自算多翼成对工况补缺，构建支持**亚声速非线性可压缩（无激波）+ 黏性摩阻 + 大迎角失速**的物理-AI 混合气动求解与代理体系，输出**RANS 级别表面场 $(C_p, \mathbf{C}_f)$、整机气动力矩 $(C_L, C_D, C_{M,y})$ 及全几何敏感性 $\partial/\partial\mathbf{X}$**，并可直接作为上游生成式飞行器设计模型（如 `GRASS-plane`）的高速可微气动评价器。
 
 ### v1 工程边界（严格锁定）
 
@@ -16,7 +18,7 @@
 |---|---|---|
 | **流动状态** | 亚声速无激波可压缩（$M_\infty \in [0, 0.7]$，在线监控局部 $\max M_{\text{loc}} < 0.95$）、全 $Re$ 范围黏性摩阻、失速前至失速后（$\alpha \in [-10^\circ, 20^\circ]$） | 跨声速弱激波与激波-边界层干扰不在本阶段范围 |
 | **几何输入** | 统一**闭合三维厚表面三角网格**（兼容 BlendedNet、SHIFT-Wing、DPanel 放样及 `GRASS-plane` CST 放样闭翼） | 暂不纳入推进器作动盘（4 通道物理出口天然兼容后续接入） |
-| **物理介入层级** | **阶段 1 优先**：DPanel 涡线自由尾迹（内置 3D Göthert）+ 解析平板 $\mathbf{C}_f^{\text{base}}$ + 外挂 APHYNITY 残差头 | 保留洁净面板出口契约，若多翼深失速外推不足再开启阶段 2 内嵌 Kirchhoff/蒸腾耦合 |
+| **物理介入层级** | **阶段 1 优先**：DPanel 固定尾迹（内置 3D Göthert）+ 解析平板 $\mathbf{C}_f^{\text{base}}$ + 外挂 APHYNITY 残差头 | 保留洁净面板出口契约，若多翼深失速外推不足再开启阶段 2 内嵌 Kirchhoff/蒸腾耦合 |
 | **速度参考指标** | 生成器高速模式批量前向 + 全几何反传吞吐参考 `GRASS-plane` `B-no-token` Transolver（仅作参考，不设硬性门禁） | 精确模式走真 DPanel + $F_a$，面向单机伴随优化、外环审计与论文验证 |
 | **代码与算力** | 仓内新建独立子包 `panel/neural/` + `tools/neural/`（零改动白盒 `panel/p1_*.py` 与 Route B 契约）；主力数据与训练在 **`.58` 双 RTX PRO 6000（96 GB）**，本机 RTX 5060 做开发与单测 | 与 `GRASS-plane` 通过稳定可微 Python 接口对接 |
 
@@ -30,7 +32,7 @@
 flowchart LR
     X["闭合 3D 表面网格 X\n+ (α, M_∞, Re_∞)"] --> GEO["网格解析几何特征层\n(质心/法向/面积/曲率/K=3邻接/Re_x)"]
 
-    X --> FP_EX["精确物理基线 F_p^exact\n(DPanel 涡线自由尾迹 + 3D Göthert)"]
+    X --> FP_EX["精确物理基线 F_p^exact\n(DPanel 固定尾迹 + 3D Göthert)"]
     X -. "生成器高频内环切换" .-> FP_FAST["轻量面板代理 F̂_p\n(纯 No-Token Transolver\n海量免费 DPanel+VJP 预训练)"]
 
     FP_EX --> OUT["极简 4 通道面板出口\n(Cp_panel, u_e ∈ R^3)"]
@@ -124,7 +126,7 @@ $$
 
 ### 4.1 面板基线代理 $\hat{F}_p$：`PanelSurrogateNet`（No-Token Transolver + Sobolev VJP）
 
-- **定位**：拟合精确 DPanel 涡线自由尾迹的 4 通道物理空间出口 $(C_p^{\text{panel}}, \mathbf{u}_e)$，主导物理为全局椭圆型势流与尾迹耦合。
+- **定位**：拟合精确 DPanel 固定尾迹的 4 通道物理空间出口 $(C_p^{\text{panel}}, \mathbf{u}_e)$，主导物理为全局椭圆型势流与尾迹耦合。
 - **结构**：**No-Token Transolver + 可选 $K=3$ 局部几何边残差**（`panel/neural/backbones.py::PanelSurrogateNet`，14 维纯几何/工况输入 → 2 层 `W=92, 4 heads, slices=[16, 8]` + `use_local_k3=True, edge_width=24` → 4 通道标准反归一化出口，`~152k` 参数，仅增 `6.8%`）；面积加权 `NoTokenPhysicsSlice` 全局椭圆耦合与 1 跳局部几何边差分并行，严格保持 $C^\infty$ 顶点可微性。
 - **物理硬约束**：输入严格雷诺数无关（仅 `geom[10]` + $(\sin\alpha, \cos\alpha, M_\infty, \beta)$）；输出经 $\mathbf{u}_e^{\parallel} = \mathbf{u}_e - (\mathbf{u}_e\cdot\mathbf{n})\mathbf{n}$ 硬投影强制壁面切向无穿透。
 - **梯度监督路线**：除表面 `asinh(Cp)`、`u_e`、$K=3$ 表面梯度 $\nabla_s C_p$ 与无黏载荷一致性外，利用 DPanel 冻结尾迹隐式伴随（`compute_exact_panel_load_gradients`，`_FixedWakeImplicit` 已内置精确全牛顿抛光，BlendedNet 覆盖率达 `100%`）离线生成精确 $\partial(C_L, C_{D,p}, C_{M,y})/\partial\mathbf{X}$，在训练期以二阶 `autograd` Sobolev VJP 损失（`--vjp-weight`）约束几何灵敏度方向余弦与幅值（16 例过拟合 `vjp_cos = 0.925 / 0.922 / 0.931`）。
@@ -204,10 +206,10 @@ $$
 | **经典风洞极曲线与稀疏测压点**（TU Delft PROWIM 洁净翼、NASA 3D 翼风洞） | **虚拟传感器异构融合验证 + 外部零样本基准** | 统一换算至标准风轴与无量纲系数；独立留出一部分作纯测试，另一部分用于验证混合少样本微调 | `taps` + `integral`（仅 $C_L, C_D[, C_M]$） | 数十至数百工况点 |
 | **DPanel 免费合成库**（仅训练 $\hat{F}_p$，零 RANS） | **面板快代理 $\hat{F}_p$ 预训练与跨构型覆盖** | BlendedNet + SHIFT-Wing 几何 + DPanel 6 设计构型 + `GRASS-plane` 1–3 翼 CST 放样闭表面，扫 $M\in[0, 0.7], \alpha\in[-10^\circ, 20^\circ]$，并采样成对微小几何微扰用于梯度/VJP 监督 | 4 通道面板出口 $(C_p^{\text{panel}}, \mathbf{u}_e)$ + 几何方向导数 | 20,000–50,000 例（.58 双 PRO 6000 可离线批算） |
 
-### 6.2 离线 DPanel 自由尾迹基线预计算要点（`.58`）
+### 6.2 离线 DPanel 固定尾迹基线预计算要点（`.58`）
 
-- 统一使用 `panel.p1_filament_free_wake.solve_filament_free_wake(..., mach=M, stop_at_engineering=True)` 跑每条 RANS 样本的物理基线；
-- 对未能达到 L1 工程收敛或网格拓扑异常的极少数极端几何记录失败原因并显式隔离，不静默混入污染解；
+- 训练基线使用 `solve_exact_panel_outlet(..., mach=M, wake_mode="fixed")`。自由尾迹独立研发，不参与制标、蒸馏和配对训练；旧自由尾迹实验只作历史参考。固定尾迹分片和配对权重需证明出处，不能通过更改标记复用旧数据；
+- 对固定尾迹求解未通过或网格拓扑异常的几何记录失败原因并显式隔离，不静默混入污染解；
 - 统一打包为流式二进制分片（`.pt` / `.safetensors` + `manifest.json`，含 `geometry_id`、`source`、表面顶点与 `K=3` 邻接、`panel_outlet`、虚拟传感器观测与掩码），支持按几何族隔离划分和断点续跑。
 
 ---
@@ -237,11 +239,11 @@ panel/neural/
 ├── backbones.py         # No-Token Transolver 与混合架构（+ 固定 K=3 表面邻边残差）
 ├── aphynity.py          # 表面 H¹ 范数、自适应增广拉格朗日优化器与可插拔 HybridAeroModel（精确/高速双模）
 ├── guards.py            # max(M_loc) 激波护栏与马氏距离 OOD 置信度
-└── exact_bridge.py      # 精确 DPanel 涡线自由尾迹前向 + 冻结尾迹隐式伴随 VJP 桥接
+└── exact_bridge.py      # 精确 DPanel 固定尾迹前向 + 冻结尾迹隐式伴随 VJP 桥接
 
 tools/neural/
 ├── fetch_blendednet.py     # BlendedNet 全量/Range 子集断点下载与校验（面向 .58）
-├── precompute_blendednet.py# .58 OpenVSP 尖后缘对称封盖批导出 + 自由尾迹基线 + VJP 伴随标签打包
+├── precompute_blendednet.py# .58 OpenVSP 尖后缘对称封盖批导出 + 固定尾迹基线 + VJP 伴随标签打包
 ├── train_correction.py     # 精确模式训练 APHYNITY F_a（支持 Arm A/B、异构传感器与过拟合诊断）
 ├── train_surrogate.py      # 免费 DPanel + Sobolev VJP 梯度监督训练快代理 F̂_p（含双模切换验证）
 ├── plot_training.py        # 读取 models/ 内 metrics.json 绘制训练收敛与验证对比图（与训练解耦）

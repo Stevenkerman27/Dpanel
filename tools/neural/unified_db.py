@@ -13,7 +13,7 @@ Key guarantees:
      naive unweighted point-max spikes or inviscid ``Cp_panel`` spikes).
   3. Separates confirmed upstream raw defects into ``quarantine_manifest.json`` and
      transonic out-of-domain cases into ``transonic_guard_audit.json``.
-  4. Preserves already-solved DPanel free-wake states and exact frozen-wake VJPs verbatim.
+  4. Preserves already-solved DPanel fixed-wake states and exact VJPs verbatim.
   5. Partitions connected geometry-entity + mesh-SHA16 equivalence classes into 5
      stratified, zero-leakage folds (``fold_0 .. fold_4``) with SHA-256 shard manifests.
 """
@@ -44,7 +44,8 @@ from panel.neural import (
 from tools.neural.blendednet_io import load_blendednet_cases, read_blendednet_vtk
 from tools.neural.external_adapters import read_su2_surface_vtu
 from tools.neural.precompute_engine import (file_sha256, mesh_content_sha16, _verify_existing_shards,
-                                            precompute_config_fingerprint, valid_free_teacher, valid_teacher_vjp)
+                                            precompute_config_fingerprint, TRAINING_WAKE_MODE,
+                                            valid_panel_teacher, valid_teacher_vjp)
 
 _DEFAULT_SMOOTHING = load_rans_mesh_smoothing_config()
 UNIFIED_SCHEMA = "dpanel_p3_unified_cv5_v1"
@@ -449,7 +450,7 @@ def _verified_inputs(split_dir: Path, dataset: str, sources: dict):
     cfg = saved["config"]
     expected = precompute_config_fingerprint(cfg["dataset_config"])
     if (cfg != expected or saved["fingerprint"] != expected["fingerprint"]
-            or saved["schema"] != expected["schema"] or cfg["wake_mode"] != "free_filament"):
+            or saved["schema"] != expected["schema"] or cfg["wake_mode"] != TRAINING_WAKE_MODE):
         raise ValueError(f"Stale or non-production teacher configuration: {index}")
     entries = _verify_existing_shards(split_dir, saved)
     if not entries or any(not sh.get("sha256") for sh in entries):
@@ -489,7 +490,7 @@ def calibrate_surface_projection(
     for ds in ("blendednet", "double_delta"):
         cand = []
         for rec in _verified_inputs(data_root / ds / subdir / "shards" / "train", ds, {}):
-            if not valid_free_teacher(rec):
+            if not valid_panel_teacher(rec, TRAINING_WAKE_MODE):
                 continue
             if ds == "double_delta" and str((rec.get("meta") or {}).get("scheme", "JST")).upper() == "AUSM":
                 continue
@@ -782,7 +783,7 @@ def _verify_cross_fold_isolation(folds_recs: list[list[dict]]) -> None:
 
 
 def _panel_l1_valid(rec: dict) -> tuple[bool, str]:
-    return valid_free_teacher(rec), str(rec.get("free_wake_status") or "missing")
+    return valid_panel_teacher(rec, TRAINING_WAKE_MODE), str(rec.get("free_wake_status") or "missing")
 
 
 def build_unified_rans_db(
@@ -1068,7 +1069,7 @@ def build_unified_rans_db(
     ent_to_fold = _assign_stratified_5folds(clean_l1_recs, n_folds=5, seed=seed)
     folds_recs: list[list[dict]] = [[] for _ in range(5)]
     if not clean_l1_recs:
-        raise ValueError("No usable free-filament teachers")
+        raise ValueError("No usable fixed-wake teachers")
     unified_fp = hashlib.sha256(json.dumps({
         "proj": proj_cfg, "seed": seed, "schema": UNIFIED_SCHEMA, "sources": sources,
         "solver": scfg.fingerprint(), "folds": ent_to_fold,
@@ -1132,6 +1133,7 @@ def build_unified_rans_db(
                     "schema": UNIFIED_SCHEMA,
                     "fingerprint": unified_fp,
                     "projection_config": proj_cfg,
+                    "wake_mode": TRAINING_WAKE_MODE,
                     "fold": f_idx,
                     "compute_vjp": True,
                     "completed": sorted(done_cases),
@@ -1181,6 +1183,7 @@ def build_unified_rans_db(
     prowim_sub = eff_subdir
     manifest = {
         "schema": UNIFIED_SCHEMA,
+        "wake_mode": TRAINING_WAKE_MODE,
         "dataset_fingerprint": unified_fp,
         "split_hash": split_hash,
         "seed": int(seed),
@@ -1215,6 +1218,7 @@ def build_unified_rans_db(
         "elapsed_seconds": round(time.monotonic() - t_start, 2),
         "unified_manifest_path": str(m_path),
         "unified_manifest_sha256": file_sha256(m_path),
+        "wake_mode": TRAINING_WAKE_MODE,
         "dataset_fingerprint": unified_fp,
         "split_hash": split_hash,
         "projection_calibration": cal_report,

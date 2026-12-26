@@ -56,6 +56,7 @@ from tools.neural.external_adapters import (
 )
 from tools.neural.precompute_engine import (
     PRECOMPUTE_SCHEMA,
+    TRAINING_WAKE_MODE,
     AeroCaseSpec,
     file_sha256,
     merge_worker_splits,
@@ -307,9 +308,11 @@ def build_or_load_fold_plan(
     n_folds: int = 5,
     overwrite: bool = False,
     sa_sources=(),
-    wake_mode: str = "free_filament",
+    wake_mode: str = TRAINING_WAKE_MODE,
 ) -> dict[str, object]:
     """Create or load the deterministic zero-leakage 5-fold CV plan BEFORE meshing."""
+    if wake_mode != TRAINING_WAKE_MODE:
+        raise ValueError("Training requires a fixed-wake teacher")
     plan_path = out_dir / "fold_plan.json"
     sources = [{"manifest": str(Path(m).resolve()), "results": str(Path(d).resolve()),
                 "sha256": file_sha256(Path(m))} for m, d in sa_sources]
@@ -318,8 +321,6 @@ def build_or_load_fold_plan(
         if saved.get("sa_sources", []) != sources or saved.get("wake_mode", "fixed") != wake_mode:
             raise ValueError("Source or wake mode changed; use a separate output directory")
         return saved
-    if sources and wake_mode != "free_filament":
-        raise ValueError("S-A RANS production requires free_filament")
 
     quarantine = _load_quarantine_keys(data_root)
     entries, excluded_by_ds = _collect_all_catalog_entries(data_root, quarantine)
@@ -782,7 +783,9 @@ def _write_unified_manifest(
     fold_geoms_map: dict[str, list[str]] = {}
     total_clean = 0
     datasets = sorted({e["dataset"] for e in plan["case_meta"].values()})
-    wake_mode = plan.get("wake_mode", "fixed")
+    wake_mode = plan.get("wake_mode", TRAINING_WAKE_MODE)
+    if wake_mode != TRAINING_WAKE_MODE:
+        raise ValueError("Training requires a fixed-wake teacher")
     stats_by_ds = {ds: {"written": 0, "converged": 0, "valid_vjp": 0} for ds in datasets}
 
     mesh_failures_by_fold = _read_mesh_failures(out_dir)
@@ -904,7 +907,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--sa-source", nargs=2, action="append", default=[], metavar=("MANIFEST", "RESULTS"))
-    parser.add_argument("--wake-mode", choices=("free_filament", "fixed"), default="free_filament")
+    parser.add_argument("--wake-mode", choices=(TRAINING_WAKE_MODE,), default=TRAINING_WAKE_MODE)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--folds", nargs="+", type=int, default=[0])
     parser.add_argument("--workers", type=int, default=4)
@@ -926,6 +929,8 @@ def main() -> None:
 
     if args.worker_fold >= 0 and args.worker_rank >= 0:
         plan = json.loads((args.out / "fold_plan.json").read_text(encoding="utf-8"))
+        if plan.get("wake_mode", TRAINING_WAKE_MODE) != args.wake_mode:
+            raise ValueError("Worker wake mode disagrees with fold plan")
         specs, ds_cfg = _build_fold_specs(
             args.data_root, args.out, plan, int(args.worker_fold),
             mesh_workers=args.mesh_workers, prepare_meshes=False,
@@ -941,7 +946,7 @@ def main() -> None:
             split_name,
             dataset_config=ds_cfg,
             device=args.device,
-            wake_mode=plan.get("wake_mode", "fixed"),
+            wake_mode=args.wake_mode,
             shard_size=args.shard_size,
             compute_vjp=args.compute_vjp,
             vjp_only_converged=True,

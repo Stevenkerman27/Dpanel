@@ -14,7 +14,7 @@ from tools.neural.build_track1_cv5 import (
     _write_unified_manifest,
 )
 from tools.neural.precompute_engine import AeroCaseSpec, precompute_cases
-from tools.neural.training_common import load_unified_cv_records
+from tools.neural.training_common import assert_cv_ckpt_compatible, load_unified_cv_records
 from tools.neural.unified_db import _assign_stratified_5folds, _verify_cross_fold_isolation
 
 
@@ -68,7 +68,6 @@ def test_partial_fold_fixed_wake_manifest_guards(tmp_path: Path):
         "fold_0",
         dataset_config={"builder": "unit_test"},
         device="cpu",
-        wake_mode="fixed",
         compute_vjp=True,
     )
     plan = {
@@ -105,6 +104,33 @@ def test_partial_fold_fixed_wake_manifest_guards(tmp_path: Path):
     # Formal 5-fold mode MUST reject unpopulated fold_1..4
     with pytest.raises(RuntimeError, match="not populated"):
         load_unified_cv_records(manifest_path, cv_mode="five_fold", fold=0)
+
+
+    # The outer manifest, the shard payload and the paired head must independently agree.
+    manifest_path.write_text(json.dumps(dict(doc, wake_mode="free_filament")), encoding="utf8")
+    with pytest.raises(ValueError, match="fixed-wake"):
+        load_unified_cv_records(manifest_path, cv_mode="one_fold_overfit", fold=0)
+    from tools.neural.precompute_engine import file_sha256
+    f_dir = Path(doc["folds"]["fold_0"]["dir"])
+    index = f_dir / "completed_cases.json"
+    payload = json.loads(index.read_text(encoding="utf8"))
+    shard = payload["shards"][0]
+    path = f_dir / shard["file"]
+    rows = torch.load(path, weights_only=True)
+    rows[0].update(wake_mode="free_filament", free_wake_status="completed")
+    torch.save(rows, path)
+    shard["sha256"] = file_sha256(path)
+    index.write_text(json.dumps(payload), encoding="utf8")
+    doc["folds"]["fold_0"]["index_sha256"] = file_sha256(index)
+    manifest_path.write_text(json.dumps(doc), encoding="utf8")
+    with pytest.raises(RuntimeError, match="fixed-wake"):
+        load_unified_cv_records(manifest_path, cv_mode="one_fold_overfit", fold=0)
+
+
+@pytest.mark.parametrize("ckpt", [{}, {"wake_mode": "free_filament"}])
+def test_non_cv_teacher_requires_fixed_wake_provenance(ckpt):
+    with pytest.raises(ValueError, match="fixed-wake"):
+        assert_cv_ckpt_compatible(ckpt, expected_cv_mode=None, expected_fold=None, expected_split_hash="")
 
 
 def test_mesh_failures_persisted_and_filtered(tmp_path: Path):

@@ -44,6 +44,8 @@ from panel.neural import (
     solve_exact_panel_outlet,
 )
 
+# Training uses Track 1. Free-wake solves remain available for independent studies.
+TRAINING_WAKE_MODE = "fixed"
 PRECOMPUTE_SCHEMA = "dpanel_p3_precompute_v2"
 PROJECTION_VERSION = load_rans_mesh_smoothing_config().projection.projection_version
 SOLVER_CODE_VERSION = load_dpanel_solver_config().solver_code_version
@@ -225,7 +227,7 @@ def precompute_config_fingerprint(
     vc_cfg = scfg.vortex_core
     wm_cfg = scfg.wake_mesh
     eff_preserve = p_cfg.preserve_loads if preserve_loads is None else bool(preserve_loads)
-    eff_wake_mode = fw_cfg.wake_mode if wake_mode is None else str(wake_mode)
+    eff_wake_mode = TRAINING_WAKE_MODE if wake_mode is None else str(wake_mode)
     eff_iters = fw_cfg.iterations if iterations is None else int(iterations)
     eff_max_nfev = fw_cfg.max_nfev if max_nfev is None else int(max_nfev)
     eff_core_radius = vc_cfg.core_radius if core_radius is None else float(core_radius)
@@ -399,7 +401,7 @@ def precompute_cases(
     rcfg = rans_smoothing_config if rans_smoothing_config is not None else load_rans_mesh_smoothing_config()
     scfg = solver_config if solver_config is not None else load_dpanel_solver_config()
     eff_preserve = rcfg.projection.preserve_loads if preserve_loads is None else bool(preserve_loads)
-    eff_wake_mode = scfg.free_wake.wake_mode if wake_mode is None else str(wake_mode)
+    eff_wake_mode = TRAINING_WAKE_MODE if wake_mode is None else str(wake_mode)
     eff_iters = scfg.free_wake.iterations if iterations is None else int(iterations)
     eff_max_nfev = scfg.free_wake.max_nfev if max_nfev is None else int(max_nfev)
     eff_core_radius = scfg.vortex_core.core_radius if core_radius is None else float(core_radius)

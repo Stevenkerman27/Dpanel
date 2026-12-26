@@ -144,7 +144,7 @@ def test_p0_2_resume_content_validation_manifests_orphans_and_vjp_backfill(tmp_p
         loads_rans=(0.3, 0.02, -0.05),
     )
     out_dir = tmp_path / "pre"
-    opts = dict(dataset_config={"k": "v"}, device="cpu", wake_mode="free_filament")
+    opts = dict(dataset_config={"k": "v"}, device="cpu", wake_mode="fixed")
     precompute_cases([spec], out_dir, "train", compute_vjp=False, **opts)
 
     # 1. Same case_name with changed alpha_deg must be rejected (no silent stale reuse).
@@ -398,7 +398,7 @@ def test_p0_5_multi_wing_components_isolated_vertices_and_trust_monitor_isolatio
         loads_rans=(0.3, 0.02, -0.05),
     )
     precompute_cases(
-        [spec_iso], tmp_path / "iso_pre", "train", dataset_config={"iso": True}, device="cpu", wake_mode="free_filament", compute_vjp=True
+        [spec_iso], tmp_path / "iso_pre", "train", dataset_config={"iso": True}, device="cpu", wake_mode="fixed", compute_vjp=True
     )
     iso_recs = _load_shards(tmp_path / "iso_pre/shards/train")
     nv = int((wing.xyz[:, 1] >= 0).sum())
@@ -486,7 +486,7 @@ def test_audit_windows_path_parsing_and_teacher_mismatch_guard(tmp_path: Path):
         loads_rans=(0.3, 0.02, -0.05),
     )
     pre_t = tmp_path / "pre_eval"
-    precompute_cases([spec], pre_t, "test", dataset_config={"t": 1}, device="cpu", wake_mode="free_filament")
+    precompute_cases([spec], pre_t, "test", dataset_config={"t": 1}, device="cpu", wake_mode="fixed")
     out_eval = tmp_path / "eval_out"
     al = AphynityAugmentedLagrangian(tolerances={"integral": 1e-4})
     torch.save({"model_config": corr.config, "correction_head": corr.state_dict(), "al_state": al.state_dict()}, cp)

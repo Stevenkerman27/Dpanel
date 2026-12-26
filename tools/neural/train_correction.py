@@ -32,6 +32,7 @@ from panel.neural import (
     pool_trust_summary,
     surface_h1_norm,
 )
+from tools.neural.precompute_engine import TRAINING_WAKE_MODE
 from tools.neural.training_common import (  # noqa: F401 - re-exported for backward compatibility
     require_powered_features,
     VALID_PANEL_STATUSES,
@@ -354,6 +355,7 @@ def main() -> None:
                     "correction_head": corr.state_dict(),
                     "trust_monitor": model.trust_monitor.state_dict(),
                     "al_state": al.state_dict(),
+                    "wake_mode": TRAINING_WAKE_MODE,
                     "dataset_fingerprint": dataset_fp,
                     "unified_manifest_sha256": unified_manifest_sha,
                     "cv_mode": cv_mode_rec,
@@ -406,6 +408,7 @@ def main() -> None:
     summary = {
         "args": vars(args),
         "params": count_parameters(corr),
+        "wake_mode": TRAINING_WAKE_MODE,
         "dataset_fingerprint": dataset_fp,
         "unified_manifest_sha256": unified_manifest_sha,
         "cv_mode": cv_mode_rec,

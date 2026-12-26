@@ -1,7 +1,7 @@
 """Shared dataset loading, geometry-ID splitting, collation, and evaluation for all P3 trainers.
 
 Centralizes all data pipeline and metric logic so Route A (direct RANS), Route C
-(exact free-wake + APHYNITY F_a), Route D1 (fast cascade F_hat_p + F_a), and
+(exact fixed-wake + APHYNITY F_a), Route D1 (fast cascade F_hat_p + F_a), and
 Route D2 (single-network distilled student) share identical manifest verification,
 splits, real & simulated sparse-tap masks, load decomposition (pressure vs friction),
 sample-weighted sensor losses, and null-safe evaluation definitions.
@@ -33,6 +33,7 @@ from panel.neural import (
 )
 from tools.neural.precompute_engine import (
     PRECOMPUTE_SCHEMA,
+    TRAINING_WAKE_MODE,
     file_sha256,
     mesh_content_sha16,
     precompute_config_fingerprint,
@@ -41,7 +42,7 @@ from tools.neural.precompute_engine import (
     valid_teacher_vjp,
 )
 
-VALID_PANEL_STATUSES = {"completed"}
+VALID_PANEL_STATUSES = {"fixed_completed"}
 
 
 def _asinh_mse(pred: torch.Tensor, target: torch.Tensor, scale: float = 1.0) -> torch.Tensor:
@@ -70,7 +71,7 @@ def require_powered_features(loaded: dict, feature_version: str) -> None:
 
 def _record_panel_valid(rec: dict) -> tuple[bool, bool]:
     """Return ``(converged_flag, status_and_panel_valid)`` with strict no-default checks."""
-    return rec.get("converged") is True, valid_panel_teacher(rec)
+    return rec.get("converged") is True, valid_panel_teacher(rec, TRAINING_WAKE_MODE)
 
 
 def _record_has_real_taps(rec: dict) -> bool:
@@ -109,14 +110,14 @@ def _load_shards(
         if only_converged and manifest_schema == PRECOMPUTE_SCHEMA and "config" in saved:
             cfg = saved["config"]
             wm_cfg = cfg.get("wake_mode")
-            if wm_cfg not in ("fixed", "free_filament"):
-                raise RuntimeError(f"Unsupported wake_mode {wm_cfg!r} in {index_path}")
-            expected = precompute_config_fingerprint(cfg["dataset_config"], wake_mode=wm_cfg)
-            if wm_cfg == "free_filament" and (cfg != expected or manifest_fp != expected["fingerprint"]):
-                raise RuntimeError(f"Incompatible production teacher policy: {index_path}")
-            if wm_cfg == "fixed" and (
+            if wm_cfg != TRAINING_WAKE_MODE:
+                raise RuntimeError(f"Training requires a fixed-wake teacher, got {wm_cfg!r} in {index_path}")
+            expected = precompute_config_fingerprint(cfg["dataset_config"])
+            if (
                 cfg.get("dpanel_solver_fp") != expected["dpanel_solver_fp"]
                 or cfg.get("rans_smoothing_fp") != expected["rans_smoothing_fp"]
+                or cfg.get("projection_version") != expected["projection_version"]
+                or cfg.get("preserve_loads") != expected["preserve_loads"]
                 or manifest_fp != cfg.get("fingerprint")
             ):
                 raise RuntimeError(f"Incompatible Track 1 fixed-wake teacher policy: {index_path}")
@@ -156,7 +157,6 @@ def _load_shards(
     seen_case_ids: set[tuple[str, str, str]] = set()
     seen_fp: str | None = manifest_fp
     seen_schema: str | None = manifest_schema
-    seen_wake_mode: str | None = None
     stats: dict[str, object] = {
         "total": 0,
         "kept": 0,
@@ -202,20 +202,15 @@ def _load_shards(
                         f"Mixed precompute schemas in {shard_dir}: {seen_schema!r} vs {rec_schema!r} ({p.name})"
                     )
             rec_wm = rec.get("wake_mode")
-            if rec_wm is not None:
-                if seen_wake_mode is None:
-                    seen_wake_mode = str(rec_wm)
-                elif str(rec_wm) != seen_wake_mode:
-                    raise RuntimeError(
-                        f"Mixed wake_modes in {shard_dir}: {seen_wake_mode!r} vs {rec_wm!r} ({p.name})"
-                    )
+            if only_converged and rec_wm != TRAINING_WAKE_MODE:
+                raise RuntimeError(f"Training requires a fixed-wake teacher, got {rec_wm!r} for {cid} in {p}")
 
             conv, panel_valid = _record_panel_valid(rec)
             meta = rec.get("meta") or {}
             gates = meta.get("gates") or {}
             unpaired = (
                 direct_rans and not conv and rec.get("dataset") == "multiwing_sa_rans"
-                and rec_wm == "free_filament" and valid_half_case(rec)
+                and rec_wm == TRAINING_WAKE_MODE and valid_half_case(rec)
                 and meta.get("convergence_tier") in ("precision", "dataset", "legacy")
                 and {"cauchy_converged", "case_identity", "cell_budget", "yplus_mean",
                      "subsonic_mach_q995", "wet_wall_reintegration", "cf_tangency",
@@ -662,6 +657,8 @@ def load_unified_cv_records(
         raise ValueError(
             f"Expected unified manifest schema 'dpanel_p3_unified_cv5_v1', got {manifest.get('schema')!r}"
         )
+    if only_converged and manifest.get("wake_mode") != TRAINING_WAKE_MODE:
+        raise ValueError(f"Training requires a fixed-wake manifest: {mp}")
     n_folds = int(manifest.get("n_folds", 5))
     f_idx = int(fold)
     if not (0 <= f_idx < n_folds):
@@ -762,6 +759,8 @@ def assert_cv_ckpt_compatible(
     label: str = "checkpoint",
 ) -> None:
     """Prevent cross-fold RANS leakage when pairing frozen F_a with surrogate / student trainers."""
+    if ckpt.get("wake_mode") != TRAINING_WAKE_MODE:
+        raise ValueError(f"Paired {label} lacks fixed-wake provenance; use a matching fixed-wake checkpoint.")
     if expected_cv_mode is None:
         return
     rec_mode = ckpt.get("cv_mode")
