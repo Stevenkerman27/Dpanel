@@ -510,7 +510,25 @@ CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=
 
 **网格瓶颈。** 对 401 份 STL 执行相同的正侧裁剪、切边焊接及 `Geometry3D.from_surface → mesh_geometry_universal(half_model=True)`。不传构型名、流态、数据来源或载荷。半模输入为 143,716–389,342 片；396/401 通过源拓扑检查，剩余 1524、1601、1616、2270、2271 仅触发近对称面夹边告警（1524 最近正侧节点 y ≈ 6.66×10⁻⁸ m，恰在判定容差内），未见非对称面破洞。该检查覆盖边连接、绕向、非对称面开边、夹边、退化片和有符号体积，不保证无自交。
 
-统一网格生成 0/401。390 例经过单翼分类，但截面有多层表面，`_validate_sheet_sections` 正确拒绝包络拟合；另 11 例被分发到只接受放样体的 OCC 路径，其报错并不证明物体实际相交。故可配网格工况 0/3,513，尚未进入投影、自由尾迹和训练。不能把这些记录计为自由尾迹不收敛。
+由已合并 STL 重新划分成功 0/401。390 例经过单翼分类，但截面有多层表面，`_validate_sheet_sections` 正确拒绝包络拟合；另 11 例被分发到只接受放样体的 OCC 路径，其报错并不证明物体实际相交。故可配网格工况 0/3,513，尚未进入投影、自由尾迹和训练。不能把这些记录计为自由尾迹不收敛。
+
+**同入口、不同几何表示的对照。** 本机和 .58 的网格器、网格配置、审计脚本内容一致。[原 freeAss 基准](../../tools/verify_unified_mesh_and_freewake.py#L340)和 [STL 审计](../../tools/neural/audit_cocoanet.py#L117)都调用 `mesh_geometry_universal(..., half_model=True, return_meta=True)`，均使用默认密度。前者通过 `freeass_spec_to_geometry3d` 保留几何部件及截面，后者用 `Geometry3D.from_surface` 传入一张三角外皮。两者不提供来源、工况或角色标签。核对 COCOANet 文件清单及首例输入：有标量设计参数，未找到对应的分部件截面或 CAD 实体；直接将这些参数当作 freeAss 截面会引入未经确认的几何假设。
+
+[重放工具](../../tools/neural/audit_mesh_inputs.py)使用 .58 保存的 v9 实际 freeAss 输入，对照 v13 基准。首次按原始截面建网；第二次将刚生成的正侧坐标、面连接原样送回同一函数，不经过 STL、缩放、切割或重新采样。分母为算例数，不等于独立几何数；只检查生成与半模水密性，不判定几何保真、尾迹或精度。
+
+| 输入组 | 分部件截面 | 仅保留三角表面 |
+|---|---:|---:|
+| freeAss 多部件 | 25/25 | 0/25 |
+| freeAss 单部件飞翼（101） | 1/1 | 1/1 |
+| 独立矩形单翼对照 | 1/1 | 1/1 |
+
+首次生成的 26 例面数分别与 v13 一致。再次输入被拒的原因：12 例落入只接受放样体的 OCC 分支、9 例截面重叠、3 例弦向不连续、1 例分离体包围盒重叠。另在 COCOANet 的 1、14、1497 号首工况，用 VTP 坐标经 `slice_surface_universal` 和 STL 经现有三角表面适配器交叉复核，三组半模片数及拒绝原因均与原审计一致。不能据此否定参数化多部件建网；需要补的是从已融合的复杂三角表面恢复可用网格的能力。
+
+复现重放（.58 仓根，使用下方相同线程设置；指定新的输出文件，首次结果为同目录的 `mesh_inputs.json`）：
+
+```bash
+OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 CUDA_VISIBLE_DEVICES=1 /home/ps/miniconda3/bin/python -B -m tools.neural.audit_mesh_inputs --specs runs/scratch/freeass_v9_specs.json --baseline runs/verification/unified_mesh_freewake_v13.json --workers 8 --out models/rans_head/20261226_rans_workflow/mesh_inputs_replay.json
+```
 
 下一步在统一入口增加由几何判定的复杂三角外皮重网格能力。优先用 1、14、1497 做诊断：它们在对称面上的边界连通分量实测为 2、2、1，分别覆盖两类被拒路径及单轮廓反例。保留真实开口、翼身交界与多条独立后缘，检查切面、体积、表面场投影和尾迹释放；不要沿弦填平空隙或直接把原始十几万片交给稠密求解器。按构型复用网格，复查全部几何，再按实际可用配对/小时决定是否扩大制标。审计器永不自动批准训练。
 
