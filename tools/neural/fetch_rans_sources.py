@@ -34,7 +34,7 @@ def download(root: Path, proxy: str | None, workers: int, limit: int, reserve: i
     for item in meta["siblings"]:
         name = item["rfilename"]
         if not (name == "dataset_samples.csv" or re.fullmatch(
-            r"case_\d+/(design_\d+\.stl|results(_\d+)?/alpha_[-+.0-9eE]+/surfaces/surface_farfield_body\.vtp)", name
+            r"case_\d+/(design_\d+\.stl|mac\.txt|reference_area_m2\.txt|results(_\d+)?/alpha_[-+.0-9eE]+/surfaces/surface_farfield_body\.vtp)", name
         )):
             continue
         if name.endswith(".vtp"):
@@ -44,17 +44,21 @@ def download(root: Path, proxy: str | None, workers: int, limit: int, reserve: i
     for depth in range(max(map(len, by_geometry.values()))):
         for geo, names in by_geometry.items():
             if depth == 0:
-                selected.append(f"{geo}/design_{geo.split('_')[1]}.stl")
-            if depth < len(names) and (surfaces == "all" or depth == 0):
+                selected.extend(f"{geo}/{field}" for field in ("mac.txt", "reference_area_m2.txt"))
+                if surfaces != "references":
+                    selected.append(f"{geo}/design_{geo.split('_')[1]}.stl")
+            if surfaces != "references" and depth < len(names) and (surfaces == "all" or depth == 0):
                 selected.append(names[depth])
     if len(by_geometry) != 401 or sum(map(len, by_geometry.values())) != 3513:
         raise ValueError("Unexpected geometry or surface count")
     tasks = []
-    for kind in ("polars", "airfoils"):
+    for kind in (() if surfaces == "references" else ("polars", "airfoils")):
         name = f"uav_aid_1000_wing_{kind}.csv"
         host = "media.githubusercontent.com/media" if kind == "airfoils" else "raw.githubusercontent.com"
         info = {"size": 57877149, "lfs": {"sha256": "9ddca87453361e02c255e21775d663decaf58d95536b9213aeebfbf61a43b76f"}} if kind == "airfoils" else None
         tasks.append((root / "uav_aid" / name, f"https://{host}/GiorgosEfrem/uav-aid/{UAV}/data/{name}", info))
+    if surfaces == "references":
+        selected = selected[1:]
     for name in selected:
         tasks.append((root / "cocoanet" / name, f"https://huggingface.co/datasets/{REPO}/resolve/{COCOA}/{quote(name)}", files[name]))
     csv_cap = 128 << 20
@@ -132,6 +136,6 @@ if __name__ == "__main__":
     parser.add_argument("--workers", type=int, choices=range(1, 9), default=4)
     parser.add_argument("--limit-gib", type=int, default=55)
     parser.add_argument("--reserve-gib", type=int, default=512)
-    parser.add_argument("--surfaces", choices=["first", "all"], default="all")
+    parser.add_argument("--surfaces", choices=["references", "first", "all"], default="all")
     args = parser.parse_args()
     download(args.out, args.proxy, args.workers, args.limit_gib * GIB, args.reserve_gib * GIB, args.surfaces)
