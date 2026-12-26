@@ -77,10 +77,18 @@ def insert_rows(g, intervals):
     x = np.empty((new.size,3))
     x[new] = xyz
     a,b,c,d = new[:-1,:-1], new[1:,:-1], new[1:,1:], new[:-1,1:]
-    faces = np.stack((a,b,c,a,c,d),axis=-1).reshape(-1,3)
-    return replace(g,wake_xyz=x,wake_faces=faces,gamma_hat=expand(g.gamma_hat),
-                   material_station=expand(g.material_station),
-                   wake_wall_indices=expand(g.wake_wall_indices))
+    # Inherit each parent's diagonal, including its reflected counterpart. A
+    # row inserted elsewhere must not change the geometry of a warped strip.
+    original = g.wake_faces.reshape(len(grid) - 1, grid.shape[1] - 1, 2, 3)
+    flipped = original[:, :, 0, 2] == grid[:-1, 1:]
+    repeat = np.ones(len(grid) - 1, dtype=int)
+    repeat[chosen] = 2
+    flipped = np.repeat(flipped, repeat, axis=0)
+    cells = np.stack((a,b,c,a,c,d), axis=-1)
+    cells[flipped] = np.stack((a,b,d,b,c,d), axis=-1)[flipped]
+    return replace(g,wake_xyz=x,wake_faces=cells.reshape(-1,3),gamma_hat=expand(g.gamma_hat),
+                   material_station=None if g.material_station is None else expand(g.material_station),
+                   wake_wall_indices=None if g.wake_wall_indices is None else expand(g.wake_wall_indices))
 
 
 def adaptive_solve(mesh, alpha_deg, *, wake_mode="fixed", rounds=2, wall_growth=.25,

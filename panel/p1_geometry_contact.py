@@ -1344,7 +1344,6 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
     hull_min, hull_max = hulls.min(axis=1), hulls.max(axis=1)
     wall_min, wall_max = wall.min(axis=1), wall.max(axis=1)
     near_wall = _bounds_candidates(hull_min, hull_max, wall_min, wall_max, tol)
-    near_self = _bounds_candidates(hull_min, hull_max, hull_min, hull_max, tol)
 
     # Exploit y=0 mirror symmetry when both old and candidate wake clouds are symmetric:
     # test only y >= -tol prisms against walls/wakes, falling back to full scan only if a
@@ -1451,6 +1450,7 @@ def geometry_audit(mesh, candidates, materials, gates, *, declared=None, step_sc
     detail['contacts']['pairs_tested'] = pairs
     if detail['contacts']['violations_count']:
         return dict(reason='wall', detail=detail)
+    near_self = _bounds_candidates(hull_min, hull_max, hull_min, hull_max, tol)
     for i, hull in enumerate(swept):
         if sym_half_only and hull_max[i, 1] < -tol:
             continue

@@ -1511,33 +1511,28 @@ def _split_group_near_far(group, k_nw: int):
     near_ids = near_grid.ravel()
     n_map = np.full(len(group.wake_xyz), -1, dtype=int)
     n_map[near_ids] = np.arange(len(near_ids))
-    near_faces = []
-    for k in range(k_nw):
-        for j in range(n_cols - 1):
-            a = k * n_cols + j
-            b = a + n_cols
-            near_faces.extend(((a, b, b + 1), (a, b + 1, a + 1)))
+    face_split = 2 * k_nw * (n_cols - 1)
     near_g = replace(
         group,
         wake_xyz=group.wake_xyz[near_ids],
-        wake_faces=np.asarray(near_faces, dtype=int),
+        wake_faces=n_map[group.wake_faces[:face_split]],
         gamma_hat=group.gamma_hat[near_ids],
         wake_attachment_nodes=n_map[group.wake_attachment_nodes],
+        material_station=None if group.material_station is None else group.material_station[near_ids],
+        wake_wall_indices=None if group.wake_wall_indices is None else group.wake_wall_indices[near_ids],
     )
     far_grid = grid[k_nw:]
     far_ids = far_grid.ravel()
-    far_faces = []
-    for k in range(len(far_grid) - 1):
-        for j in range(n_cols - 1):
-            a = k * n_cols + j
-            b = a + n_cols
-            far_faces.extend(((a, b, b + 1), (a, b + 1, a + 1)))
+    f_map = np.full(len(group.wake_xyz), -1, dtype=int)
+    f_map[far_ids] = np.arange(len(far_ids))
     far_g = replace(
         group,
         wake_xyz=group.wake_xyz[far_ids],
-        wake_faces=np.asarray(far_faces, dtype=int),
+        wake_faces=f_map[group.wake_faces[face_split:]],
         gamma_hat=group.gamma_hat[far_ids],
         wake_attachment_nodes=np.arange(n_cols, dtype=int),
+        material_station=None if group.material_station is None else group.material_station[far_ids],
+        wake_wall_indices=None if group.wake_wall_indices is None else group.wake_wall_indices[far_ids],
     )
     return near_g, far_g
 
@@ -1892,7 +1887,6 @@ def _audit_far_wake_strands(
     split_map: dict[str, int],
     grids: dict[str, np.ndarray],
     wall_data,
-    attached_masks: dict[str, np.ndarray],
     tol: float,
     *,
     gpu_wall=None,
@@ -1916,12 +1910,9 @@ def _audit_far_wake_strands(
         if not np.isfinite(xyz[k_nw:]).all():
             violations.append(dict(group=g.name, wake_face=-1, wall_face=-1, kind="nonfinite_strand", depth=c_ref))
             return violations, c_ref
-        exc = attached_masks.get(g.name)
-        keep = np.ones(len(tris), dtype=bool) if exc is None else ~np.asarray(exc, dtype=bool)
-        w_idx = np.flatnonzero(keep)
-        if not len(w_idx):
-            continue
-        wt, wlo, whi = tris[w_idx], tri_min[w_idx], tri_max[w_idx]
+        # No declared contacts past the near-sheet attachment. In particular,
+        # the steering mask must not hide intersections with the shedding body.
+        wt, wlo, whi = tris, tri_min, tri_max
         p0_all = xyz[k_nw:-1].reshape(-1, 3)
         p1_all = xyz[k_nw + 1 :].reshape(-1, 3)
         seg_l = np.linalg.norm(p1_all - p0_all, axis=1)
@@ -1939,7 +1930,7 @@ def _audit_far_wake_strands(
                     violations.append(dict(
                         group=g.name,
                         wake_face=int(si),
-                        wall_face=int(w_idx[ci]),
+                        wall_face=int(ci),
                         kind="strand_wall_crossing",
                         depth=float(tol),
                     ))
@@ -1951,7 +1942,7 @@ def _audit_far_wake_strands(
         probe_pts = np.concatenate((0.5 * (p0_all + p1_all), p1_all), axis=0)
         act_p, sd_p, _, _ = _query_wall_distance(
             probe_pts, wall_data, max(tol, 1e-4 * c_ref),
-            excluded_mask=exc, gpu_wall=gpu_wall, mask_key=g.name,
+            gpu_wall=gpu_wall,
         )
         pen = act_p & (sd_p < -max(tol, 1e-6 * c_ref))
         if np.any(pen):
@@ -2087,32 +2078,22 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             attached_wall_masks[g.name] = _group_attached_wall_mask(
                 mesh, g, 1e-7 * mesh.numerical_chord
             )
-    # Mechanism 1: obstacle-adaptive hybrid near-wake P1 doublet / far-wake filament split
-    reuse_hybrid = (
-        static_operators is not None
-        and static_operators.get("_hybrid_mode") == near_wake_mode
-        and static_operators.get("_hybrid_rows") == near_wake_rows
-        and "_hybrid_split_map" in static_operators
-    )
-    if reuse_hybrid:
-        split_map = dict(static_operators["_hybrid_split_map"])
-    else:
-        split_map = {}
-        for g in mesh.groups:
-            n_panels = len(grids[g.name]) - 1
-            if near_wake_mode == "full_sheet" or n_panels < 2:
-                split_map[g.name] = n_panels
-            elif near_wake_mode == "fixed_rows":
-                split_map[g.name] = min(int(near_wake_rows), n_panels - 1)
-            else:
-                if base_clearance > 0.0:
-                    has_obs, _ = _detect_downstream_obstacle_gap(
-                        mesh, g, attached_wall_masks[g.name], alpha_deg, base_clearance
-                    )
-                else:
-                    has_obs = False
-                split_map[g.name] = min(max(1, int(near_wake_rows)), n_panels - 1) if has_obs else n_panels
+    # The split belongs to this wake and flow condition, unlike the cached wall operators.
+    split_map = {}
+    for g in mesh.groups:
+        n_panels = len(grids[g.name]) - 1
+        has_obs = False
+        if n_panels > 1 and near_wake_mode == "obstacle_adaptive" and base_clearance > 0.0:
+            has_obs, _ = _detect_downstream_obstacle_gap(
+                mesh, g, attached_wall_masks[g.name], alpha_deg, base_clearance
+            )
+        use_far = n_panels > 1 and (near_wake_mode == "fixed_rows" or has_obs)
+        split_map[g.name] = min(near_wake_rows, n_panels - 1) if use_far else n_panels
     has_hybrid = any(split_map[g.name] < len(grids[g.name]) - 1 for g in mesh.groups)
+    collision_wall = wall_data
+    if has_hybrid and collision_wall is None:
+        # A zero clearance disables steering, never the far-strand collision audit.
+        collision_wall = outward_wall_normals(mesh.xyz, mesh.faces)
 
     def _near_view(mesh_state):
         if not has_hybrid:
@@ -2190,7 +2171,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         if has_hybrid:
             tol_s = ctx["gates"].tolerance_fraction * float(mesh.numerical_chord)
             s_viols, s_depth = _audit_far_wake_strands(
-                mesh_state, cand_map, split_map, grids, wall_data, attached_wall_masks, tol_s, gpu_wall=gpu_wall
+                mesh_state, cand_map, split_map, grids, collision_wall, tol_s, gpu_wall=gpu_wall
             )
             if s_viols:
                 c_det = aud["detail"]["contacts"]
@@ -2205,11 +2186,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         return _hybrid_geometry_audit(mesh_state, {g.name: g.wake_xyz for g in mesh_state.groups})
 
     if intersection_guard:
-        _ctx = _ensure_audit_ctx()
-        geometry_audit = _ctx["geometry_audit"]
-        materials = _ctx["materials"]
-        gates = _ctx["gates"]
-        declared = _ctx["declared"]
+        _ensure_audit_ctx()
 
     def wall(m):
         if not has_hybrid:
@@ -2254,9 +2231,6 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         symmetry=effective_symmetry,
     )
     static["_mach"] = mach_val
-    static["_hybrid_mode"] = near_wake_mode
-    static["_hybrid_rows"] = near_wake_rows
-    static["_hybrid_split_map"] = split_map
     if wall_data is not None:
         static["_wall_data"] = wall_data
     ws_cache = dict(static_operators.get("_wall_source_cache", {})) if static_operators is not None else {}
@@ -2284,6 +2258,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
 
     disk_ctx = init_two_way_disks(disks, cached_wall, alpha_deg, effective_symmetry, solve_device)
     current=mesh;history=[];status="completed"
+    first_wall_contact = None
     stop = None
     physical_state = None
     prev_plain_vec = None
@@ -2596,6 +2571,20 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                         break
             if valid and intersection_guard:
                 audit = _hybrid_geometry_audit(current, candidate)
+                if audit["reason"] == "wall" and first_wall_contact is None:
+                    violations = audit["detail"]["contacts"]["violations"]
+                    if violations:
+                        hit = violations[0]
+                        n_cols = grids[hit["group"]].shape[1]
+                        item = hit["wake_face"]
+                        row = column = None
+                        if item >= 0:
+                            if hit["kind"].startswith("strand_"):
+                                row, column = divmod(item, n_cols)
+                                row += split_map[hit["group"]]
+                            else:
+                                row, column = divmod(item // 2, n_cols - 1)
+                        first_wall_contact = dict(iteration=iteration, wake_row=row, wake_column=column, **hit)
                 # Layer 2 fallback: when a coarse triangle grazes a downstream wall, locally
                 # deflect only the violating wake-face vertices along that wall's outward normal.
                 if attempt < 4 and audit['reason'] == 'wall' and wall_data is not None:
@@ -2838,6 +2827,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 converged=engineering_converged,
                 engineering_converged=engineering_converged,
                 physical_equilibrium=physical_equilibrium,
+                first_wall_contact=first_wall_contact,
+                near_wake_split=dict(split_map),
                 balance_diagnostics=balance,
                 mach=mach_val,
                 beta=beta_val,

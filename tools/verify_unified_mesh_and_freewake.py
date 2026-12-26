@@ -90,6 +90,8 @@ def _solve_alpha_sweep(
                     l1_converged=bool(ok and cp_ok),
                     status=str(status),
                     failed_checks=failed_checks,
+                    first_wall_contact=st.get("first_wall_contact"),
+                    load_window_span=h_last.get("load_window_span"),
                     iterations=int(st.get("free_wake_iterations", 0)),
                     map_rms=float(h_last.get("map_rms", float("nan"))),
                     CL=float(st["CL"]),
@@ -134,8 +136,9 @@ def _solve_alpha_sweep(
                 solver_config=scfg,
             )
             cl_fx = float(st_fx["CL"])
-            fixed_cls.append(cl_fx)
-            free_cls.append(float(row["CL"]))
+            if row["l1_converged"]:
+                free_cls.append(float(row["CL"]))
+                fixed_cls.append(cl_fx)
             fixed_rows.append(dict(alpha=float(row["alpha"]), CL=cl_fx, CDi=float(st_fx.get("CDi", 0.0))))
         except Exception:
             pass
@@ -144,7 +147,7 @@ def _solve_alpha_sweep(
     if len(free_cls) >= 3 and np.std(free_cls) > 1e-8 and np.std(fixed_cls) > 1e-8:
         cl_corr = float(np.corrcoef(free_cls, fixed_cls)[0, 1])
 
-    valid_cl = [r["CL"] for r in rows if "CL" in r]
+    valid_cl = [r["CL"] for r in rows if r["l1_converged"]]
     monotonic = bool(len(valid_cl) >= 2 and all(b >= a - 0.02 for a, b in zip(valid_cl[:-1], valid_cl[1:])))
     n_conv = sum(1 for r in rows if r["l1_converged"])
     return dict(
@@ -392,12 +395,13 @@ def run_family_sweeps(
     specs_map: dict[str, Any] | None = None,
     families: tuple[str, ...] = ALL_FREEASS_FAMILIES,
     workers: int = 1,
+    selected_cases: tuple[tuple[str, int], ...] | None = None,
 ) -> dict[str, Any]:
     del scfg, dev, solve_dev
     tasks = [
         (fam, int(sd), alphas, (specs_map.get(f"{fam}:{int(sd)}") if specs_map is not None else None))
-        for fam in families
-        for sd in seeds
+        for fam, sd in (selected_cases if selected_cases is not None
+                        else [(f, s) for f in families for s in seeds])
     ]
     tot_solves = len(tasks) * len(alphas)
     if workers > 1 and len(tasks) > 1:
@@ -525,6 +529,8 @@ def main() -> None:
     parser.add_argument("--alphas", type=str, default="-5,0,4,8,12,16,20")
     parser.add_argument("--specs-json", type=Path, default=None, help="Optional pre-exported freeAss v9 teacher specs JSON")
     parser.add_argument("--families", type=str, default="", help="Optional comma-separated subset of freeAss families")
+    parser.add_argument("--case", action="append", metavar="FAMILY:SEED",
+                        help="Select a specific family and seed for the sweep; repeat per case")
     parser.add_argument("--workers", type=int, default=1, help="Parallel worker processes for family_sweeps")
     parser.add_argument("--skip-convergence", action="store_true")
     parser.add_argument("--skip-regressions", action="store_true")
@@ -535,6 +541,22 @@ def main() -> None:
     specs_map = None
     if args.specs_json is not None:
         specs_map = json.loads(args.specs_json.read_text(encoding="utf-8"))
+
+    selected_cases = None
+    if args.case:
+        selected_cases = []
+        for key in args.case:
+            try:
+                family, seed = key.split(":")
+                seed = int(seed)
+            except ValueError:
+                parser.error(f"Expected FAMILY:SEED, got {key!r}")
+            if family not in ALL_FREEASS_FAMILIES or (specs_map is not None and f"{family}:{seed}" not in specs_map):
+                parser.error(f"Unknown or missing explicit case: {key}")
+            if (family, seed) in selected_cases:
+                parser.error(f"Duplicate explicit case: {key}")
+            selected_cases.append((family, seed))
+        selected_cases = tuple(selected_cases)
 
     if args.families.strip():
         families = tuple(s.strip() for s in args.families.split(",") if s.strip())
@@ -560,6 +582,7 @@ def main() -> None:
         solve_device=solve_dev,
         alphas=list(alphas),
         seeds=list(seeds),
+        selected_cases=selected_cases,
     )
     if not args.skip_convergence:
         report["convergence_study"] = run_convergence_study(scfg, dev, solve_dev, specs_map)
@@ -567,7 +590,8 @@ def main() -> None:
         report["saved_regressions"] = run_saved_regressions(alphas, scfg, dev, solve_dev, specs_map)
     if not args.skip_sweeps:
         report["family_sweeps"] = run_family_sweeps(
-            alphas, seeds, scfg, dev, solve_dev, specs_map, families=families, workers=max(1, int(args.workers))
+            alphas, seeds, scfg, dev, solve_dev, specs_map, families=families, workers=max(1, int(args.workers)),
+            selected_cases=selected_cases,
         )
     if not args.skip_core:
         report["core_sensitivity"] = run_core_sensitivity(scfg, dev, solve_dev, specs_map)

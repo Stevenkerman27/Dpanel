@@ -168,3 +168,32 @@ C:/Users/zyx20/anaconda3/envs/myml/python.exe -m tools.panel_physics_audit --cas
 ```
 
 单组复算时，将 `all` 换成 `symmetry`、`trefftz`、`contact`、`scale`、`mach_window`、`frozen` 或 `disk`，依次对应第 1 至 6 项及第 7–8 项。脚本输出对照值，退出成功表示采集完成。验收时需按各节判据比较数值和状态标志。
+
+<a id="multiwing-freewake-contact"></a>
+
+## 多翼自由尾迹的碰壁验证
+
+冻结 freeAss 几何走统一半模入口。RTX PRO 6000 单卡 4 进程，−5° / 4° / 20° 共 15 点，**L1 通过 11/15**：飞翼吊舱、T 尾和箱翼各 3/3，双尾撑 2/3，鸭翼 0/3。按迎角分别为 4/5、4/5、3/5。11 个通过点最后四状态的最大载荷极差依次为升力 0.000771、压力阻力 0.0000947、俯仰力矩 0.000452。两次复验单角求解中位 11.41 / 13.30 s，后一次有效诊断报告的单角范围为 7.01–40.38 s；建网另计，不能据此宣称提速或推算全库吞吐。
+
+| 工况 | 第一次被拒绝的尾迹运动 |
+|---|---|
+| 鸭翼 4°、20° | 首排，鸭翼根部与机身连接处；同一壁面三角形 |
+| 鸭翼 −5° | 第四排撞下游主翼；随后也出现机身连接处首排接触 |
+| 双尾撑 20° | 第三排，主翼尾迹试图从下游尾翼的一侧移到另一侧 |
+
+后缘桥连不是唯一问题：断开鸭翼桥连能绕开部分首排接触，却仍在下游阻塞。双尾撑以 4°、8° 收敛尾迹延拓，在 12° 再遇碰壁；鸭翼从 0° 出发未取得可用热启动。保留初始化密排、试插排和复用现有障碍感知模式均未救回四点。对未声明接触复用更细的时间区间检测，也未救回任何点。局部滑移研究原型最多救回 2/4，但另两点仍自交或未达收敛，结果对约束选择敏感，未进入默认路径。碰壁不单独证明真实粘性尾迹撞翼；下一步在同一壁面网格上分别比较首排释放和下游绕行。
+
+独立串列翼（778 面，−5° / 0° / 6° / 12°）4/4 收敛。升力斜率自由尾迹 / 固定尾迹 / 既有 VSPAERO 厚面元对照为 3.738 / 3.607 / 3.942 每弧度。6° 时三档涡核半径 0.025 / 0.035 / 0.050 的升力极差约 0.0000074；壁面加密至 1,856 面时升力 0.40117 → 0.40213，俯仰力矩 −0.00244 → +0.00021、压力阻力 0.02344 → 0.01996。6° DPanel 远场诱导阻力 0.01365，VSPAERO 同工况的 `CDiw` 列为 0.01354（`CDi` 列为 0.02006，两列不可混用）。默认密度含建网及固定尾迹对照每角约 6.1–7.2 s；没有用串列翼结果替代四个失败点的工程验收。
+
+复验命令（在 .58 仓根，冻结输入和外部对照见[统一外皮复验](../neural/README.md#external-rans)；运行前用 `nvidia-smi` 选择空闲卡）：
+
+```bash
+OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 CUDA_VISIBLE_DEVICES=1 \
+  /home/ps/miniconda3/bin/python -B -m tools.verify_unified_mesh_and_freewake \
+  --specs-json runs/scratch/freeass_v9_specs.json --alphas=-5,4,20 --workers 4 \
+  --skip-convergence --skip-regressions --skip-core \
+  --case canard_layout:101 --case twin_boom_bridge:101 --case flying_wing_pod:101 \
+  --case t_tail_layout:101 --case box_joined_wing:202 --out runs/verification/freewake_contact_review.json
+```
+
+报告包括首个失败候选的接触位置和最终载荷极差；固定尾迹趋势相关性只统计自由尾迹确实收敛且两边都有载荷的角度。串列翼数值与独立 VSPAERO 对照分别见 `runs/verification/freewake_contact_review_tandem.json` 和 `runs/verification/multiwing_vspaero_v13.json`。加密与涡核检查用同一串列翼几何、参考量和 6°，每次只变动一项。

@@ -498,6 +498,8 @@ def solve_exact_panel_outlet(
         state["physical_equilibrium"] = fw_res.get("physical_equilibrium")
         state["balance_diagnostics"] = fw_res.get("balance_diagnostics")
         state["history"] = fw_res.get("history")
+        state["first_wall_contact"] = fw_res.get("first_wall_contact")
+        state["near_wake_split"] = fw_res.get("near_wake_split")
         state["free_wake_iterations"] = int(fw_res["iterations"])
         state["free_wake_status"] = fw_res["status"]
         state["core_mode"] = fw_res.get("core_mode", eff_core_mode)

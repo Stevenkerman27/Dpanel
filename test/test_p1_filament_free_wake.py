@@ -419,3 +419,36 @@ def test_hybrid_obstacle_adaptive_helmholtz_and_tandem():
     assert res["converged"] is True
 
 
+def test_hybrid_split_is_not_reused_between_angles(monkeypatch):
+    import panel.p1_filament_free_wake as fw
+
+    wing = combine_wings([make_wing(chord_panels=3, span_panels=4, wake_panels=3)])
+    angles = []
+
+    def detect(mesh, group, attached_mask, alpha_deg, clearance):
+        angles.append(alpha_deg)
+        return alpha_deg > 0.0, None
+
+    monkeypatch.setattr(fw, "_detect_downstream_obstacle_gap", detect)
+    kwargs = dict(iterations=0, near_wake_mode="obstacle_adaptive", compute_l2_diagnostics=False)
+    cold = solve_filament_free_wake(wing, -5.0, **kwargs)
+    warm = solve_filament_free_wake(wing, 20.0, static_operators=cold["static_operators"], **kwargs)
+    name = wing.groups[0].name
+    assert angles == [-5.0, 20.0]
+    assert cold["near_wake_split"] == {name: 3}
+    assert warm["near_wake_split"] == {name: 1}
+
+
+def test_hybrid_with_zero_steering_clearance_still_rejects_far_strand_crossing():
+    w = make_wing(chord_panels=3, span_panels=4, wake_length=4.0, wake_panels=4)
+    tandem = combine_wings([w, w], origins=[(0.0, 0.0, 0.0), (2.4, 0.0, 0.02)])
+    result = solve_filament_free_wake(
+        tandem, 0.0, iterations=0, near_wake_mode="fixed_rows", near_wake_rows=1,
+        warm_start=True, wall_clearance=0.0, intersection_guard=True, compute_l2_diagnostics=False,
+    )
+    h = result["history"][-1]
+    assert h["wall_avoidance_hits"] == 0
+    assert h["final_geometry_reason"] == "wall"
+    assert any(v["kind"] == "strand_wall_crossing" for v in h["final_geometry_contacts"]["violations"])
+
+

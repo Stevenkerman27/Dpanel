@@ -55,6 +55,26 @@ def test_insert_uniform_flow():
     mirror_indices(new.wake_xyz,1e-10)
 
 
+def test_insert_rows_keeps_reflected_triangles_and_untouched_strips():
+    from panel.neural import build_panel_mesh
+    from panel.p1_lifting_g1 import make_wing
+
+    wing = make_wing(chord_panels=5, span_panels=8)
+    f = wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0]
+    ids, idx = np.unique(f, return_inverse=True)
+    mesh = build_panel_mesh(wing.xyz[ids], idx.reshape(f.shape), ref_chord=1.0)
+    for group in mesh.groups:
+        refined = insert_rows(group, [0])
+        strip_faces = 2 * (len(group.wake_attachment_nodes) - 1)
+        np.testing.assert_array_equal(
+            refined.wake_xyz[refined.wake_faces[2 * strip_faces:]],
+            group.wake_xyz[group.wake_faces[strip_faces:]],
+        )
+        mirror = mirror_indices(refined.wake_xyz, 1e-10)
+        faces = {tuple(sorted(f)) for f in refined.wake_faces}
+        assert all(tuple(sorted(mirror[f])) in faces for f in refined.wake_faces)
+
+
 @pytest.mark.parametrize("mode", ["fixed","free_filament","free_sheet"])
 def test_adaptive_round(mode):
     mesh = model()
