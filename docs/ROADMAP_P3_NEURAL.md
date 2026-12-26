@@ -1,6 +1,6 @@
 # P3 路线图：可微智能增广三维面元求解器（亚声速可压缩、黏性与失速）
 
-> **生产基线**：统一正 y 半模、整机参考量、自由涡线尾迹。固定尾迹的 v4 第 0 折仅作独立对照，不与生产五折混用。多翼使用自算 S-A RANS 和经验证的外部数据，进度见 [STATUS](../STATUS.md)，证据见[多翼复审](../verification/neural/README.md#rans-coverage)。
+> **生产基线**：统一正 y 半模、整机参考量、固定尾迹。自由尾迹独立研发。训练使用已核验的现成数据，暂停新增 RANS 求解。进度见 [STATUS](../STATUS.md)，证据见[多翼复审](../verification/neural/README.md#rans-coverage)。
 > **前置基线**：P1 自由尾迹闭环、P2-Polar、P2-1 亚声速 3D Göthert 压缩性与 P2-Prop 物理审计 #1–#8 已全部验收（见 [STATUS.md](../STATUS.md)）。  
 > **理论依据**：[Literature-Vault 势流与可微伴随技术路线综述](file:///D:/Literature-Vault/Literature/04-势流与可微伴随/智能增广势流与面元求解器技术路线综述.md)（APHYNITY、No-Token Transolver / ANO、B-GNN、PG-RANS-GNN、VortexNet、SATO、NeuralFoil）。
 
@@ -78,7 +78,7 @@ $$
 \mathbf{q}_i^{\text{panel}} = \bigl(C_{p,i}^{\text{panel}},\, u_{e,x,i},\, u_{e,y,i},\, u_{e,z,i}\bigr) \in \mathbb{R}^4
 $$
 
-其中 $C_{p,i}^{\text{panel}}$ 与无量纲表面切向速度 $\mathbf{u}_{e,i} = \mathbf{U}_{e,i}/U_\infty$ 均在**物理空间**输出（$F_p^{\text{exact}}$ 经 `solve_filament_free_wake(..., mach=M)` 内置 3D Göthert 变换求解并经 `apply_gothert_loads` 还原物理空间）。
+其中 $C_{p,i}^{\text{panel}}$ 与无量纲表面切向速度 $\mathbf{u}_{e,i} = \mathbf{U}_{e,i}/U_\infty$ 均在**物理空间**输出（$F_p^{\text{exact}}$ 经 `solve_exact_panel_outlet(..., mach=M, wake_mode="fixed")` 内置 3D Göthert 变换求解并经 `apply_gothert_loads` 还原物理空间）。
 
 ### 3.2 网格解析派生层（Exact / Fast 模式 100% 共享、全程可微）
 
@@ -206,9 +206,14 @@ $$
 | **经典风洞极曲线与稀疏测压点**（TU Delft PROWIM 洁净翼、NASA 3D 翼风洞） | **虚拟传感器异构融合验证 + 外部零样本基准** | 统一换算至标准风轴与无量纲系数；独立留出一部分作纯测试，另一部分用于验证混合少样本微调 | `taps` + `integral`（仅 $C_L, C_D[, C_M]$） | 数十至数百工况点 |
 | **DPanel 免费合成库**（仅训练 $\hat{F}_p$，零 RANS） | **面板快代理 $\hat{F}_p$ 预训练与跨构型覆盖** | BlendedNet + SHIFT-Wing 几何 + DPanel 6 设计构型 + `GRASS-plane` 1–3 翼 CST 放样闭表面，扫 $M\in[0, 0.7], \alpha\in[-10^\circ, 20^\circ]$，并采样成对微小几何微扰用于梯度/VJP 监督 | 4 通道面板出口 $(C_p^{\text{panel}}, \mathbf{u}_e)$ + 几何方向导数 | 20,000–50,000 例（.58 双 PRO 6000 可离线批算） |
 
-采样先覆盖目标构型的**布局和干扰机制**：主翼/尾翼、鸭翼、串列翼、双尾撑等，区分翼间距、高度差、展向重叠，以及常见的后掠、展弦比、弯度和扭转变化。保留已有 RANS 配对中的固定尾迹前向结果，独立合成预算优先填几何空缺。每个几何先用一小组共用迎角与马赫数覆盖符号、斜率与工作域，按几何和马赫数复用线性系统；固定尾迹基线无须为了雷诺数重复制标。再按训练侧留出误差和物理失败位置补点，保留失败分母；约 2–5 万的原规划是预算情景。不要用大量近似几何或同机密集扫角充数。
+#### DPanel 代理采点：固定策略 `freeass_balanced_sobol_v1`
 
-[`build_surrogate_library`](../tools/neural/build_surrogate_library.py) 可冻结 freeAss 构型和工况计划，生成统一半模前向分片；`--plan-only` 只排样、`--vjp-angles` 可只给部分工况生成几何梯度。同一个几何及后续成对的小变形留在同一折。形状梯度先用有代表性的条件覆盖常见改形，单列实际收益和吞吐。原始 RANS 头不需要梯度标签。
+默认[采样器](../tools/neural/build_surrogate_library.py)只给定**累计批数**，不读模型误差或验证集。批次大小和工况数是当前采样版本的计算预算，不是验收指标。
+
+1. 一个完整批次轮遍 freeAss 的 12 个具名布局族，每族 5 个新几何，每折各 1 个。用批号、族序和折号指定几何种子，拒绝模板替换与重复构型。完整外形、工况和分折一起冻结。按族平衡不保证翼间距、重叠或后掠连续空间已均匀覆盖；按几何而非同机工况计覆盖。网格器仍只收几何。
+2. 每架在 M=0.25 取 −4°、4°、12°，固定速度看升力变化。再由各族独立的固定 Sobol 序列给出 M∈[0,0.7] 和两个迎角（分别在 −10°…4°、4°…20°），在该 M 加一个 4° 同角对照。六点只用两套马赫数装配，形状梯度每架轮取一点。无黏教师不扫 Re。每批共 360 次前向、60 次梯度计划；求解失败留在分母，不按结果换样。
+3. 在有真实 freeAss 的环境先排样：`python -m tools.neural.build_surrogate_library --out models/panel_surrogate/<experiment>/precompute --batches 2 --plan-only`。计算节点使用同一相对目录的 `fold_plan.json`，选卡并限制线程后执行 `python -m tools.neural.build_surrogate_library --out models/panel_surrogate/<experiment>/precompute --workers 2`。五折各自写入，重启复核已有分片、跳过已写工况。扩量只增加累计批数并重新冻结，旧前缀不一致即拒绝；无需逐批调参。自定义采样表只用于独立诊断，不与生产计划混合。
+4. 现成 RANS 配对可另作固定尾迹前向来源，需遵守原几何分折。合成计划不自动合并外部分片，不包含成对几何微扰；后续加入同机微扰时沿用父几何分折。按布局记录成功率和偏差，需要调整分布时另立版本，不据最终评估调采点。
 
 ### 6.2 离线 DPanel 固定尾迹基线预计算要点（`.58`）
 
@@ -315,16 +320,17 @@ test/
 4. `OptiWing3D`（`n=39`，占 `fold_0` `6.4%`）上 `panel_cp_crossflow (-9%)`、`v4_wake_causal (-17%)` 对 `taps_rmse` 为负，反映稀疏测压高马赫薄翼权重不足与驻点/特征对齐偏差，值得在全量前复核。
 
 #### Phase 2.5：双轨分工、DRY `SurfaceOperatorTrunk`、`FEATURE_SCHEMA_V4` 与纯五折 `fold_0` 验证（2026-12-25）
-- [x] **历史双轨对照**：固定尾迹 v4 的速度和收敛率只代表该试验；生产教师用自由尾迹，旧权重不得直接改换输入基线。
+- [x] **历史双轨对照**：固定尾迹 v4 的速度和收敛率只代表该试验；旧权重不得直接改换输入基线。
 - [x] **主干 DRY 与简洁因果特征 `v4`**：`panel/neural/backbones.py` 抽离共享 `SurfaceOperatorTrunk`（`PanelSurrogateNet` / `AphynityCorrectionNet` / `DirectAeroNet` 复用）与单 GEMM `NoTokenPhysicsSlice`，移除 5 处重复 `effective_cp_base`；`PanelOutlet` 升级为 **5 通道** $(C_p^{\text{panel}}, \mathbf{u}_e, \tilde{\phi})$ + 后缘环量 `gamma_te` 监督；`FEATURE_SCHEMA_V4` 精简为 **`(12, 13, 3)`**（4 个上游尾迹因果通道：$\operatorname{asinh}(\tilde{\phi})$、跨尾迹法向下洗、尾迹偏折速度与流线曲率散度；移除冗余 `concave_*` / `gamma_shed` / `psi_visc_wake`）。
 - [x] **纯五折 CV 纪律 + 本地 STAR-CCM+ `2602` `S-A RANS/` 补缺口管线**：所有数据直接按几何实体零泄漏划分 5 折（`--cv-mode one_fold_overfit` 单折测容量，`--cv-mode five_fold` 正式五折，不再单设 holdout `test`）。`S-A RANS/` 已采用 **Conditional MaxPro + DPanel 亚声速包络**（`25` 架无桨正 `y` 半模 × `4` 迎角 = `100` 快照，`10` 族、`AR>5` `25/25`、`M>=0.50` `48` 例、`log10Re<=6.25` `52` 例），并完成 **`A01`/`C04`/`D01` 3 构型 STAR-CCM+ `2602` 纯网格开算前审计**（`622k`/`1.00M`/`867k` `<3M`、99.93–99.96% 四边形、`y+≈30`、半球 `Freestream`、`y=0` `Symmetry`，零 CFD 迭代，停在用户审核门禁前）。
 - [x] **Track 1 方案 A 落地**：`PanelSurrogateNet` 支持 `gothert_wrapper=True`（纯 $M=0$ 13 维 Laplace 主干 + 精确可微 3D Göthert 拉伸/回拉，不加正驻点 `cp_stag_cap` 补丁，零 `fold_0` 分片重算，`test_neural_features_v4.py` + `test_neural_shapley_audit.py` 全过）；暂按用户指示不启动 `fold_1..4`。
 - [x] **`fold_0` 固定尾迹对照与 1 折过拟合闭环（`tools/neural/build_track1_cv5.py`）**：严格验收 `2,609 / 2,641 (98.79%)`（`blendednet 100%`, `optiwing3d 100%`, `double_delta 96.82%`, `mf_vortexnet 85.09%`, `valid_vjp 100%`；隔离 `dd_182100-5WA` 原始 VTU 缺陷至 `mesh_failures.json`）。`20261224_track1_v4_fold0_overfit`（`is_oof=False`）：`F_a` `CL=0.00565 / CD=13.50 cts (P95 48.76) / Cp=0.0614`，`F̂_p` `cp_main=0.0823 / u_e=0.0329 / vjp_cos=0.930/0.897/0.932 / swapCD=9.32 cts`。
 - [x] 自算多翼 S-A 数据接入统一建库，成对推进特征使用 v5；直接模型允许只用通过物理审计的 S-A 标签。见[复现记录](../models/rans_head/experiment_records.md)。
-- [ ] 独立建立自由尾迹五折，按真实教师成功与梯度可用分别记账；按构型隔离评估多翼、开关桨载荷差、效率及覆盖。
+- [ ] 建立固定尾迹五折，按真实教师成功与梯度可用分别记账；按构型隔离评估多翼、开关桨载荷差、效率及覆盖。
 
 #### Phase 3：免费 DPanel 大规模预训练快代理 $\hat{F}_p$ 与速度/双模切换验收（`.58`）
-- [ ] 用 DPanel 离线合成覆盖 BWB + 翼身 + 1–3 翼多翼构型（兼容 `GRASS-plane` CST 放样）的 2–5 万例自由尾迹基线及成对几何微扰；
+- [x] 固化按布局分层、整机分折、稀疏梯度、可扩展且可重放的固定尾迹采点计划。
+- [ ] 用 DPanel 离线合成覆盖 BWB + 翼身 + 1–3 翼多翼构型的固定尾迹基线及成对几何微扰，按实际制标吞吐决定总量。
 - [ ] 对比 No-Token 与 K=3 + VJP 代理，显式启用训练配置、核对标签覆盖率，按端到端切换误差和梯度选模。
 - [ ] **速度对照与双模验收**：
   1. **速度对照**：按当前项目口径将 GRASS-plane 作为参考；相同任务测正式权重单例、批量 64/256 架前向 + 全几何 VJP 及拒算回退成本。
@@ -340,6 +346,6 @@ test/
 ## 九、关键风险与预案
 
 1. **BlendedNet / SHIFT-Wing 网格拓扑不规则或带细碎缝隙**：前处理阶段对开放边/非流形边执行自动 watertight 修复或按几何参数用 OpenVSP 重新放样生成干净闭表面，再通过面积守恒投影对接原 RANS 表面场。
-2. **极少数大迎角（18°–20°）自由尾迹基线接触受阻**：记录失败原因；若比例极低（`< 2%`）直接隔离统计，若集中于特定几何特征则优先用已验证的涡线核弥散与开放延拓参数微调，不引入脏数据。
+2. **固定尾迹配对失败或升力响应异常**：分别记录建网、镜像、收敛和载荷趋势；失败保留在原分母中，不改采样点掩盖异常。
 3. **仅 $C_L/C_D$ 样本与全表面样本的梯度幅值差异**：由 APHYNITY 自适应增广拉格朗日的分传感器容差 $\varepsilon_k$ 与各自归一化 floor 隔离，防止某一类传感器主导优化。
 4. **多翼强干扰深失速零样本外推不足**：若 Phase 4 实测发现双翼/三翼在深失速区平尾干扰误差偏大，接口可直接承接预留的**阶段 2（DPanel 内嵌可微 Kirchhoff 分离因子 / 蒸腾速度耦合）**，无需推翻虚拟传感器与 APHYNITY 框架。

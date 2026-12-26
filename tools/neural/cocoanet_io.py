@@ -115,6 +115,7 @@ def build_cocoanet_specs(root, audit_path, names, fold, meshing_fp, *, pool=None
                                  error=mesh_errors.get(cache, "Missing COCOANet source or prepared mesh")))
             continue
         vertices = _stl_vertices(stls[geom])
+        mesh_loader = partial(_cached_mesh, cache)
         lower, upper = vertices.min(0).astype(float)/1000, vertices.max(0).astype(float)/1000
         s_ref, mac = (float((folder / name).read_text()) for name in ("reference_area_m2.txt", "mac.txt"))
         for row in rows:
@@ -147,7 +148,7 @@ def build_cocoanet_specs(root, audit_path, names, fold, meshing_fp, *, pool=None
                     dataset="cocoanet", split=fold, case_name=name, geom_name=geom_name,
                     alpha_deg=alpha, mach=float(mach), reynolds=float(re), alt_kft=altitude / 304.8,
                     ref_area=s_ref, ref_chord=mac, ref_point=(0.0, 0.0, 0.0), loads_rans=labels,
-                    mesh_loader=partial(_cached_mesh, cache), surface_loader=partial(_load_wall, wall, lower, upper),
+                    mesh_loader=mesh_loader, surface_loader=partial(_load_wall, wall, lower, upper),
                     surface_content_hash=f"{stat.st_size}:{stat.st_mtime_ns}",
                     extra_meta=dict(geom_entity=geom_name, raw_run=run, moment_origin="stl_origin_m",
                                     rans_load_source="native_positive_wall_integrated", flow_source="catalog_speed_altitude_isa",

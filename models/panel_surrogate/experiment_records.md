@@ -2,9 +2,17 @@
 
 更新：2026-12-25。本目录存放 `PanelSurrogateNet`（复用 `SurfaceOperatorTrunk` 的 No-Token Transolver 及其 $K=3$/梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
 
+## 20261226_deterministic_fixed · 固定采点与跨机重放
+
+[采集定义与命令](../../docs/ROADMAP_P3_NEURAL.md#dpanel-代理采点固定策略-freeass_balanced_sobol_v1)。本机按累计批数 1 → 2 排样，另起进程一次生成 2 批，比较完整清单（含全部外形和各工况分折）相同。120 架均为 live freeAss，5 折各 144 个前向、24 个梯度计划；两批实际排样角度 −9.88° 到 19.90°，M=0.00957 到 0.69826。完整清单位于实验的 `precompute/fold_plan.json`。
+
+.58 GPU 1 读取同一冻结文件，未调用模板生成器。只在独立 `check/` 目录验证第 1 批第 0 折鸭翼（seed 43）和第 1 折三翼面（seed 62）。各 6/6 前向、1/1 计划形状梯度通过，重启两个进程各识别已完成 6、待算 0。修复每个工况创建独立加载器导致的几何缓存失效；同一几何共享加载器和同一马赫数下的分解。未据两架外推全库覆盖、耗时或精度。
+
 ## 20261226_fixed_synth_smoke · 多翼固定尾迹采样
 
 `tools.neural.build_surrogate_library` 按几何族取样，同一架飞机的迎角、马赫数和可选形状梯度留在同一折。计划检查生成 4 个几何、24 个前向标签位；.58 制标冒烟缩为鸭翼和平尾族各 2 个几何、每架 2 角、一个马赫数，只在 4° 尝试几何梯度。配置和结果在 `models/panel_surrogate/20261226_fixed_synth_smoke`。本机冒烟遇到 PyMeshLab 插件导入的编码异常，不能用于估算制标速度；该实验不验证代理泛化或全库耗时。
+
+上次 CPU 实跑仅第 1 折（2 架），前向 4/4、梯度 2/2；服务器没有 live freeAss，旧诊断使用模板变形，不并入上述生产清单。
 
 ## 20261224_track1_v4_fold0_overfit · Track 1 5 通道 `phi` + `gamma_te` + VJP + 冻结 $F_a$ swap 单折过拟合（`is_oof=False`）
 

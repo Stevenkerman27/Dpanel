@@ -2,6 +2,7 @@ import csv
 import json
 
 import numpy as np
+import pytest
 
 from tools.neural import build_surrogate_library as surrogate
 from tools.neural import cocoanet_io as cocoa
@@ -59,6 +60,51 @@ def test_surrogate_plan_keeps_all_anchors_of_one_geometry_together(monkeypatch):
         assert sum(r["shape_gradient"] for r in rows) == 4
     for geom in plan["geometry"]:
         assert len({r["fold"] for r in plan["case_meta"].values() if r["geom_name"] == geom}) == 1
+
+
+def test_production_budget_preserves_prefix_and_folds(tmp_path, monkeypatch):
+    def sample(family, seed):
+        return dict(family=family, geom_id=f"{family}_{seed}", sampler_source="freeass_teacher_live",
+                    components=[seed], scale_m=1.)
+    monkeypatch.setattr(surrogate, "sample_freeass_aircraft_spec", sample)
+    path = tmp_path / "fold_plan.json"
+    first = surrogate.freeze_production_plan(path, 1)
+    full = surrogate.freeze_production_plan(path, 2)
+    assert full == surrogate.production_plan(2)
+    for fold, names in first["folds"].items():
+        assert full["folds"][fold][:len(names)] == names
+        assert {first["case_meta"][n]["fold"] for n in names} == {int(fold[-1])}
+        geoms = {first["case_meta"][n]["geom_name"] for n in names}
+        assert {first["geometry"][g]["family"] for g in geoms} == set(surrogate.ARCHETYPE_FAMILIES)
+    for geom in full["geometry"]:
+        rows = [r for r in full["case_meta"].values() if r["geom_name"] == geom]
+        assert len({r["fold"] for r in rows}) == 1
+        assert len({(r["alpha"], r["mach"]) for r in rows}) == len(rows) == 6
+        assert sum(r["shape_gradient"] for r in rows) == 1
+        assert sum(r["alpha"] == 4. for r in rows) == 2
+    # Compute nodes must not need freeAss or silently substitute a different source.
+    monkeypatch.setattr(surrogate, "sample_freeass_aircraft_spec",
+                        lambda *args, **kw: dict(sampler_source="showcase_parametric_fallback"))
+    assert surrogate.freeze_production_plan(path) == full
+    with pytest.raises(RuntimeError, match="live freeAss"):
+        surrogate.freeze_production_plan(path, 3)
+    with pytest.raises(ValueError, match="shrink"):
+        surrogate.freeze_production_plan(path, 1)
+    damaged = json.loads(path.read_text())
+    damaged["folds"]["fold_0"].pop()
+    path.write_text(json.dumps(damaged))
+    with pytest.raises(ValueError, match="damaged"):
+        surrogate.freeze_production_plan(path)
+
+
+def test_same_aircraft_has_one_mesh_cache_key(monkeypatch, tmp_path):
+    monkeypatch.setattr(surrogate, "sample_freeass_aircraft_spec", lambda family, seed: dict(
+        family=family, geom_id="g", sampler_source="unit", reference_area=1., reference_chord=1.,
+        reference_point=[0., 0., 0.]))
+    plan = surrogate.make_plan(["canard_layout"], 1, [-4, 4, 12], [.25, .5], [4], 42)
+    monkeypatch.setattr(surrogate, "precompute_cases", lambda specs, *args, **kw: specs)
+    specs = surrogate._produce_group(tmp_path, plan, 0, plan["folds"]["fold_0"], "cpu")
+    assert len(specs) == 6 and len({s.mesh_loader for s in specs}) == 1
 
 
 def test_all_failed_worker_reports_denominator_and_can_merge(tmp_path, monkeypatch):
