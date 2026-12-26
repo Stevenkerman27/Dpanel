@@ -220,6 +220,92 @@ def _clean_needles(p, g, h, *, refined):
     return p, g
 
 
+def _resolve_thin_bases(p, g, h):
+    """Replace sub-panel blunt trailing strips by a common edge for sharp Kutta.
+
+    Only contract existing edges between opposing banks on a thin downstream
+    face. Never weld by proximity (separate wings and slots may be closer).
+    Test topology and orientation locally, then validate the whole skin.
+    """
+    from .universal_mesher import _compact_mesh
+
+    p = p.copy()
+    for _ in range(6):
+        tri = p[g]
+        a, b, c = tri.transpose(1, 0, 2)
+        normal = np.cross(b-a, c-a)
+        area2 = np.linalg.norm(normal, axis=1)
+        normal /= area2[:, None]
+        length = np.linalg.norm(tri - np.roll(tri, -1, axis=1), axis=2)
+        # The altitude bounds the resolved width of the downstream strip.
+        base = (normal[:, 0] > .65) & (area2 < .20*h*length.max(1))
+        banks = np.zeros((len(p), 2), bool)
+        for j, sign in enumerate((-1, 1)):
+            banks[g[sign*normal[:, 2] > .65], j] = True
+        side = banks[:, 1].astype(int) - banks[:, 0].astype(int)
+        # Area-weighted skin normals must converge downstream. In particular,
+        # a thin rim on a hollow body can have opposing but parallel banks.
+        skin = np.abs(normal[:, 2]) > .65
+        bank_normal = np.zeros_like(p)
+        np.add.at(bank_normal, g[skin], (normal[skin]*area2[skin, None])[:, None, :])
+        bank_normal /= np.maximum(np.linalg.norm(bank_normal, axis=1, keepdims=True), 1e-30)
+        edges = np.stack([g[base], np.roll(g[base], -1, axis=1)], axis=-1).reshape(-1, 2)
+        u, v = np.unique(np.sort(edges, axis=1), axis=0).T
+        # Preserve the open cut. Bound spanwise drift on staggered strips,
+        # and reject diagonals across a resolved base or a thick end cap.
+        delta = p[u] - p[v]
+        dist = np.linalg.norm(delta, axis=1)
+        thickness = .5*np.einsum("ij,ij->i", delta, bank_normal[u]-bank_normal[v])
+        opposing = ((side[u]*side[v] == -1) & (bank_normal[u, 0]+bank_normal[v, 0] > .05)
+                    & (thickness > 0))
+        # An isolated last triangle has a single extra bank vertex between
+        # two already sharp stations. Retain the sharp edge, not a mid-point.
+        sharp = banks.all(1)
+        isolated = g[base & (sharp[g].sum(1) == 2)]
+        extra = np.zeros(len(p), bool)
+        extra[isolated[~sharp[isolated]]] = True
+        finish = ((extra[u] & sharp[v]) | (extra[v] & sharp[u])) & (dist < .35*h)
+        ok = ((opposing | finish) & ((p[u, 1] == 0) == (p[v, 1] == 0))
+              & (dist <= .65*h) & (np.abs(delta[:, 2]) < .20*h))
+        if not ok.any():
+            break
+        fans = [set() for _ in p]
+        for idx, t in enumerate(g):
+            for vertex in t:
+                fans[vertex].add(idx)
+        parent = np.arange(len(p))
+        frozen = np.zeros(len(p), bool)
+        for k in np.argsort(dist, kind="stable"):
+            i, j = u[k], v[k]
+            if not ok[k] or frozen[i] or frozen[j]:
+                continue
+            shared = fans[i] & fans[j]
+            if len(shared) != (1 if p[i, 1] == 0 else 2):
+                continue
+            common = set(g[list(fans[i])].flat) & set(g[list(fans[j])].flat)
+            if common != set(g[list(shared)].flat):
+                continue
+            idx = list(fans[i] ^ fans[j])
+            tt = parent[g[idx]]
+            z = p[tt]
+            mid = (p[i]+p[j])/2
+            if finish[k]:
+                mid = p[i if sharp[i] else j].copy()
+            z[(tt == i) | (tt == j)] = mid
+            av = np.cross(z[:, 1]-z[:, 0], z[:, 2]-z[:, 0])
+            if np.any((av*normal[idx]).sum(1) <= .25*np.linalg.norm(av, axis=1)):
+                continue
+            parent[j] = i
+            frozen[[i, j]] = True
+            p[i] = mid
+        if not frozen.any():
+            break
+        g = parent[g]
+        g = g[(np.diff(np.sort(g, axis=1), axis=1) != 0).all(1)]
+        p, g = _compact_mesh(p, g)
+    return p, g
+
+
 def remesh_skin(x, f, goal, signature, *, base_target):
     """Adapt the actual wall. Limit motion first, then refine only unresolved skins."""
     from .mesh_quality import compute_mesh_quality_metrics
@@ -234,6 +320,11 @@ def remesh_skin(x, f, goal, signature, *, base_target):
             p, g = _remesh(x0, f0, budget, h, conservative=conservative, base_target=base_target)
         try:
             p, g, stats, ratios = _validate(p, g, h, signature, area, volume)
+            n_before = len(p)
+            p, g = _resolve_thin_bases(p, g, h)
+            merged = n_before - len(p)
+            if merged:
+                p, g, stats, ratios = _validate(p, g, h, signature, area, volume)
             if compute_mesh_quality_metrics(p, g)["max_ar"] > 30.:
                 p, g = _clean_needles(p, g, h, refined=budget > goal)
                 p, g, stats, ratios = _validate(p, g, h, signature, area, volume)
@@ -246,6 +337,7 @@ def remesh_skin(x, f, goal, signature, *, base_target):
         raise ValueError("Adaptation failed: " + "; ".join(rejected))
     n, labels = smooth_patches(p, g)
     return p, g, dict(method="skin_isotropic", reduction=mode, rejected_passes=rejected,
+                      thin_base_contractions=merged,
                       target_faces=goal, final_budget=budget, half_model=True, face_component_id=labels,
                       n_components=n, declared_te_polylines=None, half_stats=stats, watertight=True, n_faces_half=len(g),
                       n_faces_full=2*len(g), h_base=float(h), area_ratio=float(ratios[0]),

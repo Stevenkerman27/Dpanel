@@ -76,3 +76,25 @@ def test_separate_wings_retain_real_gap_in_one_budget():
     assert topology(p, g)[0] == (2, 2, 2)
     assert not np.any((p[g, 0].min(1) < 1.5) & (p[g, 0].max(1) > 1.5))
     assert meta["half_stats"]["watertight"]
+
+
+def test_thin_tapered_strip_becomes_one_ridge_but_parallel_rim_stays_open():
+    from panel.skin_mesh import _resolve_thin_bases
+
+    # Four cross sections with a thin downstream base and an open symmetry cut.
+    p = np.array([[x, y, z] for y in (0., .12, .24, .36)
+                  for x, z in ((0., .04), (.2, .005), (.2, -.005), (0., -.04))])
+    g = []
+    for start in (0, 4, 8):
+        for i in range(4):
+            u, v = start+i, start+(i+1) % 4
+            g.extend(((u, v, v+4), (u, v+4, u+4)))
+    g = np.array(g + [(12, 13, 14), (12, 14, 15)])
+    x, f = _resolve_thin_bases(p, g, .15)
+    assert topology(x, f)[0] == topology(p, g)[0]
+    np.testing.assert_allclose(x[x[:, 0] == .2, 2], np.zeros(4))
+    # Parallel sheets with the same thin rim must not collapse into one another.
+    p[:, 2] = np.sign(p[:, 2])*.005
+    x, f = _resolve_thin_bases(p, g, .15)
+    np.testing.assert_array_equal(x, p)
+    np.testing.assert_array_equal(f, g)
