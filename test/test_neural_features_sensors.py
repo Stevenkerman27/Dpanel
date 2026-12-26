@@ -51,6 +51,29 @@ def test_face_neighbors_k3_closed_wing_and_open_patch():
     assert o_nbr[0, 0].item() == 0 and not bool(o_mask[0, 0])
 
 
+def test_multibody_padding_does_not_change_trust_or_features():
+    # Two separated half-wing patches; one extra face represents batch padding.
+    xyz = torch.tensor([[0.,0.,0.], [1.,0.,0.], [1.,1.,0.], [0.,1.,0.]])
+    xyz = torch.cat([xyz, xyz + torch.tensor([2.,0.,.5])]).requires_grad_()
+    faces = torch.tensor([[0,1,2], [0,2,3], [4,5,6], [4,6,7], [0,0,0]])
+    results = []
+    for n in (4, 5):
+        geom = surface_geometry_from_xyz(
+            xyz, faces[:n], valid=torch.arange(n) < 4,
+            component_id=torch.tensor([0,0,1,1,0])[:n], symmetry_factor=2.,
+            neighbors=torch.arange(n)[:, None].expand(-1, 3),
+            neighbor_mask=torch.zeros(n, 3, dtype=torch.bool),
+        )
+        outlet = PanelOutlet(cp=geom.centers[..., 0] * .1, u_e=torch.ones_like(geom.centers))
+        d = build_derived_features(geom, outlet, 4., .3, 2e6, feature_version="v5")
+        features = torch.cat([d.geom_features, d.phys_features], -1)
+        trust = pool_trust_summary(d.phys_features, d.global_cond, geom.areas, geom.valid)
+        assert torch.isfinite(features).all() and torch.isfinite(trust).all()
+        assert torch.count_nonzero(features[~geom.valid]) == 0
+        results.append((features[geom.valid], trust))
+    torch.testing.assert_close(*results)
+
+
 def test_derived_features_translation_and_scale_invariance():
     wing = _small_wing()
     xyz = torch.tensor(wing.xyz, dtype=torch.float64)

@@ -854,6 +854,9 @@ def _spanwise_section_stats_v3(
         "is_vert", "skin_normal", "crosses_y0",
     )
     res = {k: v for k, v in zip(names, out_t)}
+    # Padding belongs to no component. Give log(chord) and x/chord a neutral
+    # denominator before arithmetic: multiplying a later NaN by a mask is too late.
+    res["c_loc"] = res["c_loc"].masked_fill(~valid, 1.0)
     # Whole-configuration mid-chord longitudinal offset (preserves wing/tail stagger & avoids sweep-chord collinearity).
     w_glob = areas * valid.to(dtype=dtype)
     xi_glob_mean = (w_glob * res["xi"]).sum(dim=1, keepdim=True) / w_glob.sum(dim=1, keepdim=True).clamp_min(1e-12)
