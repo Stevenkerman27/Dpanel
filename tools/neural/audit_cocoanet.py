@@ -104,16 +104,21 @@ def _half_stl(path):
 
 
 def _mesh_probe(path):
-    from panel.universal_mesher import Geometry3D, mesh_geometry_universal
+    from panel.universal_mesher import Geometry3D, _check_manifold_stats, mesh_geometry_universal
 
     report = {"case_id": path.parent.name[5:], "mesh_generated": False}
     try:
         xyz, faces = _half_stl(path)
         report["source_faces"] = len(faces)
+        # Separate source defects from mesher limitations. Probe every readable input.
+        report["source_stats"] = _check_manifold_stats(xyz, faces, allow_y0_boundary=True)
+        a, b, c = xyz[faces].transpose(1, 0, 2)
+        report["source_volume_m3"] = float(np.sum(a * np.cross(b-a, c-a)) / 6.)
         geometry = Geometry3D.from_surface(xyz, faces)
         x, f, meta = mesh_geometry_universal(geometry, half_model=True, return_meta=True)
         if (not len(f) or not np.isfinite(x).all() or x[:, 1].min() < -1.e-8
-                or not meta.get("half_model")):
+                or not meta.get("half_model")
+                or not _check_manifold_stats(x, f, allow_y0_boundary=True)["watertight"]):
             raise ValueError("Invalid positive-y mesh")
         report.update(mesh_generated=True, panel_faces=len(f))
     except Exception as exc:
@@ -259,6 +264,9 @@ def _summarize(rows, surfaces, meshes):
         full_drag_above_10_counts=sum(abs(r["full_CD_error"]) > .001 for r in measured),
         half_drag_above_10_counts=sum(abs(r["CD_error"]) > .001 for r in measured),
         clipped_geometries=sum("source_faces" in m for m in meshes),
+        source_topology_checked=sum("source_stats" in m for m in meshes),
+        source_topology_passed=sum(m.get("source_stats", {}).get("watertight", False)
+                                   and m["source_volume_m3"] > 0 for m in meshes),
         generated_geometries=len(generated),
         measured_runs_with_mesh=sum(r["case_id"] in generated for r in measured),
         mesh_failures=dict(Counter(m.get("error", "unknown") for m in meshes

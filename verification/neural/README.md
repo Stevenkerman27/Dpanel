@@ -475,28 +475,53 @@ CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=
 
 |顺序与一手来源|建议切片与价值|接入边界|
 |---|---|---|
-|1 [COCOANet](https://huggingface.co/datasets/ShapeBench/COCOANet)（目录版本 210068b）|数据卡写 3,570，实读 dataset_samples.csv：401 个 case_id、3,513 个唯一 (case_id,run_id)，全部 β=0，迎角约 −8° 至 10° 以下。先取带尾翼整机，跨几何、速度、迎角分层；抽查 case_1 表面 VTP 有 cp。|同一 case_1、−0.158565°，forces_summary.json 用 1 m²/1 m 得 CL=4.2731，force_coefficents_corected.csv 得 0.37008；核对实际参考面积、弦、力矩原点和湿面选择，不能混读。CFx/y/z 是力系数，不等于局部摩阻。先验半模与载荷再扩量。|
+|1 [COCOANet](https://huggingface.co/datasets/ShapeBench/COCOANet)（目录版本 210068b）|实际目录含 401 个构型、3,513 个零侧滑工况，迎角约 −8° 至 10°。按几何、速度、迎角分层，补带尾翼整机数据。|原始求解器与目录的归一化不同；CFx/y/z 是力系数，不是局部摩阻。全量审计与当前网格限制见下节。|
 |2 [UAV-AID](https://github.com/GiorgosEfrem/uav-aid)（1,000 翼版）|实读 data/uav_aid_1000_wing_polars.csv：10,438 行、1,000 翼，625 行 Re<10⁶，M≈0.018–0.298，−4° 至 21°。先用低 Re 和缺口翼型的整机载荷、同翼极曲线变化。|直接用配套翼型坐标，核对半翼力与面积、Cm_0 与 Cm_c4。按 Wing_ID 关联 500 翼完整 CFD 子集补表面场，不重复计数；SST 和本机 S-A 分来源评估。|
 |3 [HiLiftAeroML](https://huggingface.co/datasets/nvidia/HiLiftAeroML) 与 [NASA CRM-HL](https://commonresearchmodel.larc.nasa.gov/high-lift-crm/)|HiLift 为壁模大涡模拟（180 构型 × 10 角），与稳态 RANS 分源，用于多段翼、襟翼缝道和高迎角；.58 的 HiLift 试样有 CAD 和载荷。先验证多片几何与外部趋势。|先筛对称零侧滑、收敛和网格可处理的样本；非对称失速、风洞安装影响单列。|
 |4 [SHIFT-Wing](https://huggingface.co/datasets/luminary-shift/WING) 与 [SHIFT-CCA](https://huggingface.co/datasets/luminary-shift/CCA)|.58 Wing 三个探针 M=0.5、β=0，仅单翼，适合补常规翼高亚声速低迎角；CCA 两个探针均 M=0.72。|Wing 为 CC BY-NC 4.0，按访问许可先取元数据和必要表面，CCA 先作域外诊断。局部激波按实际流场判别，不能仅按来流 M。|
 |推进干扰|保留已有 PROWIM 外测；优先自建同几何、同网格、同来流开关桨对。|上述目录未证实能替代成对推进数据。不要把干净单翼外测同时用于调参与最终外测。|
 
-**复核方法。** 本机按三个 manifest 对有 loads 和 wall 的记录调用 `ingest_to_dpanel.evaluate_case_gates`，缺失单列。远端按 `unified_track1_v4/shards/fold_0/summary.json` 文件列表读分片，按状态和标签掩码统计；对每个 Opti case_name 分别用 `build_optiwing3d_specs(..., tap_stride=2/1)` 的同名 `tap_loader(xyz, faces)` 映射，取 `unique(tap_face_idx[tap_mask])` 的面积和除总湿面积。外部目录为读取时的原始候选数，未验全量质量或训练收益。
+**复核方法。** 本机按三个 manifest 对有 loads 和 wall 的记录调用 `ingest_to_dpanel.evaluate_case_gates`，缺失单列。远端按 `unified_track1_v4/shards/fold_0/summary.json` 文件列表读分片，按状态和标签掩码统计；对每个 Opti case_name 分别用 `build_optiwing3d_specs(..., tap_stride=2/1)` 的同名 `tap_loader(xyz, faces)` 映射，取 `unique(tap_face_idx[tap_mask])` 的面积和除总湿面积。外部候选数不代表可训练数或训练收益。
 
-### 11.6 外部数据的接入方法与首批证据
+<a id="external-rans"></a>
 
-[限额下载](../../tools/neural/fetch_rans_sources.py) 固定到 COCOANet `210068b`、UAV-AID `171ffb6`。服务端在仓库 `data/` 原位校验后重用，先每构型一个场，再补工况。完整选择约 54 GB，默认上限 55 GiB，至少预留 512 GiB。不取体场、模型文件或第二份缓存；参考文件可用 `--surfaces references` 单独补。公开部分没有传入个人令牌。原始全机仅是源资料，半模切割前不得注册为训练样本。
+### 11.6 外部数据：从目录到可用样本
 
-- UAV-AID：两个表已到，共 68,399,206 字节，1,000 个 Wing_ID，10,438 行工况。低 Re 单翼辅助，非多翼干扰标签。
-- COCOANet：本次冻结检查 248 个构型各 1 个表面场（总目录 401 个构型、3,513 条），均按 case、run 和迎角匹配，零侧滑；247 个有配套 STL。目录有尾翼参数，不能由此认定 401 个独立多翼拓扑。按下载顺序先取的子集，不是随机精度评估。
-- [审计器](../../tools/neural/audit_cocoanet.py) 读取 VTP 的节点 cp、cf_x/y/z，按线性三角形积分压力与摩阻，用 y=0 真切割并沿边插值，不加盖；统计正侧乘二与原始全机在升阻平面上的向量差范数除以全机合力范数。中位 0.1014%，P95 1.188%，最大 4.497%（case_2262），15/248 大于 1%；每场有 1,219–2,511 片穿过切面。1% 仅是描述统计，**不是**入库阈值、单独阻力误差或 RANS 精度。不能把一侧原始侧力乘二当整机侧力。
-- 配套 STL 以毫米解释，按长度恢复归一化坐标，三个方向外廓一致，比例 4.50–8.05 m/单位。外廓吻合不能独立证明单位、湿面和参考量；参考面积、MAC 单位、力矩原点、来流状态与源收敛质量仍待核对，不从目标载荷反推参考量。审计输出始终 `training_approved=false`。通过后只用几何接统一网格入口；一组原始形状的全部工况同折。该库优先补带尾翼机体表面预训练，串列翼、鸭翼、滑流仍以配对自算为主。
+[限额下载](../../tools/neural/fetch_rans_sources.py)固定 COCOANet `210068b`、UAV-AID `171ffb6`。在 .58 仓库 `data/` 原位校验、断点重用，不复制缓存或下载体场。默认预算 55 GiB、保留 512 GiB。按最终一轮传输记录和磁盘核对，4,719/4,719 个文件共 53,910,910,965 B，失败 0，无残留分片。这个分母只指选定文件。两库尚未注册到训练或外测。
 
-- 来源清单 401/401 个构型均有 `reference_area/{reference_area_m2,mac}.txt`，仅 2 个有相同的顶层别名。下载器统一读子目录，落盘与 STL 同级供审计器使用。首例 case_1 / run_1：独立面积 11.5464088 m²，正侧积分乘二相对目录的有符号差 ΔCL = +0.000459、ΔCD = +0.0000577。只检验单例面积与力的换算，未据此认可力矩和全部标签。
+- UAV-AID 两张表共 68,399,206 B，1,000 翼、10,438 个工况；适合补单翼低雷诺数和极曲线，不能补多翼干扰。
+- COCOANet 包含 1 个目录、401 个 STL、802 个参考文件和 3,513 个 VTP。参考量统一来自 `reference_area/{reference_area_m2,mac}.txt`，落盘与几何同级。目录与表面按构型、工况和迎角逐条匹配，零侧滑，3,513/3,513 读取和积分成功。
+- 401 组几何参数各不相同，同一构型内一致；这不代表 401 种拓扑。393 个构型有多个工况，384 个跨正负迎角。组内 14,531 对中速度相同 0、高度相同 0。按原始几何分折、均衡抽样，带真实来流条件学习；不能拿组内差分当作固定流态的迎角导数。补算优先固定速度、高度、几何与网格的多翼迎角对和开关桨对。
 
-.58 仓根复现（不要与正在续传的进程并发写同一文件；只做核验可单跑第二条，结果在模型实验目录）。在当前会话把 `RANS_PROXY` 设为可用的 HTTP 代理地址。合并续传日志在 `runs/scratch/rans_fetch/transfer.log`，以最后一次运行的逐文件校验为准。
+**载荷口径。** [审计器](../../tools/neural/audit_cocoanet.py)直接积分节点线性压力与摩阻，力矩按线性牵引的一阶矩精确积分。原始整机只作核对。沿 y=0 切割三角形、插值、去盖；用正侧的 Fx、Fz、My 乘 2 还原整机，侧力不翻倍。每场有 1,219–2,511 个跨面三角形。STL 按毫米转米，VTP 按 x 向长度恢复比例 (4.498–8.048 m/单位)，与 STL 各轴外廓最大相对差 8.48×10⁻⁸。参考面积 5.122–27.803 m²、MAC 文件值 1.117–2.098。力矩分别按 VTP 原点和 STL 原点比对，后者通过包围盒最小点平移，未拟合载荷。
+
+下表为与目录的绝对差，分母均为 3,513。每格为中位数 / P95 / 最大值；阻力 1 count = 10⁻⁴。
+
+| 量 | 原始整机 | 正侧还原 |
+|---|---:|---:|
+| 升力系数 | 0.000151 / 0.001302 / 0.023290 | 0.000431 / 0.001886 / 0.040018 |
+| 阻力 (counts) | 0.342 / 3.566 / 85.158 | 0.543 / 5.265 / 83.752 |
+| 俯仰力矩（STL 原点） | 0.000208 / 0.002760 / 0.047725 | 0.000931 / 0.004768 / 0.073410 |
+| 俯仰力矩（VTP 原点） | 0.001185 / 0.004525 / 0.049989 | 0.001409 / 0.005825 / 0.074038 |
+
+正侧还原与整机在升阻平面上的向量差范数除以整机合力范数，中位 0.0988%、P95 0.9635%、最大 7.997%（1486/7）；165 条、112 个构型超过 1%。与目录的阻力差超过 10 counts，整机 61 条、正侧 90 条。以上为描述统计，不作为剔除样本的阈值，也不能证明 CFD 精度。
+
+对 1/1、1497/4、1501/7、1538/2、2262/4、1486/7 定向读取同版本各工况 `forces_summary.json`。源面积和长度均为 1；力系数除以独立面积、力矩系数再除以 MAC 后与目录相符。1497/4 目录 CD 0.064497，整机 VTP 复算 0.055981，其中压力差 −0.008181、摩阻差 −0.000335，偏差在切半前已存在。六例状态均为 COMPLETED，未见逐步收敛证据。STL 原点更符合统计，但入库前仍需确认力矩基点、来流和源质量。以上使用原始节点摩阻；生产投影还涉及切向化和保载荷修正，须分别审计修正前后，不能用修正掩盖源差异。
+
+**网格瓶颈。** 对 401 份 STL 执行相同的正侧裁剪、切边焊接及 `Geometry3D.from_surface → mesh_geometry_universal(half_model=True)`。不传构型名、流态、数据来源或载荷。半模输入为 143,716–389,342 片；396/401 通过源拓扑检查，剩余 1524、1601、1616、2270、2271 仅触发近对称面夹边告警（1524 最近正侧节点 y ≈ 6.66×10⁻⁸ m，恰在判定容差内），未见非对称面破洞。该检查覆盖边连接、绕向、非对称面开边、夹边、退化片和有符号体积，不保证无自交。
+
+统一网格生成 0/401。390 例经过单翼分类，但截面有多层表面，`_validate_sheet_sections` 正确拒绝包络拟合；另 11 例被分发到只接受放样体的 OCC 路径，其报错并不证明物体实际相交。故可配网格工况 0/3,513，尚未进入投影、自由尾迹和训练。不能把这些记录计为自由尾迹不收敛。
+
+下一步在统一入口增加由几何判定的复杂三角外皮重网格能力。优先用 1、14、1497 做诊断：它们在对称面上的边界连通分量实测为 2、2、1，分别覆盖两类被拒路径及单轮廓反例。保留真实开口、翼身交界与多条独立后缘，检查切面、体积、表面场投影和尾迹释放；不要沿弦填平空隙或直接把原始十几万片交给稠密求解器。按构型复用网格，复查全部几何，再按实际可用配对/小时决定是否扩大制标。审计器永不自动批准训练。
+
+.58 仓根复现。下载仅在缺文件或复核传输时运行，代理用当前会话的 `RANS_PROXY`；已下载数据的审计与汇总均离线。不要并发写同一个结果文件。先确认可用资源；本轮 CPU 审计 32 进程约 638 s，网格与输入拓扑 16 进程约 247 s。只需汇总时直接运行末行。网格改动后复用同版本的载荷审计，仅重跑几何及汇总。
 
 ```bash
-/home/ps/miniconda3/bin/python -B -m tools.neural.fetch_rans_sources --out data --proxy "${RANS_PROXY:?set RANS_PROXY}" --workers 4
-OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 CUDA_VISIBLE_DEVICES=1 /home/ps/miniconda3/bin/python -B -m tools.neural.audit_cocoanet --data data/cocoanet --out models/rans_head/20261226_rans_workflow/cocoanet.jsonl --workers 4
+export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 CUDA_VISIBLE_DEVICES=1
+py=/home/ps/miniconda3/bin/python
+out=models/rans_head/20261226_rans_workflow
+"$py" -B -m tools.neural.fetch_rans_sources --out data --proxy "${RANS_PROXY:?set RANS_PROXY}" --workers 4
+"$py" -B -m tools.neural.audit_cocoanet --data data/cocoanet --out "$out/cocoanet_full.jsonl" --workers 32
+"$py" -B -m tools.neural.audit_cocoanet --data data/cocoanet --geometry-only --out "$out/cocoanet_topology_mesh.jsonl" --workers 16
+"$py" -B -m tools.neural.audit_cocoanet --data data/cocoanet --summarize "$out/cocoanet_full.jsonl" "$out/cocoanet_topology_mesh.jsonl" --out "$out/cocoanet_summary.json"
 ```
