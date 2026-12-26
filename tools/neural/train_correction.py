@@ -53,6 +53,33 @@ from tools.neural.training_common import (  # noqa: F401 - re-exported for backw
 )
 
 
+def _loss_gradient_probe(corr, sens, objective, al):
+    """Sample weighted loss gradients at the shared input projection."""
+    shared = tuple(corr.preprocess.parameters())
+    grads = {}
+
+    def measure(name, term):
+        g = torch.autograd.grad(term, shared, retain_graph=True, allow_unused=True)
+        grads[name] = torch.cat([v.detach().flatten() if v is not None else torch.zeros_like(p).flatten()
+                                for p, v in zip(shared, g)])
+
+    for name, loss in sens["losses"].items():
+        if not sens["active"][name]:
+            continue
+        term = al.compute_objective(loss.new_zeros(()), {name: loss}, {name: True})["data_al"]
+        measure(name, term)
+        if name == "integral":
+            scale, = torch.autograd.grad(term, loss, retain_graph=True)
+            for channel, part in sens["integral_parts"].items():
+                measure(channel, scale.detach() * part)
+    measure("total", objective["total"])
+    nonzero = {name: g for name, g in grads.items() if bool(g.norm() > 0)}
+    norms = {name: float(g.norm()) for name, g in grads.items()}
+    cosines = {f"{a}:{b}": float(torch.nn.functional.cosine_similarity(u, v, dim=0))
+               for i, (a, u) in enumerate(nonzero.items()) for b, v in list(nonzero.items())[i+1:]}
+    return {"norms": norms, "cosines": cosines, "counts": sens["counts"]}
+
+
 def _fmt_opt(val: float | None, fmt: str = ".4f", scale: float = 1.0) -> str:
     return "null" if val is None else format(float(val) * scale, fmt)
 
@@ -143,6 +170,8 @@ def main() -> None:
     parser.add_argument("--gamma-smooth", type=float, default=0.05)
     parser.add_argument("--h1-weight", type=float, default=1.0, help="Scale on APHYNITY H^1 norm (0.0 for pure-data capacity check)")
     parser.add_argument("--dual-every", type=int, default=5)
+    parser.add_argument("--grad-probe-every", type=int, default=0,
+                        help="Sample weighted sensor gradients on the first batch every N epochs (0 disables)")
     parser.add_argument("--integral-only-frac", type=float, default=0.0)
     parser.add_argument("--taps-only-frac", type=float, default=0.0)
     parser.add_argument("--max-cases", type=int, default=0)
@@ -294,7 +323,12 @@ def main() -> None:
         sensor_den: dict[str, int] = {}
         h1_num = 0.0
         h1_den = 0
-        for raw in train_loader:
+        probe = None
+        grad_norm_sum = torch.zeros((), device=dev)
+        grad_clipped = torch.zeros((), dtype=torch.long, device=dev)
+        n_steps = 0
+        for step, raw in enumerate(train_loader):
+            probe_now = args.grad_probe_every > 0 and (epoch - 1) % args.grad_probe_every == 0 and step == 0
             b = _to_device(raw, dev)
             bsz = int(b["alpha_deg"].shape[0])
             opt.zero_grad()
@@ -302,7 +336,8 @@ def main() -> None:
                 b["geom"], b["alpha_deg"], b["mach"], b["reynolds"],
                 panel_outlet=b["outlet"], return_balance=True,
             )
-            sens = sensors.evaluate(out["cp"], out["cf"], b["geom"], b["alpha_deg"], b["targets"])
+            sens = sensors.evaluate(out["cp"], out["cf"], b["geom"], b["alpha_deg"], b["targets"],
+                                    return_integral_parts=probe_now)
             h1 = surface_h1_norm(out["delta_cp"], out["delta_cf"], b["geom"], gamma_smooth=args.gamma_smooth)
             obj = al.compute_objective(
                 float(args.h1_weight) * h1["h1"],
@@ -310,13 +345,20 @@ def main() -> None:
                 sens["active"],
                 slice_balance=out["slice_balance"],
             )
+            if probe_now:
+                probe = _loss_gradient_probe(corr, sens, obj, al)
+                probe["datasets"] = b["datasets"]
+                probe["geometry"] = b["geom_names"]
             obj["total"].backward()
-            torch.nn.utils.clip_grad_norm_(corr.parameters(), 2.0)
+            grad_norm = torch.nn.utils.clip_grad_norm_(corr.parameters(), 2.0)
+            grad_norm_sum += grad_norm.to(dev)
+            grad_clipped += (grad_norm > 2.0).to(dev)
+            n_steps += 1
             opt.step()
 
             h1_num += float(h1["h1"].detach().cpu()) * bsz
             h1_den += bsz
-            sens_counts = sens.get("counts", {})
+            sens_counts = sens["denominators"]
             for k, v in sens["losses"].items():
                 if sens["active"].get(k, False):
                     cnt = int(sens_counts.get(k, bsz))
@@ -339,6 +381,10 @@ def main() -> None:
             "train_h1": float(h1_num / max(h1_den, 1)),
             "train_sensors": mean_sens,
             "train_sensor_counts": dict(sensor_den),
+            "grad_norm_mean_pre_clip": float(grad_norm_sum / max(n_steps, 1)),
+            "grad_clipped_steps": int(grad_clipped),
+            "optimizer_steps": n_steps,
+            "loss_gradient_probe": probe,
             "train_violations": al.constraint_violations(mean_sens),
             "lambdas": dict(al.lambdas),
             "val": val_m,

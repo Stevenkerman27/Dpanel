@@ -514,21 +514,28 @@ def precompute_cases(
             components = metadata[0].get("face_component_id") if metadata else None
             comp_id = (torch.as_tensor(components, dtype=torch.long).reshape(-1) if components is not None
                        else face_connected_components(nbr, nmask))
-            pmesh = build_panel_mesh(
-                xyz,
-                faces,
-                ref_area=spec.ref_area,
-                ref_chord=spec.ref_chord,
-                ref_point=spec.ref_point,
-                symmetry=spec.symmetry,
-                component_id=comp_id,
-                wake_panels=eff_wake_panels,
-                wake_chords=eff_wake_chords,
-                solver_config=scfg,
-            )
-            if eff_wake_mode in ("fixed", "free_filament") and not pmesh.half_model:
-                raise ValueError("Production labels require a symmetric positive-y half mesh")
-            bundle = (xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, provenance)
+            panel_error = None
+            try:
+                pmesh = build_panel_mesh(
+                    xyz,
+                    faces,
+                    ref_area=spec.ref_area,
+                    ref_chord=spec.ref_chord,
+                    ref_point=spec.ref_point,
+                    symmetry=spec.symmetry,
+                    component_id=comp_id,
+                    wake_panels=eff_wake_panels,
+                    wake_chords=eff_wake_chords,
+                    solver_config=scfg,
+                )
+                if eff_wake_mode in ("fixed", "free_filament") and not pmesh.half_model:
+                    raise ValueError("Production labels require a symmetric positive-y half mesh")
+            except (RuntimeError, ValueError) as exc:
+                if spec.projected_surface is None or eff_wake_mode != TRAINING_WAKE_MODE:
+                    raise
+                pmesh = None
+                panel_error = repr(exc)
+            bundle = (xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, provenance, panel_error)
             with geom_lock:
                 mesh_sha_cache[key] = m_sha, provenance
                 geom_cache[key] = bundle
@@ -585,7 +592,9 @@ def precompute_cases(
                 spec = case_by_name.get(cname)
                 if spec is None:
                     continue
-                _, _, _, _, _, _, pmesh, provenance = _get_geom_bundle(spec)
+                _, _, _, _, _, _, pmesh, provenance, _ = _get_geom_bundle(spec)
+                if pmesh is None:
+                    continue
                 final_mesh, st_bf, _, _ = solve_exact_panel_outlet(
                     pmesh,
                     spec.alpha_deg,
@@ -703,7 +712,7 @@ def precompute_cases(
         buffer = []
 
     def _prepare_case_cpu(spec: AeroCaseSpec):
-        xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, provenance = _get_geom_bundle(spec)
+        xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, provenance, panel_error = _get_geom_bundle(spec)
         cur_sig = case_content_signature(spec, m_sha, provenance)
         cp_rans = cf_rans = proj_diag = None
         vtk_loads_vec = proj_loads_vec = None
@@ -782,49 +791,63 @@ def precompute_cases(
             )
             vtk_loads_vec = [vtk_l["CL"], vtk_l["CD"], vtk_l["CMy"]]
             proj_loads_vec = [proj_cl, proj_cd, proj_cmy]
-        return xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, cur_sig, cp_rans, cf_rans, proj_diag, vtk_loads_vec, proj_loads_vec
+        return xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, cur_sig, cp_rans, cf_rans, proj_diag, vtk_loads_vec, proj_loads_vec, panel_error
 
     def _process_one(c: AeroCaseSpec, prepared) -> None:
         nonlocal n_solved, n_converged, n_valid_vjp
         try:
-            xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, cur_sig, cp_rans, cf_rans, proj_diag, vtk_loads_vec, proj_loads_vec = prepared
+            xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, cur_sig, cp_rans, cf_rans, proj_diag, vtk_loads_vec, proj_loads_vec, panel_error = prepared
 
             t0 = time.perf_counter()
-            final_mesh, st, surface, outlet = solve_exact_panel_outlet(
-                pmesh,
-                c.alpha_deg,
-                mach=c.mach,
-                wake_mode=eff_wake_mode,
-                iterations=eff_iters,
-                max_nfev=eff_max_nfev,
-                core_radius=eff_core_radius,
-                operator_cache=_get_op_cache(c),
-                compute_l2_diagnostics=False,
-                solver_config=scfg,
-                assembly_device=device,
-                solve_device="auto",
-            )
-            solve_s = time.perf_counter() - t0
-            cp_p = outlet.cp[0].detach().cpu().to(torch.float32)
-            ue_p = outlet.u_e[0].detach().cpu().to(torch.float32)
-            phi_p = (
-                outlet.phi[0].detach().cpu().to(torch.float32)
-                if outlet.phi is not None
-                else None
-            )
-            if (
-                not bool(torch.isfinite(cp_p).all())
-                or not bool(torch.isfinite(ue_p).all())
-                or not bool(np.isfinite([st["CL"], st["CD_pressure"], st["CM_y"]]).all())
-                or float(cp_p.abs().max()) > 500.0
-                or (cp_rans is not None and not bool(np.isfinite(cp_rans).all()))
-                or (cf_rans is not None and not bool(np.isfinite(cf_rans).all()))
-            ):
-                raise RuntimeError(
-                    f"Non-finite or blown-up outlet (max|cp|={float(cp_p.abs().max()):.1f}, CL={st['CL']})"
+            if ((cp_rans is not None and not np.isfinite(cp_rans).all())
+                    or (cf_rans is not None and not np.isfinite(cf_rans).all())):
+                raise ValueError("Non-finite RANS projection")
+            try:
+                if pmesh is None:
+                    raise ValueError(panel_error)
+                final_mesh, st, surface, outlet = solve_exact_panel_outlet(
+                    pmesh,
+                    c.alpha_deg,
+                    mach=c.mach,
+                    wake_mode=eff_wake_mode,
+                    iterations=eff_iters,
+                    max_nfev=eff_max_nfev,
+                    core_radius=eff_core_radius,
+                    operator_cache=_get_op_cache(c),
+                    compute_l2_diagnostics=False,
+                    solver_config=scfg,
+                    assembly_device=device,
+                    solve_device="auto",
                 )
+                cp_p = outlet.cp[0].detach().cpu().to(torch.float32)
+                ue_p = outlet.u_e[0].detach().cpu().to(torch.float32)
+                phi_p = (
+                    outlet.phi[0].detach().cpu().to(torch.float32)
+                    if outlet.phi is not None
+                    else None
+                )
+                if (
+                    not bool(torch.isfinite(cp_p).all())
+                    or not bool(torch.isfinite(ue_p).all())
+                    or not bool(np.isfinite([st["CL"], st["CD_pressure"], st["CM_y"]]).all())
+                    or float(cp_p.abs().max()) > 500.0
+                ):
+                    raise RuntimeError(
+                        f"Non-finite or blown-up outlet (max|cp|={float(cp_p.abs().max()):.1f}, CL={st['CL']})"
+                    )
 
-            panel_valid, fw_status, acc_details = panel_state_acceptance(st, eff_wake_mode)
+                panel_valid, fw_status, acc_details = panel_state_acceptance(st, eff_wake_mode)
+            except (RuntimeError, ValueError) as exc:
+                if c.projected_surface is None or eff_wake_mode != TRAINING_WAKE_MODE:
+                    raise
+                # The source and the projection were independently audited.
+                # Never write a synthetic solver output when the teacher failed.
+                status = "fixed_mesh_failed" if pmesh is None else "fixed_solve_failed"
+                panel_valid, fw_status, acc_details = False, status, {"error": repr(exc)}
+                failures.append({"case_name": c.case_name, "geom_name": c.geom_name, "error": repr(exc)})
+                st, surface, final_mesh = {}, None, None
+                cp_p = ue_p = phi_p = None
+            solve_s = time.perf_counter() - t0
             conv = bool(panel_valid)
             outcome = "unconverged" if fw_status == "completed" and not conv else fw_status
             status_counts[outcome] = status_counts.get(outcome, 0) + 1
@@ -832,7 +855,7 @@ def precompute_cases(
             load_grad_xyz = None
             has_valid_vjp = False
             vjp_s = 0.0
-            if compute_vjp and (panel_valid or not vjp_only_converged):
+            if final_mesh is not None and compute_vjp and (panel_valid or not vjp_only_converged):
                 t_vjp = time.perf_counter()
                 try:
                     _, g_xyz, _ = compute_exact_panel_load_gradients(
@@ -867,6 +890,7 @@ def precompute_cases(
             if panel_valid:
                 n_converged += 1
 
+            half_model = bool(pmesh.half_model) if pmesh is not None else bool(c.symmetry and (xyz[:, 1] >= -1e-7).all())
             record: dict[str, object] = {
                 "schema": PRECOMPUTE_SCHEMA,
                 "fingerprint": expected_fp["fingerprint"],
@@ -890,20 +914,16 @@ def precompute_cases(
                 "ref_chord": float(c.ref_chord),
                 "ref_point": tuple(float(v) for v in c.ref_point),
                 "symmetry": bool(c.symmetry),
-                "half_model": bool(getattr(pmesh, "half_model", False)),
-                "symmetry_factor": 2.0 if (bool(c.symmetry) and bool(getattr(pmesh, "half_model", False))) else 1.0,
+                "half_model": half_model,
+                "symmetry_factor": 2.0 if (bool(c.symmetry) and half_model) else 1.0,
                 "xyz": torch.from_numpy(xyz.astype(np.float32)),
                 "faces": torch.from_numpy(faces.astype(np.int32)),
                 "neighbors": nbr.to(torch.int32),
                 "neighbor_mask": nmask.to(torch.bool),
                 "component_id": comp_id.to(torch.int16),
-                "cp_panel": cp_p,
-                "u_e_panel": ue_p,
-                "phi_panel": phi_p,
                 "has_surface_cp": cp_rans is not None,
                 "has_surface_cf": cf_rans is not None,
-                "loads_panel": torch.tensor([st["CL"], st["CD_pressure"], st["CM_y"]], dtype=torch.float32),
-                "n_wake_groups": int(len(pmesh.groups)),
+                "n_wake_groups": len(pmesh.groups) if pmesh is not None else 0,
                 "converged": conv,
                 "has_panel_valid": panel_valid,
                 "has_valid_vjp": has_valid_vjp,
@@ -913,6 +933,10 @@ def precompute_cases(
                 "solve_seconds": float(solve_s),
                 "vjp_seconds": float(vjp_s),
             }
+            if cp_p is not None:
+                record.update(cp_panel=cp_p, u_e_panel=ue_p, phi_panel=phi_p,
+                              loads_panel=torch.tensor([st["CL"], st["CD_pressure"], st["CM_y"]],
+                                                       dtype=torch.float32))
             # Same airframe panel teacher for both states. The V5 head receives
             # the slipstream separately; this is NOT a powered panel solution.
             meta = c.extra_meta or {}
@@ -922,6 +946,11 @@ def precompute_cases(
                 disks = coerce_disks(meta.get("dpanel_disks") or ())
                 if not disks or disks_symmetry_error(disks):
                     raise ValueError("Powered case requires symmetric actuator disk definitions")
+                if surface is None:
+                    from panel.neural import surface_geometry_from_xyz
+                    surface = surface_geometry_from_xyz(torch.from_numpy(xyz), torch.from_numpy(faces),
+                                                        ref_area=c.ref_area, ref_chord=c.ref_chord,
+                                                        ref_point=c.ref_point, symmetry_factor=2.)
                 conditioned = attach_actuator_disk_fields(surface, disks, c.alpha_deg)
                 for key in ("disk_vel", "disk_dcp0"):
                     values = getattr(conditioned, key)[0].detach().cpu().float()
@@ -969,9 +998,8 @@ def precompute_cases(
             if load_grad_xyz is not None:
                 record["load_grad_xyz"] = load_grad_xyz
             from panel.neural import extract_mesh_wake_seam_meta
-            seam_m = extract_mesh_wake_seam_meta(pmesh, xyz, faces, comp_id.numpy())
-            for k_s, v_s in seam_m.items():
-                record[k_s] = v_s
+            if pmesh is not None and cp_p is not None:
+                record.update(extract_mesh_wake_seam_meta(pmesh, xyz, faces, comp_id.numpy()))
 
             buffer.append(record)
             if len(buffer) >= shard_size:

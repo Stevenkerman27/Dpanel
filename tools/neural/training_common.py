@@ -113,13 +113,15 @@ def _load_shards(
             if wm_cfg != TRAINING_WAKE_MODE:
                 raise RuntimeError(f"Training requires a fixed-wake teacher, got {wm_cfg!r} in {index_path}")
             expected = precompute_config_fingerprint(cfg["dataset_config"])
+            unsigned = {k: v for k, v in cfg.items() if k != "fingerprint"}
+            config_hash = hashlib.sha256(json.dumps(unsigned, sort_keys=True).encode("utf-8")).hexdigest()[:16]
             if (
                 cfg.get("dpanel_solver_fp") != expected["dpanel_solver_fp"]
                 or cfg.get("rans_smoothing_fp") != expected["rans_smoothing_fp"]
                 or cfg.get("half_wall_policy") != expected["half_wall_policy"]
                 or cfg.get("projection_version") != expected["projection_version"]
                 or cfg.get("preserve_loads") != expected["preserve_loads"]
-                or manifest_fp != cfg.get("fingerprint")
+                or manifest_fp != cfg.get("fingerprint") or manifest_fp != config_hash
             ):
                 raise RuntimeError(f"Incompatible Track 1 fixed-wake teacher policy: {index_path}")
         indexed_entries = list(saved.get("shards", []))
@@ -229,7 +231,7 @@ def _load_shards(
                     stats["rejected_status"] = int(stats["rejected_status"]) + 1
                     continue
 
-            req_keys = ["cp_panel", "u_e_panel", "loads_panel"]
+            req_keys = [] if unpaired else ["cp_panel", "u_e_panel", "loads_panel"]
             if require_rans:
                 has_any_rans = (
                     ("cp_rans" in rec)
@@ -1013,6 +1015,7 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
     ref_point = torch.zeros((bsz, 3), dtype=torch.float32)
     symmetry_factor = torch.ones((bsz,), dtype=torch.float32)
 
+    has_panel = torch.ones(bsz, dtype=torch.bool)
     cp_panel = torch.zeros((bsz, n_max), dtype=torch.float32)
     u_e_panel = torch.zeros((bsz, n_max, 3), dtype=torch.float32)
     phi_panel = torch.zeros((bsz, n_max), dtype=torch.float32)
@@ -1100,8 +1103,10 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         neighbor_mask[b, :n_f] = item["neighbor_mask"].to(torch.bool)
         valid[b, :n_f] = True
 
-        cp_panel[b, :n_f] = item["cp_panel"]
-        u_e_panel[b, :n_f] = item["u_e_panel"]
+        has_panel[b] = item.get("has_panel_valid") is not False and "cp_panel" in item
+        if "cp_panel" in item:
+            cp_panel[b, :n_f] = item["cp_panel"]
+            u_e_panel[b, :n_f] = item["u_e_panel"]
         if has_any_phi and item.get("phi_panel") is not None:
             phi_panel[b, :n_f] = item["phi_panel"].to(torch.float32)
         if has_any_te and item.get("te_top_face") is not None and len(item["te_top_face"]) > 0:
@@ -1218,6 +1223,7 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         "vert_valid": vert_valid,
         "load_grad_xyz": load_grad_xyz,
         "has_vjp": has_vjp,
+        "has_panel": has_panel,
         "outlet": outlet,
         "targets": targets,
         "alpha_deg": alphas,
@@ -1267,6 +1273,7 @@ def _to_device(batch: dict, device: torch.device) -> dict:
         "vert_valid": batch["vert_valid"].to(device),
         "load_grad_xyz": batch["load_grad_xyz"].to(device),
         "has_vjp": batch["has_vjp"].to(device),
+        "has_panel": batch["has_panel"],
         "outlet": outlet_d,
         "targets": targets_d,
         "alpha_deg": batch["alpha_deg"].to(device),
@@ -1457,6 +1464,7 @@ def evaluate_model(
     cl_errs, cd_errs, cm_errs = [], [], []
     cdp_errs, cdf_errs = [], []
     base_cl_errs, base_cd_errs, base_cm_errs = [], [], []
+    has_panel_all = []
     cp_rmses, cf_rmses, cf_raw_rmses = [], [], []
     tap_sq_errs_all, tap_abs_errs_all = [], []
     tap_case_sq_sums, tap_case_abs_sums, tap_case_counts = [], [], []
@@ -1494,7 +1502,7 @@ def evaluate_model(
             cf_base = d_base.cf_base
 
         sens = sensors.evaluate(out["cp"], out["cf"], b["geom"], b["alpha_deg"], b["targets"])
-        sens_counts = sens.get("counts", {})
+        sens_counts = sens["denominators"]
         for k, v in sens["losses"].items():
             if sens["active"].get(k, False):
                 cnt = int(sens_counts.get(k, bsz))
@@ -1524,6 +1532,8 @@ def evaluate_model(
         bcl_e_b = (base_loads["CL"] - tgt[:, 0]).abs().cpu()
         bcd_e_b = (base_loads["CD"] - tgt[:, 1]).abs().cpu()
         bcm_e_b = (base_loads["CM_y"] - tgt[:, 2]).abs().cpu()
+        panel_mask = b["has_panel"].cpu()
+        has_panel_all.append(panel_mask)
         base_cl_errs.append(bcl_e_b)
         base_cd_errs.append(bcd_e_b)
         base_cm_errs.append(bcm_e_b)
@@ -1644,9 +1654,9 @@ def evaluate_model(
                         "CD_pressure_counts_err": float(cdp_e_b[i] * 1e4) if has_both_i else None,
                         "CD_friction_counts_err": float(cdf_e_b[i] * 1e4) if has_both_i else None,
                         "CMy_err": float(cm_e_b[i]) if has_cm_i else None,
-                        "base_CL_err": float(bcl_e_b[i]) if has_cl_i else None,
-                        "base_CD_counts_err": float(bcd_e_b[i] * 1e4) if has_cd_i else None,
-                        "base_CMy_err": float(bcm_e_b[i]) if has_cm_i else None,
+                        "base_CL_err": float(bcl_e_b[i]) if has_cl_i and panel_mask[i] else None,
+                        "base_CD_counts_err": float(bcd_e_b[i] * 1e4) if has_cd_i and panel_mask[i] else None,
+                        "base_CMy_err": float(bcm_e_b[i]) if has_cm_i and panel_mask[i] else None,
                         "Cp_rmse": float(cp_r_b[i]) if has_cp_i else None,
                         "Cf_rmse": float(cf_r_b[i]) if has_cf_i else None,
                         "tap_cp_rmse": per_case_tap_rmse[i],
@@ -1674,6 +1684,7 @@ def evaluate_model(
     cf_r = torch.cat(cf_rmses)
     cf_raw_r = torch.cat(cf_raw_rmses)
     int_m = torch.cat(int_mask_all, dim=0)
+    base_m = int_m & torch.cat(has_panel_all)[:, None]
     cp_m = torch.cat(has_cp_all)
     cf_m = torch.cat(has_cf_all)
     surf_both = cp_m & cf_m
@@ -1709,6 +1720,7 @@ def evaluate_model(
 
     valid_counts = {
         "total_cases": int(len(cl_e)),
+        "panel_baseline": int(torch.cat(has_panel_all).sum()),
         "CL": int(int_m[:, 0].sum()),
         "CD": int(int_m[:, 1].sum()),
         "CMy": int(int_m[:, 2].sum()),
@@ -1760,9 +1772,9 @@ def evaluate_model(
             "CD_pressure_counts_mae": _masked_mean(cdp_e, mask & surf_both, 1e4),
             "CD_friction_counts_mae": _masked_mean(cdf_e, mask & surf_both, 1e4),
             "CMy_mae": _masked_mean(cm_e, mask & int_m[:, 2]),
-            "baseline_CL_mae": _masked_mean(bcl_e, mask & int_m[:, 0]),
-            "baseline_CD_counts_mae": _masked_mean(bcd_e, mask & int_m[:, 1], 1e4),
-            "baseline_CMy_mae": _masked_mean(bcm_e, mask & int_m[:, 2]),
+            "baseline_CL_mae": _masked_mean(bcl_e, mask & base_m[:, 0]),
+            "baseline_CD_counts_mae": _masked_mean(bcd_e, mask & base_m[:, 1], 1e4),
+            "baseline_CMy_mae": _masked_mean(bcm_e, mask & base_m[:, 2]),
             "Cp_rmse": _masked_mean(cp_r, mask & cp_m),
             "Cf_rmse": _masked_mean(cf_r, mask & cf_m),
             "taps_rmse": sub_t_rmse,
@@ -1785,9 +1797,9 @@ def evaluate_model(
         "CD_pressure_counts_mae": _masked_mean(cdp_e, surf_both, 1e4),
         "CD_friction_counts_mae": _masked_mean(cdf_e, surf_both, 1e4),
         "CMy_mae": _masked_mean(cm_e, int_m[:, 2]),
-        "baseline_CL_mae": _masked_mean(bcl_e, int_m[:, 0]),
-        "baseline_CD_counts_mae": _masked_mean(bcd_e, int_m[:, 1], 1e4),
-        "baseline_CMy_mae": _masked_mean(bcm_e, int_m[:, 2]),
+        "baseline_CL_mae": _masked_mean(bcl_e, base_m[:, 0]),
+        "baseline_CD_counts_mae": _masked_mean(bcd_e, base_m[:, 1], 1e4),
+        "baseline_CMy_mae": _masked_mean(bcm_e, base_m[:, 2]),
         "Cp_rmse": _masked_mean(cp_r, cp_m),
         "Cf_rmse": _masked_mean(cf_r, cf_m),
         "Cf_raw_rmse": _masked_mean(cf_raw_r, cf_m),

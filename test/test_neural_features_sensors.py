@@ -241,9 +241,12 @@ def test_sparse_taps_share_faces_and_cases_even_with_padding():
         obs = torch.where(valid, idx.double() + 1, float("nan"))
         targets = {"tap_face_idx": idx.unsqueeze(-1), "tap_mask": valid,
                    "tap_weights": torch.ones_like(obs).unsqueeze(-1), "tap_cp": obs}
-        return VirtualSensorSuite().evaluate(cp, cf, geom, alpha_deg=4., targets=targets)["losses"]["taps"]
-    baseline = loss([[0, 1], [1, -1], [-1, -1]])
-    dense = loss([[0, 0, 0, 1], [1, -1, -1, -1], [-1]*4])
+        return VirtualSensorSuite().evaluate(cp, cf, geom, alpha_deg=4., targets=targets)
+    baseline_stats = loss([[0, 1], [1, -1], [-1, -1]])
+    dense_stats = loss([[0, 0, 0, 1], [1, -1, -1, -1], [-1]*4])
+    assert [stats["counts"]["taps"] for stats in (baseline_stats, dense_stats)] == [3, 5]
+    assert [stats["denominators"]["taps"] for stats in (baseline_stats, dense_stats)] == [2, 2]
+    baseline, dense = baseline_stats["losses"]["taps"], dense_stats["losses"]["taps"]
     torch.testing.assert_close(dense, baseline)
     dense.backward()
     assert torch.isfinite(cp.grad).all() and cp.grad[1].abs().sum() > 0

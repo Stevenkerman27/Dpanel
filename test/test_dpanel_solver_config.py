@@ -331,8 +331,8 @@ def test_merge_worker_splits_zero_copy_and_shard_verification(tmp_path: Path):
         )
     ]
     out_dir = tmp_path / "merged_test"
-    precompute_cases(specs_0, out_dir, "train_w0", dataset_config={"k": 1}, device="cpu", wake_mode="free_filament", prefetch_workers=0)
-    precompute_cases(specs_1, out_dir, "train_w1", dataset_config={"k": 1}, device="cpu", wake_mode="free_filament", prefetch_workers=0)
+    precompute_cases(specs_0, out_dir, "train_w0", dataset_config={"k": 1}, device="cpu", wake_mode="fixed", prefetch_workers=0)
+    precompute_cases(specs_1, out_dir, "train_w1", dataset_config={"k": 1}, device="cpu", wake_mode="fixed", prefetch_workers=0)
 
     summary = merge_worker_splits(out_dir, "train", 2)
     assert summary["merged_from_workers"] == 2
@@ -349,7 +349,7 @@ def test_merge_worker_splits_zero_copy_and_shard_verification(tmp_path: Path):
     assert len(list(_verified_inputs(directory, "probe", {}))) == 2
     idx = directory / "completed_cases.json"
     data = json.loads(idx.read_text())
-    data["config"]["iterations"] += 1
+    data["config"]["wake_panels"] += 1
     idx.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="Stale"):
         list(_verified_inputs(directory, "probe", {}))

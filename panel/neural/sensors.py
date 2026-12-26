@@ -144,6 +144,7 @@ class VirtualSensorSuite:
         targets: dict[str, torch.Tensor],
         *,
         symmetry_factor: float | torch.Tensor | None = None,
+        return_integral_parts: bool = False,
     ) -> dict[str, object]:
         """Evaluate all present virtual sensors and return per-sensor loss & active flags."""
         dtype, device = cp_hat.dtype, cp_hat.device
@@ -159,6 +160,7 @@ class VirtualSensorSuite:
         losses: dict[str, torch.Tensor] = {}
         active: dict[str, bool] = {}
         counts: dict[str, int] = {}
+        integral_parts = {}
 
         # Batched active-count read reduces GPU->CPU syncs to a single transfer per step.
         count_tensors: dict[str, torch.Tensor] = {}
@@ -174,6 +176,7 @@ class VirtualSensorSuite:
         if all(k in targets for k in ("tap_face_idx", "tap_weights", "tap_cp", "tap_mask")):
             tap_mask_t = targets["tap_mask"].to(dtype=torch.bool, device=device)
             count_tensors["taps"] = tap_mask_t.sum()
+            count_tensors["tap_cases"] = tap_mask_t.any(dim=1).sum()
         int_mask_t = None
         if "integral_loads" in targets and "integral_mask" in targets:
             int_mask_t = targets["integral_mask"].to(dtype=torch.bool, device=device)
@@ -247,12 +250,20 @@ class VirtualSensorSuite:
                 cd_mult = torch.where(diff[:, 1] < 0.0, self.cd_under_weight, 1.0)
                 weighted = torch.stack((rel_sq[:, 0], rel_sq[:, 1] * cd_mult, rel_sq[:, 2]), dim=-1)
                 losses["integral"] = weighted[int_mask_t].mean()
+                if return_integral_parts:
+                    terms = weighted.masked_fill(~int_mask_t, 0.).sum(dim=0) / counts["integral"]
+                    mask = int_mask_t.any(dim=0).tolist()
+                    integral_parts = {k: terms[j] for j, k in enumerate(("CL", "CD", "CMy")) if mask[j]}
                 active["integral"] = True
             else:
                 losses["integral"] = cp_hat.new_zeros(())
                 active["integral"] = False
 
-        return {"losses": losses, "active": active, "counts": counts, "loads": loads_dict}
+        denominators = dict(counts)
+        if "taps" in counts:
+            denominators["taps"] = denominators.pop("tap_cases")
+        return {"losses": losses, "active": active, "counts": counts, "denominators": denominators,
+                "integral_parts": integral_parts, "loads": loads_dict}
 
 
 def project_surface_field_conservative(

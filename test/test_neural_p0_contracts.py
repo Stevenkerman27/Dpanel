@@ -62,6 +62,41 @@ def test_fixed_training_reuses_only_one_immutable_mesh_and_mach():
     assert len(cache) == 3
 
 
+def test_audited_rans_survives_broken_panel_mesh_without_fake_teacher(tmp_path, monkeypatch):
+    from panel.neural.rans_config import load_rans_mesh_smoothing_config
+    from tools.neural import precompute_engine as engine
+
+    wing = _wing_4x4()
+    xyz, faces, _ = compact_surface_mesh(wing.xyz, wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0])
+    n = len(faces)
+    projected = {"mesh_sha16": engine.mesh_content_sha16(xyz, faces),
+                 "projection_fp": load_rans_mesh_smoothing_config().projection_fingerprint(),
+                 "cp": np.full(n, -.2), "cf": np.zeros((n, 3)),
+                 "diag": {"preserve_loads": True, "surface_support": np.ones(n, np.float32)},
+                 "source_loads": [0., 0., 0.], "projected_loads": [0., 0., 0.]}
+    gates = {k: {"passed": True} for k in ("cauchy_converged", "case_identity", "cell_budget",
+             "yplus_mean", "subsonic_mach_q995", "wet_wall_reintegration", "cf_tangency",
+             "projection_load_preserving")}
+    spec = AeroCaseSpec("multiwing_sa_rans", "train", "case", "geom", 4., .2, 2e6,
+                        lambda: (xyz, faces), projected_surface=projected, loads_rans=(0., 0., 0.),
+                        extra_meta={"gates": gates, "convergence_tier": "dataset"})
+
+    def faulty_panel(*args, **kwargs):
+        raise ValueError("Trailing edge unavailable")
+
+    monkeypatch.setattr(engine, "build_panel_mesh", faulty_panel)
+    precompute_cases([spec], tmp_path, "train", dataset_config={}, prefetch_workers=0)
+    shards = tmp_path / "shards" / "train"
+    assert _load_shards(shards) == []
+    (rec,), stats = _load_shards(shards, direct_rans=True, return_stats=True)
+    assert stats["unpaired_rans"] == 1
+    assert "cp_panel" not in rec and "loads_panel" not in rec
+    assert rec["free_wake_status"] == "fixed_mesh_failed"
+    batch = _collate_cases([PrecomputedAeroDataset([rec])[0]])
+    assert not batch["has_panel"].any()
+    assert batch["targets"]["has_surface_cp"].all()
+
+
 def test_p0_1_fixed_wake_failure_rejected_and_missing_status_rejected(tmp_path: Path):
     """Failed fixed-wake solves and missing-status legacy records must never enter training."""
     wing = _wing_4x4()
