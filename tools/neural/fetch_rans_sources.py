@@ -34,7 +34,7 @@ def download(root: Path, proxy: str | None, workers: int, limit: int, reserve: i
     for item in meta["siblings"]:
         name = item["rfilename"]
         if not (name == "dataset_samples.csv" or re.fullmatch(
-            r"case_\d+/(design_\d+\.stl|mac\.txt|reference_area_m2\.txt|results(_\d+)?/alpha_[-+.0-9eE]+/surfaces/surface_farfield_body\.vtp)", name
+            r"case_\d+/(design_\d+\.stl|reference_area/(?:mac|reference_area_m2)\.txt|results(_\d+)?/alpha_[-+.0-9eE]+/surfaces/surface_farfield_body\.vtp)", name
         )):
             continue
         if name.endswith(".vtp"):
@@ -44,7 +44,7 @@ def download(root: Path, proxy: str | None, workers: int, limit: int, reserve: i
     for depth in range(max(map(len, by_geometry.values()))):
         for geo, names in by_geometry.items():
             if depth == 0:
-                selected.extend(f"{geo}/{field}" for field in ("mac.txt", "reference_area_m2.txt"))
+                selected.extend(f"{geo}/reference_area/{field}" for field in ("mac.txt", "reference_area_m2.txt"))
                 if surfaces != "references":
                     selected.append(f"{geo}/design_{geo.split('_')[1]}.stl")
             if surfaces != "references" and depth < len(names) and (surfaces == "all" or depth == 0):
@@ -60,7 +60,10 @@ def download(root: Path, proxy: str | None, workers: int, limit: int, reserve: i
     if surfaces == "references":
         selected = selected[1:]
     for name in selected:
-        tasks.append((root / "cocoanet" / name, f"https://huggingface.co/datasets/{REPO}/resolve/{COCOA}/{quote(name)}", files[name]))
+        # The two top-level aliases in the source are absent for most cases.
+        # Use the canonical remote paths and keep one local copy next to the STL.
+        local = name.replace("/reference_area/", "/")
+        tasks.append((root / "cocoanet" / local, f"https://huggingface.co/datasets/{REPO}/resolve/{COCOA}/{quote(name)}", files[name]))
     csv_cap = 128 << 20
     budget = sum(t[2]["size"] if t[2] else csv_cap for t in tasks)
     if budget > limit or shutil.disk_usage(root).free < reserve + budget:

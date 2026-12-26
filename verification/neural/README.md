@@ -492,9 +492,11 @@ CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=
 - [审计器](../../tools/neural/audit_cocoanet.py) 读取 VTP 的节点 cp、cf_x/y/z，按线性三角形积分压力与摩阻，用 y=0 真切割并沿边插值，不加盖；统计正侧乘二与原始全机在升阻平面上的向量差范数除以全机合力范数。中位 0.1014%，P95 1.188%，最大 4.497%（case_2262），15/248 大于 1%；每场有 1,219–2,511 片穿过切面。1% 仅是描述统计，**不是**入库阈值、单独阻力误差或 RANS 精度。不能把一侧原始侧力乘二当整机侧力。
 - 配套 STL 以毫米解释，按长度恢复归一化坐标，三个方向外廓一致，比例 4.50–8.05 m/单位。外廓吻合不能独立证明单位、湿面和参考量；参考面积、MAC 单位、力矩原点、来流状态与源收敛质量仍待核对，不从目标载荷反推参考量。审计输出始终 `training_approved=false`。通过后只用几何接统一网格入口；一组原始形状的全部工况同折。该库优先补带尾翼机体表面预训练，串列翼、鸭翼、滑流仍以配对自算为主。
 
-.58 仓根复现（不要与正在续传的进程并发写同一文件；只做核验可单跑第二条，结果在模型实验目录）。下载日志在 `runs/scratch/rans_fetch/{transfer,references}.log`，网络恢复后以文件校验结果为准。
+- 来源清单 401/401 个构型均有 `reference_area/{reference_area_m2,mac}.txt`，仅 2 个有相同的顶层别名。下载器统一读子目录，落盘与 STL 同级供审计器使用。首例 case_1 / run_1：独立面积 11.5464088 m²，正侧积分乘二相对目录的有符号差 ΔCL = +0.000459、ΔCD = +0.0000577。只检验单例面积与力的换算，未据此认可力矩和全部标签。
+
+.58 仓根复现（不要与正在续传的进程并发写同一文件；只做核验可单跑第二条，结果在模型实验目录）。在当前会话把 `RANS_PROXY` 设为可用的 HTTP 代理地址。合并续传日志在 `runs/scratch/rans_fetch/transfer.log`，以最后一次运行的逐文件校验为准。
 
 ```bash
-/home/ps/miniconda3/bin/python -B -m tools.neural.fetch_rans_sources --out data --proxy http://192.168.3.43:7890 --workers 4
+/home/ps/miniconda3/bin/python -B -m tools.neural.fetch_rans_sources --out data --proxy "${RANS_PROXY:?set RANS_PROXY}" --workers 4
 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 CUDA_VISIBLE_DEVICES=1 /home/ps/miniconda3/bin/python -B -m tools.neural.audit_cocoanet --data data/cocoanet --out models/rans_head/20261226_rans_workflow/cocoanet.jsonl --workers 4
 ```
