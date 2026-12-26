@@ -4,7 +4,7 @@
 
 ## 20261226_rans_workflow · 多翼实数连通性（非泛化测试）
 
-外部数据审计（.58 同名目录）：`cocoanet_full.jsonl` 为 3,513 条逐工况载荷，`cocoanet_topology_mesh.jsonl` 为 401 份几何的源拓扑与统一网格结果，`cocoanet_summary.json` 校验两份清单的分母并汇总。网格生成 0/401，未进入本节训练。详见[全量复核与复现命令](../../verification/neural/README.md#external-rans)。
+外部数据审计（.58 同名目录）：`cocoanet_full.jsonl` 为 3,513 条逐工况载荷，`cocoanet_topology_mesh.jsonl` 为 401 份几何的源拓扑与统一网格结果，`cocoanet_summary.json` 校验两份清单的分母并汇总。实验时旧入口建网 0/401，后续统一外皮入口已达 401/401；外部数据未进入本节训练。详见[全量复核与复现命令](../../verification/neural/README.md#external-rans)。
 
 输入：本机 D01 主清单、A04 两个试验清单。8 个真实导出中最终窗口合格 5 个，分属 2 架。D01 两个合格角的自由尾迹均为 `blocked_wall`（合计约 88 s）；按已审计 RANS 可用，进入非蒸馏 Direct 一轮，标准配对加载拒收。A04 三条自由尾迹均成功（合计约 118 s），完成修正头一轮。8° 同网格、同机体面元压力，开桨盘特征非零，关桨为零。非零 Mach 不把盘塞进白盒；v5 须显式携带滑流。小样本跳过风险拟合，未评估跨构型精度、速度目标或权重策略收益。
 
@@ -21,7 +21,28 @@ C:/Users/zyx20/anaconda3/envs/myml/python.exe -B -u -m tools.neural.train_direct
 C:/Users/zyx20/anaconda3/envs/myml/python.exe -B -u -m tools.neural.train_correction --unified-manifest models/rans_head/20261226_rans_workflow/fold3/unified_cv5_manifest.json --cv-mode one_fold_overfit --fold 3 --feature-version v5 --epochs 1 --batch 3 --width 32 --out models/rans_head/20261226_rans_workflow/correction --device cpu
 ```
 
-后续：在同一组训练/验证构型、同样更新数下，比较现有来源温度采样和加 `--balance-geometry` 的结果。稀疏测点损失已经改为按主插值面聚合再按案例平均，旧配置的测点损失值不能直接横比。外部数据仅做了 [原始表面检查](../../verification/neural/README.md#rans-coverage)，未加入这两次训练。
+<a id="rans-gradient-probe"></a>
+
+### A04 修正头：各监督项的梯度回放
+
+只读复用本节 `correction/best.pt` 和 `fold3/shards/fold_3/shard_0000.pt`。核对权重、分片和清单 SHA 及实验数据指纹；旧版 `rans_smoothing_v12`，一个几何、3 个工况、无稀疏测点。第 1 轮结束时的模型在训练模式下前向一次，不执行参数更新。乘子每 5 轮更新，尚未触发，超出容差的二次惩罚仍有效。
+
+按保存的乘子和训练权重重建目标，核对各项之和。对每项分别用 `torch.autograd.grad` 取裁剪前参数梯度的 L2 范数；共享层按 `preprocess`、`placeholder`、`blocks` 统计。三个载荷分量沿用原始有效通道总数和合并损失的链式系数，核对三个分量的梯度向量和等于载荷梯度。分量行仅解释合计，范数不能相加。
+
+| 监督项 | 共享层 | 整个修正头 |
+|---|---:|---:|
+| 表面压力 | 0.1820 | 2.2471 |
+| 切向摩阻 | 1.0843 | 6.9810 |
+| 整机载荷合计 | 7.2278 | 90.0091 |
+| 其中：升力 | 0.7888 | 7.7163 |
+| 其中：阻力 | 5.4826 | 74.0887 |
+| 其中：俯仰力矩 | 3.4969 | 31.3762 |
+| 修正量与平滑约束 | 0.0215 | 0.3373 |
+| 总目标（含切片均衡） | 7.2388 | 91.5322 |
+
+压力、摩阻、载荷原始损失约 0.0145、0.0217、0.0425，但共享层载荷梯度约为压力的 40 倍。摩阻与载荷方向余弦 −0.158，阻力与总方向余弦 0.861。全局裁剪到 2 保留相对比例。此结果仅说明单批次的局部优化压力，不能推出 AdamW 实际更新占比、全库长期失衡或未见构型误差。
+
+独立的计数问题（此批无测点，不能解释上述比例）：[测点损失](../../panel/neural/sensors.py)按主插值面聚合再按有效案例平均，[乘子更新](../../tools/neural/train_correction.py)却按有效点数汇总批次均值。应把点数覆盖与损失分母分开。后续固定分折和更新预算，按来源、几何与训练阶段抽查分项梯度、方向冲突、有效案例和裁剪频率；对比采样与调权方案时同时看未见几何的局部场、载荷尾部误差和训练耗时。
 
 ## 20261224_track1_v4_fold0_overfit · Track 1 固定尾迹 + DRY `SurfaceOperatorTrunk` + `features_v4` 单折过拟合（`is_oof=False`）
 
