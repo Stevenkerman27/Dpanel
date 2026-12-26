@@ -647,9 +647,8 @@ def load_unified_cv_records(
       - ``"five_fold"``: ``train = union(fold_j for j != fold)``, ``val = fold_k``.
       - ``"one_fold_overfit"``: ``train = val = fold_k`` (capacity / sanity check on 1/5 multi-dataset slice).
 
-    Formal runs require all four RANS datasets (``blendednet``, ``double_delta``,
-    ``optiwing3d``, ``mf_vortexnet``) to be non-empty in both ``train`` and ``val`` unless
-    ``analysis_only_dataset`` is explicitly specified for diagnostics.
+    Each fold must contain all sources assigned to it. Older manifests without
+    per-fold plans require all sources in both train and validation.
     """
     if cv_mode not in ("five_fold", "one_fold_overfit"):
         raise ValueError(f"Unsupported cv_mode {cv_mode!r}; expected 'five_fold' or 'one_fold_overfit'")
@@ -695,6 +694,13 @@ def load_unified_cv_records(
         )
         if analysis_only_dataset:
             recs = [r for r in recs if str(r.get("dataset", "")) == analysis_only_dataset]
+        elif "planned_by_dataset" in fm:
+            # Two aircraft cannot populate five folds. Require every source
+            # actually assigned to this fold, even in single-fold diagnostics.
+            missing = {ds for ds, count in fm["planned_by_dataset"].items() if count} - {
+                str(r["dataset"]) for r in recs}
+            if missing:
+                raise ValueError(f"Missing planned datasets in {f_key}: {sorted(missing)}")
         return recs, st
 
     load_stats: dict[str, object] = {}
@@ -723,7 +729,7 @@ def load_unified_cv_records(
 
     tr_ds_set = {str(r.get("dataset", "")) for r in train_recs}
     va_ds_set = {str(r.get("dataset", "")) for r in val_recs}
-    if not analysis_only_dataset:
+    if not analysis_only_dataset and not all("planned_by_dataset" in fm for fm in folds_meta.values()):
         miss_tr = sorted(set(expected_datasets) - tr_ds_set)
         miss_va = sorted(set(expected_datasets) - va_ds_set)
         if miss_tr or miss_va:

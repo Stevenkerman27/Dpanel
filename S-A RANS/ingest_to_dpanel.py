@@ -23,7 +23,7 @@ import csv
 import hashlib
 import json
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from functools import lru_cache
 
@@ -203,10 +203,21 @@ def _check_and_orient_normals(
     return surf, l_pos, err_pos, False
 
 
+def _source_path(sa_dir: Path, value: str) -> Path:
+    """Resolve archived absolute Windows geometry names on a Linux compute node."""
+    win = PureWindowsPath(value)
+    if win.is_absolute() and not Path(value).is_absolute() and win.parent.name == "geometries":
+        for root in (sa_dir, sa_dir.parent):
+            candidate = root / "geometries" / win.name
+            if candidate.is_file():
+                return candidate
+    return (sa_dir / value).resolve()
+
+
 def result_identity(case, sa_dir):
     """Bind exported fields to the input geometry, disk model and flow."""
     h = hashlib.sha256(json.dumps(case, sort_keys=True).encode())
-    h.update(_sha256_files(sa_dir / case["step_file"], sa_dir / case["dpanel_npz"]).encode())
+    h.update(_sha256_files(*(_source_path(sa_dir, case[k]) for k in ("step_file", "dpanel_npz"))).encode())
     return h.hexdigest()
 
 
@@ -253,7 +264,7 @@ def evaluate_case_gates(
     case_id = str(case_meta["case_id"])
     loads_path = case_dir / f"{case_id}_loads.json"
     wall_path = case_dir / f"{case_id}_wall_surface.csv"
-    npz_path = (sa_dir / str(case_meta["dpanel_npz"])).resolve()
+    npz_path = _source_path(sa_dir, case_meta["dpanel_npz"])
 
     if not loads_path.is_file() or not wall_path.is_file():
         return {"case_id": case_id, "passed": False, "reason": "missing_output_files", "gates": {}}
@@ -567,7 +578,7 @@ def ingest_sa_rans_results(
         if not (loads_path.is_file() and wall_path.is_file()):
             continue
 
-        npz_path = (sa_dir / case_meta["dpanel_npz"]).resolve()
+        npz_path = _source_path(sa_dir, case_meta["dpanel_npz"])
         projection_cache = {}
         if npz_path not in loaders and npz_path.is_file():
             try:

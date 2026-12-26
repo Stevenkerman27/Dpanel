@@ -1,8 +1,8 @@
 """Build grouped RANS folds with fixed-wake DPanel teachers.
 
 Pools all 4 raw RANS datasets (BlendedNet train+test, Double-Delta train+test,
-OptiWing3D train+val+test, MF-VortexNet train+val) plus optional completed
-local STAR-CCM+ S-A RANS cases into a single zero-leakage 5-fold CV plan
+OptiWing3D train+val+test, MF-VortexNet train+val) plus optional COCOANet
+and admitted local STAR-CCM+ cases into one grouped 5-fold CV plan
 persisted in ``<out>/fold_plan.json``.
 
 Only the geometries belonging to ``--folds`` are meshed and solved, enabling
@@ -17,13 +17,13 @@ Usage on .58 (GPU 0):
         PYTHONPATH=/mnt/sda/zyx/Dpanel /home/ps/miniconda3/bin/python -B -u \\
         -m tools.neural.build_track1_cv5 \\
         --data-root /mnt/sda/zyx/Dpanel/data \\
-        --out /mnt/sda/zyx/Dpanel/data/unified_track1_v4 \\
+        --out /mnt/sda/zyx/Dpanel/models/rans_head/shared_fixed/precompute \\
         --folds 0 --workers 4 --mesh-workers 16 --compute-vjp --device cuda
 """
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import json
@@ -70,7 +70,7 @@ from tools.neural.unified_db import (
     _verify_cross_fold_isolation,
 )
 
-FOLD_PLAN_SCHEMA = "dpanel_track1_fold_plan_v1"
+FOLD_PLAN_SCHEMA = "dpanel_track1_fold_plan_v2"
 DATASET_RAW_SPLITS: dict[str, tuple[str, ...]] = {
     "blendednet": ("train", "test"),
     "double_delta": ("train", "test"),
@@ -249,10 +249,7 @@ def _collect_all_catalog_entries(
     ow_root = data_root / "optiwing3d"
     if (ow_root / "dpanel_ready" / "manifest.json").is_file():
         for sp in DATASET_RAW_SPLITS["optiwing3d"]:
-            try:
-                specs, _ = build_optiwing3d_specs(ow_root, sp)
-            except ValueError:
-                continue
+            specs, _ = build_optiwing3d_specs(ow_root, sp)
             for s in specs:
                 if ("optiwing3d", f"{sp}:{s.case_name}") in quarantine:
                     excluded_by_ds["optiwing3d"] += 1
@@ -267,7 +264,7 @@ def _collect_all_catalog_entries(
                         "case_name": s.case_name,
                         "geom_name": s.geom_name,
                         "geom_entity": g_ent,
-                        "mesh_sha16": f"ent:optiwing3d:{g_ent}",
+                        "mesh_sha16": f"ow:{s.extra_meta['shape_key']}",
                     }
                 )
 
@@ -275,10 +272,7 @@ def _collect_all_catalog_entries(
     mv_root = data_root / "mf_vortexnet"
     if (mv_root / "dpanel_ready" / "manifest.json").is_file():
         for sp in DATASET_RAW_SPLITS["mf_vortexnet"]:
-            try:
-                specs, _ = build_mf_vortexnet_specs(mv_root, sp)
-            except ValueError:
-                continue
+            specs, _ = build_mf_vortexnet_specs(mv_root, sp)
             for s in specs:
                 if ("mf_vortexnet", f"{sp}:{s.case_name}") in quarantine:
                     excluded_by_ds["mf_vortexnet"] += 1
@@ -293,11 +287,24 @@ def _collect_all_catalog_entries(
                         "case_name": s.case_name,
                         "geom_name": s.geom_name,
                         "geom_entity": g_ent,
-                        "mesh_sha16": f"ent:mf_vortexnet:{g_ent}",
+                        "mesh_sha16": f"mf:{s.extra_meta['shape_key']}",
                     }
                 )
 
     return entries, dict(excluded_by_ds)
+
+
+def _read_sa_source(source, **filters):
+    sa_dir = Path(__file__).resolve().parents[2] / "S-A RANS"
+    if str(sa_dir) not in sys.path:
+        sys.path.insert(0, str(sa_dir))
+    from ingest_to_dpanel import ingest_sa_rans_results
+
+    manifest = Path(source["manifest"])
+    if file_sha256(manifest) != source["sha256"]:
+        raise ValueError("S-A manifest changed after planning")
+    return ingest_sa_rans_results(manifest_path=manifest, results_dir=Path(source["results"]),
+                                  return_rejected=True, **filters)
 
 
 def build_or_load_fold_plan(
@@ -326,7 +333,8 @@ def build_or_load_fold_plan(
     }
     if plan_path.is_file() and not overwrite:
         saved = json.loads(plan_path.read_text(encoding="utf-8"))
-        if (saved.get("sa_sources", []) != sources or saved.get("wake_mode", "fixed") != wake_mode
+        if (saved.get("schema") != FOLD_PLAN_SCHEMA or saved.get("seed") != seed or saved.get("n_folds") != n_folds
+                or saved.get("sa_sources", []) != sources or saved.get("wake_mode", "fixed") != wake_mode
                 or saved.get("cocoanet_audit") != cocoa
                 or saved.get("selection", dict(datasets=[], max_geometries_per_fold=0)) != selection):
             raise ValueError("Source or wake mode changed; use a separate output directory")
@@ -350,9 +358,23 @@ def build_or_load_fold_plan(
         entries = [e for e in entries if e["dataset"] in datasets]
     public_entries = list(entries)
     names = {e["case_name"] for e in entries}
+    if len(names) != len(entries):
+        raise ValueError("Duplicate RANS case keys in catalog")
+    sa_admission = []
     for source in sources:
-        for c in json.loads(Path(source["manifest"]).read_text(encoding="utf-8"))["cases"]:
+        # A sampling manifest contains many future runs. Count only real, qualifying
+        # exports, keeping their original geometry folds and powered pairs together.
+        accepted, rejected = _read_sa_source(source)
+        admitted = {s.case_name for s in accepted}
+        scheduled = json.loads(Path(source["manifest"]).read_text(encoding="utf-8"))["cases"]
+        sa_admission.append(dict(manifest=source["manifest"], scheduled=len(scheduled), accepted=len(accepted),
+                                 rejected={r["case_id"]: r.get("reason") or
+                                           [k for k, g in r["gates"].items() if not g["passed"]] for r in rejected},
+                                 missing=len(scheduled)-len(accepted)-len(rejected)))
+        for c in scheduled:
             name, geom, fold = c["case_id"], c["geom_id"], int(c["cv_fold"])
+            if name not in admitted:
+                continue
             if name in names or not 0 <= fold < n_folds or c["split"] != f"fold_{fold}":
                 raise ValueError(f"Duplicate case or invalid fold: {name}")
             names.add(name)
@@ -408,6 +430,7 @@ def build_or_load_fold_plan(
     plan = {
         "schema": FOLD_PLAN_SCHEMA,
         "sa_sources": sources,
+        "sa_admission": sa_admission,
         "cocoanet_audit": cocoa,
         "selection": selection,
         "wake_mode": wake_mode,
@@ -416,6 +439,8 @@ def build_or_load_fold_plan(
         "total_clean_cases": sum(map(len, fold_cases.values())),
         "excluded_by_dataset": excluded_by_ds,
         "fold_stats": {k: dict(v) for k, v in fold_stats.items()},
+        "fold_entities": {k: {ds: len({r["geom_entity"] for r in rows if r["dataset"] == ds})
+                              for ds in fold_stats[k]} for k, rows in fold_cases.items()},
         "ent_to_fold": ent_to_fold,
         "folds": {
             f"fold_{k}": [str(e["case_name"]) for e in fold_cases[f"fold_{k}"]]
@@ -515,22 +540,16 @@ def _build_fold_specs(
     specs: list[AeroCaseSpec] = []
     fold_failures: list[dict[str, str]] = []
     mesh_cache_root = out_dir / "mesh_cache"
-    if plan.get("sa_sources"):
-        sa_dir = Path(__file__).resolve().parents[2] / "S-A RANS"
-        if str(sa_dir) not in sys.path:
-            sys.path.insert(0, str(sa_dir))
-        from ingest_to_dpanel import ingest_sa_rans_results
+    simple_loaders = {}
+    if plan.get("sa_sources") and "multiwing_sa_rans" in wanted_datasets:
         for source in plan["sa_sources"]:
-            manifest = Path(source["manifest"])
-            if file_sha256(manifest) != source["sha256"]:
-                raise ValueError("S-A manifest changed after planning")
-            accepted, rejected = ingest_sa_rans_results(
-                manifest_path=manifest, results_dir=Path(source["results"]),
-                case_filter=wanted_names, split_filter=f_key, return_rejected=True)
+            accepted, rejected = _read_sa_source(source, case_filter=wanted_names, split_filter=f_key)
             specs.extend(accepted)
             for row in rejected:
                 reasons = [k for k, g in row["gates"].items() if not g["passed"]]
                 print(f"[sa_rans] excluded {row['case_id']}: {row.get('reason') or reasons}")
+        if {s.case_name for s in specs} != {n for n in wanted_names if case_meta[n]["dataset"] == "multiwing_sa_rans"}:
+            raise ValueError("S-A admission changed after planning")
 
     if plan.get("cocoanet_audit") and "cocoanet" in wanted_datasets:
         from tools.neural.cocoanet_io import build_cocoanet_specs
@@ -694,10 +713,7 @@ def _build_fold_specs(
         ow_warm_tasks: list[tuple[str, np.ndarray, np.ndarray, float, str, str, str]] = []
         seen_ow: set[str] = set()
         for sp in DATASET_RAW_SPLITS["optiwing3d"]:
-            try:
-                raw_specs, _ = build_optiwing3d_specs(ow_root, sp)
-            except ValueError:
-                continue
+            raw_specs, _ = build_optiwing3d_specs(ow_root, sp)
             kept = [s for s in raw_specs if s.case_name in wanted_names]
             if not kept:
                 continue
@@ -726,7 +742,7 @@ def _build_fold_specs(
                             s.geom_name,
                             sp,
                         ))
-                s.mesh_loader = (lambda p=cp: _load_simple_npz_mesh(p))
+                s.mesh_loader = simple_loaders.setdefault(cp, lambda p=cp: _load_simple_npz_mesh(p))
                 em = dict(s.extra_meta or {})
                 em["orig_split"] = sp
                 em["orig_case_name"] = s.case_name
@@ -758,10 +774,7 @@ def _build_fold_specs(
             from tools.neural.external_adapters import _mf_vortexnet_pkl_meta
             mv_pkl_meta = _mf_vortexnet_pkl_meta(mv_root)
         for sp in DATASET_RAW_SPLITS["mf_vortexnet"]:
-            try:
-                raw_specs, _ = build_mf_vortexnet_specs(mv_root, sp)
-            except ValueError:
-                continue
+            raw_specs, _ = build_mf_vortexnet_specs(mv_root, sp)
             for s in raw_specs:
                 if s.case_name not in wanted_names:
                     continue
@@ -783,7 +796,7 @@ def _build_fold_specs(
                             s.geom_name,
                             sp,
                         ))
-                s.mesh_loader = (lambda p=cp: _load_simple_npz_mesh(p))
+                s.mesh_loader = simple_loaders.setdefault(cp, lambda p=cp: _load_simple_npz_mesh(p))
                 em["orig_split"] = sp
                 em["orig_case_name"] = s.case_name
                 em["scheme"] = "CFD_VortexNet"
@@ -925,6 +938,8 @@ def _write_unified_manifest(
                 "shards": [],
             }
 
+        fold_manifests[fk]["planned_by_dataset"] = dict(Counter(
+            plan["case_meta"][cn]["dataset"] for cn in plan["folds"][fk]))
     split_hash = hashlib.sha256(json.dumps(fold_geoms_map, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     fp_info = precompute_config_fingerprint({
         "builder": "build_track1_cv5_v1", "seed": seed,
@@ -979,6 +994,7 @@ def main() -> None:
     parser.add_argument("--shard-size", type=int, default=128)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--overwrite-plan", action="store_true")
+    parser.add_argument("--plan-only", action="store_true", help="Freeze all source folds without launching DPanel")
     parser.add_argument("--num-threads", type=int, default=2)
     # Internal subprocess worker flags
     parser.add_argument("--worker-fold", type=int, default=-1)
@@ -1020,10 +1036,14 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     if args.max_geometries_per_fold < 0 or (args.datasets and "cocoanet" in args.datasets and not args.cocoanet_audit):
         parser.error("Require a nonnegative geometry limit and a wall audit when selecting COCOANet")
+    if args.overwrite_plan and (args.out / "shards").exists():
+        parser.error("Cannot repartition a populated library; use a fresh directory")
     plan = build_or_load_fold_plan(args.data_root, args.out, seed=args.seed, overwrite=args.overwrite_plan,
                                    sa_sources=args.sa_source, wake_mode=args.wake_mode,
                                    cocoanet_audit=args.cocoanet_audit, datasets=args.datasets or (),
                                    max_geometries_per_fold=args.max_geometries_per_fold)
+    if args.plan_only:
+        return
 
     for f_idx in args.folds:
         f_key = f"fold_{f_idx}"

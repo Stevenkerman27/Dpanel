@@ -492,6 +492,7 @@ def build_optiwing3d_specs(
                 tap_content_hash=tap_hash,
                 extra_meta={
                     "geom_entity": f"ow3d_case_{cn_i:04d}",
+                    "shape_key": _stable_bytes_hash16(c_arr.tobytes(), s_arr.tobytes()),
                     "case_num": cn_i,
                     "slice_num": sn_i,
                     "initial": int(initials[i]),
@@ -696,6 +697,7 @@ def build_mf_vortexnet_specs(
                     extra_meta={
                         "geom_entity": gname,
                         "sweep_deg": sw,
+                        "shape_key": f"{sw}:{naca}:{gm['c_root']}:{gm['b_half']}",
                         "naca": naca,
                         "xbar": float(gm["xbar"]),
                     },
