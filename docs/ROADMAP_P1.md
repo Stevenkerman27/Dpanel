@@ -221,7 +221,8 @@
 - [x] **P3 原型审计**：[神经架构、标签、未见几何及切换成本](../verification/neural/README.md)。
 - [x] **P3 半模实现复审**：[Gmsh 几何、DPanel 出口、标签、VJP 选模与回退成本](../verification/neural/README.md)。
 - [x] **RANS 采样复审**：[真实测点覆盖、工况配对、入库缺口和外部数据](../verification/neural/README.md#rans-coverage)。
-- [ ] **本机 RANS 接入**：打通湿壁标签到训练损失，验证推进工况隔离、最终收敛状态与分折统计，再按实际覆盖补点。
+- [x] **本机 RANS 接入**：真实湿壁标签走通自由尾迹分折、修正头与纯 RANS 直接训练；已核对开关桨、最终收敛、未配对隔离、采点均衡和结果复用。见[实验记录](../models/rans_head/experiment_records.md)。
+- [ ] **多翼有效覆盖**：在新构型上验证成对试验；处理受阻的自由尾迹与外部数据参考量，按可用配对/小时决定扩库。
 - [x] **研发与验收原则**：白盒求解器与 P3 共用[研发判断与自我审查原则](../AGENTS.md#研发判断与自我审查原则)，按风险和用途区分日常迭代与正式验收。
 - [x] **半模效率定位**：[本机 Gmsh、白盒伴随、正式 Fast 权重与展向统计复用对照](../verification/neural/README.md)。
 - [x] **v9 纯几何半模复审**：[前次修复复验、拓扑反例、全自由尾迹与 PRO 6000 制标预算](../verification/neural/README.md#v9-review)。

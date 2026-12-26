@@ -1,6 +1,6 @@
-# Multi-Wing Pure-Airframe S-A RANS Pipeline (STAR-CCM+ 2602 -> DPanel)
+# Multi-Wing S-A RANS Pipeline (STAR-CCM+ 2602 → DPanel)
 
-Turnkey gap-filling DoE, meshing, batch automation, and DPanel ingestion pipeline for **25 `freeAss` multi-wing/multi-body geometries × 4 AoAs = 100 S-A RANS snapshots**.
+`manifest_100_cases.json` 是 25 架 × 4 迎角的关桨计划。新补点走 `rans_ops.py sample`，带桨构型默认生成同一盘区网格的关/开桨对。已通过审计和进入训练的数量见 [状态](../STATUS.md)，复核与实验入口见 [§11](../verification/neural/README.md#rans-coverage)。
 
 ## Strict Conventions & Physics Specs
 
@@ -21,26 +21,26 @@ Turnkey gap-filling DoE, meshing, batch automation, and DPanel ingestion pipelin
 
 ## Gap-Filling DoE (`doe_gap_sampler.py`, `doe_gap_report.json`)
 
-Two-stage **Conditional MaxPro** (Joseph, Gul & Ba 2015, *Biometrika*) conditioned on the existing 13,234-case single-body RANS database $\mathcal{D}_0$ + **DPanel Fixed-Wake + 3D Göthert Subcritical Envelope** (`q0.98(M_loc) <= 0.90`):
+Historical plan: two-stage Conditional MaxPro conditioned on **synthetic marginal anchors**, not observed joint coverage; fixed wake was used only for screening. Production labels use free filaments.
 
 - **10 multi-component families**: `canard_layout` (3), `three_surface_layout` (3), `conventional_wing_prop` (2), `conventional_center_prop` (2), `t_tail_layout` (2), `v_tail_layout` (2), `strut_braced_multi_prop` (3), `box_joined_wing` (3), `twin_boom_bridge` (3), `twin_fuselage` (2).
 - **Void coverage**: `25/25` multi-component (`I_wake > 0.09`), `25/25` `AR > 5` (`5.19..14.23`, median `8.52`), `48` cases at $M \ge 0.50$ (`24` at $\alpha < 2^\circ$), `52` cases at $\log_{10} Re \le 6.25$.
 - **Honest limit**: `B03` (`M=0.502, α=4.5°`) has predicted `q0.98(M_loc) = 0.912` (still below the `0.95` shock gate); sharp-LE nose triangles (`<0.5%` area) can spike inviscid `q0.995` (e.g. `D01` `1.539`), re-checked by actual RANS `q0.995(M_loc) < 0.95` at ingestion.
 
-## Verified `D01` Wall-Resolved `y+ = 1.0` Run (`979,458` Cells, `17` Layers, `10°` Wake Spread)
+## Legacy `D01` Wall-Resolved `y+ = 1.0` exports (`979,458` Cells, `17` Layers, `10°` Wake Spread)
 
 | AoA | Iters (L1) | `CL` | `CD` (`p` / `f`) | `CMy` | `mean(y+)` | `q99(y+)` | `y+ < 1` | `buf [3,30]` | `q995(M)` |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `-2.5°` | `640` (`true`) | `+0.05504` | `0.05874` (`0.04599`/`0.01275`) | `+0.45064` | `0.806` | `1.23` | `86.7%` | `0.43%` | `0.7195` |
-| `0.0°` | `560` (`true`) | `+0.28190` | `0.05294` (`0.03914`/`0.01379`) | `+0.61793` | `0.838` | `1.40` | `86.9%` | `0.52%` | `0.7322` |
+| `0.0°` | `560` (`false`) | `+0.28190` | `0.05294` (`0.03914`/`0.01379`) | `+0.61793` | `0.838` | `1.40` | `86.9%` | `0.52%` | `0.7322` |
 | `+3.0°` | `540` (`true`) | `+0.55267` | `0.05830` (`0.04424`/`0.01407`) | `+0.76480` | `0.841` | `1.45` | `88.3%` | `0.55%` | `0.8024` |
-| `+5.5°` | `480` (`true`) | `+0.78368` | `0.07224` (`0.05841`/`0.01382`) | `+0.83599` | `0.828` | `1.45` | `92.3%` | `0.55%` | `0.8868` |
+| `+5.5°` | `480` (`false`) | `+0.78368` | `0.07224` (`0.05841`/`0.01382`) | `+0.83599` | `0.828` | `1.45` | `92.3%` | `0.55%` | `0.8868` |
 
-All 4 snapshots pass all 6 ingestion gates (`accepted=4, rejected=0`, re-integration error `<= 0.59%`, `Cf · n` RMS `~2.5e-14`, 7-pt quadrature projection error `~5e-12`).
+Final-window recheck rejects 0° and 5.5° despite the old pre-averaging flags. The two remaining snapshots are usable for direct RANS supervision; both free wakes hit a wall constraint.
 
 ## Files
 
-- `standalone_geom_sampler.py` — **zero-`freeAss` independent sampler**: 18D Kulfan CST airfoil synthesizer + 9 continuous positive-`y` multi-wing/multi-body/actuator-disk topologies + 10D DPanel-projected Conditional MaxPro & `hybrid_active` (70% MaxPro + 30% uncertainty) acquisition.
+- `standalone_geom_sampler.py` — 18D CST, 8 multi-surface families by default (`--include-bwb` adds blended wings). `i_wake` estimates downstream span overlap discounted by vertical distance, not CFD interference. Mach and log(Re) enter the 10D selection; incidences are scheduled separately.
 - `rans_ops.py` & `.agents/skills/sa-rans-manager/SKILL.md` — unified operations CLI (`status`/`sample`/`mesh`/`solve`/`audit`) and `Gemini Neon (High)` subagent SOP.
 - `doe_gap_sampler.py` / `doe_gap_report.json` — legacy `freeAss`-backed Conditional MaxPro two-stage sampler and quantified void-filling report.
 - `generate_multiwing_campaign.py` — samples `freeAss` (read-only), exports meter-scaled positive-`y` blunt-TE `.step` + sharp-TE DPanel `_dpanel_half.npz`, supports `--refresh-steps-only` and `--refresh-prism-only`, writes `manifest_100_cases.{json,csv}`.
@@ -51,7 +51,20 @@ All 4 snapshots pass all 6 ingestion gates (`accepted=4, rejected=0`, re-integra
 - `run_starccm_batch.py` — resumable batch launcher (`--mesh-only`, `--use-meshed-sim`, `--mode by-geometry|per-case`, `--geoms`, `--fold`, `--shard i/N`, `--np 14`).
 - `ingest_to_dpanel.py` — 6 physical sanity gates (`converged_l1`, `mean(y+) <= 2.0` & `area_frac(3 <= y+ <= 30) <= 5%`, `volume_cell_count <= 3,000,000`, `q0.995(M_loc) < 0.95`, 2% wet-wall force re-integration, `Cf · n ~ 0`, load-preserving projection).
 
-## Commands
+## 新批次入口
+
+从仓根运行，使用项目环境。例如先建一架串列翼的开关桨对照，确认求解分组，命令本身不启动 STAR：
+
+```powershell
+C:/Users/zyx20/anaconda3/envs/myml/python.exe -B 'S-A RANS/rans_ops.py' sample --count 1 --prop-fraction 1 --aoas=-2,8 --out-dir runs/scratch/sa_multi_check
+C:/Users/zyx20/anaconda3/envs/myml/python.exe -B "S-A RANS/rans_ops.py" solve --manifest runs/scratch/sa_multi_check/manifest_standalone.json --results-dir runs/scratch/sa_multi_check/results --dry-run
+```
+
+- `--count` 为构型数，`--prop-fraction` 是候选池装桨概率，入选后每架带桨构型每角有两次求解。核对清单的实际工况数再排产。清单中的几何文件路径相对清单目录；同一族和种子稳定同折。中心盘只允许无旋等效；同一来流下按整盘计算系数，半域报告半推力。
+- 无模型分歧默认按覆盖选样。用同一参数加 `--pool-only` 导出候选；重跑可传 `--scores`，格式 `{"geom_id": {"uncertainty_score": 0.4, "q98_local_mach": 0.7}}`，键替换为实际 ID。仅用训练侧预测，确保同一批参数和来流；`hybrid_active` 要求每条合格候选都有有限且总体不恒定的分歧。未提供局部马赫数记为未筛查。可传 `--anchors`：每行含 `split="train"`、`accepted=true` 和完整 `descriptors` 的 JSON 数组，来源和隔离须由生成者核实。
+- `mesh` 和 `solve` 指向同一清单、网格目录；换来流/网格设置另用目录。求解仅在其余条件相同时跨迎角暖启动。自动续跑校验网格、宏、工况、收敛档与结果；无凭据的旧网格/旧结果保留，不能静默当成新配置成功，另指定空目录。旧结果仍可独立审计后入库。批量返回值非零要核查失败明细；screening 不入库。
+
+## Historical campaign commands
 
 ```powershell
 # 1. Generate 25-geom / 100-snapshot Conditional MaxPro campaign
@@ -72,7 +85,7 @@ C:/Users/zyx20/anaconda3/envs/myml/python.exe -B -m pytest test/test_sa_rans_pip
 
 ## Orchestration Recommendation
 
-**Hybrid mode** is optimal: run the deterministic `by-geometry` warm-start script (`run_starccm_batch.py --use-meshed-sim --resume --np 16`) for execution (zero LLM token cost, exact reproducibility, automatic 6-gate triage into `batch_status.json`/`failed_cases.json`), and invoke a subagent on-demand **only** to diagnose specific failures listed in `failed_cases.json`.
+Inspect the mesh and audit before solving; the production builder and training commands are recorded in [experiment_records.md](../models/rans_head/experiment_records.md).
 
 ## RANS 收敛判据与文献精度参考
 

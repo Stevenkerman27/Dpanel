@@ -1,6 +1,25 @@
 # Panel → RANS 修正头（$F_a$）实验记录
 
-更新：2026-12-25。本目录存放 `AphynityCorrectionNet` 与对照基线 `DirectAeroNet` 的所有训练实验权重（`best.pt`）、指标（`metrics.json`）、日志（`train.log`）与可视化图表（`*.png`）。
+更新：2026-12-26。本目录存放 `AphynityCorrectionNet` 与对照基线 `DirectAeroNet` 的所有训练实验权重（`best.pt`）、指标（`metrics.json`）、日志（`train.log`）与可视化图表（`*.png`）。
+
+## 20261226_rans_workflow · 多翼实数连通性（非泛化测试）
+
+输入：本机 D01 主清单、A04 两个试验清单。8 个真实导出中最终窗口合格 5 个，分属 2 架。D01 两个合格角的自由尾迹均为 `blocked_wall`（合计约 88 s）；按已审计 RANS 可用，进入非蒸馏 Direct 一轮，标准配对加载拒收。A04 三条自由尾迹均成功（合计约 118 s），完成修正头一轮。8° 同网格、同机体面元压力，开桨盘特征非零，关桨为零。非零 Mach 不把盘塞进白盒；v5 须显式携带滑流。小样本跳过风险拟合，未评估跨构型精度、速度目标或权重策略收益。
+
+下列为 PowerShell 复现命令（项目根；选空闲卡，线程按 AGENTS.md 限制；复验使用新输出目录）。每次只指定一折的已完成单构型，其余未求解不计成功。训练均为 CPU 单轮 `one_fold_overfit`，指标不作外推。
+
+```powershell
+$env:OMP_NUM_THREADS='2'
+$env:MKL_NUM_THREADS='2'
+$env:OPENBLAS_NUM_THREADS='2'
+$env:CUDA_VISIBLE_DEVICES='0'
+C:/Users/zyx20/anaconda3/envs/myml/python.exe -B -u -m tools.neural.build_track1_cv5 --data-root "S-A RANS" --out models/rans_head/20261226_rans_workflow/fold0 --folds 0 --workers 1 --mesh-workers 2 --sa-source "S-A RANS/manifest_100_cases.json" "S-A RANS/results" --sa-source "S-A RANS/pilot_propon/manifest_A04_propon.json" "S-A RANS/pilot_propon/results_propon" --sa-source "S-A RANS/pilot_propon/manifest_A04_propoff.json" "S-A RANS/pilot_propon/results_propoff"
+C:/Users/zyx20/anaconda3/envs/myml/python.exe -B -u -m tools.neural.build_track1_cv5 --data-root "S-A RANS" --out models/rans_head/20261226_rans_workflow/fold3 --folds 3 --workers 1 --mesh-workers 2 --sa-source "S-A RANS/manifest_100_cases.json" "S-A RANS/results" --sa-source "S-A RANS/pilot_propon/manifest_A04_propon.json" "S-A RANS/pilot_propon/results_propon" --sa-source "S-A RANS/pilot_propon/manifest_A04_propoff.json" "S-A RANS/pilot_propon/results_propoff"
+C:/Users/zyx20/anaconda3/envs/myml/python.exe -B -u -m tools.neural.train_direct --unified-manifest models/rans_head/20261226_rans_workflow/fold0/unified_cv5_manifest.json --cv-mode one_fold_overfit --fold 0 --feature-version v5 --epochs 1 --batch 3 --width 32 --out models/rans_head/20261226_rans_workflow/direct --device cpu
+C:/Users/zyx20/anaconda3/envs/myml/python.exe -B -u -m tools.neural.train_correction --unified-manifest models/rans_head/20261226_rans_workflow/fold3/unified_cv5_manifest.json --cv-mode one_fold_overfit --fold 3 --feature-version v5 --epochs 1 --batch 3 --width 32 --out models/rans_head/20261226_rans_workflow/correction --device cpu
+```
+
+后续：在同一组训练/验证构型、同样更新数下，比较现有来源温度采样和加 `--balance-geometry` 的结果。稀疏测点损失已经改为按主插值面聚合再按案例平均，旧配置的测点损失值不能直接横比。外部数据仅做了 [原始表面检查](../../verification/neural/README.md#rans-coverage)，未加入这两次训练。
 
 ## 20261224_track1_v4_fold0_overfit · Track 1 固定尾迹 + DRY `SurfaceOperatorTrunk` + `features_v4` 单折过拟合（`is_oof=False`）
 
