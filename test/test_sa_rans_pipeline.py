@@ -530,6 +530,48 @@ def test_conv_tier_serialization_and_defaults(manifest: dict, tmp_path: Path) ->
         assert "case.decouple_std_propon=" in txt
 
 
+def test_sa_paired_conditions_and_mesh_reuse(manifest, tmp_path):
+    from types import SimpleNamespace
+    b = _load_sa_module("sa_batch_pairs", "run_starccm_batch.py")
+    c = manifest["cases"][0]
+    on = dict(c, prop_active=True, pure_airframe=False, case_id="on")
+    opts = dict(sa_dir=SA_DIR, results_dir=tmp_path, macro_path=b.DEFAULT_MACRO,
+                starccm_exe="starccm+", np_cores=2)
+    with pytest.raises(ValueError, match="non-incidence"):
+        b.build_starccm_geometry_command([c, on], **opts)
+    with pytest.raises(ValueError, match="non-incidence"):
+        b.build_starccm_geometry_command([c, dict(c, mach=0.71)], mesh_only=True, **opts)
+    b.build_starccm_geometry_command([c, on], mesh_only=True, **opts)
+    args = SimpleNamespace(meshes_dir=tmp_path, macro=b.DEFAULT_MACRO, farfield_mult=30,
+                           wake_spread_deg=5, target_cells=1000000, max_cells=3000000)
+    gid = c["geom_id"]
+    d = tmp_path / gid
+    d.mkdir()
+    (d / f"{gid}_meshed.sim").write_bytes(bytes(2000))
+    (d / f"{gid}_mesh_audit.json").write_text(json.dumps({"geom_id": gid, "x": "a"*80}))
+    b._atomic_write_json(d / "mesh_signature.json", {"signature": b._mesh_signature(c, args, SA_DIR)})
+    b._check_mesh(on, args, SA_DIR)
+    args.wake_spread_deg = 10
+    with pytest.raises(ValueError, match="incompatible mesh"):
+        b._check_mesh(c, args, SA_DIR)
+
+
+def test_sa_center_disk_and_acquisition():
+    sg = _load_sa_module("sa_sampler_pairs", "standalone_geom_sampler.py")
+    from sa_freestream import compute_freestream_si
+    entry = sg.sample_standalone_aircraft("three_surface", seed=20261226, prop_mode="center_pusher",
+                                          ct_aircraft=0.075, flow=(0.4, 2e6))
+    fs = compute_freestream_si(0.4, 2e6, entry["ref_chord"])
+    disk = entry["prop_disks"][0]
+    assert 2 * disk["target_thrust_half_n"] == pytest.approx(0.075 * fs["q_inf_Pa"] * entry["ref_area"])
+    assert disk["kq"] == 0 and not entry["dpanel_disks"][0]["swirl"]
+    assert set(sg.DESCRIPTOR_KEYS_10D) <= entry["descriptors"].keys()
+    with pytest.raises(ValueError, match="uncertainty_score"):
+        sg.select_gap_candidates_standalone([entry], 1, mode="hybrid_active")
+    with pytest.raises(ValueError, match="eligible"):
+        sg.select_gap_candidates_standalone([dict(entry, q98_local_mach=1.1)], 1)
+
+
 def test_standalone_geom_sampler_and_rans_ops_status() -> None:
     import subprocess
     from panel.universal_mesher import eval_kulfan_cst, mesh_geometry_universal

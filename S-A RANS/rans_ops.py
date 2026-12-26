@@ -11,6 +11,8 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import math
 import json
 import subprocess
 import sys
@@ -38,6 +40,7 @@ def _summarize_status(
     *,
     fold: int = -1,
 ) -> dict[str, Any]:
+    from ingest_to_dpanel import final_l1_passed
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     cases = list(manifest.get("cases", []))
     if fold >= 0:
@@ -64,7 +67,7 @@ def _summarize_status(
     pending = []
     l1_ok = 0
     buf_ok = 0
-    max_buf = 0.0
+    max_buf = None
     for c in cases:
         cid = str(c["case_id"])
         lp = results_dir / cid / f"{cid}_loads.json"
@@ -73,13 +76,13 @@ def _summarize_status(
             doc = json.loads(lp.read_text(encoding="utf-8"))
             conv = doc.get("convergence", {})
             diag = doc.get("diagnostics", {})
-            is_l1 = bool(conv.get("converged_l1", False))
-            buf_f = float(diag.get("area_frac_buffer_3_to_30", 0.0))
-            if is_l1:
-                l1_ok += 1
-            if buf_f <= 0.05:
-                buf_ok += 1
-            max_buf = max(max_buf, buf_f)
+            is_l1 = final_l1_passed(conv)
+            l1_ok += int(is_l1)
+            raw = diag.get("area_frac_buffer_3_to_30")
+            buf_f = float(raw) if raw is not None and 0 <= float(raw) <= 1 else None
+            if buf_f is not None:
+                buf_ok += int(buf_f <= 0.05)
+                max_buf = max(max_buf or 0.0, buf_f)
             solved.append({
                 "case_id": cid,
                 "geom_id": str(c["geom_id"]),
@@ -120,12 +123,14 @@ def _cmd_status(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(rep, indent=2))
     else:
+        buf = rep["max_buffer_3_30_area_frac"]
+        buf_text = "unknown" if buf is None else f"{100*buf:.2f}%"
         print(
             f"[RANS STATUS] geoms={rep['n_meshed']}/{rep['n_geometries']} meshed | "
             f"cases={rep['n_solved']}/{rep['n_cases_total']} solved | "
             f"L1={rep['l1_converged']}/{rep['n_solved']} | "
             f"buf[3,30]<=5%={rep['yplus_buffer_le_5pct']}/{rep['n_solved']} "
-            f"(max={100*rep['max_buffer_3_30_area_frac']:.2f}%) | "
+            f"(max={buf_text}) | "
             f"failures={rep['n_logged_failures']}"
         )
         if rep["mesh_missing"]:
@@ -142,21 +147,29 @@ def _cmd_sample(args: argparse.Namespace) -> int:
     )
     from panel.universal_mesher import mesh_geometry_universal
     from standalone_geom_sampler import (
-        STANDALONE_FAMILIES,
+        DESCRIPTOR_KEYS_10D, STANDALONE_FAMILIES,
         sample_standalone_aircraft,
         select_gap_candidates_standalone,
     )
 
+    if args.count < 1 or not 0 <= args.prop_fraction <= 1:
+        raise ValueError("Invalid count or prop fraction")
+    aoas = tuple(float(a) for a in args.aoas.split(",") if a.strip())
+    if (not aoas or not all(math.isfinite(a) for a in aoas)
+            or len({round(a, 6) for a in aoas}) != len(aoas)):
+        raise ValueError("Need distinct finite incidences (6 decimals)")
     out_dir: Path = args.out_dir
     geom_dir = out_dir / "geometries"
     geom_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
 
     pool: list[dict[str, Any]] = []
-    n_pool = max(args.count * 2, args.count + 2)
+    allowed = [f for f in STANDALONE_FAMILIES if args.include_bwb or f != "bwb_blended"]
+    n_pool = max(args.count * 2, len(allowed))
+    families = rng.permutation(allowed).tolist()
     prop_choices = ("wing_tractor", "tip_tractor", "center_pusher", "multi_prop")
     for i in range(n_pool):
-        fam = STANDALONE_FAMILIES[i % len(STANDALONE_FAMILIES)]
+        fam = families[i % len(families)]
         use_prop = (rng.random() < args.prop_fraction)
         pm = str(rng.choice(prop_choices)) if use_prop else "none"
         mach = float(rng.uniform(0.18, 0.58))
@@ -164,19 +177,39 @@ def _cmd_sample(args: argparse.Namespace) -> int:
         cand = sample_standalone_aircraft(
             fam, seed=int(args.seed) + i * 17, prop_mode=pm,
             ct_aircraft=(float(rng.uniform(0.05, 0.10)) if use_prop else 0.0),
-            u_inf=mach * 340.3,
+            flow=(round(mach, 4), float(round(re_val, -3))),
         )
         cand["mach"] = round(mach, 4)
         cand["reynolds"] = float(round(re_val, -3))
-        cand["descriptors"]["log10_re"] = math.log10(re_val) if "math" in globals() else float(np.log10(re_val))
         pool.append(cand)
 
-    chosen, acq_rep = select_gap_candidates_standalone(pool, args.count, mode=args.mode, seed=args.seed)
+    catalog = [{k: v for k, v in c.items() if k != "geometry3d"} for c in pool]
+    if args.pool_only:
+        (out_dir / "candidate_pool.json").write_text(json.dumps(catalog, indent=2), encoding="utf8")
+        return 0
+    if args.scores:
+        scores = json.loads(args.scores.read_text(encoding="utf8"))
+        for c in pool:
+            row = scores.get(c["geom_id"], {})
+            for key in ("uncertainty_score", "q98_local_mach"):
+                if key in row:
+                    c[key] = float(row[key])
+    anchors = []
+    if args.anchors:
+        anchors = json.loads(args.anchors.read_text(encoding="utf8"))
+        if not all(a["split"] == "train" and a["accepted"] is True and
+                   all(math.isfinite(float(a["descriptors"][k])) for k in DESCRIPTOR_KEYS_10D)
+                   for a in anchors):
+            raise ValueError("Expected complete, accepted training anchors")
+    chosen, acq_rep = select_gap_candidates_standalone(
+        pool, args.count, existing_anchors=anchors, mode=args.mode, seed=args.seed)
+    acq_rep.update(seed=args.seed, prop_fraction=args.prop_fraction, include_bwb=args.include_bwb)
     geoms_meta = []
     cases_meta = []
-    aoas = tuple(float(a) for a in args.aoas.split(",") if a.strip())
     for idx, entry in enumerate(chosen):
         gid = entry["geom_id"]
+        identity = f"{entry['family']}:{entry['seed']}"
+        fold = int(hashlib.sha256(identity.encode()).hexdigest(), 16) % 5
         slot = f"S{idx+1:02d}"
         step_p = geom_dir / f"{gid}.step"
         npz_p = geom_dir / f"{gid}_dpanel_half.npz"
@@ -192,8 +225,10 @@ def _cmd_sample(args: argparse.Namespace) -> int:
             "geom_id": gid,
             "slot": slot,
             "family": entry["family"],
-            "cv_fold": idx % 5,
-            "split": f"fold_{idx % 5}",
+            "cv_fold": fold,
+            "split": f"fold_{fold}",
+            "mach": entry["mach"],
+            "reynolds": entry["reynolds"],
             "prop_mode": entry["prop_mode"],
             "descriptors": entry["descriptors"],
             "airfoil_root_cst18": entry["airfoil_root_cst18"],
@@ -204,40 +239,28 @@ def _cmd_sample(args: argparse.Namespace) -> int:
             "half_model": True,
             "symmetry": True,
             "symmetry_factor": 2.0,
-            "step_file": str(step_p),
-            "dpanel_npz": str(npz_p),
+            "step_file": step_p.relative_to(out_dir).as_posix(),
+            "dpanel_npz": npz_p.relative_to(out_dir).as_posix(),
             "step_diagnostics": step_info,
             "dpanel_mesh_diagnostics": npz_info,
             "prop_disks": entry["prop_disks"],
             "dpanel_disks": entry["dpanel_disks"],
         }
         geoms_meta.append(g_rec)
-        for alpha in aoas:
-            cid = f"{gid}_a{alpha:+05.1f}".replace("+", "p").replace("-", "m").replace(".", "d")
-            cases_meta.append({
-                "case_id": cid,
-                "geom_id": gid,
-                "slot": slot,
-                "family": entry["family"],
-                "cv_fold": idx % 5,
-                "split": f"fold_{idx % 5}",
-                "alpha_deg": alpha,
-                "mach": entry["mach"],
-                "reynolds": entry["reynolds"],
-                "airframe_extent_m": entry["airframe_extent_m"],
-                **fs,
-                "ref_area": entry["ref_area"],
-                "ref_chord": entry["ref_chord"],
-                "ref_point": entry["ref_point"],
-                "half_model": True,
-                "symmetry": True,
-                "symmetry_factor": 2.0,
-                "step_file": str(step_p),
-                "dpanel_npz": str(npz_p),
-                "prop_active": bool(entry["prop_disks"]),
-                "prop_disks": entry["prop_disks"],
-                "dpanel_disks": entry["dpanel_disks"],
-            })
+        common = {k: g_rec[k] for k in (
+            "geom_id", "slot", "family", "cv_fold", "split", "mach", "reynolds", "ref_area",
+            "ref_chord", "ref_point", "half_model", "symmetry", "symmetry_factor",
+            "step_file", "dpanel_npz", "prop_disks", "dpanel_disks")}
+        flow_id = f"M{entry['mach']:.4f}_Re{entry['reynolds']:.0f}".replace(".", "d")
+        for active in ((False, True) if entry["prop_disks"] else (False,)):
+            state = "on" if active else "off"
+            for alpha in aoas:
+                angle = f"{alpha:+.6f}".replace("+", "p").replace("-", "m").replace(".", "d")
+                cases_meta.append({
+                    **common, **fs, "case_id": f"{gid}_{flow_id}_{state}_a{angle}",
+                    "alpha_deg": alpha, "airframe_extent_m": entry["airframe_extent_m"],
+                    "prop_active": active, "pure_airframe": not active,
+                })
 
     manifest_out = out_dir / "manifest_standalone.json"
     manifest_out.write_text(json.dumps({
@@ -313,6 +336,9 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         if not (cdir / f"{cid}_loads.json").is_file():
             continue
         ev = ingest_to_dpanel.evaluate_case_gates(c, cdir, sa_dir=sa_dir)
+        if ev.get("convergence_tier") == "screening":
+            ev["passed"] = False
+            ev.setdefault("gates", {})["training_tier"] = {"passed": False}
         rec = {
             "case_id": cid,
             "passed": bool(ev.get("passed", False)),
@@ -349,6 +375,10 @@ def main() -> int:
     p_sa.add_argument("--count", type=int, default=4)
     p_sa.add_argument("--prop-fraction", type=float, default=0.35)
     p_sa.add_argument("--mode", choices=("physics_maxpro", "hybrid_active"), default="physics_maxpro")
+    p_sa.add_argument("--include-bwb", action="store_true", help="Also sample blended single wings")
+    p_sa.add_argument("--anchors", type=Path, help="Accepted training-only descriptor rows (JSON)")
+    p_sa.add_argument("--scores", type=Path, help="Training-side model scores keyed by candidate ID")
+    p_sa.add_argument("--pool-only", action="store_true", help="Export candidates for scoring without meshing")
     p_sa.add_argument("--aoas", type=str, default="-2,4,10,15")
     p_sa.add_argument("--seed", type=int, default=20261226)
     p_sa.add_argument("--out-dir", type=Path, default=SA_DIR / "standalone_batch")

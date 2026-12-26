@@ -202,6 +202,27 @@ def _check_and_orient_normals(
     return surf, l_pos, err_pos, False
 
 
+def final_l1_passed(conv: dict[str, Any]) -> bool:
+    # Gate 1: Unified DPanel L1 sliding-window-mean convergence (with legacy Cauchy fallback)
+    if "converged_l1" in conv:
+        cauchy_ok = bool(conv["converged_l1"])
+    else:
+        cauchy_ok = bool(conv.get("converged_cauchy", False))
+        if "cl_asymptotic_satisfied" in conv:
+            cauchy_ok = cauchy_ok and bool(conv["cl_asymptotic_satisfied"])
+        if "cd_asymptotic_satisfied" in conv:
+            cauchy_ok = cauchy_ok and bool(conv["cd_asymptotic_satisfied"])
+
+    # Legacy exports can carry a pre-averaging convergence flag and final statistics.
+    ranges, tol = conv.get("l1_range"), conv.get("l1_tol")
+    if ranges is not None or tol is not None:
+        cauchy_ok = cauchy_ok and all(
+            0 <= float((ranges or {}).get(k, -1)) <= float((tol or {}).get(k, -1))
+            for k in ("CL", "CD", "CM_y")
+        )
+    return cauchy_ok
+
+
 def evaluate_case_gates(
     case_meta: dict[str, Any],
     case_dir: Path,
@@ -238,29 +259,13 @@ def evaluate_case_gates(
     ref_point = tuple(float(v) for v in case_meta["ref_point"])
     alpha_deg = float(case_meta["alpha_deg"])
 
-    # Gate 1: Unified DPanel L1 sliding-window-mean convergence (with legacy Cauchy fallback)
-    if "converged_l1" in conv:
-        cauchy_ok = bool(conv["converged_l1"])
-    else:
-        cauchy_ok = bool(conv.get("converged_cauchy", False))
-        if "cl_asymptotic_satisfied" in conv:
-            cauchy_ok = cauchy_ok and bool(conv["cl_asymptotic_satisfied"])
-        if "cd_asymptotic_satisfied" in conv:
-            cauchy_ok = cauchy_ok and bool(conv["cd_asymptotic_satisfied"])
-
-    # Legacy exports can carry a pre-averaging convergence flag and final statistics.
+    cauchy_ok = final_l1_passed(conv)
     tier = str(conv.get("convergence_tier", "legacy"))
-    ranges, tol = conv.get("l1_range"), conv.get("l1_tol")
-    if ranges is not None or tol is not None:
-        cauchy_ok = cauchy_ok and all(
-            0 <= float((ranges or {}).get(k, -1)) <= float((tol or {}).get(k, -1))
-            for k in ("CL", "CD", "CM_y")
-        )
     prop = loads_doc.get("propulsion") or {}
     active = bool(case_meta.get("prop_active", False))
     identity_ok = (
         loads_doc.get("case_id") == case_id and loads_doc.get("geom_id") == case_meta["geom_id"]
-        and all(np.isclose(float(loads_doc[k]), float(case_meta[k]), rtol=1e-6, atol=1e-6)
+        and all(loads_doc.get(k) is not None and np.isclose(float(loads_doc[k]), float(case_meta[k]), rtol=1e-6, atol=1e-6)
                 for k in ("mach", "alpha_deg", "reynolds"))
         and bool(prop.get("prop_active", False)) == active
         and case_meta.get("half_model") is True and case_meta.get("symmetry") is True

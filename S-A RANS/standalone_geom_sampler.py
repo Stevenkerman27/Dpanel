@@ -33,6 +33,8 @@ from scipy.spatial.distance import cdist
 
 SA_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SA_DIR.parent
+if str(SA_DIR) not in sys.path:
+    sys.path.insert(0, str(SA_DIR))
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
@@ -319,16 +321,19 @@ def _build_froude_prop_disk(
     a_disk = math.pi * r_out * r_out
     q_inf = 0.5 * rho_inf * u_inf * u_inf
     t_full_share = ct_aircraft * q_inf * s_ref_full * thrust_share_full
-    t_half = t_full_share / 2.0 if sym == 1 else t_full_share
+    # One physical off-axis disk represents half a pair. The center disk
+    # is cut by symmetry: use whole-disk KT but report half the force.
+    t_disk = t_full_share / 2.0 if sym == 1 else t_full_share
+    t_half = 0.5 * t_full_share
 
     v_tip = min(tip_mach_target * a_inf, max(1.65 * u_inf, 120.0))
     n_rps = max(v_tip / (math.pi * d), 5.0)
     rpm = 60.0 * n_rps
     j_adv = u_inf / max(n_rps * d, 1e-6)
-    kt = t_half / max(rho_inf * n_rps * n_rps * (d ** 4), 1e-12)
+    kt = t_disk / max(rho_inf * n_rps * n_rps * (d ** 4), 1e-12)
     eta = float(eta_blade) if sym == 1 else 0.85
     cp = kt * j_adv / max(eta, 1e-3)
-    kq = cp / (2.0 * math.pi)
+    kq = cp / (2.0 * math.pi) if sym == 1 else 0.0
     q_half = kq * rho_inf * n_rps * n_rps * (d ** 5)
     tc_dp = (8.0 / math.pi) * kt / (j_adv * j_adv)
     qc_dp = (8.0 / (math.pi * math.pi)) * cp / (j_adv * j_adv)
@@ -348,7 +353,7 @@ def _build_froude_prop_disk(
         "hub_ratio": r_in / r_out,
         "thickness": float(thick),
         "disk_clearance_m": float(clear),
-        "handedness": "RIGHT_HANDED" if sym == 1 else "RIGHT_HANDED",
+        "handedness": "RIGHT_HANDED",
         "thrust_share": float(thrust_share_full),
         "n_rps": float(n_rps),
         "rpm": float(rpm),
@@ -412,6 +417,32 @@ def _compute_ref_from_wings(wing_metas: list[dict[str, Any]]) -> tuple[float, fl
     return float(s_ref), float(c_ref), [float(qc_x / s_ref), 0.0, float(qc_z / s_ref)]
 
 
+def _aft_overlap(wings):
+    """Fraction of aft planform behind another surface, discounted by vertical gap.
+    Geometric descriptor at zero incidence, not a wake or stall prediction.
+    """
+    wings = [w for w in wings if not w["is_center_fin"] and np.ptp(w["le_world"][:, 1]) > 1e-8]
+    best = 0.0
+    for aft in wings:
+        a = aft["le_world"]
+        y = np.linspace(a[:, 1].min(), a[:, 1].max(), 65)
+        def sections(wing):
+            line = wing["le_world"]
+            order = np.argsort(line[:, 1])
+            return [np.interp(y, line[order, 1], v[order]) for v in
+                    (line[:, 0], line[:, 2], wing["chord"])]
+        xa, za, ca = sections(aft)
+        for fore in wings:
+            if fore is aft:
+                continue
+            span = fore["le_world"][:, 1]
+            xf, zf, cf = sections(fore)
+            behind = (y >= span.min()) & (y <= span.max()) & (xa > xf + cf)
+            overlap = np.average(behind / (1 + ((za - zf) / cf)**2), weights=ca)
+            best = max(best, float(overlap))
+    return best
+
+
 def sample_standalone_aircraft(
     family: str,
     seed: int,
@@ -421,6 +452,7 @@ def sample_standalone_aircraft(
     rho_inf: float = 1.225,
     u_inf: float = 80.0,
     a_inf: float = 340.3,
+    flow: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     """Generate a self-contained positive-``y`` multi-component aircraft with rich 18D CST airfoils."""
     fam = str(family)
@@ -673,6 +705,11 @@ def sample_standalone_aircraft(
     all_pts = np.vstack([b.all_points() for b in bodies])
     airframe_extent = float(np.max(np.ptp(all_pts, axis=0)))
 
+    if flow is not None:
+        from sa_freestream import compute_freestream_si
+        fs = compute_freestream_si(*flow, c_ref)
+        rho_inf, u_inf, a_inf = fs["rho_inf"], fs["U_inf_mps"], fs["a_inf_mps"]
+
     # Optional Froude-consistent propulsion disks
     prop_disks: list[dict[str, Any]] = []
     dpanel_disks: list[dict[str, Any]] = []
@@ -735,7 +772,7 @@ def sample_standalone_aircraft(
     # Pure geometric descriptors for Conditional MaxPro
     n_non_fin = sum(1 for wm in wing_metas if not wm.get("is_center_fin"))
     eta_multi = float(min(1.0, max(0.0, (n_non_fin - 1) / 3.0)))
-    i_wake = float(np.clip(0.10 + 0.25 * eta_multi + (0.20 if fam in ("canard_wing", "three_surface", "tandem_staggered", "twin_boom_bridge", "box_joined_wing") else 0.0), 0.0, 1.0))
+    i_wake = _aft_overlap(wing_metas)
     descriptors = {
         "ar": float(ar_main),
         "sweep_deg": float(sweep_deg),
@@ -748,6 +785,8 @@ def sample_standalone_aircraft(
         "taper": float(taper),
         "ct_aircraft": float(ct_eff),
         "n_components": int(len(bodies)),
+        "mach": float(u_inf / a_inf),
+        **({"log10_re": math.log10(flow[1])} if flow is not None else {}),
     }
     return {
         "geom_id": f"SA_{fam}_s{int(seed)}" + (f"_{pm}" if pm != "none" else ""),
@@ -783,7 +822,7 @@ DESCRIPTOR_KEYS_10D: tuple[str, ...] = (
     "tc_wing",
     "camber_wing",
     "aft_loading",
-    "stratford_p95",
+    "mach",
     "ct_aircraft",
     "log10_re",
 )
@@ -796,7 +835,7 @@ _NORM_BOUNDS: dict[str, tuple[float, float]] = {
     "tc_wing": (0.05, 0.22),
     "camber_wing": (-0.03, 0.07),
     "aft_loading": (-0.03, 0.05),
-    "stratford_p95": (0.0, 1.2),
+    "mach": (0.05, 0.70),
     "ct_aircraft": (0.0, 0.16),
     "log10_re": (5.5, 7.5),
 }
@@ -853,10 +892,13 @@ def select_gap_candidates_standalone(
     if k == 0:
         return [], {"mode": mode, "n_selected": 0, "n_candidates": n_cand}
 
-    # Subcritical pre-gate: exclude transonic shock excursions if q98_local_mach was computed
-    pool = [c for c in candidates if float(c.get("q98_local_mach", 0.0)) <= 0.90]
+    pool = [c for c in candidates if "q98_local_mach" not in c or float(c["q98_local_mach"]) <= 0.90]
     if len(pool) < k:
-        pool = list(candidates)
+        raise ValueError(f"Only {len(pool)} eligible candidates; expand the pool")
+    if mode == "hybrid_active" and not all(
+        "uncertainty_score" in c and math.isfinite(float(c["uncertainty_score"])) for c in pool
+    ):
+        raise ValueError("hybrid_active requires a finite uncertainty_score for every candidate")
 
     x_pool = np.stack([_vec_10d(c.get("descriptors", c)) for c in pool], axis=0)
     x_anc = (
@@ -868,6 +910,8 @@ def select_gap_candidates_standalone(
     if unc_raw.max() > unc_raw.min() + 1e-12:
         unc_norm = (unc_raw - unc_raw.min()) / (unc_raw.max() - unc_raw.min())
     else:
+        if mode == "hybrid_active":
+            raise ValueError("Constant uncertainty provides no acquisition signal")
         unc_norm = np.zeros_like(unc_raw)
 
     rng = np.random.default_rng(int(seed))
@@ -894,11 +938,13 @@ def select_gap_candidates_standalone(
         remaining.remove(pick)
         ref_pts = x_pool[pick : pick + 1] if ref_pts is None else np.vstack((ref_pts, x_pool[pick : pick + 1]))
 
-    # Coordinate-exchange refinement on Conditional MaxPro (plus uncertainty tie-bias in hybrid mode)
+    # Normalize the exchange penalty against the coverage of the seed design.
+    initial = _cmaxpro_score(x_pool[sel_idx], x_anc)
+    scale = max(initial, 1e-12)
     def _obj(idxs: list[int]) -> float:
         base = _cmaxpro_score(x_pool[idxs], x_anc)
         if mode == "hybrid_active" and w_u > 0.0:
-            return (1.0 - w_u) * base - w_u * 0.25 * float(np.mean(unc_norm[idxs]))
+            return (1.0 - w_u) * (base / scale) - w_u * float(np.mean(unc_norm[idxs]))
         return base
 
     best_obj = _obj(sel_idx)
@@ -925,7 +971,9 @@ def select_gap_candidates_standalone(
         "mode": mode,
         "lambda_unc": w_u,
         "n_candidates_input": n_cand,
-        "n_candidates_subcritical": len(pool),
+        "n_eligible": len(pool),
+        "n_unscreened": sum("q98_local_mach" not in c for c in pool),
+        "n_anchors": len(existing_anchors) if existing_anchors is not None else 0,
         "n_selected": len(chosen),
         "cmaxpro_score": float(_cmaxpro_score(x_pool[sel_idx], x_anc)),
         "mean_uncertainty_selected": float(np.mean(unc_norm[sel_idx])) if sel_idx else 0.0,

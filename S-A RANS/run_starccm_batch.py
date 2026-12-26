@@ -9,7 +9,7 @@ Supports:
   --shard i/N          Deterministic shard selection (0 <= i < N)
   --np                 MPI core count passed to STAR-CCM+ (default: min(24, max(8, cpu_count-4)))
   --starccm-exe        Path/name of starccm+ executable ('auto' detects local Windows install)
-  --resume             Skip cases whose <case_id>_loads.json & <case_id>_wall_surface.csv already exist
+  --resume             Reuse matching audited results and mesh receipts; preserve unverified outputs
   --dry-run            Print exact STAR-CCM+ command lines without launching
   --save-sim           Pass -Dcase.save_sim=true to retain .sim checkpoints
 """
@@ -19,6 +19,7 @@ import argparse
 from collections import defaultdict
 import json
 import os
+import hashlib
 from pathlib import Path
 import shlex
 import shutil
@@ -249,6 +250,57 @@ def _common_props(
     return props
 
 
+def _condition_key(case, *, mesh_only=False):
+    # Only incidence and per-case IDs are set inside the Java sweep loop.
+    ignored = {"case_id", "alpha_deg", "aoa_index"}
+    if mesh_only:
+        ignored.update(("prop_active", "pure_airframe"))
+    return json.dumps({k: v for k, v in case.items() if k not in ignored}, sort_keys=True)
+
+
+def _mesh_signature(case, args, sa_dir):
+    gid = case["geom_id"]
+    directory = args.meshes_dir / gid
+    sim = (directory / f"{gid}_meshed.sim").stat()
+    payload = [_condition_key(case, mesh_only=True), args.farfield_mult,
+               args.wake_spread_deg, args.target_cells, args.max_cells,
+               sim.st_size, sim.st_mtime_ns]
+    for path in (sa_dir / case["step_file"], args.macro, directory / f"{gid}_mesh_audit.json"):
+        payload.append(hashlib.sha256(path.read_bytes()).hexdigest())
+    return hashlib.sha256(json.dumps(payload).encode()).hexdigest()
+
+
+def _check_mesh(case, args, sa_dir):
+    gid = case["geom_id"]
+    directory = args.meshes_dir / gid
+    stamp = directory / "mesh_signature.json"
+    if (not _is_mesh_completed(directory, gid) or not stamp.is_file()
+            or json.loads(stamp.read_text(encoding="utf8"))["signature"] != _mesh_signature(case, args, sa_dir)):
+        raise ValueError(f"{gid}: unverified or incompatible mesh; keep existing files and mesh in a fresh directory")
+
+
+def _receipt(case, args, sa_dir):
+    payload = [case, resolve_conv_tier(args.conv_tier), args.max_iters, args.avg_iters, args.farfield_mult,
+               args.wake_spread_deg, args.target_cells, args.max_cells]
+    for f in (args.macro, sa_dir / case["step_file"], sa_dir / case["dpanel_npz"], SA_DIR / "ingest_to_dpanel.py"):
+        payload.append(hashlib.sha256(f.read_bytes()).hexdigest())
+    if args.use_meshed_sim:
+        payload.append(_mesh_signature(case, args, sa_dir))
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def _can_resume(case, args, sa_dir):
+    cid = case["case_id"]
+    folder = args.results_dir / cid
+    receipt = folder / "accepted_run.json"
+    if not _is_case_completed(folder, cid) or not receipt.is_file():
+        return False
+    saved = json.loads(receipt.read_text(encoding="utf-8"))
+    return saved.get("signature") == _receipt(case, args, sa_dir) and all(
+        saved.get(name) == hashlib.sha256((folder / (cid + name)).read_bytes()).hexdigest()
+        for name in ("_loads.json", "_wall_surface.csv"))
+
+
 def build_starccm_command(
     case: dict[str, Any],
     *,
@@ -311,6 +363,8 @@ def build_starccm_geometry_command(
     premeshed_sim: Path | None = None,
     props_out_path: Path | None = None,
 ) -> list[str]:
+    if len({_condition_key(c, mesh_only=mesh_only) for c in cases}) != 1:
+        raise ValueError("A warm-start sweep must have identical non-incidence conditions")
     ordered = sorted(cases, key=lambda c: float(c["alpha_deg"]))
     cmd: list[str] = [starccm_exe]
     if premeshed_sim is not None and not mesh_only:
@@ -459,13 +513,23 @@ def main() -> int:
         f"exe={starccm_exe}, resume={args.resume}, dry_run={args.dry_run}, np={args.np_cores}, max_cells={args.max_cells})"
     )
 
+    if len({c["case_id"] for c in selected}) != len(selected):
+        raise ValueError("Duplicate case IDs would overwrite results")
     jobs: list[tuple[str, list[dict[str, Any]]]] = []
     if eff_mode == "by-geometry":
         by_g: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for c in selected:
             by_g[str(c["geom_id"])].append(c)
         for gid in sorted(by_g.keys()):
-            jobs.append((gid, sorted(by_g[gid], key=lambda x: float(x["alpha_deg"]))))
+            if (args.mesh_only or args.use_meshed_sim) and len({
+                _condition_key(c, mesh_only=True) for c in by_g[gid]
+            }) > 1:
+                raise ValueError(f"{gid}: separate mesh directories required for different flow/mesh settings")
+            sweeps = defaultdict(list)
+            for case in by_g[gid]:
+                sweeps[_condition_key(case, mesh_only=args.mesh_only)].append(case)
+            for num, sweep in enumerate(sweeps.values()):
+                jobs.append((gid if not num else f"{gid}_sweep{num}", sorted(sweep, key=lambda x: float(x["alpha_deg"]))))
     else:
         for c in selected:
             jobs.append((str(c["case_id"]), [c]))
@@ -479,7 +543,8 @@ def main() -> int:
     for idx, (job_label, job_cases) in enumerate(jobs, start=1):
         if args.mesh_only:
             mesh_dir = args.meshes_dir / job_label
-            if args.resume and _is_mesh_completed(mesh_dir, job_label):
+            if args.resume and not args.dry_run and (mesh_dir / f"{job_label}_meshed.sim").exists():
+                _check_mesh(job_cases[0], args, sa_dir)
                 print(f"[{idx}/{len(jobs)}] SKIP MESH (already complete): {job_label}")
                 n_skipped += 1
                 continue
@@ -511,6 +576,7 @@ def main() -> int:
                 n_ok += 1
                 continue
             mesh_dir.mkdir(parents=True, exist_ok=True)
+            (mesh_dir / "mesh_signature.json").unlink(missing_ok=True)
             run_env = dict(os.environ)
             run_env["DPANEL_CASE_PROPS"] = str(props_path.resolve())
             t0 = time.perf_counter()
@@ -521,6 +587,8 @@ def main() -> int:
             audit_p = mesh_dir / f"{job_label}_mesh_audit.json"
             if proc.returncode == 0 and _is_mesh_completed(mesh_dir, job_label):
                 audit_doc = json.loads(audit_p.read_text(encoding="utf-8"))
+                _atomic_write_json(mesh_dir / "mesh_signature.json",
+                                   {"signature": _mesh_signature(job_cases[0], args, sa_dir)})
                 n_ok += 1
                 status_rows.append({"geom_id": job_label, "status": "ok", "audit": audit_doc, "elapsed_sec": round(elapsed, 1)})
                 print(
@@ -538,10 +606,18 @@ def main() -> int:
             })
             continue
 
+        if args.use_meshed_sim and not args.dry_run:
+            _check_mesh(job_cases[0], args, sa_dir)
         pending = [
             c for c in job_cases
-            if not (args.resume and _is_case_completed(args.results_dir / str(c["case_id"]), str(c["case_id"])))
+            if not (args.resume and not args.dry_run and _can_resume(c, args, sa_dir))
         ]
+        if args.resume and not args.dry_run:
+            for c in pending:
+                cid = c["case_id"]
+                folder = args.results_dir / cid
+                if _is_case_completed(folder, cid) and not (folder / "failed_run.json").is_file():
+                    raise ValueError(f"{cid}: unverified or changed result; use a fresh results directory")
         if not pending:
             print(f"[{idx}/{len(jobs)}] SKIP (all {len(job_cases)} complete): {job_label}")
             n_skipped += len(job_cases)
@@ -551,6 +627,8 @@ def main() -> int:
         gid = str(pending[0]["geom_id"])
         cand_sim = args.meshes_dir / gid / f"{gid}_meshed.sim"
         pre_sim = cand_sim if (args.use_meshed_sim and cand_sim.is_file()) else None
+        if args.use_meshed_sim and pre_sim is None and not args.dry_run:
+            raise FileNotFoundError(cand_sim)
 
         if eff_mode == "by-geometry":
             props_path = args.results_dir / "_logs" / f"{job_label}_case.properties"
@@ -619,6 +697,15 @@ def main() -> int:
             continue
 
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        idx_attempt = time.time_ns()
+        for c in pending:
+            folder = args.results_dir / c["case_id"]
+            for name in ("accepted_run.json", "failed_run.json", c["case_id"] + "_loads.json", c["case_id"] + "_wall_surface.csv"):
+                old = folder / name
+                if old.is_file():
+                    previous = folder / "previous" / str(idx_attempt)
+                    previous.mkdir(exist_ok=True, parents=True)
+                    old.rename(previous / name)
         run_env = dict(os.environ)
         run_env["DPANEL_CASE_PROPS"] = str(props_path.resolve())
         t0 = time.perf_counter()
@@ -631,16 +718,22 @@ def main() -> int:
         for c in pending:
             cid = str(c["case_id"])
             gate = _auto_gate_check(c, args.results_dir, sa_dir)
+            if proc.returncode or not gate or not gate.get("passed"):
+                _atomic_write_json(args.results_dir / cid / "failed_run.json", {"rc": proc.returncode, "gate": gate})
             if proc.returncode == 0 and gate is not None and bool(gate.get("passed", False)):
+                folder = args.results_dir / cid
+                hashes = {s: hashlib.sha256((folder / (cid + s)).read_bytes()).hexdigest()
+                          for s in ("_loads.json", "_wall_surface.csv")}
+                _atomic_write_json(folder / "accepted_run.json", {"signature": _receipt(c, args, sa_dir), **hashes})
                 n_ok += 1
                 job_ok += 1
-                status_rows.append({"case_id": cid, "geom_id": job_label, "status": "passed", "gate": gate})
+                status_rows.append({"case_id": cid, "geom_id": gid, "status": "passed", "gate": gate})
             elif proc.returncode == 0 and gate is not None:
-                n_ok += 1  # files written; gate warning logged to failed_cases for triage
-                failed_rows.append({"case_id": cid, "geom_id": job_label, "status": "gate_failed", "rc": proc.returncode, "gate": gate})
+                n_fail += 1
+                failed_rows.append({"case_id": cid, "geom_id": gid, "status": "gate_failed", "rc": proc.returncode, "gate": gate})
             else:
                 n_fail += 1
-                failed_rows.append({"case_id": cid, "geom_id": job_label, "status": "solver_failed", "rc": proc.returncode, "log": str(log_path)})
+                failed_rows.append({"case_id": cid, "geom_id": gid, "status": "solver_failed", "rc": proc.returncode, "log": str(log_path)})
 
         print(f"[{idx}/{len(jobs)}] DONE {job_label} rc={proc.returncode} gate_ok={job_ok}/{len(pending)} ({elapsed:.1f}s)")
         _atomic_write_json(args.results_dir / "batch_status.json", {
