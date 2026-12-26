@@ -2,6 +2,10 @@
 
 更新：2026-12-25。本目录存放 `PanelSurrogateNet`（复用 `SurfaceOperatorTrunk` 的 No-Token Transolver 及其 $K=3$/梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
 
+## 20261226_shared_fixed · 与 RANS 头共用固定尾迹分片
+
+读取[同一五折清单](../rans_head/experiment_records.md)与相同折号，沿用原有训练器 `--unified-manifest`；代理监督来自 DPanel 的场、载荷及有效形状梯度，不用 RANS 值替代无黏目标。分片只存一次。稀有来源不复制到其他折；测试已核对两个入口的训练/验证分割一致及计划来源缺失会报错。首折给全部候选请求梯度，分母和落盘检查见[制标记录](../../verification/neural/README.md#shared-fixed-folds)。独立 freeAss 计划仍是额外覆盖，未计入 RANS 分母或自动混训。
+
 ## 20261226_deterministic_fixed · 固定采点与跨机重放
 
 [采集定义与命令](../../docs/ROADMAP_P3_NEURAL.md#dpanel-代理采点固定策略-freeass_balanced_sobol_v1)。本机按累计批数 1 → 2 排样，另起进程一次生成 2 批，比较完整清单（含全部外形和各工况分折）相同。120 架均为 live freeAss，5 折各 144 个前向、24 个梯度计划；两批实际排样角度 −9.88° 到 19.90°，M=0.00957 到 0.69826。完整清单位于实验的 `precompute/fold_plan.json`。
