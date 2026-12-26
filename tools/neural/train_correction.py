@@ -33,6 +33,7 @@ from panel.neural import (
     surface_h1_norm,
 )
 from tools.neural.training_common import (  # noqa: F401 - re-exported for backward compatibility
+    require_powered_features,
     VALID_PANEL_STATUSES,
     PrecomputedAeroDataset,
     _collate_cases,
@@ -198,6 +199,7 @@ def main() -> None:
         )
     else:
         raise ValueError("Provide --unified-manifest (or legacy --precomputed/--dataset-manifest with --allow-legacy-single-dataset)")
+    require_powered_features(loaded, args.feature_version)
     cv_mode_rec = loaded.get("cv_mode")
     cv_fold_rec = loaded.get("cv_fold")
     unified_manifest_sha = loaded.get("unified_manifest_sha256")
@@ -376,16 +378,23 @@ def main() -> None:
     best_ckpt = torch.load(out_dir / "best.pt", map_location=dev, weights_only=False)
     corr.load_state_dict(best_ckpt["correction_head"])
     model.trust_monitor.load_state_dict(best_ckpt["trust_monitor"])
-    risk_diag = fit_calibrated_risk_monitor(
-        model, fit_loader, dev, threshold_counts=args.risk_threshold_counts, use_fast_mode=False
-    )
+    if is_overfit and (len(train_recs) < 8 or len(set(train_geoms)) < 2):
+        risk_diag = {"calibrated": False, "reason": "insufficient_independent_training_data"}
+    else:
+        risk_diag = fit_calibrated_risk_monitor(
+            model, fit_loader, dev, threshold_counts=args.risk_threshold_counts, use_fast_mode=False
+        )
     best_ckpt["risk_monitor"] = model.risk_monitor.state_dict()
     best_ckpt["risk_fit_diag"] = risk_diag
     torch.save(best_ckpt, out_dir / "best.pt")
     post_cal_val = evaluate_model(model, val_loader, sensors, dev, al=al)
+    risk_status = (
+        f"reg={risk_diag['reg_best']} oob_r2_log_cd={risk_diag['oob_r2_log_cd']:.3f} "
+        f"scale={risk_diag['conformal_scale_cd']:.3f}" if "reg_best" in risk_diag
+        else f"not calibrated: {risk_diag['reason']}"
+    )
     print(
-        f"[train_correction] risk_cal reg={risk_diag['reg_best']} oob_r2_log_cd={risk_diag['oob_r2_log_cd']:.3f} "
-        f"scale={risk_diag['conformal_scale_cd']:.3f} | "
+        f"[train_correction] risk_cal {risk_status} | "
         f"val risk={_fmt_opt(post_cal_val.get('risk_rate'), '.1f', 100.0)}% "
         f"comb={_fmt_opt(post_cal_val.get('combined_guard_rate'), '.1f', 100.0)}%",
         flush=True,

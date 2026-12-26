@@ -36,6 +36,7 @@ from panel.neural import (
 )
 from tools.neural.precompute_engine import valid_teacher_vjp
 from tools.neural.training_common import (
+    require_powered_features,
     PrecomputedAeroDataset,
     _asinh_mse,
     _build_diff_geom,
@@ -210,6 +211,7 @@ def main() -> None:
     if args.unified_manifest.strip():
         loaded = load_unified_cv_records(
             Path(args.unified_manifest),
+            direct_rans=not args.teacher_ckpt.strip(),
             cv_mode=args.cv_mode,
             fold=args.fold,
             only_converged=True,
@@ -247,6 +249,7 @@ def main() -> None:
         )
     else:
         raise ValueError("Provide --unified-manifest (or legacy --precomputed/--dataset-manifest with --allow-legacy-single-dataset)")
+    require_powered_features(loaded, args.feature_version)
     cv_mode_rec = loaded.get("cv_mode")
     cv_fold_rec = loaded.get("cv_fold")
     unified_manifest_sha = loaded.get("unified_manifest_sha256")

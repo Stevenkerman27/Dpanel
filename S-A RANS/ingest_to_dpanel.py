@@ -248,13 +248,38 @@ def evaluate_case_gates(
         if "cd_asymptotic_satisfied" in conv:
             cauchy_ok = cauchy_ok and bool(conv["cd_asymptotic_satisfied"])
 
+    # Legacy exports can carry a pre-averaging convergence flag and final statistics.
+    tier = str(conv.get("convergence_tier", "legacy"))
+    ranges, tol = conv.get("l1_range"), conv.get("l1_tol")
+    if ranges is not None or tol is not None:
+        cauchy_ok = cauchy_ok and all(
+            0 <= float((ranges or {}).get(k, -1)) <= float((tol or {}).get(k, -1))
+            for k in ("CL", "CD", "CM_y")
+        )
+    prop = loads_doc.get("propulsion") or {}
+    active = bool(case_meta.get("prop_active", False))
+    identity_ok = (
+        loads_doc.get("case_id") == case_id and loads_doc.get("geom_id") == case_meta["geom_id"]
+        and all(np.isclose(float(loads_doc[k]), float(case_meta[k]), rtol=1e-6, atol=1e-6)
+                for k in ("mach", "alpha_deg", "reynolds"))
+        and bool(prop.get("prop_active", False)) == active
+        and case_meta.get("half_model") is True and case_meta.get("symmetry") is True
+        and case_meta.get("symmetry_factor") == 2 and float(case_meta.get("beta_deg", 0)) == 0
+    )
+    if active:
+        disks = prop.get("disks") or []
+        identity_ok = identity_ok and (
+            len(disks) == len(case_meta.get("dpanel_disks", ())) == len(case_meta.get("prop_disks", ())) > 0
+            and all(0 <= float(d.get("thrust_rel_err", -1)) <= 0.05 for d in disks)
+        )
+
     # Gate 2: Wall y+ resolution (wall-resolved y+ ~ 1.0, hard buffer-layer [3, 30] <= 5% area)
     mean_yplus = float(diag.get("mean_yplus", float("inf")))
 
     # Gate 2b: Volume cell budget (when reported by STAR-CCM+ 2602 macro)
     vol_cells_raw = diag.get("volume_cell_count")
     vol_cells = int(vol_cells_raw) if vol_cells_raw is not None else None
-    cell_budget_ok = True if vol_cells is None else (0 < vol_cells <= int(max_volume_cells))
+    cell_budget_ok = vol_cells is not None and 0 < vol_cells <= int(max_volume_cells)
 
     # Gate 3: Subsonic local Mach
     q995_mach = float(diag.get("q995_local_mach", float("inf")))
@@ -307,8 +332,8 @@ def evaluate_case_gates(
         np.isfinite(mean_yplus)
         and (min_mean_yplus <= mean_yplus <= max_mean_yplus)
         and (
-            buffer_area_frac is None
-            or (np.isfinite(buffer_area_frac) and buffer_area_frac <= max_buffer_yplus_area_frac)
+            buffer_area_frac is not None
+            and np.isfinite(buffer_area_frac) and 0 <= buffer_area_frac <= max_buffer_yplus_area_frac
         )
     )
 
@@ -369,6 +394,7 @@ def evaluate_case_gates(
     )
 
     gates = {
+        "case_identity": {"passed": bool(identity_ok)},
         "cauchy_converged": {"passed": cauchy_ok, "iterations": int(conv.get("iterations", -1))},
         "cell_budget": {"passed": cell_budget_ok, "volume_cell_count": vol_cells, "limit": int(max_volume_cells)},
         "yplus_mean": {
@@ -414,6 +440,8 @@ def evaluate_case_gates(
     return {
         "case_id": case_id,
         "passed": all_ok,
+        "convergence_tier": tier,
+        "loads": loads,
         "gates": gates,
         "reported_loads": reported_loads,
         "reintegrated_loads": reint_loads,
@@ -438,7 +466,7 @@ def _make_surface_loader(wall_path: Path, normal_flipped: bool, scale_m: float):
         if normal_flipped:
             surf = dict(surf)
             surf["normals"] = -surf["normals"]
-        return {k: surf[k] for k in ("centers", "areas", "normals", "cp", "cf")}
+        return {"face_" + k: surf[k] for k in ("centers", "areas", "normals", "cp", "cf")}
     return _loader
 
 
@@ -447,6 +475,7 @@ def ingest_sa_rans_results(
     manifest_path: Path = SA_DIR / "manifest_100_cases.json",
     results_dir: Path = SA_DIR / "results",
     split_filter: str | None = None,
+    case_filter: set[str] | None = None,
     return_rejected: bool = False,
 ) -> list[AeroCaseSpec] | tuple[list[AeroCaseSpec], list[dict[str, Any]]]:
     """Build DPanel ``AeroCaseSpec`` records for all completed & gate-passing S-A RANS cases.
@@ -464,10 +493,13 @@ def ingest_sa_rans_results(
     cases = manifest.get("cases", [])
 
     specs: list[AeroCaseSpec] = []
+    loaders = {}
     rejected: list[dict[str, Any]] = []
 
     for case_meta in cases:
         case_id = str(case_meta["case_id"])
+        if case_filter is not None and case_id not in case_filter:
+            continue
         split = str(case_meta["split"])
         if split_filter is not None and split != split_filter:
             continue
@@ -480,11 +512,15 @@ def ingest_sa_rans_results(
             continue
 
         res = evaluate_case_gates(case_meta, case_dir, sa_dir=sa_dir)
+        if res.get("convergence_tier") not in (None, "dataset", "precision", "legacy"):
+            res.update(passed=False, reason="non_training_tier")
         if not res["passed"]:
             rejected.append(res)
             continue
 
         npz_path = Path(res["npz_path"])
+        if npz_path not in loaders:
+            loaders[npz_path] = _make_mesh_loader(npz_path)
         xyz_h, _, _ = _load_dpanel_half_mesh(npz_path)
         scale_m = max(float(np.ptp(xyz_h, axis=0).max()), 1e-3)
         rep = res["reported_loads"]
@@ -499,7 +535,7 @@ def ingest_sa_rans_results(
                 alpha_deg=float(case_meta["alpha_deg"]),
                 mach=float(case_meta["mach"]),
                 reynolds=float(case_meta["reynolds"]),
-                mesh_loader=_make_mesh_loader(npz_path),
+                mesh_loader=loaders[npz_path],
                 ref_area=float(case_meta["ref_area"]),
                 ref_chord=float(case_meta["ref_chord"]),
                 ref_point=ref_point,
@@ -509,15 +545,21 @@ def ingest_sa_rans_results(
                 surface_loader=_make_surface_loader(Path(res["wall_path"]), bool(res["normal_flipped"]), scale_m),
                 surface_content_hash=_sha256_files(loads_path, wall_path),
                 extra_meta={
-                    "regime": str(case_meta["regime"]),
+                    "geom_entity": str(case_meta["geom_id"]),
+                    "regime": str(case_meta.get("regime", "S")),
                     "slot": str(case_meta["slot"]),
-                    "requested_family": str(case_meta["requested_family"]),
-                    "actual_family": str(case_meta["actual_family"]),
+                    "requested_family": str(case_meta.get("requested_family", case_meta.get("family", ""))),
+                    "actual_family": str(case_meta.get("actual_family", case_meta.get("family", ""))),
                     "cv_fold": int(case_meta["cv_fold"]),
                     "half_model": True,
                     "symmetry": True,
                     "symmetry_factor": 2.0,
-                    "pure_airframe": True,
+                    "pure_airframe": not bool(case_meta.get("prop_active", False)),
+                    "prop_active": bool(case_meta.get("prop_active", False)),
+                    "dpanel_disks": case_meta.get("dpanel_disks", []) if case_meta.get("prop_active") else [],
+                    "prop_disks": case_meta.get("prop_disks", []),
+                    "convergence_tier": res["convergence_tier"],
+                    "load_components": res["loads"],
                     "gates": res["gates"],
                 },
             )

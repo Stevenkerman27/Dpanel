@@ -1271,7 +1271,9 @@ public class RunSaRansCase extends StarMacro {
                     sim, wallBnd, cpFF, cfxFF, cfyFF, cfzFF, rawTableCsv, outWallCsv, surfaceSamples, 10);
             int wetWallFaceCount = wallStats.faceCount;
 
-            // Recompute final 50-step window stats after any phase-averaging steps so loads & surface align
+            // Export may advance the solver. Admit the final state, not the pre-export one.
+            convergedL1 = checkUnifiedL1(clMon, cdMon, cmyMon, avgIters, l1WindowCount,
+                    chunkIters, l1TolCl, l1TolCd, l1TolCmy, enforceStd, l1StdMult);
             clH = safeMonitorValues(clMon);
             cdH = safeMonitorValues(cdMon);
             double[] cdPH = safeMonitorValues(cdPMon);

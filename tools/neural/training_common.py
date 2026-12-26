@@ -37,6 +37,7 @@ from tools.neural.precompute_engine import (
     mesh_content_sha16,
     precompute_config_fingerprint,
     valid_panel_teacher,
+    valid_half_case,
     valid_teacher_vjp,
 )
 
@@ -57,6 +58,14 @@ def restore_al_from_ckpt(ckpt: dict) -> AphynityAugmentedLagrangian | None:
     al = AphynityAugmentedLagrangian()
     al.load_state_dict(al_state)
     return al
+
+
+def require_powered_features(loaded: dict, feature_version: str) -> None:
+    if feature_version != "v5" and any(
+        (r.get("meta") or {}).get("prop_active")
+        for key in ("train_recs", "val_recs", "test_recs") for r in loaded.get(key, [])
+    ):
+        raise ValueError("Powered RANS requires --feature-version v5 for slipstream inputs")
 
 
 def _record_panel_valid(rec: dict) -> tuple[bool, bool]:
@@ -83,6 +92,7 @@ def _load_shards(
     only_converged: bool = True,
     require_rans: bool = True,
     return_stats: bool = False,
+    direct_rans: bool = False,
     require_manifest: bool = True,
 ) -> list[dict] | tuple[list[dict], dict[str, object]]:
     """Load precomputed shards with strict manifest, checksum, orphan, uniqueness & status checks."""
@@ -151,6 +161,7 @@ def _load_shards(
         "total": 0,
         "kept": 0,
         "rejected_unconverged": 0,
+        "unpaired_rans": 0,
         "rejected_status": 0,
         "rejected_nonfinite": 0,
         "rejected_missing_rans": 0,
@@ -200,11 +211,22 @@ def _load_shards(
                     )
 
             conv, panel_valid = _record_panel_valid(rec)
+            meta = rec.get("meta") or {}
+            gates = meta.get("gates") or {}
+            unpaired = (
+                direct_rans and not conv and rec.get("dataset") == "multiwing_sa_rans"
+                and rec_wm == "free_filament" and valid_half_case(rec)
+                and meta.get("convergence_tier") in ("precision", "dataset", "legacy")
+                and {"cauchy_converged", "case_identity", "cell_budget", "yplus_mean",
+                     "subsonic_mach_q995", "wet_wall_reintegration", "cf_tangency",
+                     "projection_load_preserving"}.issubset(gates)
+                and all(g.get("passed") is True for g in gates.values())
+            )
             if only_converged:
-                if not conv:
+                if not conv and not unpaired:
                     stats["rejected_unconverged"] = int(stats["rejected_unconverged"]) + 1
                     continue
-                if (not panel_valid or not rec_fp or not rec_schema
+                if ((not panel_valid and not unpaired) or not rec_fp or not rec_schema
                         or any(rec.get(k) != current[k] for k in ("dpanel_solver_fp", "rans_smoothing_fp"))
                         or (require_manifest and (not manifest_fp or not manifest_schema))
                         or (rec_schema == PRECOMPUTE_SCHEMA and require_manifest and not saved.get("config"))):
@@ -237,6 +259,7 @@ def _load_shards(
                 continue
 
             stats["kept"] = int(stats["kept"]) + 1
+            stats["unpaired_rans"] += int(unpaired)
             if valid_teacher_vjp(rec):
                 stats["valid_vjp"] = int(stats["valid_vjp"]) + 1
             records.append(rec)
@@ -612,6 +635,7 @@ def load_unified_cv_records(
     require_rans: bool = True,
     require_manifest: bool = True,
     analysis_only_dataset: str = "",
+    direct_rans: bool = False,
 ) -> dict[str, object]:
     """Load unified 5-fold RANS database with strict cross-fold isolation & completeness checks.
 
@@ -657,6 +681,7 @@ def load_unified_cv_records(
                 )
         recs, st = _load_shards(
             f_dir,
+            direct_rans=direct_rans,
             only_converged=only_converged,
             require_rans=require_rans,
             return_stats=True,
@@ -1260,6 +1285,8 @@ def _build_diff_geom(batch: dict, xyz_req: torch.Tensor) -> SurfaceGeometry:
         te_pos_b=g.te_pos_b,
         te_comp_id=g.te_comp_id,
         te_valid=g.te_valid,
+        disk_vel=g.disk_vel,
+        disk_dcp0=g.disk_dcp0,
     )
 
 

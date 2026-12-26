@@ -79,9 +79,22 @@ class AeroCaseSpec:
     extra_meta: dict[str, object] | None = None
 
 
+def valid_half_case(rec: dict) -> bool:
+    """Shared input checks, independent of the panel solution's success."""
+    xyz = rec.get("xyz")
+    if (rec.get("meta") or {}).get("prop_active"):
+        nf = len(rec["faces"])
+        for key, shape in (("disk_vel", (nf, 3)), ("disk_dcp0", (nf,))):
+            value = rec.get(key)
+            if not torch.is_tensor(value) or tuple(value.shape) != shape or not torch.isfinite(value).all():
+                return False
+    return (rec.get("half_model") is True and rec.get("symmetry") is True
+            and rec.get("symmetry_factor") == 2.0 and xyz is not None and len(xyz) > 0
+            and bool((torch.as_tensor(xyz)[:, 1] >= -1e-7).all()))
+
+
 def valid_panel_teacher(rec: dict, expected_wake_mode: str | None = None) -> bool:
     """Validate a panel teacher record for the requested wake mode (fixed or free)."""
-    xyz = rec.get("xyz")
     wm = str(rec.get("wake_mode", ""))
     st = str(rec.get("free_wake_status", ""))
     if expected_wake_mode is None:
@@ -98,12 +111,7 @@ def valid_panel_teacher(rec: dict, expected_wake_mode: str | None = None) -> boo
         mode_ok
         and rec.get("converged") is True
         and rec.get("has_panel_valid") is True
-        and rec.get("half_model") is True
-        and rec.get("symmetry") is True
-        and rec.get("symmetry_factor") == 2.0
-        and xyz is not None
-        and len(xyz) > 0
-        and bool((torch.as_tensor(xyz)[:, 1] >= -1e-7).all())
+        and valid_half_case(rec)
     )
 
 
@@ -141,6 +149,10 @@ def mesh_content_sha16(xyz: np.ndarray, faces: np.ndarray) -> str:
     h.update(x_arr.tobytes())
     h.update(f_arr.tobytes())
     return h.hexdigest()[:16]
+
+
+def _case_status(rows):
+    return [[r["case_name"], valid_panel_teacher(r), valid_teacher_vjp(r)] for r in rows]
 
 
 def _array_hash(arr: np.ndarray | None) -> str | None:
@@ -609,6 +621,7 @@ def precompute_cases(
                 torch.save(items, tmp_sp)
                 os.replace(tmp_sp, sp)
                 sh["sha256"] = file_sha256(sp)
+                sh["case_status"] = _case_status(items)
                 sh["valid_vjp"] = sum(
                     1 for item in items if item.get("has_valid_vjp", False) and "load_grad_xyz" in item
                 )
@@ -660,6 +673,7 @@ def precompute_cases(
                 "sha256": shard_sha,
                 "count": len(buffer),
                 "case_names": [item["case_name"] for item in buffer],
+                "case_status": _case_status(buffer),
                 "geoms": sorted({item["geom_name"] for item in buffer}),
                 "converged": sum(1 for item in buffer if item["converged"]),
                 "valid_vjp": sum(
@@ -757,7 +771,7 @@ def precompute_cases(
             xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, cur_sig, cp_rans, cf_rans, proj_diag, vtk_loads_vec, proj_loads_vec = prepared
 
             t0 = time.perf_counter()
-            final_mesh, st, _, outlet = solve_exact_panel_outlet(
+            final_mesh, st, surface, outlet = solve_exact_panel_outlet(
                 pmesh,
                 c.alpha_deg,
                 mach=c.mach,
@@ -880,6 +894,21 @@ def precompute_cases(
                 "solve_seconds": float(solve_s),
                 "vjp_seconds": float(vjp_s),
             }
+            # Same airframe panel teacher for both states. The V5 head receives
+            # the slipstream separately; this is NOT a powered panel solution.
+            meta = c.extra_meta or {}
+            if meta.get("prop_active"):
+                from panel.neural.features import attach_actuator_disk_fields
+                from panel.actuator_disk import coerce_disks, disks_symmetry_error
+                disks = coerce_disks(meta.get("dpanel_disks") or ())
+                if not disks or disks_symmetry_error(disks):
+                    raise ValueError("Powered case requires symmetric actuator disk definitions")
+                conditioned = attach_actuator_disk_fields(surface, disks, c.alpha_deg)
+                for key in ("disk_vel", "disk_dcp0"):
+                    values = getattr(conditioned, key)[0].detach().cpu().float()
+                    if not torch.isfinite(values).all():
+                        raise ValueError(f"Invalid {key} for {c.case_name}")
+                    record[key] = values
             if cp_rans is not None and cf_rans is not None:
                 record["cp_rans"] = torch.from_numpy(cp_rans.astype(np.float32))
                 record["cf_rans"] = torch.from_numpy(cf_rans.astype(np.float32))

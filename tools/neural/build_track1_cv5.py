@@ -1,4 +1,4 @@
-"""Build unified 5-fold Track 1 (Fixed-Wake + VJP + features_v4) CV database.
+"""Build grouped RANS folds. Free-filament production; fixed wake is a comparison.
 
 Pools all 4 raw RANS datasets (BlendedNet train+test, Double-Delta train+test,
 OptiWing3D train+val+test, MF-VortexNet train+val) plus optional completed
@@ -59,11 +59,11 @@ from tools.neural.precompute_engine import (
     AeroCaseSpec,
     file_sha256,
     merge_worker_splits,
+    _case_status,
     precompute_cases,
     precompute_config_fingerprint,
 )
 from tools.neural.unified_db import (
-    RANS_DATASETS,
     UNIFIED_SCHEMA,
     _assign_stratified_5folds,
     _verify_cross_fold_isolation,
@@ -306,14 +306,33 @@ def build_or_load_fold_plan(
     seed: int = 42,
     n_folds: int = 5,
     overwrite: bool = False,
+    sa_sources=(),
+    wake_mode: str = "free_filament",
 ) -> dict[str, object]:
     """Create or load the deterministic zero-leakage 5-fold CV plan BEFORE meshing."""
     plan_path = out_dir / "fold_plan.json"
+    sources = [{"manifest": str(Path(m).resolve()), "results": str(Path(d).resolve()),
+                "sha256": file_sha256(Path(m))} for m, d in sa_sources]
     if plan_path.is_file() and not overwrite:
-        return json.loads(plan_path.read_text(encoding="utf-8"))
+        saved = json.loads(plan_path.read_text(encoding="utf-8"))
+        if saved.get("sa_sources", []) != sources or saved.get("wake_mode", "fixed") != wake_mode:
+            raise ValueError("Source or wake mode changed; use a separate output directory")
+        return saved
+    if sources and wake_mode != "free_filament":
+        raise ValueError("S-A RANS production requires free_filament")
 
     quarantine = _load_quarantine_keys(data_root)
     entries, excluded_by_ds = _collect_all_catalog_entries(data_root, quarantine)
+    public_entries = list(entries)
+    names = {e["case_name"] for e in entries}
+    for source in sources:
+        for c in json.loads(Path(source["manifest"]).read_text(encoding="utf-8"))["cases"]:
+            name, geom, fold = c["case_id"], c["geom_id"], int(c["cv_fold"])
+            if name in names or not 0 <= fold < n_folds or c["split"] != f"fold_{fold}":
+                raise ValueError(f"Duplicate case or invalid fold: {name}")
+            names.add(name)
+            entries.append(dict(dataset="multiwing_sa_rans", orig_split=c["split"], case_name=name,
+                                geom_name=geom, geom_entity=geom, fold=fold))
     if not entries:
         raise RuntimeError(f"No clean RANS cases discovered under {data_root}")
 
@@ -324,14 +343,16 @@ def build_or_load_fold_plan(
             "meta": {"geom_entity": e["geom_entity"]},
             "mesh_sha16": e["mesh_sha16"],
         }
-        for e in entries
+        for e in public_entries
     ]
-    ent_to_fold = _assign_stratified_5folds(pseudo_recs, n_folds=n_folds, seed=seed)
+    ent_to_fold = _assign_stratified_5folds(pseudo_recs, n_folds=n_folds, seed=seed) if pseudo_recs else {}
 
     fold_cases: dict[str, list[dict[str, object]]] = {f"fold_{k}": [] for k in range(n_folds)}
     fold_stats: dict[str, dict[str, int]] = {f"fold_{k}": defaultdict(int) for k in range(n_folds)}
     for e in entries:
         ent_uid = f"{e['dataset']}:{e['geom_entity']}"
+        if e["dataset"] == "multiwing_sa_rans" and ent_to_fold.setdefault(ent_uid, e["fold"]) != e["fold"]:
+            raise ValueError(f"Conflicting S-A folds: {ent_uid}")
         k = int(ent_to_fold[ent_uid])
         e_out = dict(e)
         e_out["fold"] = k
@@ -350,6 +371,8 @@ def build_or_load_fold_plan(
 
     plan = {
         "schema": FOLD_PLAN_SCHEMA,
+        "sa_sources": sources,
+        "wake_mode": wake_mode,
         "seed": int(seed),
         "n_folds": int(n_folds),
         "total_clean_cases": len(entries),
@@ -377,7 +400,7 @@ def build_or_load_fold_plan(
     tmp.write_text(json.dumps(plan, indent=2), encoding="utf-8")
     os.replace(tmp, plan_path)
     print(
-        f"[track1_cv5] Saved fold plan ({len(entries)} clean cases, excluded={excluded_by_ds}) -> {plan_path}",
+        f"[track1_cv5] Saved fold plan ({len(entries)} candidates, excluded={excluded_by_ds}) -> {plan_path}",
         flush=True,
     )
     for k in range(n_folds):
@@ -453,6 +476,22 @@ def _build_fold_specs(
     specs: list[AeroCaseSpec] = []
     fold_failures: list[dict[str, str]] = []
     mesh_cache_root = out_dir / "mesh_cache"
+    if plan.get("sa_sources"):
+        sa_dir = Path(__file__).resolve().parents[2] / "S-A RANS"
+        if str(sa_dir) not in sys.path:
+            sys.path.insert(0, str(sa_dir))
+        from ingest_to_dpanel import ingest_sa_rans_results
+        for source in plan["sa_sources"]:
+            manifest = Path(source["manifest"])
+            if file_sha256(manifest) != source["sha256"]:
+                raise ValueError("S-A manifest changed after planning")
+            accepted, rejected = ingest_sa_rans_results(
+                manifest_path=manifest, results_dir=Path(source["results"]),
+                case_filter=wanted_names, split_filter=f_key, return_rejected=True)
+            specs.extend(accepted)
+            for row in rejected:
+                reasons = [k for k, g in row["gates"].items() if not g["passed"]]
+                print(f"[sa_rans] excluded {row['case_id']}: {row.get('reason') or reasons}")
 
     # 1. BlendedNet
     bn_ext = data_root / "blendednet" / "extracted"
@@ -742,7 +781,9 @@ def _write_unified_manifest(
     fold_manifests: dict[str, object] = {}
     fold_geoms_map: dict[str, list[str]] = {}
     total_clean = 0
-    stats_by_ds: dict[str, dict[str, int]] = {ds: {"converged": 0, "valid_vjp": 0} for ds in RANS_DATASETS}
+    datasets = sorted({e["dataset"] for e in plan["case_meta"].values()})
+    wake_mode = plan.get("wake_mode", "fixed")
+    stats_by_ds = {ds: {"written": 0, "converged": 0, "valid_vjp": 0} for ds in datasets}
 
     mesh_failures_by_fold = _read_mesh_failures(out_dir)
 
@@ -770,18 +811,27 @@ def _write_unified_manifest(
             geoms_set: set[str] = set()
             n_cases = 0
             n_vjp = 0
+            if idx["config"]["wake_mode"] != wake_mode:
+                raise ValueError(f"Mixed wake modes in {fk}")
+            written = 0
             for sh in sh_list:
-                n_cases += int(sh.get("count", 0))
-                n_vjp += int(sh.get("valid_vjp", 0))
-                for cn in sh.get("case_names") or []:
-                    cm = plan["case_meta"].get(str(cn))
-                    if cm:
-                        ds_n = str(cm["dataset"])
+                rows = sh.get("case_status")
+                if rows is None:  # Legacy mixed-dataset shards lack per-case status.
+                    rows = _case_status(torch.load(f_dir / sh["file"], map_location="cpu", weights_only=True))
+                for cn, ok, vjp in rows:
+                    cm = plan["case_meta"][cn]
+                    if cm["fold"] != k:
+                        raise ValueError(f"{cn} is not in {fk}")
+                    ds_n = cm["dataset"]
+                    stats_by_ds[ds_n]["written"] += 1
+                    written += 1
+                    if ok:
                         by_ds[ds_n] += 1
+                        n_cases += 1
+                        stats_by_ds[ds_n]["converged"] += 1
+                        stats_by_ds[ds_n]["valid_vjp"] += int(vjp)
+                        n_vjp += int(vjp)
                         geoms_set.add(f"{ds_n}:{cm['geom_name']}")
-            for ds_n, cnt in by_ds.items():
-                stats_by_ds.setdefault(ds_n, {"converged": 0, "valid_vjp": 0})
-                stats_by_ds[ds_n]["converged"] += int(cnt)
             fold_geoms_map[fk] = sorted(geoms_set)
             total_clean += n_cases
             fold_manifests[fk] = {
@@ -791,6 +841,7 @@ def _write_unified_manifest(
                 "index_sha256": file_sha256(idx_path),
                 "planned_cases": planned_n,
                 "cases": n_cases,
+                "written": written,
                 "geoms": len(fold_geoms_map[fk]),
                 "valid_vjp": n_vjp,
                 "by_dataset": dict(by_ds),
@@ -813,10 +864,12 @@ def _write_unified_manifest(
             }
 
     split_hash = hashlib.sha256(json.dumps(fold_geoms_map, sort_keys=True).encode("utf-8")).hexdigest()[:16]
-    fp_info = precompute_config_fingerprint({"builder": "build_track1_cv5_v1", "seed": seed}, wake_mode="fixed")
+    fp_info = precompute_config_fingerprint({
+        "builder": "build_track1_cv5_v1", "seed": seed,
+        "indexes": [f.get("index_sha256") for f in fold_manifests.values()]}, wake_mode=wake_mode)
     manifest = {
         "schema": UNIFIED_SCHEMA,
-        "wake_mode": "fixed",
+        "wake_mode": wake_mode,
         "dataset_fingerprint": fp_info["fingerprint"],
         "split_hash": split_hash,
         "seed": int(seed),
@@ -825,7 +878,7 @@ def _write_unified_manifest(
         "dpanel_solver_version": scfg.config_version,
         "dpanel_solver_fp": scfg.fingerprint(),
         "rans_smoothing_fp": rcfg.fingerprint(),
-        "datasets": list(RANS_DATASETS),
+        "datasets": datasets,
         "projection_config": {
             "projection_version": rcfg.projection.projection_version,
             "k_nearest": int(rcfg.projection.k_nearest),
@@ -850,6 +903,8 @@ def _write_unified_manifest(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", type=Path, required=True)
+    parser.add_argument("--sa-source", nargs=2, action="append", default=[], metavar=("MANIFEST", "RESULTS"))
+    parser.add_argument("--wake-mode", choices=("free_filament", "fixed"), default="free_filament")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--folds", nargs="+", type=int, default=[0])
     parser.add_argument("--workers", type=int, default=4)
@@ -886,7 +941,7 @@ def main() -> None:
             split_name,
             dataset_config=ds_cfg,
             device=args.device,
-            wake_mode="fixed",
+            wake_mode=plan.get("wake_mode", "fixed"),
             shard_size=args.shard_size,
             compute_vjp=args.compute_vjp,
             vjp_only_converged=True,
@@ -896,11 +951,12 @@ def main() -> None:
 
     t0 = time.monotonic()
     args.out.mkdir(parents=True, exist_ok=True)
-    plan = build_or_load_fold_plan(args.data_root, args.out, seed=args.seed, overwrite=args.overwrite_plan)
+    plan = build_or_load_fold_plan(args.data_root, args.out, seed=args.seed, overwrite=args.overwrite_plan,
+                                   sa_sources=args.sa_source, wake_mode=args.wake_mode)
 
     for f_idx in args.folds:
         f_key = f"fold_{f_idx}"
-        print(f"\n[track1_cv5] === Building {f_key} (wake_mode=fixed, compute_vjp={args.compute_vjp}, workers={args.workers}) ===", flush=True)
+        print(f"\n[track1_cv5] === Building {f_key} (wake_mode={args.wake_mode}, compute_vjp={args.compute_vjp}, workers={args.workers}) ===", flush=True)
         specs, ds_cfg = _build_fold_specs(
             args.data_root, args.out, plan, int(f_idx),
             mesh_workers=args.mesh_workers, prepare_meshes=True,
@@ -909,10 +965,11 @@ def main() -> None:
             print(f"[track1_cv5:{f_key}] No specs found; skipping.", flush=True)
             continue
 
-        if int(args.workers) <= 1:
+        workers = min(max(1, int(args.workers)), len({(s.dataset, s.geom_name) for s in specs}))
+        if workers == 1:
             summary = precompute_cases(
                 specs, args.out, f_key, dataset_config=ds_cfg,
-                device=args.device, wake_mode="fixed", shard_size=args.shard_size,
+                device=args.device, wake_mode=args.wake_mode, shard_size=args.shard_size,
                 compute_vjp=args.compute_vjp, vjp_only_converged=True, prefetch_workers=4,
             )
         else:
@@ -921,14 +978,14 @@ def main() -> None:
             env.setdefault("OMP_NUM_THREADS", "2")
             env.setdefault("OPENBLAS_NUM_THREADS", "2")
             env.setdefault("MKL_NUM_THREADS", "2")
-            for rk in range(int(args.workers)):
+            for rk in range(workers):
                 cmd = [
                     sys.executable, "-B", "-u", "-m", "tools.neural.build_track1_cv5",
                     "--data-root", str(args.data_root),
                     "--out", str(args.out),
                     "--worker-fold", str(f_idx),
                     "--worker-rank", str(rk),
-                    "--num-workers", str(args.workers),
+                    "--num-workers", str(workers),
                     "--device", str(args.device),
                     "--shard-size", str(args.shard_size),
                     "--num-threads", str(args.num_threads),
@@ -939,7 +996,7 @@ def main() -> None:
             rcs = [p.wait() for p in procs]
             if any(rc != 0 for rc in rcs):
                 raise RuntimeError(f"One or more {f_key} worker subprocesses failed: returncodes={rcs}")
-            summary = merge_worker_splits(args.out, f_key, int(args.workers))
+            summary = merge_worker_splits(args.out, f_key, workers)
 
         n_tot = int(summary.get("solved_this_run", 0)) or int(summary.get("total_available", 0))
         n_ok = int(summary.get("converged_this_run", 0))
