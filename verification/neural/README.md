@@ -432,7 +432,7 @@ CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=
 |[多翼主计划](../../S-A%20RANS/manifest_100_cases.csv)|25 个构型 × 4 迎角，每构型仅一个 (M, Re)，全关桨；48 条 M≥0.5，28 条 Re<10⁶；已完成 D01 的 4/100，最终窗口 2/4 通过（−2.5°、3°），两例均被自由尾迹壁面接触阻断|有意补高亚声速，但无法从同机对照分离马赫数和雷诺数效应。0°、5.5° 需重审或重算；未完成的 96 条不是标签。|
 |A04 独立试验|2 个迎角 × 开关桨，审计 3/4 通过，2° 开桨未收敛|只有 8° 一对可做差：机体 ΔCL=+0.04184，ΔCD=+0.00692，ΔCMy=+0.06464。2° 关桨可单用，不能拿失败的开桨做差。A04 与主计划按同一几何分折。|
 
-上表两套库的版本、原始候选及教师不同，不相加。现行[建库脚本](../../tools/neural/build_track1_cv5.py)默认自由涡线尾迹，固定对照需要显式选择、独立目录且不可混入 S-A。既有固定轨成功率不能外推到自由尾迹。
+上表两套库的版本、原始候选及教师不同，不相加。现行[建库脚本](../../tools/neural/build_track1_cv5.py)只接受固定尾迹教师，旧网格分片不能混入新版训练。既有固定轨成功率不能外推到自由尾迹。
 
 ### 11.2 修复前反例与判据依据（历史基线，处置见节首）
 
@@ -543,6 +543,19 @@ COCOANet 源半模 143,716–389,342 片（中位 233,574）。源拓扑初检 3
 **独立对照。** 使用 [分离串列翼](../../tools/neural/verify_multiwing_vspaero.py) 同几何、整机参考量及本机 `runs/verification/multiwing_vspaero_v13.json` 的 OpenVSP 3.57.1 厚面元五次尾迹迭代结果。822 面，−5°、0°、6°、12° 均收敛。升力斜率自由尾迹 3.634、固定 3.502、VSPAERO 3.942 /rad，趋势一致但自由尾迹低 7.8%。6° 的诱导阻力系数 0.0140 对 0.0201。核半径 0.025/0.035/0.050 三档升力极差 <10⁻⁶；加密至 2,089 面升力 0.38883 → 0.39115，俯仰力矩 −0.00707 → −0.00002，后者仍对网格敏感。单个串列翼的局部对照不能替代复杂多翼、Euler 或 RANS 精度验收。
 
 **复现与产物。** .58 仓根 `models/rans_head/20261226_rans_workflow/` 中 `exposed_skin_geometry.jsonl`、`exposed_skin_summary.json`、`exposed_skin_replay.json`、`exposed_skin_clip.json` 分别保存几何审计、工况核对、重放和切半对照。白盒算例见 .58 `runs/verification/skin_wake_production.jsonl`、`skin_tandem.jsonl`、`dataset_wingtip_exposed_skin{,_cut}.json` 及本机 `runs/verification/exposed_skin_twin.json`。以下命令用当前代码重新生成，需先同步版本与依赖。冻结重放取 v9 实际输入和 v13 清单，不能替换为展示构型。网格和审计均不自动批准训练；下一步检查局部后缘保真、投影前后载荷、尾迹和实际有效配对/小时。
+
+**固定尾迹训练接入。** `build_track1_cv5 --cocoanet-audit <cocoanet_full.jsonl> --datasets cocoanet` 将原目录、原位 STL/VTP 和独立载荷审计接到训练分片。源几何按 STL 米制坐标统一建正侧半模；以 STL 文件原点为共同参考点积分并监督整机载荷，目录载荷保留作核对，不作投影的强制目标。用目录速度、高度和 MAC 估算马赫数、雷诺数，原算例收敛历史未独立核实。镜像或固定求解失败算失败，不以别的教师替换；无成功样本的 worker 仍写失败台账，不阻断其它 worker 的合并。UAV-AID 已下载的是载荷表和翼型坐标，需核对后掠、扭转与 CAD 参考系才适合加入固定尾迹配对，不伪造表面场。
+
+首轮复现（路径相对 `.58` 仓库，GPU 与 BLAS 按下节选择）：
+
+```bash
+exp=models/rans_head/20261226_cocoanet_fixed
+"$py" -B -m tools.neural.build_track1_cv5 --data-root data --out "$exp/pilot_data" \
+  --cocoanet-audit models/rans_head/20261226_rans_workflow/cocoanet_full.jsonl \
+  --datasets cocoanet --max-geometries-per-fold 2 --folds 0 1 2 3 4 --mesh-workers 4 --workers 4
+"$py" -B -m tools.neural.train_correction --unified-manifest "$exp/pilot_data/unified_cv5_manifest.json" \
+  --out "$exp/pilot_head" --fold 0 --feature-version v5 --epochs 12 --batch 4 --width 48 --balance-geometry
+```
 
 复现前检查 GPU 和 CPU 负载，选择空闲设备及新的输出目录。默认复用本地数据和同版本的载荷审计；仅缺文件时才执行下载，代理由当前会话的 `RANS_PROXY` 指定。只需汇总时可把最后一行的几何输入替换为已有的 `exposed_skin_geometry.jsonl`。
 

@@ -166,6 +166,7 @@ def build_panel_mesh(
     allow_unreferenced_vertices: bool = False,
     component_id: np.ndarray | torch.Tensor | None = None,
     solver_config: DPanelSolverConfig | None = None,
+    repair_mirror_bridges: bool = True,
 ):
     """Build a dataset-agnostic DPanel MultiLiftingMesh from any watertight closed surface."""
     wm = (solver_config if solver_config is not None else load_dpanel_solver_config()).wake_mesh
@@ -184,9 +185,7 @@ def build_panel_mesh(
             f"(V={len(x_arr)}, referenced={len(used)}). Call compact_surface_mesh(xyz, faces) "
             "first so vertex indices and VJP shapes stay aligned with candidate_mesh."
         )
-    mesh = candidate_mesh(
-        x_arr,
-        f_arr,
+    options = dict(
         reference_area=float(ref_area),
         reference_chord=float(ref_chord),
         reference_point=tuple(float(v) for v in ref_point),
@@ -197,6 +196,17 @@ def build_panel_mesh(
         min_downstream=eff_md,
         unstructured_auto_te=True,
     )
+    mesh = candidate_mesh(x_arr, f_arr, **options)
+    if symmetry and repair_mirror_bridges:
+        from ..p1_symmetry import symmetry_maps
+        try:
+            symmetry_maps(mesh)
+        except ValueError as exc:
+            if str(exc) not in ("Incompatible mirror traces", "Missing mirror jump"):
+                raise
+            mesh = candidate_mesh(x_arr, f_arr, **options, _check_mirror_bridges=True)
+            symmetry_maps(mesh)
+            object.__setattr__(mesh, "mirror_bridges_rebuilt", True)
     if not allow_unreferenced_vertices:
         if getattr(mesh, "half_model", False) and mesh.n_half_vertices is not None:
             if int(mesh.n_half_vertices) != len(x_arr) or int(mesh.n_half_faces or 0) != len(f_arr):

@@ -911,11 +911,25 @@ def _bisector_release(mesh, chains, edges, normals, chord):
     return with_wake_xyz(mesh, targets)
 
 
+def _unmatched_mirror_ridges(chains, bridges, partner):
+    """A reflected Kutta cut must have the same vertices and contact-edge types."""
+    def key(chain, intervals):
+        kinds = np.zeros(len(chain) - 1, dtype=bool)
+        for first, length in intervals:
+            kinds[first:first + length] = True
+        fwd = (tuple(chain), tuple(kinds))
+        rev = (tuple(chain[::-1]), tuple(kinds[::-1]))
+        return min(fwd, rev)
+
+    direct = {key(c, bridges.get(i, ())) for i, c in enumerate(chains)}
+    return [i for i, c in enumerate(chains) if key(partner[c], bridges.get(i, ())) not in direct]
+
+
 def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                    reference_point=(0., 0., 0.), max_wedge_deg=55., wake_chords=12.,
                    wake_panels=1, continuous_root=None, symmetry=True, frozen_groups=None,
                    min_downstream=0.1, declared_te_polylines=None, unstructured_auto_te=False,
-                   _excluded_bridge_ids=None, _chain_trims=None):
+                   _excluded_bridge_ids=None, _chain_trims=None, _check_mirror_bridges=False):
     if not isinstance(wake_panels, (int, np.integer)) or wake_panels < 1:
         raise ValueError("wake_panels must be a positive integer")
     x = np.asarray(vertices, dtype=float)
@@ -1499,6 +1513,19 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     paired.add(match)
                 merged.append(left)
             chains = merged
+    if _check_mirror_bridges and auto_mode and partner_sym is not None and bridges and continuous_root is None:
+        unmatched = _unmatched_mirror_ridges(chains, bridges, partner_sym)
+        rejected = {bridge_pair_key_by_chain[i] for i in unmatched if i in bridge_pair_key_by_chain}
+        if rejected - excl_bridges:
+            # Restart without the invalid bridge proposals. Keep other mirrored root continuations.
+            return candidate_mesh(
+                vertices, faces, reference_area=reference_area, reference_chord=reporting_chord,
+                reference_point=reference_point, max_wedge_deg=max_wedge_deg, wake_chords=wake_chords,
+                wake_panels=wake_panels, symmetry=symmetry, min_downstream=min_downstream,
+                declared_te_polylines=declared_te_polylines, unstructured_auto_te=unstructured_auto_te,
+                _excluded_bridge_ids=excl_bridges | rejected, _chain_trims=_chain_trims,
+                _check_mirror_bridges=True,
+            )
     # Apply any concave junction-pocket end-station trims requested during recursive contact recovery.
     trim_map = dict(_chain_trims or {})
     if trim_map:
@@ -1586,6 +1613,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     min_downstream=min_downstream,
                     declared_te_polylines=declared_te_polylines,
                     unstructured_auto_te=unstructured_auto_te,
+                    _check_mirror_bridges=_check_mirror_bridges,
                 )
         raise
     # Connected wall faces belong to one body. For multiple ridges on the
@@ -1732,6 +1760,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     declared_te_polylines=declared_te_polylines,
                     unstructured_auto_te=unstructured_auto_te,
                     _excluded_bridge_ids=new_excl,
+                    _check_mirror_bridges=_check_mirror_bridges,
                 )
             if not any_unmatched_outboard:
                 return candidate_mesh(
@@ -1749,6 +1778,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     declared_te_polylines=declared_te_polylines,
                     unstructured_auto_te=unstructured_auto_te,
                     _chain_trims=_chain_trims,
+                    _check_mirror_bridges=_check_mirror_bridges,
                 )
     if (audit["reason"] or audit["detail"]["contacts"]["pre_existing"]) and auto_mode:
         # Concave junction-pocket TE trim fallback: if an unbridged ridge still has pre-existing/wall
@@ -1826,6 +1856,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 unstructured_auto_te=unstructured_auto_te,
                 _excluded_bridge_ids=_excluded_bridge_ids,
                 _chain_trims=new_trims,
+                _check_mirror_bridges=_check_mirror_bridges,
             )
     if ((audit["reason"] or audit["detail"]["contacts"]["pre_existing"])
             and unstructured_auto_te and frozen_groups is None):

@@ -80,6 +80,7 @@ class AeroCaseSpec:
     tap_content_hash: str | None = None
     extra_meta: dict[str, object] | None = None
     projected_surface: dict | None = None
+    shape_gradient_target: bool = True
 
 
 def valid_half_case(rec: dict) -> bool:
@@ -204,6 +205,8 @@ def case_content_signature(c: AeroCaseSpec, mesh_sha16: str, provenance=None) ->
         payload["tap_content_hash"] = str(c.tap_content_hash) if c.tap_content_hash is not None else None
     if c.extra_meta is not None:
         payload["extra_meta"] = c.extra_meta
+    if not c.shape_gradient_target:
+        payload["shape_gradient_target"] = False
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
@@ -266,6 +269,8 @@ def precompute_config_fingerprint(
         "wake_panels": int(eff_wake_panels),
         "wake_chords": round(float(eff_wake_chords), 6),
     }
+    if eff_wake_mode == TRAINING_WAKE_MODE:
+        payload["fixed_wake_mirror_bridge_policy"] = "reflected_ridge_and_edge_kind_v1"
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     payload["fingerprint"] = digest
     return payload
@@ -527,11 +532,12 @@ def precompute_cases(
                     wake_panels=eff_wake_panels,
                     wake_chords=eff_wake_chords,
                     solver_config=scfg,
+                    repair_mirror_bridges=eff_wake_mode == TRAINING_WAKE_MODE,
                 )
                 if eff_wake_mode in ("fixed", "free_filament") and not pmesh.half_model:
                     raise ValueError("Production labels require a symmetric positive-y half mesh")
             except (RuntimeError, ValueError) as exc:
-                if spec.projected_surface is None or eff_wake_mode != TRAINING_WAKE_MODE:
+                if eff_wake_mode != TRAINING_WAKE_MODE:
                     raise
                 pmesh = None
                 panel_error = repr(exc)
@@ -590,7 +596,7 @@ def precompute_cases(
                     continue
                 cname = str(rec["case_name"])
                 spec = case_by_name.get(cname)
-                if spec is None:
+                if spec is None or not spec.shape_gradient_target:
                     continue
                 _, _, _, _, _, _, pmesh, provenance, _ = _get_geom_bundle(spec)
                 if pmesh is None:
@@ -713,6 +719,8 @@ def precompute_cases(
 
     def _prepare_case_cpu(spec: AeroCaseSpec):
         xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, provenance, panel_error = _get_geom_bundle(spec)
+        if pmesh is None and spec.projected_surface is None:
+            raise ValueError(panel_error)
         cur_sig = case_content_signature(spec, m_sha, provenance)
         cp_rans = cf_rans = proj_diag = None
         vtk_loads_vec = proj_loads_vec = None
@@ -855,7 +863,8 @@ def precompute_cases(
             load_grad_xyz = None
             has_valid_vjp = False
             vjp_s = 0.0
-            if final_mesh is not None and compute_vjp and (panel_valid or not vjp_only_converged):
+            if (final_mesh is not None and compute_vjp and c.shape_gradient_target
+                    and (panel_valid or not vjp_only_converged)):
                 t_vjp = time.perf_counter()
                 try:
                     _, g_xyz, _ = compute_exact_panel_load_gradients(
@@ -924,6 +933,7 @@ def precompute_cases(
                 "has_surface_cp": cp_rans is not None,
                 "has_surface_cf": cf_rans is not None,
                 "n_wake_groups": len(pmesh.groups) if pmesh is not None else 0,
+                "mirror_bridges_rebuilt": bool(getattr(pmesh, "mirror_bridges_rebuilt", False)),
                 "converged": conv,
                 "has_panel_valid": panel_valid,
                 "has_valid_vjp": has_valid_vjp,
@@ -1056,6 +1066,10 @@ def precompute_cases(
             _process_one(c, prepared)
 
     _flush_shard()
+    if not index_path.is_file():
+        # An all-failed worker still participates in the fold merge and reports its full denominator.
+        _write_index_atomic(index_path, expected_fp=expected_fp, compute_vjp=bool(compute_vjp),
+                            done_cases=done_cases, case_signatures=case_signatures, existing_shards=existing_shards)
     summary = {
         "schema": PRECOMPUTE_SCHEMA,
         "fingerprint": expected_fp["fingerprint"],

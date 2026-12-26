@@ -1,4 +1,4 @@
-"""Build grouped RANS folds. Free-filament production; fixed wake is a comparison.
+"""Build grouped RANS folds with fixed-wake DPanel teachers.
 
 Pools all 4 raw RANS datasets (BlendedNet train+test, Double-Delta train+test,
 OptiWing3D train+val+test, MF-VortexNet train+val) plus optional completed
@@ -309,6 +309,9 @@ def build_or_load_fold_plan(
     overwrite: bool = False,
     sa_sources=(),
     wake_mode: str = TRAINING_WAKE_MODE,
+    cocoanet_audit: Path | None = None,
+    datasets=(),
+    max_geometries_per_fold: int = 0,
 ) -> dict[str, object]:
     """Create or load the deterministic zero-leakage 5-fold CV plan BEFORE meshing."""
     if wake_mode != TRAINING_WAKE_MODE:
@@ -316,14 +319,35 @@ def build_or_load_fold_plan(
     plan_path = out_dir / "fold_plan.json"
     sources = [{"manifest": str(Path(m).resolve()), "results": str(Path(d).resolve()),
                 "sha256": file_sha256(Path(m))} for m, d in sa_sources]
+    selection = dict(datasets=sorted(datasets), max_geometries_per_fold=max_geometries_per_fold)
+    cocoa = None if cocoanet_audit is None else {
+        "path": str(cocoanet_audit.resolve()), "sha256": file_sha256(cocoanet_audit),
+        "catalog_sha256": file_sha256(data_root / "cocoanet" / "dataset_samples.csv"),
+    }
     if plan_path.is_file() and not overwrite:
         saved = json.loads(plan_path.read_text(encoding="utf-8"))
-        if saved.get("sa_sources", []) != sources or saved.get("wake_mode", "fixed") != wake_mode:
+        if (saved.get("sa_sources", []) != sources or saved.get("wake_mode", "fixed") != wake_mode
+                or saved.get("cocoanet_audit") != cocoa
+                or saved.get("selection", dict(datasets=[], max_geometries_per_fold=0)) != selection):
             raise ValueError("Source or wake mode changed; use a separate output directory")
         return saved
 
     quarantine = _load_quarantine_keys(data_root)
-    entries, excluded_by_ds = _collect_all_catalog_entries(data_root, quarantine)
+    entries, excluded_by_ds = (_collect_all_catalog_entries(data_root, quarantine)
+                               if not datasets or set(datasets) & DATASET_RAW_SPLITS.keys() else ([], {}))
+    if cocoa:
+        from tools.neural.cocoanet_io import case_name, read_cocoanet_catalog
+        root = data_root / "cocoanet"
+        hashes = {}
+        for row in read_cocoanet_catalog(root):
+            name, geom = case_name(row), f"cocoa_{row['case_id']}"
+            if geom not in hashes:
+                stl = root / f"case_{row['case_id']}" / f"design_{row['case_id']}.stl"
+                hashes[geom] = file_sha256(stl) if stl.is_file() else f"missing:{geom}"
+            entries.append(dict(dataset="cocoanet", orig_split="raw", case_name=name,
+                                geom_name=geom, geom_entity=geom, mesh_sha16=hashes[geom]))
+    if datasets:
+        entries = [e for e in entries if e["dataset"] in datasets]
     public_entries = list(entries)
     names = {e["case_name"] for e in entries}
     for source in sources:
@@ -360,6 +384,17 @@ def build_or_load_fold_plan(
         fold_cases[f"fold_{k}"].append(e_out)
         fold_stats[f"fold_{k}"][str(e["dataset"])] += 1
 
+    if max_geometries_per_fold:
+        # Pilot selection only. Split first, then select whole geometries, independently of labels.
+        for fk, rows in fold_cases.items():
+            entities = {(r["dataset"], r["geom_entity"]) for r in rows}
+            ordered = sorted(entities, key=lambda pair: hashlib.sha256(repr((seed, pair)).encode()).digest())
+            chosen = set(ordered[:max_geometries_per_fold])
+            fold_cases[fk] = [r for r in rows if (r["dataset"], r["geom_entity"]) in chosen]
+            fold_stats[fk].clear()
+            for r in fold_cases[fk]:
+                fold_stats[fk][r["dataset"]] += 1
+
     # Strict pre-meshing cross-fold isolation check
     seen_ent: dict[str, int] = {}
     for k in range(n_folds):
@@ -373,10 +408,12 @@ def build_or_load_fold_plan(
     plan = {
         "schema": FOLD_PLAN_SCHEMA,
         "sa_sources": sources,
+        "cocoanet_audit": cocoa,
+        "selection": selection,
         "wake_mode": wake_mode,
         "seed": int(seed),
         "n_folds": int(n_folds),
-        "total_clean_cases": len(entries),
+        "total_clean_cases": sum(map(len, fold_cases.values())),
         "excluded_by_dataset": excluded_by_ds,
         "fold_stats": {k: dict(v) for k, v in fold_stats.items()},
         "ent_to_fold": ent_to_fold,
@@ -401,7 +438,7 @@ def build_or_load_fold_plan(
     tmp.write_text(json.dumps(plan, indent=2), encoding="utf-8")
     os.replace(tmp, plan_path)
     print(
-        f"[track1_cv5] Saved fold plan ({len(entries)} candidates, excluded={excluded_by_ds}) -> {plan_path}",
+        f"[track1_cv5] Saved fold plan ({plan['total_clean_cases']} planned, excluded={excluded_by_ds}) -> {plan_path}",
         flush=True,
     )
     for k in range(n_folds):
@@ -472,6 +509,7 @@ def _build_fold_specs(
     f_key = f"fold_{fold_idx}"
     wanted_names = set(plan["folds"][f_key])
     case_meta = plan["case_meta"]
+    wanted_datasets = {case_meta[n]["dataset"] for n in wanted_names}
     rcfg = load_rans_mesh_smoothing_config()
     meshing_fp = rcfg.meshing_fingerprint()
     specs: list[AeroCaseSpec] = []
@@ -494,9 +532,30 @@ def _build_fold_specs(
                 reasons = [k for k, g in row["gates"].items() if not g["passed"]]
                 print(f"[sa_rans] excluded {row['case_id']}: {row.get('reason') or reasons}")
 
+    if plan.get("cocoanet_audit") and "cocoanet" in wanted_datasets:
+        from tools.neural.cocoanet_io import build_cocoanet_specs
+        source = plan["cocoanet_audit"]
+        audit_path = Path(source["path"])
+        root = data_root / "cocoanet"
+        if (file_sha256(audit_path) != source["sha256"]
+                or file_sha256(root / "dataset_samples.csv") != source["catalog_sha256"]):
+            raise ValueError("COCOANet wall audit or catalog changed after planning")
+        if prepare_meshes:
+            with ProcessPoolExecutor(max_workers=mesh_workers) as pool:
+                cocoa_specs, rejected = build_cocoanet_specs(root, audit_path, wanted_names, f_key, meshing_fp, pool=pool)
+        else:
+            cocoa_specs, rejected = build_cocoanet_specs(root, audit_path, wanted_names, f_key, meshing_fp)
+        specs.extend(cocoa_specs)
+        # Case-level defects must not filter out good cases from the same geometry.
+        if prepare_meshes:
+            fold_failures.extend(r for r in rejected if "case_name" not in r)
+            path = out_dir / f"cocoanet_admission_{f_key}.json"
+            path.write_text(json.dumps({"candidates": sum(case_meta[n]["dataset"] == "cocoanet" for n in wanted_names),
+                                        "admitted": len(cocoa_specs), "rejected": rejected}, indent=2), encoding="utf-8")
+
     # 1. BlendedNet
     bn_ext = data_root / "blendednet" / "extracted"
-    if bn_ext.is_dir():
+    if "blendednet" in wanted_datasets and bn_ext.is_dir():
         for sp in DATASET_RAW_SPLITS["blendednet"]:
             if not (bn_ext / sp / "case_data.dat").is_file():
                 continue
@@ -577,7 +636,7 @@ def _build_fold_specs(
     # 2. Double-Delta
     dd_root = data_root / "double_delta"
     dd_manifest = dd_root / "dpanel_ready" / "manifest.json"
-    if dd_manifest.is_file():
+    if "double_delta" in wanted_datasets and dd_manifest.is_file():
         dd_cache = mesh_cache_root / "double_delta"
         mesh_cfg, mesh_fp = double_delta_mesh_fingerprint()
         dd_doc = json.loads(dd_manifest.read_text(encoding="utf-8"))
@@ -630,7 +689,7 @@ def _build_fold_specs(
 
     # 3. OptiWing3D (pre-warmed to NPZ in isolated processes so prefetch threads never invoke Gmsh concurrently)
     ow_root = data_root / "optiwing3d"
-    if (ow_root / "dpanel_ready" / "manifest.json").is_file():
+    if "optiwing3d" in wanted_datasets and (ow_root / "dpanel_ready" / "manifest.json").is_file():
         ow_cache = mesh_cache_root / "optiwing3d"
         ow_warm_tasks: list[tuple[str, np.ndarray, np.ndarray, float, str, str, str]] = []
         seen_ow: set[str] = set()
@@ -690,7 +749,7 @@ def _build_fold_specs(
 
     # 4. MF-VortexNet (pre-warmed to NPZ in isolated processes so prefetch threads never invoke Gmsh concurrently)
     mv_root = data_root / "mf_vortexnet"
-    if (mv_root / "dpanel_ready" / "manifest.json").is_file():
+    if "mf_vortexnet" in wanted_datasets and (mv_root / "dpanel_ready" / "manifest.json").is_file():
         mv_cache = mesh_cache_root / "mf_vortexnet"
         mv_warm_tasks: list[tuple[str, float, str, float, float, str, str, str]] = []
         seen_mv: set[str] = set()
@@ -907,6 +966,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--sa-source", nargs=2, action="append", default=[], metavar=("MANIFEST", "RESULTS"))
+    parser.add_argument("--cocoanet-audit", type=Path, help="JSONL from tools.neural.audit_cocoanet")
+    parser.add_argument("--datasets", nargs="+", choices=(*DATASET_RAW_SPLITS, "cocoanet"))
+    parser.add_argument("--max-geometries-per-fold", type=int, default=0, help="Optional whole-geometry pilot limit")
     parser.add_argument("--wake-mode", choices=(TRAINING_WAKE_MODE,), default=TRAINING_WAKE_MODE)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--folds", nargs="+", type=int, default=[0])
@@ -956,8 +1018,12 @@ def main() -> None:
 
     t0 = time.monotonic()
     args.out.mkdir(parents=True, exist_ok=True)
+    if args.max_geometries_per_fold < 0 or (args.datasets and "cocoanet" in args.datasets and not args.cocoanet_audit):
+        parser.error("Require a nonnegative geometry limit and a wall audit when selecting COCOANet")
     plan = build_or_load_fold_plan(args.data_root, args.out, seed=args.seed, overwrite=args.overwrite_plan,
-                                   sa_sources=args.sa_source, wake_mode=args.wake_mode)
+                                   sa_sources=args.sa_source, wake_mode=args.wake_mode,
+                                   cocoanet_audit=args.cocoanet_audit, datasets=args.datasets or (),
+                                   max_geometries_per_fold=args.max_geometries_per_fold)
 
     for f_idx in args.folds:
         f_key = f"fold_{f_idx}"
@@ -1003,12 +1069,16 @@ def main() -> None:
                 raise RuntimeError(f"One or more {f_key} worker subprocesses failed: returncodes={rcs}")
             summary = merge_worker_splits(args.out, f_key, workers)
 
-        n_tot = int(summary.get("solved_this_run", 0)) or int(summary.get("total_available", 0))
-        n_ok = int(summary.get("converged_this_run", 0))
+        idx_path = args.out / "shards" / f_key / "completed_cases.json"
+        saved = json.loads(idx_path.read_text(encoding="utf-8"))
+        # Resume counts must include valid rows already on disk and keep rejected candidates in the denominator.
+        n_tot = len(plan["folds"][f_key])
+        n_ok = sum(int(sh["converged"]) for sh in saved["shards"])
+        n_vjp = sum(int(sh["valid_vjp"]) for sh in saved["shards"])
         print(
             f"[track1_cv5:{f_key}] DONE: converged={n_ok}/{n_tot} "
-            f"({100.0 * n_ok / max(n_tot, 1):.2f}%), valid_vjp={summary.get('valid_vjp_this_run', 0)}, "
-            f"status_counts={summary.get('status_counts')}, failures={len(summary.get('failures') or [])}",
+            f"({100.0 * n_ok / max(n_tot, 1):.2f}%), valid_vjp={n_vjp}, "
+            f"new_status_counts={summary.get('status_counts')}, new_failures={len(summary.get('failures') or [])}",
             flush=True,
         )
 

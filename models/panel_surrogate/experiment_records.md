@@ -2,6 +2,10 @@
 
 更新：2026-12-25。本目录存放 `PanelSurrogateNet`（复用 `SurfaceOperatorTrunk` 的 No-Token Transolver 及其 $K=3$/梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
 
+## 20261226_fixed_synth_smoke · 多翼固定尾迹采样
+
+`tools.neural.build_surrogate_library` 按几何族取样，同一架飞机的迎角、马赫数和可选形状梯度留在同一折。计划检查生成 4 个几何、24 个前向标签位；.58 制标冒烟缩为鸭翼和平尾族各 2 个几何、每架 2 角、一个马赫数，只在 4° 尝试几何梯度。配置和结果在 `models/panel_surrogate/20261226_fixed_synth_smoke`。本机冒烟遇到 PyMeshLab 插件导入的编码异常，不能用于估算制标速度；该实验不验证代理泛化或全库耗时。
+
 ## 20261224_track1_v4_fold0_overfit · Track 1 5 通道 `phi` + `gamma_te` + VJP + 冻结 $F_a$ swap 单折过拟合（`is_oof=False`）
 
 - **数据与配置**：`.58` GPU 0，`unified_track1_v4` `fold_0`（`2,609` 严格验收固定尾迹 + `2,609` 有效 3-RHS VJP，详情与分集失败台账见 [rans_head 记录](../rans_head/experiment_records.md)）；`PanelSurrogateNet`（`SurfaceOperatorTrunk` + `K=3` + `FEATURE_SCHEMA_V4 (12,13,3)` + 5 通道 `PanelOutlet(cp, u_e, phi)` + `gamma_te` 监督，`width=96, edge_width=24, 166,213` 参数，`60 ep, batch=32, lr=1.5e-3, vjp_w=0.10 every 2, swap_w=0.25`，配对冻结 `rans_head/20261224_track1_v4_fold0_overfit/best.pt`，`53m06s`）。
