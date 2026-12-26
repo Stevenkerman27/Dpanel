@@ -168,6 +168,8 @@ def main() -> None:
     parser.add_argument("--allow-legacy-single-dataset", action="store_true", help="Allow legacy --precomputed/--dataset-manifest")
     parser.add_argument("--precomputed", type=str, default="")
     parser.add_argument("--dataset-manifest", type=str, default="", help="Legacy multi-dataset JSON manifest")
+    parser.add_argument("--balance-geometry", action="store_true",
+                        help="Give equal mass to each geometry entity within a dataset")
     parser.add_argument("--balance-temp", type=float, default=1.0, help="Multi-dataset sampling temperature (1.0=natural, 0.5=sqrt, 0.0=equal)")
     parser.add_argument("--out", type=str, default="", help="Experiment directory under models/rans_head/")
     parser.add_argument("--width", type=int, default=92)
@@ -273,7 +275,8 @@ def main() -> None:
     train_ds = PrecomputedAeroDataset(
         train_recs, integral_only_geoms=int_geoms, taps_only_geoms=tap_geoms, seed=args.seed
     )
-    train_sampler = build_balanced_sampler(train_recs, temperature=args.balance_temp, seed=args.seed)
+    train_sampler = build_balanced_sampler(train_recs, temperature=args.balance_temp,
+                                           balance_geometry=args.balance_geometry, seed=args.seed)
     fit_loader = DataLoader(train_ds, batch_size=args.batch, shuffle=False, collate_fn=_collate_cases)
     train_loader = DataLoader(
         train_ds,

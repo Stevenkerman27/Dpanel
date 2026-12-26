@@ -458,6 +458,7 @@ def build_balanced_sampler(
     records: list[dict],
     *,
     temperature: float = 1.0,
+    balance_geometry: bool = False,
     seed: int = 42,
 ) -> WeightedRandomSampler | None:
     """Build a temperature-balanced multi-dataset sampler (tau=1 uniform, tau=0.5 sqrt, tau=0 equal)."""
@@ -468,13 +469,18 @@ def build_balanced_sampler(
     for r in records:
         ds = str(r.get("dataset", "unknown"))
         counts[ds] = counts.get(ds, 0) + 1
-    if len(counts) <= 1 or abs(tau - 1.0) < 1e-9:
+    if not records or (not balance_geometry and (len(counts) <= 1 or abs(tau - 1.0) < 1e-9)):
         return None
-    ds_weights = {ds: float(n) ** (tau - 1.0) for ds, n in counts.items()}
-    sample_weights = torch.tensor(
-        [ds_weights[str(r.get("dataset", "unknown"))] for r in records],
-        dtype=torch.double,
-    )
+    if balance_geometry:
+        from collections import Counter
+        keys = [(str(r.get("dataset", "unknown")), _record_geom_entity(r)) for r in records]
+        sizes = Counter(keys)
+        groups = Counter(ds for ds, _ in sizes)
+        # Preserve total dataset mass n**tau, then draw an entity and a case uniformly.
+        weights = [counts[ds] ** tau / (groups[ds] * sizes[ds, g]) for ds, g in keys]
+    else:
+        weights = [counts[str(r.get("dataset", "unknown"))] ** (tau - 1.0) for r in records]
+    sample_weights = torch.tensor(weights, dtype=torch.double)
     gen = torch.Generator()
     gen.manual_seed(int(seed))
     return WeightedRandomSampler(sample_weights, num_samples=len(records), replacement=True, generator=gen)

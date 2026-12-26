@@ -227,6 +227,29 @@ def test_conservative_projection_6d_normal_aware_prevents_upper_lower_mixing():
     assert np.allclose(proj[2:], +0.5, atol=1e-12)
 
 
+def test_sparse_taps_share_faces_and_cases_even_with_padding():
+    wing = _small_wing()
+    xyz = torch.tensor(wing.xyz, dtype=torch.float64).unsqueeze(0).expand(3, -1, -1)
+    geom = surface_geometry_from_xyz(xyz, torch.tensor(wing.faces), ref_area=wing.reference_area,
+                                     ref_chord=wing.chord)
+    cp = torch.zeros((3, len(wing.faces)), dtype=torch.float64, requires_grad=True)
+    cf = cp.new_zeros((*cp.shape, 3))
+
+    def loss(ids):
+        idx = torch.tensor(ids)
+        valid = idx >= 0
+        obs = torch.where(valid, idx.double() + 1, float("nan"))
+        targets = {"tap_face_idx": idx.unsqueeze(-1), "tap_mask": valid,
+                   "tap_weights": torch.ones_like(obs).unsqueeze(-1), "tap_cp": obs}
+        return VirtualSensorSuite().evaluate(cp, cf, geom, alpha_deg=4., targets=targets)["losses"]["taps"]
+    baseline = loss([[0, 1], [1, -1], [-1, -1]])
+    dense = loss([[0, 0, 0, 1], [1, -1, -1, -1], [-1]*4])
+    torch.testing.assert_close(dense, baseline)
+    dense.backward()
+    assert torch.isfinite(cp.grad).all() and cp.grad[1].abs().sum() > 0
+    assert cp.grad[2].abs().sum() == 0
+
+
 def test_virtual_sensor_suite_heterogeneous_batch_and_guards():
     wing = _small_wing()
     xyz = torch.tensor(wing.xyz, dtype=torch.float64).unsqueeze(0).expand(3, -1, -1).contiguous()

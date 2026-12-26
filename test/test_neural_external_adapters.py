@@ -146,6 +146,14 @@ def test_case_content_signature_backward_compat_and_meta_sensitivity():
     assert case_content_signature(with_tap_h, "abc123") != sig_plain
 
 
+def test_geometry_balance_preserves_source_mass_and_groups_trajectory():
+    records = [{"dataset": "big", "geom_name": name, "meta": {"geom_entity": group}}
+               for name, group in (("a1", "a"), ("a2", "a"), ("b", "b"))]
+    records.append({"dataset": "small", "geom_name": "c"})
+    sampler = build_balanced_sampler(records, temperature=0., balance_geometry=True)
+    assert np.allclose(sampler.weights.numpy(), [0.25, 0.25, 0.5, 1.])
+
+
 def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path: Path):
     # Exercise the real free-wake data path on four distinct small half meshes.
     from panel.p1_lifting_g1 import make_wing

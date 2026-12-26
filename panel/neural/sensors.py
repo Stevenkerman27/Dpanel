@@ -207,14 +207,21 @@ class VirtualSensorSuite:
         # 2. Sparse pressure-tap / section-strip sensor.
         if tap_mask_t is not None:
             if counts["taps"] > 0:
-                pred_taps = self.sample_taps(
-                    cp_hat,
-                    targets["tap_face_idx"].to(dtype=torch.long, device=device),
-                    targets["tap_weights"].to(dtype=dtype, device=device),
-                )
-                tgt_taps = targets["tap_cp"].to(dtype=dtype, device=device)
+                # One vote per case, shared equally across observed faces. Dense
+                # taps still constrain their local interpolation within each face.
+                idx = targets["tap_face_idx"].to(dtype=torch.long, device=device)
+                weights = targets["tap_weights"].to(dtype=dtype, device=device)
+                idx = idx.masked_fill(~tap_mask_t[..., None], 0)
+                weights = weights.masked_fill(~tap_mask_t[..., None], 0)
+                pred_taps = self.sample_taps(cp_hat, idx, weights)
+                tgt_taps = targets["tap_cp"].to(dtype=dtype, device=device).masked_fill(~tap_mask_t, 0)
                 sq = _asinh_mse(pred_taps, tgt_taps, self.cp_asinh_scale)
-                losses["taps"] = sq[tap_mask_t].mean()
+                primary = idx.gather(-1, weights.argmax(-1, keepdim=True)).squeeze(-1)
+                valid = tap_mask_t.to(dtype=dtype)
+                hits = torch.zeros_like(cp_hat).scatter_add_(1, primary, valid)
+                mass = valid / hits.gather(1, primary).clamp_min(1)
+                loss_case = (sq * mass).sum(1) / mass.sum(1).clamp_min(1)
+                losses["taps"] = loss_case[tap_mask_t.any(1)].mean()
                 active["taps"] = True
             else:
                 losses["taps"] = cp_hat.new_zeros(())
