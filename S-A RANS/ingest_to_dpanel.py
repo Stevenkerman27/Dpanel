@@ -25,6 +25,7 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
+from functools import lru_cache
 
 import numpy as np
 
@@ -37,7 +38,7 @@ from panel.neural.sensors import (  # noqa: E402
     compute_surface_loads_np,
     project_surface_rans_to_panel,
 )
-from tools.neural.precompute_engine import AeroCaseSpec  # noqa: E402
+from tools.neural.precompute_engine import AeroCaseSpec, mesh_content_sha16  # noqa: E402
 
 DATASET_NAME = "multiwing_sa_rans"
 REQUIRED_CSV_COLUMNS = ("x", "y", "z", "area", "nx", "ny", "nz", "Cp", "Cf_x", "Cf_y", "Cf_z")
@@ -236,6 +237,8 @@ def evaluate_case_gates(
     *,
     sa_dir: Path = SA_DIR,
     checking_new_run: bool = False,
+    training_mesh=None,
+    projection_cache: dict | None = None,
     min_mean_yplus: float = MIN_MEAN_YPLUS,
     max_mean_yplus: float = MAX_MEAN_YPLUS,
     max_buffer_yplus_area_frac: float = MAX_BUFFER_YPLUS_AREA_FRAC,
@@ -310,7 +313,14 @@ def evaluate_case_gates(
     mach_ok = bool(np.isfinite(q995_mach) and q995_mach < max_q995_mach)
 
     # Load wet-wall CSV & strip any accidental y=0 symmetry faces
-    xyz_h, faces_h, mesh_meta = _load_dpanel_half_mesh(npz_path)
+    if training_mesh is None:
+        xyz_h, faces_h, mesh_meta = _load_dpanel_half_mesh(npz_path)
+    else:
+        xyz_h, faces_h, mesh_meta = training_mesh()
+        if (mesh_meta["geom_id"] != case_meta["geom_id"]
+                or not np.allclose([mesh_meta["ref_area"], mesh_meta["ref_chord"], *mesh_meta["ref_point"]],
+                                   [ref_area, ref_chord, *ref_point])):
+            return {"case_id": case_id, "passed": False, "reason": "mesh_identity_mismatch", "gates": {}}
     scale_m = max(float(np.ptp(xyz_h, axis=0).max()), 1e-3)
     raw_surf = load_wall_surface_csv(wall_path)
     surf, n_sym_stripped = _strip_y0_sym_faces(raw_surf, scale_m)
@@ -385,6 +395,7 @@ def evaluate_case_gates(
         faces_h,
         ref_point=ref_point,
         preserve_loads=True,
+        return_face_support=projection_cache is not None,
         return_diagnostics=True,
     )
     tris_h = xyz_h[faces_h]
@@ -461,6 +472,15 @@ def evaluate_case_gates(
         },
     }
     all_ok = all(g["passed"] for g in gates.values())
+    if all_ok and projection_cache is not None:
+        from panel.neural.rans_config import load_rans_mesh_smoothing_config
+        projection_cache.update(
+            mesh_sha16=mesh_content_sha16(xyz_h, faces_h),
+            projection_fp=load_rans_mesh_smoothing_config().projection_fingerprint(),
+            cp=cp_proj, cf=cf_proj, diag=proj_diag,
+            source_loads=[reint_loads[k] for k in ("CL", "CD", "CMy")],
+            projected_loads=[proj_loads[k] for k in ("CL", "CD", "CMy")],
+        )
     return {
         "case_id": case_id,
         "passed": all_ok,
@@ -477,10 +497,20 @@ def evaluate_case_gates(
     }
 
 
-def _make_mesh_loader(npz_path: Path):
-    def _loader() -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-        return _load_dpanel_half_mesh(npz_path)
-    return _loader
+@lru_cache(maxsize=32)
+def _training_mesh_loader(npz_path: Path, source_sha: str, meshing_fp: str):
+    """Treat archived NPZs as exposed skin, never as a current training mesh."""
+    from panel.universal_mesher import mesh_exposed_skin
+
+    xyz, faces, meta = _load_dpanel_half_mesh(npz_path)
+    with np.load(npz_path, allow_pickle=False) as d:
+        geom_id = str(d["geom_id"])
+    if not meta["half_model"] or not meta["symmetry"] or meta["symmetry_factor"] != 2.0:
+        raise ValueError("Expected symmetric positive-y half surface")
+    x, f, wall = mesh_exposed_skin(xyz, faces, half_model=True, return_meta=True)
+    meta.update(geom_id=geom_id, source_sha256=source_sha, meshing_fp=meshing_fp,
+                face_component_id=wall.get("face_component_id"))
+    return lambda: (x, f, meta)
 
 
 def _make_surface_loader(wall_path: Path, normal_flipped: bool, scale_m: float):
@@ -517,6 +547,8 @@ def ingest_sa_rans_results(
     cases = manifest.get("cases", [])
 
     specs: list[AeroCaseSpec] = []
+    from panel.neural.rans_config import load_rans_mesh_smoothing_config
+    meshing_fp = load_rans_mesh_smoothing_config().meshing_fingerprint()
     loaders = {}
     rejected: list[dict[str, Any]] = []
 
@@ -535,17 +567,23 @@ def ingest_sa_rans_results(
         if not (loads_path.is_file() and wall_path.is_file()):
             continue
 
-        res = evaluate_case_gates(case_meta, case_dir, sa_dir=sa_dir)
+        npz_path = (sa_dir / case_meta["dpanel_npz"]).resolve()
+        projection_cache = {}
+        if npz_path not in loaders and npz_path.is_file():
+            try:
+                loaders[npz_path] = _training_mesh_loader(npz_path, _sha256_files(npz_path), meshing_fp)
+            except (KeyError, ValueError, RuntimeError) as exc:
+                rejected.append({"case_id": case_id, "reason": f"training_mesh: {exc}", "gates": {}})
+                continue
+        res = evaluate_case_gates(case_meta, case_dir, sa_dir=sa_dir,
+                                  training_mesh=loaders.get(npz_path), projection_cache=projection_cache)
         if res.get("convergence_tier") not in (None, "dataset", "precision", "legacy"):
             res.update(passed=False, reason="non_training_tier")
         if not res["passed"]:
             rejected.append(res)
             continue
 
-        npz_path = Path(res["npz_path"])
-        if npz_path not in loaders:
-            loaders[npz_path] = _make_mesh_loader(npz_path)
-        xyz_h, _, _ = _load_dpanel_half_mesh(npz_path)
+        xyz_h, _, mesh_meta = loaders[npz_path]()
         scale_m = max(float(np.ptp(xyz_h, axis=0).max()), 1e-3)
         rep = res["reported_loads"]
         ref_point = tuple(float(v) for v in case_meta["ref_point"])
@@ -560,6 +598,7 @@ def ingest_sa_rans_results(
                 mach=float(case_meta["mach"]),
                 reynolds=float(case_meta["reynolds"]),
                 mesh_loader=loaders[npz_path],
+                projected_surface=projection_cache,
                 ref_area=float(case_meta["ref_area"]),
                 ref_chord=float(case_meta["ref_chord"]),
                 ref_point=ref_point,
@@ -570,6 +609,8 @@ def ingest_sa_rans_results(
                 surface_content_hash=_sha256_files(loads_path, wall_path),
                 extra_meta={
                     "geom_entity": str(case_meta["geom_id"]),
+                    "source_skin_sha256": mesh_meta["source_sha256"],
+                    "meshing_fp": mesh_meta["meshing_fp"],
                     "regime": str(case_meta.get("regime", "S")),
                     "slot": str(case_meta["slot"]),
                     "requested_family": str(case_meta.get("requested_family", case_meta.get("family", ""))),

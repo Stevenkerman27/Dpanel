@@ -219,6 +219,7 @@ def audit_raw_surface_and_reproject(
     normal_weight: float,
     preserve_loads: bool = True,
     symmetry_expected: bool = True,
+    return_face_support: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, object], dict[str, object]]:
     """Audit raw VTK/VTU surface field physics and re-project onto DPanel mesh."""
     sc = surf["face_centers"]
@@ -297,6 +298,7 @@ def audit_raw_surface_and_reproject(
         normal_weight=normal_weight,
         k_nearest=k_nearest,
         preserve_loads=preserve_loads,
+        return_face_support=return_face_support,
         return_diagnostics=True,
     )
     proj_diag["k_nearest"] = int(k_nearest)
@@ -649,6 +651,7 @@ def _surface_worker(task: dict[str, object]) -> dict[str, object]:
         normal_weight=float(task["normal_weight"]),
         preserve_loads=True,
         symmetry_expected=True,
+        return_face_support=True,
     )
     return {
         "idx": int(task["idx"]),
@@ -925,6 +928,7 @@ def build_unified_rans_db(
             rec = all_records[idx]
             rec["cp_rans"] = torch.from_numpy(res["cp_rans"])
             rec["cf_rans"] = torch.from_numpy(res["cf_rans"])
+            rec["surface_support"] = torch.from_numpy(res["proj_diag"].pop("surface_support"))
             rec["projection_diag"] = res["proj_diag"]
             rec["loads_vtk"] = torch.tensor(res["audit"]["loads_vtk"], dtype=torch.float32)
             rec["loads_proj"] = torch.tensor(res["audit"]["loads_proj"], dtype=torch.float32)

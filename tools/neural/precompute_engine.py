@@ -79,6 +79,7 @@ class AeroCaseSpec:
     tap_loader: Callable[[np.ndarray, np.ndarray], dict[str, np.ndarray]] | None = None
     tap_content_hash: str | None = None
     extra_meta: dict[str, object] | None = None
+    projected_surface: dict | None = None
 
 
 def valid_half_case(rec: dict) -> bool:
@@ -240,6 +241,7 @@ def precompute_config_fingerprint(
         "dpanel_solver_fp": scfg.fingerprint(),
         "dataset_config": dataset_config,
         "projection_version": p_cfg.projection_version,
+        "half_wall_policy": "clip_positive_support_v1",
         "projection_k_nearest": int(p_cfg.k_nearest),
         "projection_normal_weight": round(float(p_cfg.normal_weight), 6),
         "projection_idw_power": round(float(p_cfg.idw_power), 6),
@@ -461,13 +463,19 @@ def precompute_cases(
         OrderedDict()
     )
     mesh_sha_cache: dict[str, tuple] = {}
-    op_cache_by_geom: OrderedDict[str, OrderedDict[tuple, dict]] = OrderedDict()
+    op_cache_by_geom: OrderedDict[str, OrderedDict[tuple, object]] = OrderedDict()
 
     def _geom_key(spec: AeroCaseSpec) -> str:
         return f"{spec.geom_name}|{spec.ref_area!r}|{spec.ref_chord!r}|{spec.ref_point}|{spec.symmetry}|{id(spec.mesh_loader)}"
 
     def _get_op_cache(spec: AeroCaseSpec) -> dict:
         key = _geom_key(spec)
+        if eff_wake_mode == "fixed":
+            # Only the current group needs a dense factorization: inputs are
+            # sorted by geometry and Mach before the sequential solve loop.
+            key = f"{key}|{float(spec.mach)!r}"
+            if key not in op_cache_by_geom:
+                op_cache_by_geom.clear()
         if key in op_cache_by_geom:
             op_cache_by_geom.move_to_end(key)
             inner = op_cache_by_geom[key]
@@ -699,7 +707,15 @@ def precompute_cases(
         cur_sig = case_content_signature(spec, m_sha, provenance)
         cp_rans = cf_rans = proj_diag = None
         vtk_loads_vec = proj_loads_vec = None
-        if spec.surface_loader is not None:
+        if spec.projected_surface is not None:
+            # Reuse the just-audited projection; a different wall or policy must be re-audited.
+            saved = spec.projected_surface
+            if (saved["mesh_sha16"] != m_sha or saved["projection_fp"] != rcfg.projection_fingerprint()
+                    or saved["diag"]["preserve_loads"] != eff_preserve):
+                raise ValueError(f"{spec.case_name}: mismatched audited surface projection")
+            cp_rans, cf_rans, proj_diag = saved["cp"], saved["cf"], dict(saved["diag"])
+            vtk_loads_vec, proj_loads_vec = saved["source_loads"], saved["projected_loads"]
+        elif spec.surface_loader is not None:
             surf = spec.surface_loader()
             if provenance and provenance[0]:
                 from panel.universal_mesher import surface_geometry_key
@@ -751,6 +767,7 @@ def precompute_cases(
                 ref_point=spec.ref_point,
                 preserve_loads=eff_preserve,
                 config=rcfg.projection,
+                return_face_support=True,
                 return_diagnostics=True,
             )
             proj_cl, proj_cd, proj_cmy = _compute_panel_projected_loads(
@@ -916,6 +933,7 @@ def precompute_cases(
                 record["cf_rans"] = torch.from_numpy(cf_rans.astype(np.float32))
                 record["loads_vtk"] = torch.tensor(vtk_loads_vec, dtype=torch.float32)
                 record["loads_proj"] = torch.tensor(proj_loads_vec, dtype=torch.float32)
+                record["surface_support"] = torch.from_numpy(proj_diag.pop("surface_support"))
                 record["projection_diag"] = proj_diag
             if c.loads_rans is not None:
                 record["loads_rans"] = torch.tensor(list(c.loads_rans), dtype=torch.float32)

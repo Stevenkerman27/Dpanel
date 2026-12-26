@@ -502,18 +502,22 @@ def solve_exact_panel_outlet(
         state["free_wake_status"] = fw_res["status"]
         state["core_mode"] = fw_res.get("core_mode", eff_core_mode)
     elif eff_wake_mode == "fixed":
-        from ..p1_lifting_g2 import solve_multi
+        from ..p1_lifting_g2 import FixedWakePolarSolver, solve_multi
 
-        state = solve_multi(
-            model,
-            alpha_deg,
-            kutta=eff_kutta,
-            max_nfev=eff_max_nfev,
-            assembly_device=assembly_device,
-            device=eff_solve_dev,
-            mach=m_val,
-            disks=disks,
-        )
+        options = dict(kutta=eff_kutta, max_nfev=eff_max_nfev, assembly_device=assembly_device,
+                       device=eff_solve_dev, mach=m_val, galerkin_order=fw_cfg.galerkin_order)
+        if operator_cache is None or disks:
+            state = solve_multi(model, alpha_deg, disks=disks, **options)
+        else:
+            # The solver owns the immutable mesh for the cache lifetime. Reuse the
+            # factorization, never the previous incidence's nonlinear initial guess.
+            key = ("fixed", id(model), m_val, eff_kutta, eff_max_nfev, str(assembly_device),
+                   str(eff_solve_dev), fw_cfg.galerkin_order)
+            polar = operator_cache.get(key)
+            if polar is None:
+                polar = FixedWakePolarSolver(model, warm_start=False, **options)
+                operator_cache[key] = polar
+            state = polar.solve(alpha_deg)
         final_mesh = model
     else:
         raise ValueError(f"Unsupported wake_mode {eff_wake_mode!r}; expected 'free_filament' or 'fixed'")

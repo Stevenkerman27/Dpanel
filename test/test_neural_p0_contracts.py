@@ -46,6 +46,22 @@ def _wing_4x4():
     return make_wing(chord_panels=4, span_panels=4, span=4.0, wake_panels=2)
 
 
+def test_fixed_training_reuses_only_one_immutable_mesh_and_mach():
+    mesh = combine_wings([_wing_4x4()])
+    cache = {}
+    kwargs = dict(wake_mode="fixed", operator_cache=cache)
+    solve_exact_panel_outlet(mesh, 2., mach=.3, **kwargs)
+    _, warm, _, out = solve_exact_panel_outlet(mesh, 6., mach=.3, **kwargs)
+    _, cold, _, ref = solve_exact_panel_outlet(mesh, 6., mach=.3, wake_mode="fixed")
+    assert len(cache) == 1
+    for field in ("CL", "CD_pressure", "CM_y"):
+        assert warm[field] == pytest.approx(cold[field], abs=1e-8)
+    torch.testing.assert_close(out.cp, ref.cp)
+    solve_exact_panel_outlet(mesh, 2., mach=.2, **kwargs)
+    solve_exact_panel_outlet(combine_wings([_wing_4x4()]), 2., mach=.3, **kwargs)
+    assert len(cache) == 3
+
+
 def test_p0_1_fixed_wake_failure_rejected_and_missing_status_rejected(tmp_path: Path):
     """Failed fixed-wake solves and missing-status legacy records must never enter training."""
     wing = _wing_4x4()
@@ -605,6 +621,39 @@ def test_half_model_symmetry_transfer_copy_and_mixed_batch():
         assert ev["CL_mae"] == pytest.approx(0.0, abs=1e-7)
         assert ev["CDp_counts_mae"] == pytest.approx(0.0, abs=1e-5)
         assert ev["CMy_mae"] == pytest.approx(0.0, abs=1e-7)
+
+
+@pytest.mark.parametrize("nodal", [True, False])
+def test_crossing_rans_wall_matches_manual_positive_cut(nodal):
+    from panel.neural import project_surface_rans_to_panel
+    from tools.neural.unified_db import mesh_face_geometry_np
+
+    # The first source centroid is on the discarded side, but its tip is wet.
+    # The last triangle has large pressure and must not enter load correction.
+    xyz = np.array([[0., -2., 0.], [1., -2., 0.], [0., 1., 0.], [1., 1., 0.],
+                    [0., -3., 0.]])
+    f = np.array([[0, 1, 2], [1, 3, 2], [0, 4, 1]])
+    xh = np.array([[0., 0., 0.], [1./3., 0., 0.], [0., 1., 0.],
+                   [1., 0., 0.], [1., 1., 0.]])
+    fh = np.array([[0, 1, 2], [3, 4, 2], [3, 2, 1]])
+
+    def project(x, faces, values):
+        centers, normals, areas = mesh_face_geometry_np(x, faces)
+        pressure = 1. + x[:, 1]
+        pressure[x[:, 1] < -2.] = 500.
+        fields = dict(src_points=x, src_faces=faces, return_diagnostics=True, return_face_support=True)
+        if nodal:
+            fields.update(src_point_cp=pressure, src_point_cf=np.zeros_like(x))
+            values = pressure[faces].mean(1)
+        return project_surface_rans_to_panel(centers, normals, areas, values, np.zeros_like(centers),
+                                             xh, fh, **fields)
+    cp, cf, diag = project(xyz, f, [2., 1., 500.])
+    ref_cp, ref_cf, _ = project(xh, fh, [2., 1., 1.])
+    assert diag["crossing_triangles"] == 2
+    assert diag["area_rel_diff"] < 1.e-10
+    np.testing.assert_allclose(diag["surface_support"], 1.)
+    np.testing.assert_allclose(cp, ref_cp, atol=1.e-6)
+    np.testing.assert_allclose(cf, ref_cf, atol=1.e-6)
 
 
 def test_dual_p1_unified_projection_provenance_and_half_raw_cfd():

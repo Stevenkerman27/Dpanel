@@ -149,6 +149,11 @@ class VirtualSensorSuite:
         dtype, device = cp_hat.dtype, cp_hat.device
         valid_f = geom.valid.to(dtype=dtype)
         area_w = geom.areas * valid_f
+        if "surface_support" in targets:
+            # Unsupported interpolation points carry no local supervision.
+            # Never modify geometry, integrated loads or evaluation areas.
+            area_w = area_w * targets["surface_support"].to(dtype=dtype, device=device)
+        supported = area_w.sum(dim=1) > 0
         area_norm = area_w / area_w.sum(dim=1, keepdim=True).clamp_min(1e-12)  # [B, N]
 
         losses: dict[str, torch.Tensor] = {}
@@ -159,11 +164,11 @@ class VirtualSensorSuite:
         count_tensors: dict[str, torch.Tensor] = {}
         has_cp_t = None
         if "surface_cp" in targets and "has_surface_cp" in targets:
-            has_cp_t = targets["has_surface_cp"].to(dtype=torch.bool, device=device)
+            has_cp_t = targets["has_surface_cp"].to(dtype=torch.bool, device=device) & supported
             count_tensors["surface_cp"] = has_cp_t.sum()
         has_cf_t = None
         if "surface_cf" in targets and "has_surface_cf" in targets:
-            has_cf_t = targets["has_surface_cf"].to(dtype=torch.bool, device=device)
+            has_cf_t = targets["has_surface_cf"].to(dtype=torch.bool, device=device) & supported
             count_tensors["surface_cf"] = has_cf_t.sum()
         tap_mask_t = None
         if all(k in targets for k in ("tap_face_idx", "tap_weights", "tap_cp", "tap_mask")):
@@ -573,6 +578,7 @@ def project_surface_field_quadrature(
     min_normal_dot: float = 0.15,
     thin_z_thresh: float = 0.30,
     src_areas: np.ndarray | None = None,
+    return_face_support: bool = False,
     return_diagnostics: bool = False,
 ) -> np.ndarray | tuple[np.ndarray, dict[str, float]]:
     """Degree-5 7-point Dunavant triangle quadrature projection with hemisphere guard.
@@ -659,6 +665,8 @@ def project_surface_field_quadrature(
             "unhit_area_frac": float(dst_areas[fb_faces].sum() / max(float(dst_areas.sum()), 1e-30)),
             "area_rel_diff": float(area_rel_diff),
         }
+        if return_face_support:
+            diag["surface_support"] = (~fallback_mask) @ _DUNAVANT7_WEIGHTS
         return result, diag
     return result
 
@@ -679,6 +687,7 @@ def project_surface_field_dual_p1(
     power: float = 2.0,
     min_normal_dot: float = 0.20,
     thin_z_thresh: float = 0.30,
+    return_face_support: bool = False,
     return_diagnostics: bool = False,
 ) -> np.ndarray | tuple[np.ndarray, dict[str, float]]:
     """Exact 3D point-to-triangle Dual-P1 projection blending fine-to-coarse & P1 quadrature.
@@ -764,6 +773,7 @@ def project_surface_field_dual_p1(
             min_normal_dot=min_normal_dot,
             thin_z_thresh=thin_z_thresh,
             src_areas=sa,
+            return_face_support=return_face_support,
             return_diagnostics=return_diagnostics,
         )
 
@@ -791,6 +801,7 @@ def project_surface_field_dual_p1(
     # Chunk destination faces to keep peak temporary memory small on huge VTKs
     val_c2f = np.zeros((n_dst, channels), dtype=np.float64)
     fallback_faces = 0
+    support = np.empty(n_dst)
     chunk = 512
     for s0 in range(0, n_dst, chunk):
         s1 = min(n_dst, s0 + chunk)
@@ -814,6 +825,7 @@ def project_surface_field_dual_p1(
         z_ok = np.where(nz_abs > float(thin_z_thresh), cand_n[:, :, :, 2] * nz_sign >= min_same_z, True)
         valid = (dots > float(min_normal_dot)) & z_ok
         any_strict = np.any(valid, axis=-1, keepdims=True)
+        support[s0:s1] = any_strict[:, :, 0] @ _DUNAVANT7_WEIGHTS
         fallback_faces += int(np.sum(np.any(~any_strict[:, :, 0], axis=1)))
         valid = np.where(any_strict, valid, dots > -0.20)
         any_loose = np.any(valid, axis=-1, keepdims=True)
@@ -892,8 +904,56 @@ def project_surface_field_dual_p1(
             "dual_p1_f2c_mean_theta": float(np.mean(theta)),
             "dual_p1_used_vertex_field": True,
         }
+        if return_face_support:
+            diag["surface_support"] = theta + (1.0 - theta) * support
         return result, diag
     return result
+
+
+def _positive_wall(points, faces, centers, normals, areas, cp, cf, point_cp, point_cf):
+    """Keep the positive wet wall. Clip only straddling triangles and their fields."""
+    from ..half_surface_mesh import clip_positive, snap_symmetry
+
+    x = snap_symmetry(np.asarray(points, dtype=np.float64))
+    f = np.asarray(faces, dtype=np.int64)
+    if f.shape != (len(centers), 3):
+        raise ValueError("Indexed RANS triangles must correspond to the supplied face fields")
+    y = x[f, 1]
+    positive = y.max(axis=1) > 0
+    whole = positive & (y.min(axis=1) >= 0)
+    cross = np.flatnonzero(positive & ~whole)
+    if not positive.any():
+        raise ValueError("Source contains no positive-y wetted triangles")
+    if whole.all():
+        return x, f, centers, normals, areas, cp, cf, point_cp, point_cf, 0
+    keep = [a[whole] for a in (f, centers, normals, areas, cp, cf)]
+    if not len(cross):
+        return x, *keep, point_cp, point_cf, 0
+
+    # Carry parent indices as constant channels. Input normals retain the
+    # audited solid-outward convention even for reversed CFD connectivity.
+    fc = f[cross]
+    channels = [x[fc], np.broadcast_to(cross[:, None, None], (*fc.shape, 1))]
+    nodal = point_cp is not None and point_cf is not None
+    if nodal:
+        channels.extend((np.asarray(point_cp)[fc, None], np.asarray(point_cf)[fc]))
+    pieces = clip_positive(np.concatenate(channels, axis=-1))
+    tri = pieces[:, :, :3]
+    parent = pieces[:, 0, 3].astype(np.int64)
+    a = 0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    if not np.all(a > 0):
+        raise ValueError("Degenerate RANS triangle at symmetry cut")
+    nf = np.arange(tri.size // 3).reshape(-1, 3) + len(x)
+    x = np.concatenate((x, tri.reshape(-1, 3)))
+    if nodal:
+        point_cp = np.concatenate((point_cp, pieces[:, :, 4].ravel()))
+        point_cf = np.concatenate((point_cf, pieces[:, :, 5:].reshape(-1, 3)))
+        pc, fc = point_cp[nf].mean(1), point_cf[nf].mean(1)
+    else:
+        pc, fc = cp[parent], cf[parent]
+    extra = (nf, tri.mean(1), normals[parent], a, pc, fc)
+    result = [np.concatenate((orig, part)) for orig, part in zip(keep, extra)]
+    return x, *result, point_cp, point_cf, len(cross)
 
 
 def project_surface_rans_to_panel(
@@ -916,6 +976,7 @@ def project_surface_rans_to_panel(
     preserve_loads: bool | None = None,
     reg: float | None = None,
     config: RansProjectionConfig | None = None,
+    return_face_support: bool = False,
     return_diagnostics: bool = False,
 ) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, dict[str, object]]:
     """Dataset-agnostic Dual-P1 / 7-point Dunavant hemisphere projection of RANS (cp, cf).
@@ -947,62 +1008,43 @@ def project_surface_rans_to_panel(
     dst_scale = max(float(np.ptp(tris.reshape(-1, 3), axis=0).max()), 1e-6)
     dst_is_half = bool(
         len(dst_centers) > 0
-        and float(dst_centers[:, 1].min()) >= -1e-4 * dst_scale
+        and float(tris[:, :, 1].min()) >= -1e-7 * dst_scale
         and float(dst_centers[:, 1].max()) > 1e-3 * dst_scale
     )
 
-    # Strip any artificial flat y=0 CFD symmetry-plane cap faces from source mesh before projection.
-    sn_len = np.maximum(np.linalg.norm(src_normals_arr, axis=1), 1e-30)
-    is_y0_cap_src = (np.abs(src_centers_arr[:, 1]) <= 1e-5 * dst_scale) & (
-        np.abs(src_normals_arr[:, 1]) / sn_len > 0.998
-    )
     src_faces_use = np.asarray(src_faces, dtype=np.int64) if src_faces is not None else None
-    if np.any(is_y0_cap_src) and not np.all(is_y0_cap_src):
-        keep_s = ~is_y0_cap_src
-        src_centers_arr = src_centers_arr[keep_s]
-        src_normals_arr = src_normals_arr[keep_s]
-        src_areas_arr = src_areas_arr[keep_s]
-        src_cp_arr = src_cp_arr[keep_s]
-        src_cf_arr = src_cf_arr[keep_s]
-        if src_faces_use is not None and len(src_faces_use) == len(keep_s):
-            src_faces_use = src_faces_use[keep_s]
-
-    src_is_half = bool(
-        len(src_centers_arr) > 0
-        and float(src_centers_arr[:, 1].min()) >= -1e-4 * dst_scale
-        and float(src_centers_arr[:, 1].max()) > 1e-3 * dst_scale
-    )
-    if dst_is_half and not src_is_half:
-        target_load_scale = 0.5
-    elif (not dst_is_half) and src_is_half:
-        target_load_scale = 2.0
+    indexed = src_faces_use is not None and src_points is not None
+    src_is_half = bool(np.min(src_centers_arr[:, 1]) >= -1e-4 * dst_scale)
+    n_cross = 0
+    if dst_is_half and indexed:
+        src_is_half = bool(np.min(np.asarray(src_points)[src_faces_use, 1]) >= -1e-4 * dst_scale)
+        (src_points, src_faces_use, src_centers_arr, src_normals_arr, src_areas_arr,
+         src_cp_arr, src_cf_arr, src_point_cp, src_point_cf, n_cross) = _positive_wall(
+            src_points, src_faces_use, src_centers_arr, src_normals_arr, src_areas_arr,
+            src_cp_arr, src_cf_arr, src_point_cp, src_point_cf)
     else:
-        target_load_scale = 1.0
-
-    # Keep source faces Used for projection strictly on the matching +y half-space when dst is a half-model
-    proj_sc = src_centers_arr
-    proj_sn = src_normals_arr
-    proj_sa = src_areas_arr
-    proj_cp = src_cp_arr
-    proj_cf = src_cf_arr
-    proj_sf = src_faces_use
-    if dst_is_half and not src_is_half:
-        pos_s = src_centers_arr[:, 1] >= -1e-5 * dst_scale
-        if np.any(pos_s):
-            proj_sc = src_centers_arr[pos_s]
-            proj_sn = src_normals_arr[pos_s]
-            proj_sa = src_areas_arr[pos_s]
-            proj_cp = src_cp_arr[pos_s]
-            proj_cf = src_cf_arr[pos_s]
-            if proj_sf is not None and len(proj_sf) == len(pos_s):
-                proj_sf = proj_sf[pos_s]
-
-    src_vals = np.concatenate((proj_cp[:, None], proj_cf), axis=1)
+        # A face-only export has no edges to clip. Never let the unused side
+        # influence conservative correction of the positive wall.
+        sn_len = np.maximum(np.linalg.norm(src_normals_arr, axis=1), 1e-30)
+        cap = ((np.abs(src_centers_arr[:, 1]) <= 1e-5 * dst_scale)
+               & (np.abs(src_normals_arr[:, 1]) / sn_len > 0.998))
+        keep = ~cap
+        if dst_is_half:
+            keep &= src_centers_arr[:, 1] >= 0.
+        if not keep.any():
+            raise ValueError("Source contains no matching wet wall")
+        if not keep.all():
+            src_centers_arr, src_normals_arr, src_areas_arr, src_cp_arr, src_cf_arr = (
+                a[keep] for a in (src_centers_arr, src_normals_arr, src_areas_arr, src_cp_arr, src_cf_arr))
+            if src_faces_use is not None:
+                src_faces_use = src_faces_use[keep]
+    target_load_scale = 2.0 if not dst_is_half and src_is_half else 1.0
+    src_vals = np.column_stack((src_cp_arr, src_cf_arr))
 
     has_p1 = (
         cfg.projection_version.startswith("dual_p1")
         and src_points is not None
-        and proj_sf is not None
+        and src_faces_use is not None
         and src_point_cp is not None
         and src_point_cf is not None
     )
@@ -1012,31 +1054,33 @@ def project_surface_rans_to_panel(
             axis=1,
         )
         proj, proj_diag = project_surface_field_dual_p1(
-            proj_sc,
-            proj_sn,
-            proj_sa,
+            src_centers_arr,
+            src_normals_arr,
+            src_areas_arr,
             src_vals,
             panel_xyz,
             panel_faces,
             src_points=src_points,
-            src_faces=proj_sf,
+            src_faces=src_faces_use,
             src_point_values=src_pt_vals,
             k_nearest=eff_k,
             normal_weight=eff_nw,
             power=eff_power,
+            return_face_support=True,
             return_diagnostics=True,
         )
     else:
         proj, proj_diag = project_surface_field_quadrature(
-            proj_sc,
-            proj_sn,
+            src_centers_arr,
+            src_normals_arr,
             src_vals,
             panel_xyz,
             panel_faces,
             k_nearest=eff_k,
             normal_weight=eff_nw,
             power=eff_power,
-            src_areas=proj_sa,
+            src_areas=src_areas_arr,
+            return_face_support=True,
             return_diagnostics=True,
         )
     cp_out = proj[:, 0].astype(np.float64)
@@ -1053,12 +1097,20 @@ def project_surface_rans_to_panel(
     diag["normal_weight"] = float(eff_nw)
     diag["idw_power"] = float(eff_power)
     diag["preserve_loads"] = bool(eff_preserve)
+    support = np.clip(diag.pop("surface_support"), 0., 1.)
+    diag["strict_support_area_fraction"] = float(dst_areas @ support / max(dst_areas.sum(), 1e-30))
+    if return_face_support:
+        diag["surface_support"] = support.astype(np.float32)
+    diag["crossing_triangles"] = n_cross
+    diag["half_selection"] = ("indexed_cut" if indexed else "face_centers") if dst_is_half else "full"
     diag["src_half_model"] = bool(src_is_half)
     diag["dst_half_model"] = bool(dst_is_half)
     diag["src_symmetry_factor"] = 2.0 if src_is_half else 1.0
     diag["dst_symmetry_factor"] = 2.0 if dst_is_half else 1.0
 
     if eff_preserve:
+        before_cp = cp_out.copy()
+        before_cf = cf_out.copy()
         src_l = compute_surface_loads_np(
             src_centers_arr,
             src_normals_arr,
@@ -1088,6 +1140,9 @@ def project_surface_rans_to_panel(
             reg=eff_reg,
         )
         diag.update(cons_diag)
+        weights = dst_areas / max(dst_areas.sum(), 1e-30)
+        diag["correction_cp_rms"] = float(np.sqrt(weights @ (before_cp - cp_out)**2))
+        diag["correction_cf_rms"] = float(np.sqrt(weights @ ((before_cf - cf_out)**2).sum(1)))
     else:
         a_sum = max(float(dst_areas.sum()), 1e-30)
         cf_n = (cf_out * dst_normals).sum(axis=1)

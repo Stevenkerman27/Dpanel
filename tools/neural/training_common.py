@@ -116,6 +116,7 @@ def _load_shards(
             if (
                 cfg.get("dpanel_solver_fp") != expected["dpanel_solver_fp"]
                 or cfg.get("rans_smoothing_fp") != expected["rans_smoothing_fp"]
+                or cfg.get("half_wall_policy") != expected["half_wall_policy"]
                 or cfg.get("projection_version") != expected["projection_version"]
                 or cfg.get("preserve_loads") != expected["preserve_loads"]
                 or manifest_fp != cfg.get("fingerprint")
@@ -1031,6 +1032,7 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
     cp_rans = torch.zeros((bsz, n_max), dtype=torch.float32)
     cf_rans = torch.zeros((bsz, n_max, 3), dtype=torch.float32)
 
+    surface_support = torch.ones_like(cp_rans)
     has_surface_cp = torch.zeros((bsz,), dtype=torch.bool)
     has_surface_cf = torch.zeros((bsz,), dtype=torch.bool)
     tap_face_idx = torch.zeros((bsz, m_taps, k_taps), dtype=torch.long)
@@ -1115,6 +1117,11 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         if has_any_disk_dcp0 and item.get("disk_dcp0") is not None:
             disk_dcp0[b, :n_f] = torch.as_tensor(item["disk_dcp0"], dtype=torch.float32)
 
+        if "surface_support" in item:
+            support = torch.as_tensor(item["surface_support"])
+            if support.shape != (n_f,) or not ((support >= 0) & (support <= 1)).all():
+                raise ValueError("Invalid RANS wall support")
+            surface_support[b, :n_f] = support
         rec_has_cp = bool(item.get("has_surface_cp", "cp_rans" in item)) and ("cp_rans" in item)
         rec_has_cf = bool(item.get("has_surface_cf", "cf_rans" in item)) and ("cf_rans" in item)
         rec_has_loads = "loads_rans" in item
@@ -1192,6 +1199,7 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
     )
     outlet = PanelOutlet(cp=cp_panel, u_e=u_e_panel, phi=(phi_panel if has_any_phi else None))
     targets = {
+        "surface_support": surface_support,
         "surface_cp": cp_rans,
         "has_surface_cp": has_surface_cp,
         "surface_cf": cf_rans,
