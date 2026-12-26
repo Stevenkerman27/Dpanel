@@ -1,10 +1,12 @@
 """Audit raw COCOANet tractions and symmetric reduction without admitting training labels."""
 import argparse
-import json
-from concurrent.futures import ProcessPoolExecutor
 import base64
 import csv
+import json
 import zlib
+from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from itertools import combinations
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -87,17 +89,61 @@ def _loads(v):
     return force.sum(0), moment, float((n * a).sum() / 3), float(area.sum())
 
 
+def _half_stl(path):
+    """Positive-y input for the standard mesher; no force, case or flow metadata."""
+    triangles = _stl_vertices(path).reshape(-1, 3, 3).astype(float) * 1.e-3
+    vertices = _clip_positive(triangles).reshape(-1, 3)
+    # Intersecting a shared edge from opposite directions differs by round-off.
+    plane = vertices[:, 1] == 0
+    vertices[plane] = np.round(vertices[plane], decimals=11)
+    xyz, inv = np.unique(vertices, axis=0, return_inverse=True)
+    faces = inv.reshape(-1, 3)
+    if not len(faces) or (np.diff(np.sort(faces, axis=1), axis=1) == 0).any():
+        raise ValueError("Degenerate clipped triangle")
+    return xyz, faces
+
+
+def _mesh_probe(path):
+    from panel.universal_mesher import Geometry3D, mesh_geometry_universal
+
+    report = {"case_id": path.parent.name[5:], "mesh_generated": False}
+    try:
+        xyz, faces = _half_stl(path)
+        report["source_faces"] = len(faces)
+        geometry = Geometry3D.from_surface(xyz, faces)
+        x, f, meta = mesh_geometry_universal(geometry, half_model=True, return_meta=True)
+        if (not len(f) or not np.isfinite(x).all() or x[:, 1].min() < -1.e-8
+                or not meta.get("half_model")):
+            raise ValueError("Invalid positive-y mesh")
+        report.update(mesh_generated=True, panel_faces=len(f))
+    except Exception as exc:
+        report["error"] = f"{type(exc).__name__}: {exc}"
+    return report
+
+
+def _stl_vertices(path):
+    with path.open("rb") as stream:
+        stream.seek(80)
+        count = int.from_bytes(stream.read(4), "little")
+    if not count or path.stat().st_size != 84 + count * 50:
+        raise ValueError("Expected a binary STL with matching triangle count")
+    return np.memmap(path, dtype=[("n", "<f4", 3), ("p", "<f4", (3, 3)), ("attr", "<u2")],
+                     mode="r", offset=84)["p"].reshape(-1, 3)
+
+
 def _audit(job):
     path, row = job
     folder = path.parents[3]
     name = folder.name[5:]
-    report = {"path": str(path), "case_id": name, "training_approved": False}
+    report = {"path": str(path), "case_id": name, "training_approved": False,
+              "run_id": row["run_id"] if row else None}
     try:
-        if not row or abs(float(row["alpha_deg"]) - float(path.parents[1].name[6:])) > 1e-6:
+        if not row or not abs(float(row["alpha_deg"]) - float(path.parents[1].name[6:])) <= 1e-6:
             raise ValueError("No matching run and angle")
+        if not np.isfinite([float(row[k]) for k in ("CL", "CD", "CMy", "velocity_magnitude_ms", "altitude_m")]).all():
+            raise ValueError("Invalid catalog values")
         if float(row["beta_deg"]) != 0:
             raise ValueError("Nonzero sideslip")
-        report["run_id"] = row["run_id"]
         xyz, tri, cp, cf = _read_vtp(path)
         fields = np.column_stack((xyz, cp, cf))
         if (not np.isfinite(fields).all() or tri.min() < 0 or tri.max() >= len(xyz)
@@ -127,10 +173,11 @@ def _audit(job):
         if not stl.is_file():
             report["pending"] = "geometry"
             return report
-        vertices = np.memmap(stl, dtype=[("n","<f4",3),("p","<f4",(3,3)),("attr","<u2")],
-                             mode="r",offset=84)["p"].reshape(-1, 3)
-        ext = np.ptp(vertices, axis=0).astype(float) * 1e-3
+        vertices = _stl_vertices(stl)
+        lower = vertices.min(axis=0).astype(float) * 1e-3
+        ext = vertices.max(axis=0).astype(float) * 1e-3 - lower
         scale = ext[0] / np.ptp(xyz[:, 0])
+        offset = lower - scale * xyz.min(axis=0)
         report.update(extent_error=float(np.max(np.abs(np.ptp(xyz, axis=0) * scale / ext - 1))),
                       metres_per_unit=float(scale))
         s_file, c_file = folder / "reference_area_m2.txt", folder / "mac.txt"
@@ -140,12 +187,84 @@ def _audit(job):
         s_ref, mac = float(s_file.read_text()), float(c_file.read_text())
         if not (np.isfinite([s_ref, mac]).all() and s_ref > 0 and mac > 0):
             raise ValueError("Invalid references")
-        cl, cd = restored * scale**2 / s_ref
-        report.update(CL_error=float(cl - observed[0]), CD_error=float(cd - observed[1]),
-                      raw_mac=mac, pending="check_mac_units_origin_and_flow")
+        # Both origins are diagnostics. Never choose a reference by fitting a label.
+        factor = scale**2 / s_ref
+        for prefix, f, m, mult in (("full_", full, moment, 1.), ("", half, m_half, 2.)):
+            cl, cd = mult * factor * (rot @ f[[0, 2]])
+            cm = mult * factor * m[1] * scale / mac
+            cm_stl = cm + mult * factor * np.cross(offset, f)[1] / mac
+            report[prefix + "CL_error"] = float(cl - observed[0])
+            report[prefix + "CD_error"] = float(cd - observed[1])
+            report[prefix + "CMy_vtp_zero_error"] = float(cm - float(row["CMy"]))
+            report[prefix + "CMy_stl_zero_error"] = float(cm_stl - float(row["CMy"]))
+        report.update(raw_mac=mac, reference_area_m2=s_ref, pending="check_mac_units_origin_and_flow")
     except Exception as exc:
         report["error"] = str(exc)
     return report
+
+
+def _summarize(rows, surfaces, meshes):
+    """Reconcile independent audits with the catalog, including every failed attempt."""
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row["case_id"]].append(row)
+
+    def key(r):
+        return r["case_id"], r["run_id"]
+
+    if not rows or len(set(map(key, rows))) != len(rows):
+        raise ValueError("Empty or duplicate catalog")
+    if Counter(map(key, rows)) != Counter(map(key, surfaces)):
+        raise ValueError("Need one surface audit per catalog run")
+    if Counter(m["case_id"] for m in meshes) != Counter(groups.keys()):
+        raise ValueError("Need one mesh audit per catalog geometry")
+    if any(r.get("training_approved") is not False for r in surfaces):
+        raise ValueError("Expected diagnostic-only surface audits")
+
+    pairs = Counter(total=0, same_speed=0, same_altitude=0, angle_only=0)
+    for group in groups.values():
+        for a, b in combinations(group, 2):
+            same_speed = float(a["velocity_magnitude_ms"]) == float(b["velocity_magnitude_ms"])
+            same_altitude = float(a["altitude_m"]) == float(b["altitude_m"])
+            pairs["total"] += 1
+            pairs["same_speed"] += int(same_speed)
+            pairs["same_altitude"] += int(same_altitude)
+            pairs["angle_only"] += int(same_speed and same_altitude and
+                                       float(a["beta_deg"]) == float(b["beta_deg"]) and
+                                       float(a["alpha_deg"]) != float(b["alpha_deg"]))
+
+    metrics = [prefix + field + "_error" for prefix in ("full_", "")
+               for field in ("CL", "CD", "CMy_stl_zero", "CMy_vtp_zero")]
+    metrics.extend(["force_asymmetry", "extent_error"])
+    measured = [r for r in surfaces if "error" not in r and
+                all(k in r and np.isfinite(r[k]) for k in metrics)]
+    stats = {}
+    if measured:
+        for k in metrics:
+            values = np.abs([r[k] for r in measured])
+            worst = measured[values.argmax()]
+            stats[k] = dict(median=float(np.median(values)), p95=float(np.quantile(values, .95)),
+                            maximum=float(values.max()), case_id=worst["case_id"], run_id=worst["run_id"])
+    generated = {m["case_id"] for m in meshes if m["mesh_generated"] and "error" not in m}
+    outliers = [r for r in measured if r["force_asymmetry"] > .01]
+    angle_ranges = [[float(r["alpha_deg"]) for r in g] for g in groups.values()]
+    return dict(
+        catalog_runs=len(rows), geometries=len(groups), multi_run_geometries=sum(
+            len(g) > 1 for g in groups.values()), pairs=dict(pairs),
+        cross_zero_geometries=sum(min(a) < 0 < max(a) for a in angle_ranges),
+        measured_runs=len(measured), incomplete_runs=len(rows) - len(measured),
+        measured_geometries=len({r["case_id"] for r in measured}),
+        absolute_diagnostics=stats, asymmetry_above_1pct=len(outliers),
+        geometries_above_1pct=len({r["case_id"] for r in outliers}),
+        full_drag_above_10_counts=sum(abs(r["full_CD_error"]) > .001 for r in measured),
+        half_drag_above_10_counts=sum(abs(r["CD_error"]) > .001 for r in measured),
+        clipped_geometries=sum("source_faces" in m for m in meshes),
+        generated_geometries=len(generated),
+        measured_runs_with_mesh=sum(r["case_id"] in generated for r in measured),
+        mesh_failures=dict(Counter(m.get("error", "unknown") for m in meshes
+                                   if m["case_id"] not in generated)),
+        training_approved=False,
+    )
 
 
 def main():
@@ -154,23 +273,59 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--limit", type=int)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--geometry-only", action="store_true", help="Probe the universal half mesher once per shape")
+    modes.add_argument("--summarize", nargs=2, type=Path, metavar=("SURFACES", "MESHES"),
+                       help="Reconcile complete JSONL audits against the CSV without re-reading raw fields")
     args = parser.parse_args()
     with (args.data / "dataset_samples.csv").open(encoding="utf8") as f:
         rows = list(csv.DictReader(f))
     catalog = {(r["case_id"], r["run_id"]): r for r in rows}
-    if len(catalog) != len(rows):
-        raise ValueError("Duplicate run IDs in catalog")
+    if not rows or len(catalog) != len(rows):
+        raise ValueError("Empty catalog or duplicate run IDs")
+    if args.summarize:
+        if args.limit is not None or args.out.resolve() in {p.resolve() for p in args.summarize}:
+            parser.error("Use full audit files and a separate summary output")
+
+        def read(path):
+            with path.open(encoding="utf8") as src:
+                return [json.loads(line) for line in src]
+
+        summary = _summarize(rows, *map(read, args.summarize))
+        args.out.parent.mkdir(exist_ok=True, parents=True)
+        args.out.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf8")
+        return
+    if args.geometry_only:
+        paths = [args.data / f"case_{name}" / f"design_{name}.stl"
+                 for name in sorted({r["case_id"] for r in rows})][:args.limit]
+        args.out.parent.mkdir(exist_ok=True, parents=True)
+        with ProcessPoolExecutor(max_workers=args.workers) as pool, args.out.open("w", encoding="utf8") as out:
+            passed = 0
+            for result in pool.map(_mesh_probe, paths):
+                passed += int(result["mesh_generated"])
+                print(json.dumps(result, allow_nan=False), file=out, flush=True)
+        print(f"Generated {passed}/{len(paths)} positive-y meshes. No training admission.")
+        return
     jobs = []
     for path in sorted(args.data.glob("case_*/results*/alpha_*/surfaces/surface_farfield_body.vtp"))[:args.limit]:
         key = (path.parents[3].name[5:], path.parents[2].name.removeprefix("results_"))
         if key[1] == "results":
             key = (key[0], "1")
         jobs.append((path, catalog.get(key)))
+    if args.limit is None:
+        ids = {(r["case_id"], r["run_id"]) for _, r in jobs if r is not None}
+        if len(jobs) != len(catalog) or ids != catalog.keys():
+            raise ValueError(f"Need one surface per catalog row: {len(ids)} matched, "
+                             f"{len(jobs)} files, {len(catalog)} rows")
     args.out.parent.mkdir(exist_ok=True, parents=True)
+    errors = 0
     with ProcessPoolExecutor(max_workers=args.workers) as pool, args.out.open("w", encoding="utf8") as out:
         for result in pool.map(_audit, jobs):
+            errors += int("error" in result or "CD_error" not in result)
             print(json.dumps(result, allow_nan=False), file=out, flush=True)
     print(f"Inspected {len(jobs)} surface files / {len(rows)} catalog rows. No training admission.")
+    if errors:
+        raise SystemExit(f"Failed or missing inputs for {errors} surfaces, see {args.out}")
 
 
 if __name__ == "__main__":
