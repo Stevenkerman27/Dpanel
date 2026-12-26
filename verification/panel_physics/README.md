@@ -197,3 +197,32 @@ OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 CUDA_VISIBLE_DEVICES=
 ```
 
 报告包括首个失败候选的接触位置和最终载荷极差；固定尾迹趋势相关性只统计自由尾迹确实收敛且两边都有载荷的角度。串列翼数值与独立 VSPAERO 对照分别见 `runs/verification/freewake_contact_review_tandem.json` 和 `runs/verification/multiwing_vspaero_v13.json`。加密与涡核检查用同一串列翼几何、参考量和 6°，每次只变动一项。
+
+<a id="freewake-transport-comparison"></a>
+
+## 推进与强推复验
+
+冻结同一份外形输入，单独复验当前提交的统一网格入口和白盒求解器。双尾撑 `101`、20° 的同批试验均使用 2,571 面壁网格和相同的初始尾迹总长；历史报告的同名几何是 2,545 面，两批不能当作同网格计时。以下试验全部保留半模、实体碰撞审计和原 L1 门禁。
+
+| 对照 | 观察 |
+|---|---|
+| 双尾撑原避障、取消几何推移、只削减向壁速度、按局部条带宽度限制几何修正 | 四种都 `blocked_wall`。原避障构造的候选目标最大偏离弧长对流目标 0.935 个求解弦长，限幅把偏移降至 0.160，仍未救回。候选偏移不是已接受的步长。 |
+| 冻结流场，复算首次碰壁附近的四列 | 长步和 8 子步显式欧拉仍碰壁；两档中点重采样（每段 8/24 子步）和定时间步对流的局部面片未撞壁。两档中点法在同弧长站位的最大差约 0.013 个求解弦长；近壁切向限制在细步得到的路径上没有触发。检测包含正半模的镜像实体。 |
+| 将中点路径接回壁面耦合 | 4/8 子步、将局部积分起点前移至后缘，以及对镜像双方插排，四种都 `blocked_wall`。沿原条带连接成整片后仍碰壁，不能用局部流线通过抵消此失败。 |
+| 鸭翼保持桥接环量的首排释放 | 4° 和 20° 的两种根部对照（有效初始尾迹的局部方向、湿壁切平面上的轴向分量）均未达 L1。20° 的初始方向对照首报第三排碰壁，湿壁切向对照仍在首排遇机身；根部释放与下游绕行要分别复核。 |
+
+双尾撑各试验最终状态均未达 L1，不能拿它们的载荷当可用结果。固定尾迹对照 $C_{M,y}=0.275$，未通过的自由尾迹状态约为 0.19–0.21；只用碰壁消失验收有明显漏检风险。全翼表面与尾翼共用壁面时，脚本报告分组环量升力作对照，不把它当作后翼独立压力积分。同批四任务并行时，原避障及局部方法分别约 29 s 和 28–36 s；两组分批运行，仅标注成本量级，未证实提速。尚无可信的救回点可用于网格、涡核和外部载荷的正式验收。
+
+可以用 [验证工具](../../tools/verify_freewake_transport.py) 重放。示例为分支筛选的第一步；双尾撑的耦合复算将该输出通过 `--contacts` 传入，选择 `--mode mid4 --mode mid8 --mode mid_roots --mode mid_refined --fixed`。鸭翼则选择 `--case canard_layout:101:4 --case canard_layout:101:20 --mode baseline --mode plain --mode root_seed --mode root_tangent --fixed`。保持输入不变，运行前用 `nvidia-smi` 选择空闲卡：
+
+```bash
+OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 CUDA_VISIBLE_DEVICES=1 \
+  /home/ps/miniconda3/bin/python -B -m tools.verify_freewake_transport \
+  --specs runs/scratch/freeass_v9_specs.json --case twin_boom_bridge:101:20 \
+  --mode baseline --mode plain --mode tangent --mode budget --probe --workers 4 \
+  --out runs/verification/wake_transport/twin_compare.json
+```
+
+工程诊断写入标准求解历史和多翼验证报告。默认五构型 −5° / 4° / 20° 复验仍为 **4/5、4/5、3/5（总 11/15）**，求解中位 12.32 s，建网另计。同一批通过点里，T 尾 20° 的最终目标仍偏离弧长对流约 0.532 个求解弦长，最后四步俯仰力矩极差约 $2.9\times10^{-5}$。
+
+补做两点载荷敏感性对照（`--case t_tail_layout:101:20 --case twin_boom_bridge:101:4 --mode baseline --mode plain --mode tangent --mode turn_budget --fixed`）。T 尾 20° 四种均达到 L1：直接顺流相对原避障 $C_L$ 变动 0.0083（0.41%）、$C_{M,y}$ 变动 0.00085，但求解从 17.4 s 增至 31.8 s。保段长限制转角后，峰值修正从 0.553 降至 0.356 个求解弦长，$C_{M,y}$ 变动 0.00046，耗时 17.5 s。双尾撑 4° 则只有原避障达到 L1；三个弱修正对照仍碰下游壁面，不能比较其失败状态的载荷。这两点说明，几何偏移既可能对载荷影响小，也可能是当前算法维持收敛的条件；没有依据统一关闭或限幅。原固定尾迹对照仍保留，未新增同几何的外部数据。实验推进映射只在验证工具中切换，默认求解、收敛判据和训练工作流维持原样。

@@ -2337,6 +2337,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         map_rms=0.
         targets={};offset=0;direction_error=0.;map_error=0.;updates=0.
         wall_avoidance_hits = 0
+        wall_target_correction = 0.0
         face_offset=sum(len(p) for p in midpoints)
         slips=[];min_area=float("inf");min_projection=float("inf")
         raw_targets = {}
@@ -2355,6 +2356,9 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 weight = bridge_w[..., None]
                 v = v*weight+(1-weight)*[1.,0.,0.]
             if wall_data is not None:
+                # Compare with the same transport and bridge release without
+                # active obstacle steering, before relaxation or backtracking.
+                flow_target = line_target(xyz, v, lengths[group.name])
                 c_g = group_clearance[group.name]
                 prot = (bridge_w < 0.5) if bridge_w is not None else None
                 c_prot = corner_release_masks.get(group.name)
@@ -2408,6 +2412,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                         gpu_wall=gpu_wall, mask_key=group.name, symmetry=effective_symmetry,
                     )
                     wall_avoidance_hits += t_hits
+                wall_target_correction = max(wall_target_correction, float(
+                    np.linalg.norm(target - flow_target, axis=2).max() / mesh.numerical_chord))
             else:
                 target=line_target(xyz,v,lengths[group.name])
             full_t = group.wake_xyz.copy()
@@ -2459,7 +2465,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                     normal_slip_rms=slip_rms,minimum_area_ratio=min_area,
                     minimum_projection_ratio=min_projection,
                     proposed_geometry_change=updates,
-                    wall_avoidance_hits=wall_avoidance_hits)
+                    wall_avoidance_hits=wall_avoidance_hits,
+                    wall_target_correction_max=wall_target_correction)
         history.append(record)
         prev_record = history[-2] if iteration > 0 else {}
         not_collapsed = (iteration == 0) or (prev_record.get("backtracking_factor", 1.0) >= min_backtrack_factor)
@@ -2588,6 +2595,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 # Layer 2 fallback: when a coarse triangle grazes a downstream wall, locally
                 # deflect only the violating wake-face vertices along that wall's outward normal.
                 if attempt < 4 and audit['reason'] == 'wall' and wall_data is not None:
+                    before_recovery = candidate
                     trial_c = {k: v.copy() for k, v in candidate.items()}
                     trial_aud = audit
                     for _ in range(3):
@@ -2645,6 +2653,9 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                         else:
                             break
                         if audit['reason'] != 'wall':
+                            record["wall_recovery_correction_max"] = max(float(
+                                np.linalg.norm(candidate[g.name] - before_recovery[g.name], axis=1).max()
+                                / mesh.numerical_chord) for g in current.groups)
                             break
                 if attempt < 4 and valid and audit['reason'] in ('intersection', 'fold'):
                     trial_c = {k: v.copy() for k, v in candidate.items()}
@@ -2756,6 +2767,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         if consecutive_collapsed_steps >= 2:
             status = "blocked_" + str(reason or "step_collapse")
             break
+        record.setdefault("wall_recovery_correction_max", 0.0)
         record["proposed_geometry_change"] = max(
             float(np.linalg.norm(candidate[g.name]-g.wake_xyz, axis=1).max()/mesh.numerical_chord)
             for g in current.groups)

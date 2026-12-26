@@ -81,6 +81,10 @@ def _solve_alpha_sweep(
             wall_z_min = float(fcm.xyz[:, 2].min())
             wall_z_max = float(fcm.xyz[:, 2].max())
             h_last = (st.get("history") or [{}])[-1]
+            wall_corrections = [h["wall_target_correction_max"] for h in (st.get("history") or ())
+                                if "wall_target_correction_max" in h]
+            recovery_corrections = [h["wall_recovery_correction_max"] for h in (st.get("history") or ())
+                                    if "wall_recovery_correction_max" in h and "step_rms" in h]
             failed_checks = [k for k, v in (h_last.get("engineering_checks") or {}).items() if not v]
             dt = time.perf_counter() - t0
             t_total += dt
@@ -92,6 +96,9 @@ def _solve_alpha_sweep(
                     failed_checks=failed_checks,
                     first_wall_contact=st.get("first_wall_contact"),
                     load_window_span=h_last.get("load_window_span"),
+                    wall_target_correction_peak=max(wall_corrections, default=None),
+                    wall_target_correction_final=h_last.get("wall_target_correction_max"),
+                    wall_recovery_correction_peak=max(recovery_corrections, default=None),
                     iterations=int(st.get("free_wake_iterations", 0)),
                     map_rms=float(h_last.get("map_rms", float("nan"))),
                     CL=float(st["CL"]),
