@@ -342,6 +342,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         rec = {
             "case_id": cid,
             "passed": bool(ev.get("passed", False)),
+            "reason": ev.get("reason"),
             "failed_gates": [k for k, v in ev.get("gates", {}).items() if not v.get("passed", True)],
             "mean_yplus": ev.get("gates", {}).get("yplus_mean", {}).get("value"),
             "buffer_3_30": ev.get("gates", {}).get("yplus_mean", {}).get("buffer_3_30_area_frac"),

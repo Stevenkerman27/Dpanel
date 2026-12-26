@@ -293,7 +293,8 @@ def _can_resume(case, args, sa_dir):
     cid = case["case_id"]
     folder = args.results_dir / cid
     receipt = folder / "accepted_run.json"
-    if not _is_case_completed(folder, cid) or not receipt.is_file():
+    if ((folder / "running.json").exists() or (folder / "failed_run.json").exists()
+            or not _is_case_completed(folder, cid) or not receipt.is_file()):
         return False
     saved = json.loads(receipt.read_text(encoding="utf-8"))
     return saved.get("signature") == _receipt(case, args, sa_dir) and all(
@@ -442,7 +443,7 @@ def _auto_gate_check(case: dict[str, Any], results_dir: Path, sa_dir: Path) -> d
             sys.path.insert(0, str(SA_DIR))
         import ingest_to_dpanel
 
-        res = ingest_to_dpanel.evaluate_case_gates(case, case_out, sa_dir=sa_dir)
+        res = ingest_to_dpanel.evaluate_case_gates(case, case_out, sa_dir=sa_dir, checking_new_run=True)
         out: dict[str, Any] = {
             "case_id": str(res.get("case_id", case_id)),
             "passed": bool(res.get("passed", False)),
@@ -697,9 +698,14 @@ def main() -> int:
             continue
 
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        if str(SA_DIR) not in sys.path:
+            sys.path.insert(0, str(SA_DIR))
+        from ingest_to_dpanel import result_identity
+        identities = {c["case_id"]: result_identity(c, sa_dir) for c in pending}
         idx_attempt = time.time_ns()
         for c in pending:
             folder = args.results_dir / c["case_id"]
+            _atomic_write_json(folder / "running.json", {"started_ns": idx_attempt})
             for name in ("accepted_run.json", "failed_run.json", c["case_id"] + "_loads.json", c["case_id"] + "_wall_surface.csv"):
                 old = folder / name
                 if old.is_file():
@@ -724,7 +730,9 @@ def main() -> int:
                 folder = args.results_dir / cid
                 hashes = {s: hashlib.sha256((folder / (cid + s)).read_bytes()).hexdigest()
                           for s in ("_loads.json", "_wall_surface.csv")}
-                _atomic_write_json(folder / "accepted_run.json", {"signature": _receipt(c, args, sa_dir), **hashes})
+                _atomic_write_json(folder / "accepted_run.json", {
+                    "signature": _receipt(c, args, sa_dir), "identity": identities[cid], **hashes,
+                })
                 n_ok += 1
                 job_ok += 1
                 status_rows.append({"case_id": cid, "geom_id": gid, "status": "passed", "gate": gate})
@@ -734,6 +742,8 @@ def main() -> int:
             else:
                 n_fail += 1
                 failed_rows.append({"case_id": cid, "geom_id": gid, "status": "solver_failed", "rc": proc.returncode, "log": str(log_path)})
+
+            (args.results_dir / cid / "running.json").unlink(missing_ok=True)
 
         print(f"[{idx}/{len(jobs)}] DONE {job_label} rc={proc.returncode} gate_ok={job_ok}/{len(pending)} ({elapsed:.1f}s)")
         _atomic_write_json(args.results_dir / "batch_status.json", {

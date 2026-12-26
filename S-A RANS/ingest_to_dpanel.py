@@ -202,6 +202,13 @@ def _check_and_orient_normals(
     return surf, l_pos, err_pos, False
 
 
+def result_identity(case, sa_dir):
+    """Bind exported fields to the input geometry, disk model and flow."""
+    h = hashlib.sha256(json.dumps(case, sort_keys=True).encode())
+    h.update(_sha256_files(sa_dir / case["step_file"], sa_dir / case["dpanel_npz"]).encode())
+    return h.hexdigest()
+
+
 def final_l1_passed(conv: dict[str, Any]) -> bool:
     # Gate 1: Unified DPanel L1 sliding-window-mean convergence (with legacy Cauchy fallback)
     if "converged_l1" in conv:
@@ -228,6 +235,7 @@ def evaluate_case_gates(
     case_dir: Path,
     *,
     sa_dir: Path = SA_DIR,
+    checking_new_run: bool = False,
     min_mean_yplus: float = MIN_MEAN_YPLUS,
     max_mean_yplus: float = MAX_MEAN_YPLUS,
     max_buffer_yplus_area_frac: float = MAX_BUFFER_YPLUS_AREA_FRAC,
@@ -248,6 +256,17 @@ def evaluate_case_gates(
         return {"case_id": case_id, "passed": False, "reason": "missing_output_files", "gates": {}}
     if not npz_path.is_file():
         return {"case_id": case_id, "passed": False, "reason": f"missing_dpanel_npz:{npz_path}", "gates": {}}
+
+    if not checking_new_run:
+        if any((case_dir / flag).exists() for flag in ("running.json", "failed_run.json")):
+            return {"case_id": case_id, "passed": False, "reason": "unfinished_or_failed_run", "gates": {}}
+        receipt = case_dir / "accepted_run.json"
+        if receipt.is_file():
+            saved = json.loads(receipt.read_text(encoding="utf8"))
+            if (saved.get("identity") != result_identity(case_meta, sa_dir)
+                    or saved.get("_loads.json") != _sha256_files(loads_path)
+                    or saved.get("_wall_surface.csv") != _sha256_files(wall_path)):
+                return {"case_id": case_id, "passed": False, "reason": "changed_input_or_output", "gates": {}}
 
     loads_doc = json.loads(loads_path.read_text(encoding="utf-8"))
     conv = loads_doc.get("convergence", {})

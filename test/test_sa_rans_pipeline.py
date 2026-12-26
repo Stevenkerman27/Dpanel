@@ -414,6 +414,14 @@ def test_ingest_mock_end_to_end_and_gates(manifest: dict, tmp_path: Path) -> Non
     assert set(surf_m.keys()) == {"face_centers", "face_areas", "face_normals", "face_cp", "face_cf"}
     # A pre-export pass flag cannot override drift during surface averaging.
     lp = res_dir / c0["case_id"] / (c0["case_id"] + "_loads.json")
+    running = lp.parent / "running.json"
+    running.write_text("{}")
+    assert ingest_mod.evaluate_case_gates(c0, lp.parent, sa_dir=SA_DIR)["reason"] == "unfinished_or_failed_run"
+    running.unlink()
+    stamp = lp.parent / "accepted_run.json"
+    stamp.write_text(json.dumps({"identity": ingest_mod.result_identity(c0, SA_DIR)}))
+    assert ingest_mod.evaluate_case_gates(c0, lp.parent, sa_dir=SA_DIR)["reason"] == "changed_input_or_output"
+    stamp.unlink()
     doc = json.loads(lp.read_text())
     doc["convergence"].update(l1_range={"CL": 0., "CD": 0., "CM_y": 0.002},
                               l1_tol={"CL": 0.003, "CD": 0.0005, "CM_y": 0.0015})
