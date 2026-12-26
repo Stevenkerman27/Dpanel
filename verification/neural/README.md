@@ -508,38 +508,61 @@ CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=
 
 对 1/1、1497/4、1501/7、1538/2、2262/4、1486/7 定向读取同版本各工况 `forces_summary.json`。源面积和长度均为 1；力系数除以独立面积、力矩系数再除以 MAC 后与目录相符。1497/4 目录 CD 0.064497，整机 VTP 复算 0.055981，其中压力差 −0.008181、摩阻差 −0.000335，偏差在切半前已存在。六例状态均为 COMPLETED，未见逐步收敛证据。STL 原点更符合统计，但入库前仍需确认力矩基点、来流和源质量。以上使用原始节点摩阻；生产投影还涉及切向化和保载荷修正，须分别审计修正前后，不能用修正掩盖源差异。
 
-**网格瓶颈。** 对 401 份 STL 执行相同的正侧裁剪、切边焊接及 `Geometry3D.from_surface → mesh_geometry_universal(half_model=True)`。不传构型名、流态、数据来源或载荷。半模输入为 143,716–389,342 片；396/401 通过源拓扑检查，剩余 1524、1601、1616、2270、2271 仅触发近对称面夹边告警（1524 最近正侧节点 y ≈ 6.66×10⁻⁸ m，恰在判定容差内），未见非对称面破洞。该检查覆盖边连接、绕向、非对称面开边、夹边、退化片和有符号体积，不保证无自交。
+**统一外皮入口（`gmsh5_exposed_skin_v13`）。** 生产调用 [`mesh_geometry_universal`](../../panel/universal_mesher.py)；已有外皮也可直接调用 `mesh_exposed_skin(points, faces, half_model=True)`。两者都将规范化的正侧三角面交给同一个 `_mesh_canonical_skin`。固定坐标系、米制、零侧滑；切面 y=0 不封盖，整机参考量只在求解和载荷处理中使用。缓存版本 `rans_smoothing_v13`；已有面序、投影和教师分片须按新版本重建。
 
-由已合并 STL 重新划分成功 0/401。390 例经过单翼分类，但截面有多层表面，`_validate_sheet_sections` 正确拒绝包络拟合；另 11 例被分发到只接受放样体的 OCC 路径，其报错并不证明物体实际相交。故可配网格工况 0/3,513，尚未进入投影、自由尾迹和训练。不能把这些记录计为自由尾迹不收敛。
+- **外形转换**：参数化输入用已有的截面放样或 Gmsh 5 / OpenCASCADE 布尔运算构造裸露表面，转换时可读取定义形状所必需的几何参数。三角面输入应已是外皮，不会自动融合任意穿插的三角汤。共享切半与线性场插值，仅对浮点舍入量级的 y 偏移归零。焊接、排序和统一绕向后，网格决策只读坐标、面连接与显式分辨率；没有数据集、部件角色、截面/机身参数、来流、载荷或后缘提示。
+- **外形驱动分派**：检查连通体、切面轮廓、厚度和展向切片。仅单层翼面沿用 Gmsh 5 的前后缘加密与 Frontal-Delaunay（算法 6）；有重叠、空隙等复杂外形在三维表面上重划分，不能用上下包络填平。分区取自表面邻接和折角，尾迹由成品面的后缘自动识别。分区编号不再代表 CAD 实体。
+- **复用成熟实现**：[`skin_mesh.py`](../../panel/skin_mesh.py) 对密集输入先尝试 fast-simplification，再用 PyMeshLab 保拓扑二次误差减面和各向同性重网格。限制局部表面距离，不使用可能跳到薄翼另一侧的最近面回投。配置见 [依赖](../../panel/requirements.txt)，接口见 [Gmsh 手册](https://gmsh.info/doc/texinfo/gmsh.html)、[PyMeshLab 过滤器](https://pymeshlab.readthedocs.io/en/latest/filter_list.html)、[fast-simplification](https://github.com/pyvista/fast-simplification)。
+- **复杂外形验收**：预减面改变整体拓扑或绕向不一致时弃用预减面。输出检查开边、水密、绕向、连通体数、对称轮廓数、Euler 数、自交及各壳有符号体积；总面积和总体积相对输入偏差分别小于 5% 和 3%。最大长宽比超过 30 时沿用仓内狭长片清理后重新验收。常规失败先减少形变，仍失败再提高一次目标预算（25%），记录拒绝原因和最终预算。这里是几何自适应，尚未按尾迹梯度动态加密。整体检查不能证明每个薄翼局部、后缘、缝隙均保真；单翼路径沿用原几何检查，另拒绝不水密的输出。
 
-**同入口、不同几何表示的对照。** 本机和 .58 的网格器、网格配置、审计脚本内容一致。[原 freeAss 基准](../../tools/verify_unified_mesh_and_freewake.py#L340)和 [STL 审计](../../tools/neural/audit_cocoanet.py#L117)都调用 `mesh_geometry_universal(..., half_model=True, return_meta=True)`，均使用默认密度。前者通过 `freeass_spec_to_geometry3d` 保留几何部件及截面，后者用 `Geometry3D.from_surface` 传入一张三角外皮。两者不提供来源、工况或角色标签。核对 COCOANet 文件清单及首例输入：有标量设计参数，未找到对应的分部件截面或 CAD 实体；直接将这些参数当作 freeAss 截面会引入未经确认的几何假设。
+**真实输入复核。** 旧入口把复杂整机当作单翼或要求提供分部件放样，COCOANet 0/401，freeAss 成品外皮重入 1/26。新入口核对结果：
 
-[重放工具](../../tools/neural/audit_mesh_inputs.py)使用 .58 保存的 v9 实际 freeAss 输入，对照 v13 基准。首次按原始截面建网；第二次将刚生成的正侧坐标、面连接原样送回同一函数，不经过 STL、缩放、切割或重新采样。分母为算例数，不等于独立几何数；只检查生成与半模水密性，不判定几何保真、尾迹或精度。
+| 输入 | 检查与结果 |
+|---|---|
+| COCOANet | 401/401 构型通过建网，3,513/3,513 个表面场有对应几何；未批准训练 |
+| 冻结 freeAss v9（25 多部件 + 1 单部件） | 原生 26/26；同一外皮打乱顶点和面顺序、循环置换索引后，坐标、连接及分区逐项相同 26/26；成品面重入 26/26 |
+| 原五库 | BlendedNet 3 例翼尖对照通过；Double-Delta、OptiWing3D、MF-VortexNet 各 3 例、PROWIM 1 例通过原适配器网格检查。合计 13/13，不代表全库 |
 
-| 输入组 | 分部件截面 | 仅保留三角表面 |
+重放检查针对同一离散表面，不要求成品再划分后完全相同，也没有证明不同 CAD 离散精度会得到相同网格。BlendedNet 的对称面浮点噪声曾产生零面积切片；修复后 3 例翼尖距离均方根/参考弦长约 7.37×10⁻⁶。另有[回归测试](../../test/test_exposed_skin.py)覆盖真实破洞、开口、分离翼间隙和乱序三角汤。
+
+COCOANet 源半模 143,716–389,342 片（中位 233,574）。源拓扑初检 396/401；1524、1601、1616、2270、2271 仅有近对称面夹边告警，仍全部进入审计。重划分后：
+
+| 指标 | 中位数 | 尾部 |
 |---|---:|---:|
-| freeAss 多部件 | 25/25 | 0/25 |
-| freeAss 单部件飞翼（101） | 1/1 | 1/1 |
-| 独立矩形单翼对照 | 1/1 | 1/1 |
+| 半模三角面数 | 2,176 | P95 2,669，最大 3,333 |
+| 面积 / 体积保留 | 99.196% / 98.352% | 最低 97.387% / 97.040% |
+| 每个构型内长宽比 P95 | 3.93 | 最差 7.99；最差单片 29.55 |
+| 建网调用时间 | 5.14 s | P95 21.83 s，最大 61.92 s |
 
-首次生成的 26 例面数分别与 v13 一致。再次输入被拒的原因：12 例落入只接受放样体的 OCC 分支、9 例截面重叠、3 例弦向不连续、1 例分离体包围盒重叠。另在 COCOANet 的 1、14、1497 号首工况，用 VTP 坐标经 `slice_surface_universal` 和 STL 经现有三角表面适配器交叉复核，三组半模片数及拒绝原因均与原审计一致。不能据此否定参数化多部件建网；需要补的是从已融合的复杂三角表面恢复可用网格的能力。
+40/401 拒绝快速预减面，7/401 追加目标预算。时间为并发环境下成功调用的墙钟时间，不含读取 STL、源拓扑审计、投影、求解或跨版本重跑。分母来自首轮全量及后续增量重跑：每次核对所有失败或受新条件影响的构型，保留每条记录的 `audit_source`，按唯一目录和工况清单复核。统一裁剪后另逐一比对 401 个送入核心的外皮，坐标和连接均未变。
 
-复现重放（.58 仓根，使用下方相同线程设置；指定新的输出文件，首次结果为同目录的 `mesh_inputs.json`）：
+**工程边界。** .58 单卡 4 进程，使用冻结输入经正式入口直接求解，按 `l1_converged` 而非程序完成状态计数。−5°、4°、20°：飞翼吊舱 101、T 尾 101、箱翼 202 各 3/3，双尾撑 101 为 2/3（20° 碰壁），鸭翼 101 为 0/3（均碰壁）。合计 11/15，原 v13 同组 10/15。单角求解含失败中位 12.92 s（3.11–60.60 s），不含建网；该子集不能外推 24 h 制标吞吐。
 
-```bash
-OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 CUDA_VISIBLE_DEVICES=1 /home/ps/miniconda3/bin/python -B -m tools.neural.audit_mesh_inputs --specs runs/scratch/freeass_v9_specs.json --baseline runs/verification/unified_mesh_freewake_v13.json --workers 8 --out models/rans_head/20261226_rans_workflow/mesh_inputs_replay.json
-```
+自动后缘的常规释放和既有避障失败后，允许按相邻壁面法线角平分方向初始化近尾迹，复用原碰撞检查；不改变工程收敛判据。六个展示构型通过初始尾迹检查。本机 `twin_boom_bridge:1377907454` 仍未通过 `test_v12_unified_multibody_convergence_junction_quality_and_twin_boom_wake`：P95 长宽比 3.43，要求 <3.0。普通网格虽达 2.96，却损失 4.1% 体积且 −4° 未收敛；保形网格保留 98.91% 体积。独立补跑 −4°、4°、12°、16° 均收敛，升力系数 −0.584、0.153、0.889、1.244，不能替代该质量回归。
 
-下一步在统一入口增加由几何判定的复杂三角外皮重网格能力。优先用 1、14、1497 做诊断：它们在对称面上的边界连通分量实测为 2、2、1，分别覆盖两类被拒路径及单轮廓反例。保留真实开口、翼身交界与多条独立后缘，检查切面、体积、表面场投影和尾迹释放；不要沿弦填平空隙或直接把原始十几万片交给稠密求解器。按构型复用网格，复查全部几何，再按实际可用配对/小时决定是否扩大制标。审计器永不自动批准训练。
+**独立对照。** 使用 [分离串列翼](../../tools/neural/verify_multiwing_vspaero.py) 同几何、整机参考量及本机 `runs/verification/multiwing_vspaero_v13.json` 的 OpenVSP 3.57.1 厚面元五次尾迹迭代结果。822 面，−5°、0°、6°、12° 均收敛。升力斜率自由尾迹 3.634、固定 3.502、VSPAERO 3.942 /rad，趋势一致但自由尾迹低 7.8%。6° 的诱导阻力系数 0.0140 对 0.0201。核半径 0.025/0.035/0.050 三档升力极差 <10⁻⁶；加密至 2,089 面升力 0.38883 → 0.39115，俯仰力矩 −0.00707 → −0.00002，后者仍对网格敏感。单个串列翼的局部对照不能替代复杂多翼、Euler 或 RANS 精度验收。
 
-.58 仓根复现。下载仅在缺文件或复核传输时运行，代理用当前会话的 `RANS_PROXY`；已下载数据的审计与汇总均离线。不要并发写同一个结果文件。先确认可用资源；本轮 CPU 审计 32 进程约 638 s，网格与输入拓扑 16 进程约 247 s。只需汇总时直接运行末行。网格改动后复用同版本的载荷审计，仅重跑几何及汇总。
+**复现与产物。** .58 仓根 `models/rans_head/20261226_rans_workflow/` 中 `exposed_skin_geometry.jsonl`、`exposed_skin_summary.json`、`exposed_skin_replay.json`、`exposed_skin_clip.json` 分别保存几何审计、工况核对、重放和切半对照。白盒算例见 .58 `runs/verification/skin_wake_production.jsonl`、`skin_tandem.jsonl`、`dataset_wingtip_exposed_skin{,_cut}.json` 及本机 `runs/verification/exposed_skin_twin.json`。以下命令用当前代码重新生成，需先同步版本与依赖。冻结重放取 v9 实际输入和 v13 清单，不能替换为展示构型。网格和审计均不自动批准训练；下一步检查局部后缘保真、投影前后载荷、尾迹和实际有效配对/小时。
+
+复现前检查 GPU 和 CPU 负载，选择空闲设备及新的输出目录。默认复用本地数据和同版本的载荷审计；仅缺文件时才执行下载，代理由当前会话的 `RANS_PROXY` 指定。只需汇总时可把最后一行的几何输入替换为已有的 `exposed_skin_geometry.jsonl`。
 
 ```bash
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 CUDA_VISIBLE_DEVICES=1
 py=/home/ps/miniconda3/bin/python
-out=models/rans_head/20261226_rans_workflow
-"$py" -B -m tools.neural.fetch_rans_sources --out data --proxy "${RANS_PROXY:?set RANS_PROXY}" --workers 4
-"$py" -B -m tools.neural.audit_cocoanet --data data/cocoanet --out "$out/cocoanet_full.jsonl" --workers 32
-"$py" -B -m tools.neural.audit_cocoanet --data data/cocoanet --geometry-only --out "$out/cocoanet_topology_mesh.jsonl" --workers 16
-"$py" -B -m tools.neural.audit_cocoanet --data data/cocoanet --summarize "$out/cocoanet_full.jsonl" "$out/cocoanet_topology_mesh.jsonl" --out "$out/cocoanet_summary.json"
+audit=models/rans_head/20261226_rans_workflow
+out="$audit/replay"
+specs=runs/scratch/freeass_v9_specs.json
+# "$py" -B -m tools.neural.fetch_rans_sources --out data --proxy "${RANS_PROXY:?set RANS_PROXY}" --workers 4
+# "$py" -B -m tools.neural.audit_cocoanet --data data/cocoanet --out "$audit/cocoanet_full.jsonl" --workers 32
+"$py" -B -m tools.neural.audit_mesh_inputs --specs "$specs" --baseline runs/verification/unified_mesh_freewake_v13.json --workers 8 --out "$out/mesh_inputs.json"
+"$py" -B -m tools.neural.audit_cocoanet --data data/cocoanet --geometry-only --out "$out/geometry.jsonl" --workers 16
+"$py" -B -m tools.neural.audit_cocoanet --data data/cocoanet --summarize "$audit/cocoanet_full.jsonl" "$out/geometry.jsonl" --out "$out/summary.json"
+```
+
+自由尾迹子集复现（Bash，沿用上面的变量；输入为指定种子与构型的五个组合，非两个种子的全组合）：
+
+```bash
+wake=("$py" -B -m tools.verify_unified_mesh_and_freewake --specs-json "$specs" --alphas=-5,4,20 --workers 4 --skip-convergence --skip-regressions --skip-core)
+"${wake[@]}" --seeds 101 --families flying_wing_pod,t_tail_layout,canard_layout,twin_boom_bridge --out runs/verification/skin_replay_101.json
+"${wake[@]}" --seeds 202 --families box_joined_wing --out runs/verification/skin_replay_202.json
 ```
