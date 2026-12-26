@@ -220,6 +220,8 @@
 - [ ] **P2-3 恢复可微设计优化闭环**：基于固定尾迹伴随 + 冻结末次自由尾迹外循环更新（已完成面向 RTX PRO 6000 的融合 Triton 反向核与全 GPU 伴随优化），将参数化优化重新接入 Web / CLI 稳定基线。
 - [x] **P3 原型审计**：[神经架构、标签、未见几何及切换成本](../verification/neural/README.md)。
 - [x] **P3 半模实现复审**：[Gmsh 几何、DPanel 出口、标签、VJP 选模与回退成本](../verification/neural/README.md)。
+- [x] **RANS 采样复审**：[真实测点覆盖、工况配对、入库缺口和外部数据](../verification/neural/README.md#rans-coverage)。
+- [ ] **本机 RANS 接入**：打通湿壁标签到训练损失，验证推进工况隔离、最终收敛状态与分折统计，再按实际覆盖补点。
 - [x] **研发与验收原则**：白盒求解器与 P3 共用[研发判断与自我审查原则](../AGENTS.md#研发判断与自我审查原则)，按风险和用途区分日常迭代与正式验收。
 - [x] **半模效率定位**：[本机 Gmsh、白盒伴随、正式 Fast 权重与展向统计复用对照](../verification/neural/README.md)。
 - [x] **v9 纯几何半模复审**：[前次修复复验、拓扑反例、全自由尾迹与 PRO 6000 制标预算](../verification/neural/README.md#v9-review)。
