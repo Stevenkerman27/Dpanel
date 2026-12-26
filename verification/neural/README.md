@@ -584,22 +584,17 @@ wake=("$py" -B -m tools.verify_unified_mesh_and_freewake --specs-json "$specs" -
 
 ### 共享固定尾迹五折：生产与诊断
 
-在 .58 的当前代码根运行，`root` 指向训练仓库根，`python` 使用该节点已有环境。先用 `nvidia-smi` 检查 GPU 1。可先加 `--plan-only` 只冻结候选，`--folds` 决定实际制标范围；其余折用同一目录、同一来源参数，仅指定尚未完成的折。已有分片时不得覆盖计划。第 0 折三进程中断后保持相同进程数；已合并的折不要再次分进程生成。
+在 .58 的当前代码根运行，`root` 指向训练仓库根，`python` 使用该节点已有环境。以下只冻结公开五库。共享入口拒收本机多翼，旧混合库只用于追溯。来源改变会改变 worker 的几何分组，不可按新计划续写旧分片，已有分片时不得覆盖计划。
 
 ```bash
 root=/mnt/sda/zyx/Dpanel
 exp=$root/models/rans_head/20261226_shared_fixed
-sa=$root/data/sa_exports
 export CUDA_VISIBLE_DEVICES=1 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
-python -B -u -m tools.neural.build_track1_cv5 --data-root "$root/data" --out "$exp/precompute" \
+python -B -u -m tools.neural.build_track1_cv5 --data-root "$root/data" --out "$exp/public_cv5" \
   --cocoanet-audit "$root/models/rans_head/20261226_rans_workflow/cocoanet_full.jsonl" \
-  --sa-source "$sa/manifest_100_cases.json" "$sa/results" \
-  --sa-source "$sa/pilot_propon/manifest_A04_propon.json" "$sa/pilot_propon/results_propon" \
-  --sa-source "$sa/pilot_propon/manifest_A04_propoff.json" "$sa/pilot_propon/results_propoff" \
-  --folds 0 --workers 3 --mesh-workers 8 --shard-size 24 --compute-vjp --device cuda
-python -B -m tools.neural.audit_fixed_lift --case "$exp/precompute" --fold 0 --out "$exp/lift_fold_0.json"
+  --plan-only
 ```
 
-审计按已提交索引逐分片验签，优先读合并目录，尚未合并时读各 worker。合并瞬间文件移动则完成后重查。未写入包括未完成、未准入与失败；结合 `mesh_failures.json`、准入和求解报告核对。按真实几何名和动力状态分别计算升力差，同一组迎角不同时才报告线性趋势。马赫数、雷诺数等也可能变化，不能将趋势视作固定来流偏导或当验收门槛。
+通过物理复核并恢复生产后，制标时将 `--plan-only` 替换为 `--folds 0 --workers 3 --mesh-workers 8 --shard-size 24 --compute-vjp --device cuda`。用 `python -B -m tools.neural.audit_fixed_lift --case "$exp/public_cv5" --fold 0 --out "$exp/public_lift_fold_0.json"` 按已提交索引逐分片验签，优先读合并目录，尚未合并时读各 worker。未写入包括未完成、未准入与失败。马赫数、雷诺数等也可能变化，不能将趋势视作固定来流偏导或当验收门槛。
 
-训练时 `train_correction`、`train_surrogate` 使用相同 `--unified-manifest "$exp/precompute/unified_cv5_manifest.json"`、相同 `--fold` 和 `--feature-version v5`，各自权重写入对应模型目录。修正头使用已有 RANS 载荷、场和测点中实际可用部分；快代理用对应固定尾迹输出，形状梯度只在有效且启用梯度损失时参与。全库完成前 `--cv-mode one_fold_overfit` 仅供容量检查；五折齐全后 `--cv-mode five_fold` 用其余四折训练，指定折验证。未见几何检查还会核对最终网格哈希。
+训练时 `train_correction`、`train_surrogate` 使用相同 `--unified-manifest "$exp/public_cv5/unified_cv5_manifest.json"`、相同 `--fold` 和 `--feature-version v5`，各自权重写入对应模型目录。修正头使用已有 RANS 载荷、场和测点中实际可用部分；快代理用对应固定尾迹输出，形状梯度只在有效且启用梯度损失时参与。全库完成前 `--cv-mode one_fold_overfit` 仅供容量检查；五折齐全后 `--cv-mode five_fold` 用其余四折训练，指定折验证。未见几何检查还会核对最终网格哈希。

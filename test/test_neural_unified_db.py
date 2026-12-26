@@ -134,7 +134,7 @@ def test_defect_classifier_flags_all_five_categories():
 def _write_dummy_unified_db(tmp_path: Path, *, sparse=False) -> Path:
     datasets = ("blendednet", "double_delta", "optiwing3d", "mf_vortexnet")
     if sparse:
-        datasets += ("multiwing_sa_rans",)
+        datasets += ("cocoanet",)
     from tools.neural.precompute_engine import precompute_config_fingerprint
     cfg = precompute_config_fingerprint({})
     xyz, faces = _make_box_wing_mesh(4, 6)
@@ -147,7 +147,7 @@ def _write_dummy_unified_db(tmp_path: Path, *, sparse=False) -> Path:
 
     all_recs = []
     for ds in datasets:
-        for e_i in range(2 if ds == "multiwing_sa_rans" else 5):
+        for e_i in range(2 if ds == "cocoanet" else 5):
             # Make distinct slightly scaled mesh per entity to avoid cross-entity union collapse.
             sc = 1.0 + 0.05 * e_i + 0.01 * datasets.index(ds)
             xyz_e = (xyz * sc).astype(np.float32)
@@ -246,13 +246,23 @@ def test_both_models_share_folds_without_replicating_rare_aircraft(tmp_path):
     paired = load_unified_cv_records(mp, fold=4)
     proxy = load_unified_cv_records(mp, fold=4, require_rans=False)
     assert paired["split_hash"] == proxy["split_hash"]
-    assert sum(r["dataset"] == "multiwing_sa_rans" for r in paired["train_recs"]) == 2
-    assert not any(r["dataset"] == "multiwing_sa_rans" for r in paired["val_recs"])
+    assert sum(r["dataset"] == "cocoanet" for r in paired["train_recs"]) == 2
+    assert not any(r["dataset"] == "cocoanet" for r in paired["val_recs"])
     doc = json.loads(mp.read_text())
-    doc["folds"]["fold_4"]["planned_by_dataset"]["multiwing_sa_rans"] = 1
+    doc["folds"]["fold_4"]["planned_by_dataset"]["cocoanet"] = 1
     mp.write_text(json.dumps(doc))
     with pytest.raises(ValueError, match="Missing planned datasets"):
         load_unified_cv_records(mp, fold=4)
+
+
+def test_shared_training_rejects_old_local_multiwing_manifest(tmp_path):
+    mp = _write_dummy_unified_db(tmp_path)
+    doc = json.loads(mp.read_text())
+    doc["datasets"].append("multiwing_sa_rans")
+    mp.write_text(json.dumps(doc))
+    for require_rans in (True, False):
+        with pytest.raises(ValueError, match="Local multiwing RANS"):
+            load_unified_cv_records(mp, fold=0, require_rans=require_rans)
 
 
 def test_unified_cv_loader_and_cross_fold_leakage_guard(tmp_path: Path):

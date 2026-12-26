@@ -4,7 +4,7 @@
 
 ## 20261226_shared_fixed · 与 RANS 头共用固定尾迹分片
 
-读取[同一五折清单](../rans_head/experiment_records.md)与相同折号，沿用原有训练器 `--unified-manifest`；代理监督来自 DPanel 的场、载荷及有效形状梯度，不用 RANS 值替代无黏目标。分片只存一次。稀有来源不复制到其他折；测试已核对两个入口的训练/验证分割一致及计划来源缺失会报错。首折给全部候选请求梯度，分母和落盘检查见[制标记录](../../verification/neural/README.md#shared-fixed-folds)。独立 freeAss 计划仍是额外覆盖，未计入 RANS 分母或自动混训。
+读取[同一公开五折清单](../rans_head/experiment_records.md)与相同折号。代理监督来自 DPanel 场、载荷及有效形状梯度，不用 RANS 值替代无黏目标。两模型均拒收含本机多翼的旧库。`public_cv5` 只冻结计划，暂停制标与训练；独立 freeAss 采样不计入 RANS 分母或自动混训。
 
 ## 20261226_deterministic_fixed · 固定采点与跨机重放
 

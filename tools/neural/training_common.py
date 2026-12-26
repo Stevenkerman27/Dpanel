@@ -667,6 +667,11 @@ def load_unified_cv_records(
         raise ValueError(f"fold must be in [0, {n_folds - 1}]; got {f_idx}")
     expected_datasets = tuple(str(d) for d in manifest.get("datasets", ()))
     folds_meta = manifest["folds"]
+    # An old mixed library must not silently change either model's population.
+    if "multiwing_sa_rans" in expected_datasets or any(
+        fm.get("planned_by_dataset", {}).get("multiwing_sa_rans") for fm in folds_meta.values()
+    ):
+        raise ValueError("Local multiwing RANS is excluded from shared CV; rebuild without --sa-source")
 
     def _load_one_fold(k: int) -> tuple[list[dict], dict[str, object]]:
         f_key = f"fold_{k}"
@@ -692,11 +697,12 @@ def load_unified_cv_records(
             return_stats=True,
             require_manifest=require_manifest,
         )
+        if any(r["dataset"] == "multiwing_sa_rans" for r in recs):
+            raise ValueError(f"Local multiwing RANS in shared CV shards: {f_key}")
         if analysis_only_dataset:
             recs = [r for r in recs if str(r.get("dataset", "")) == analysis_only_dataset]
         elif "planned_by_dataset" in fm:
-            # Two aircraft cannot populate five folds. Require every source
-            # actually assigned to this fold, even in single-fold diagnostics.
+            # Small development subsets need not populate all five folds.
             missing = {ds for ds, count in fm["planned_by_dataset"].items() if count} - {
                 str(r["dataset"]) for r in recs}
             if missing:
