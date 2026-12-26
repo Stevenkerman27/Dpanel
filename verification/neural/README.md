@@ -546,10 +546,10 @@ COCOANet 源半模 143,716–389,342 片（中位 233,574）。源拓扑初检 3
 
 **固定尾迹训练接入。** `build_track1_cv5 --cocoanet-audit <cocoanet_full.jsonl> --datasets cocoanet` 将原目录、原位 STL/VTP 和独立载荷审计接到训练分片。源几何按 STL 米制坐标统一建正侧半模；以 STL 文件原点为共同参考点积分并监督整机载荷，目录载荷保留作核对，不作投影的强制目标。用目录速度、高度和 MAC 估算马赫数、雷诺数，原算例收敛历史未独立核实。镜像或固定求解失败算失败，不以别的教师替换；无成功样本的 worker 仍写失败台账，不阻断其它 worker 的合并。UAV-AID 已下载的是载荷表和翼型坐标，需核对后掠、扭转与 CAD 参考系才适合加入固定尾迹配对，不伪造表面场。
 
-首轮复现（路径相对 `.58` 仓库，GPU 与 BLAS 按下节选择）：
+按几何重放首轮 84 个候选（用新实验目录，GPU 与 BLAS 按下节选择）。修复只回退破坏镜像的桥接组，重建后再次核对镜像和尾迹接触；固定尾迹分片用独立指纹，不能跟旧分片混用。已完成的第一折由 10/18 增至 18/18，已有 10 条的升力、压力阻力、俯仰力矩分片值一致；不能以此替代全批结果。
 
 ```bash
-exp=models/rans_head/20261226_cocoanet_fixed
+exp=models/rans_head/cocoanet_fixed_reproduction
 "$py" -B -m tools.neural.build_track1_cv5 --data-root data --out "$exp/pilot_data" \
   --cocoanet-audit models/rans_head/20261226_rans_workflow/cocoanet_full.jsonl \
   --datasets cocoanet --max-geometries-per-fold 2 --folds 0 1 2 3 4 --mesh-workers 4 --workers 4
