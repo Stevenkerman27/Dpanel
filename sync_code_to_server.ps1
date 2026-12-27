@@ -27,7 +27,7 @@ try {
     $probe = @'
 import json, sys
 cfg = json.loads(open(sys.argv[1], encoding='utf-8').read())
-want = sys.argv[2].strip() or str(cfg.get('default_server', ''))
+want = (sys.argv[2] if len(sys.argv) > 2 else '').strip() or str(cfg.get('default_server', ''))
 hosts = cfg.get('remote_hosts', [])
 match = None
 for h in hosts:
