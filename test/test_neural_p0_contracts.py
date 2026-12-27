@@ -88,6 +88,12 @@ def test_powered_shard_is_a_direct_panel_solution(tmp_path):
     assert not valid_panel_teacher(dict(powered, disk_teacher=None))
     assert not valid_panel_teacher(dict(powered, propulsion=dict(powered["propulsion"],
                                                                  coupling_converged=False)))
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    torch.save([clean, dict(powered, disk_teacher=None)], legacy / "shard_000.pt")
+    (kept,), stats = _load_shards(legacy, only_converged=False, require_rans=False,
+                                  require_manifest=False, return_stats=True)
+    assert kept["case_name"] == "off" and stats["rejected_status"] == 1
     batch = _collate_cases([PrecomputedAeroDataset(recs)[i] for i in range(2)])
     assert batch["geom"].disk_dcp0.abs().max() > 0
 
