@@ -12,6 +12,48 @@ from .p1_lifting_g2 import LiftingGroup, MultiLiftingMesh
 from .p1_wake_contact import _edge_table, split_wall_trace_fans
 
 
+def _local_bridge(x, proposal, chord):
+    """Apply the same detour limits to both candidate paths."""
+    joined, first, length = proposal
+    p = x[joined[first:first+length+1]]
+    span = max(p[-1, 1] - p[0, 1], 1e-9)
+    lateral = p[:, [0, 2]]
+    ends = lateral[[0, -1]]
+    detour = max((lateral.max(0) - ends.max(0)).max(), (ends.min(0) - lateral.min(0)).max())
+    return (np.linalg.norm(np.diff(p, axis=0), axis=1).sum() <= 2.2 * span
+            and detour <= .65 * max(span, .25 * chord))
+
+
+def _root_cut(x, edges, normals, end, partner, excluded, tol):
+    """Shortest outward-facing span-monotone skin cut from the symmetry plane."""
+    links = defaultdict(list)
+    for (a, b), pair in edges.items():
+        if x[a, 1] > x[b, 1]:
+            a, b = b, a
+        if x[a, 1] < -tol or x[b, 1] > x[end, 1] + tol or x[b, 1] - x[a, 1] <= tol:
+            continue
+        if a in excluded or b in excluded or partner[a] in excluded or partner[b] in excluded:
+            continue
+        if max(normals[i, 0] for i, _, _ in pair) <= 0:
+            continue
+        links[a].append(b)
+    dist, prev = {}, {}
+    for a in sorted(links, key=lambda i: tuple(x[i, [1, 0, 2]])):
+        if partner[a] == a:
+            dist[a] = 0.
+        if a in dist:
+            for b in links[a]:
+                d = dist[a] + np.linalg.norm(x[b] - x[a])
+                if d < dist.get(b, np.inf):
+                    dist[b], prev[b] = d, a
+    if end not in prev:
+        return None
+    path = [end]
+    while path[-1] in prev:
+        path.append(prev[path[-1]])
+    return np.r_[partner[path[1:]], path[-2:0:-1]]
+
+
 def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructured=False, partner=None):
     """Follow the aft silhouette between the two inner ends on one wall."""
     if len(chains) != 2:
@@ -911,6 +953,34 @@ def _bisector_release(mesh, chains, edges, normals, chord):
     return with_wake_xyz(mesh, targets)
 
 
+def _spanwise_continuations(x, fragments, chord):
+    """Match non-overlapping positive-span fragments, one continuation per end.
+
+    A fuselage stub can be close to both a wing and a tail. A connected
+    component of all nearby pairs would then splice overlapping ridges.
+    Prefer the shortest physical gap; retain both ends for serial gaps.
+    """
+    candidates = []
+    for ka, a in fragments:
+        for kb, b in fragments:
+            if ka == kb or ka[0] != kb[0]:
+                continue
+            delta = x[b[0]] - x[a[-1]]
+            dx, dy, dz = np.abs(delta)
+            if not (0. < delta[1] < .70 * chord and dx < .85 * chord and dz < .32 * chord):
+                continue
+            distance = float(np.linalg.norm(delta))
+            # A path on the skin cannot be shorter than the straight gap.
+            if distance <= 2.2 * dy:
+                candidates.append((distance, ka, kb))
+    outgoing, incoming = set(), set()
+    for _, ka, kb in sorted(candidates):
+        if ka not in outgoing and kb not in incoming:
+            outgoing.add(ka)
+            incoming.add(kb)
+            yield ka, kb
+
+
 def _unmatched_mirror_ridges(chains, bridges, partner):
     """A reflected Kutta cut must have the same vertices and contact-edge types."""
     def key(chain, intervals):
@@ -929,7 +999,8 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                    reference_point=(0., 0., 0.), max_wedge_deg=55., wake_chords=12.,
                    wake_panels=1, continuous_root=None, symmetry=True, frozen_groups=None,
                    min_downstream=0.1, declared_te_polylines=None, unstructured_auto_te=False,
-                   _excluded_bridge_ids=None, _chain_trims=None, _check_mirror_bridges=False):
+                   _excluded_bridge_ids=None, _chain_trims=None, _check_mirror_bridges=False,
+                   _retry_roots=frozenset()):
     if not isinstance(wake_panels, (int, np.integer)) or wake_panels < 1:
         raise ValueError("wake_panels must be a positive integer")
     x = np.asarray(vertices, dtype=float)
@@ -1383,23 +1454,8 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                         ch_pos = ch_s[x[ch_s, 1] >= -tol]
                         if len(ch_pos) >= 2:
                             pos_chain_info.append((k, ch_pos))
-            for i_a in range(len(pos_chain_info)):
-                ka, cha = pos_chain_info[i_a]
-                for i_b in range(i_a + 1, len(pos_chain_info)):
-                    kb, chb = pos_chain_info[i_b]
-                    if ka[0] != kb[0]:
-                        continue
-                    # Check order 0 <= y_a < y_b < y_c < y_d
-                    p_lo, p_hi = (cha, chb) if float(x[cha[0], 1]) < float(x[chb[0], 1]) else (chb, cha)
-                    y_gap = float(x[p_hi[0], 1]) - float(x[p_lo[-1], 1])
-                    if (
-                        0.0 < y_gap < 0.70 * float(reference_chord)
-                        and abs(float(x[p_hi[0], 0]) - float(x[p_lo[-1], 0])) < 0.85 * float(reference_chord)
-                        and abs(float(x[p_hi[0], 2]) - float(x[p_lo[-1], 2])) < 0.32 * float(reference_chord)
-                    ):
-                        ra, rb = _uf_find(ka), _uf_find(kb)
-                        if ra != rb:
-                            uf_par[rb] = ra
+            for ka, kb in _spanwise_continuations(x, pos_chain_info, reference_chord):
+                uf_par[_uf_find(kb)] = _uf_find(ka)
             if any(_uf_find(k) != k for k in wp_keys):
                 merged_groups_wp = defaultdict(list)
                 for k in wp_keys:
@@ -1410,7 +1466,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             merged_wp = []
             bridge_gap_keys_by_chain: dict[int, list[tuple]] = {}
             global_reserved_wp = set(adjacent)
-            step_q_gap = max(0.05 * float(reference_chord), 1e-4)
+            retryable = set()
             for (lbl_k, _wp_id), idxs in sorted(grouped_wp.items()):
                 if len(idxs) < 2:
                     continue
@@ -1429,52 +1485,40 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 for nxt_i in ordered[1:]:
                     nxt = chains[nxt_i]
                     y_l, y_r = float(x[cur[-1], 1]), float(x[nxt[0], 1])
-                    x_l, x_r = float(x[cur[-1], 0]), float(x[nxt[0], 0])
-                    g_key = (
-                        lbl_k,
-                        int(round(abs(0.5 * (y_l + y_r)) / step_q_gap)),
-                        int(round(0.5 * (x_l + x_r) / step_q_gap)),
-                    )
-                    if (
-                        b_key in excl_bridges
-                        or g_key in excl_bridges
-                        or y_l >= y_r - tol
-                    ):
+                    gap = (int(cur[-1]), int(nxt[0]))
+                    if partner_sym is not None:
+                        gap = min(gap, tuple(map(int, partner_sym[list(gap[::-1])])))
+                    g_key = ("gap", *gap)
+                    root = (unstructured_auto_te and partner_sym is not None
+                            and partner_sym[cur[-1]] == nxt[0])
+                    proposal = None
+                    if b_key not in excl_bridges and g_key not in excl_bridges and y_l < y_r - tol:
+                        blocked = reserved_wp.difference([cur[-1], nxt[0]])
+                        if g_key not in _retry_roots:
+                            try:
+                                proposal = _aft_bridge(
+                                    x, f, [cur, nxt], labels, tol, blocked,
+                                    allow_unstructured=True, partner=partner_sym,
+                                )
+                            except ValueError:
+                                pass
+                            if proposal is not None and not _local_bridge(x, proposal, reference_chord):
+                                proposal = None
+                            if root and proposal is not None:
+                                retryable.add(g_key)
+                        if root and proposal is None:
+                            cut = _root_cut(x, edge_tbl, normals, nxt[0], partner_sym, blocked, tol)
+                            if cut is not None:
+                                trial = (np.r_[cur, cut, nxt], len(cur)-1, len(cut)+1)
+                                if _local_bridge(x, trial, reference_chord):
+                                    proposal = trial
+                    if proposal is None:
                         built_pieces.append((cur, cur_bridges, cur_gap_keys))
                         cur = nxt
                         cur_bridges = []
                         cur_gap_keys = []
                         continue
-                    try:
-                        joined, fst, ln = _aft_bridge(
-                            x, f, [cur, nxt], labels, tol,
-                            reserved_wp.difference([cur[-1], nxt[0]]),
-                            allow_unstructured=True,
-                            partner=partner_sym,
-                        )
-                    except ValueError:
-                        built_pieces.append((cur, cur_bridges, cur_gap_keys))
-                        cur = nxt
-                        cur_bridges = []
-                        cur_gap_keys = []
-                        continue
-                    # Reject non-physical U-turn / detour bridges across open multi-body channels
-                    br_pts = x[joined[fst : fst + ln + 1]]
-                    if len(br_pts) >= 2:
-                        y_gap_b = max(abs(y_r - y_l), 1e-9)
-                        path_len_b = float(np.sum(np.linalg.norm(np.diff(br_pts, axis=0), axis=1)))
-                        x_end_lo = min(float(x[cur[-1], 0]), float(x[nxt[0], 0]))
-                        x_end_hi = max(float(x[cur[-1], 0]), float(x[nxt[0], 0]))
-                        z_end_lo = min(float(x[cur[-1], 2]), float(x[nxt[0], 2]))
-                        z_end_hi = max(float(x[cur[-1], 2]), float(x[nxt[0], 2]))
-                        x_detour = max(float(br_pts[:, 0].max()) - x_end_hi, x_end_lo - float(br_pts[:, 0].min()), 0.0)
-                        z_detour = max(float(br_pts[:, 2].max()) - z_end_hi, z_end_lo - float(br_pts[:, 2].min()), 0.0)
-                        if path_len_b > 2.2 * y_gap_b or max(x_detour, z_detour) > 0.65 * max(y_gap_b, 0.25 * float(reference_chord)):
-                            built_pieces.append((cur, cur_bridges, cur_gap_keys))
-                            cur = nxt
-                            cur_bridges = []
-                            cur_gap_keys = []
-                            continue
+                    joined, fst, ln = proposal
                     cur_bridges.append((fst, ln))
                     cur_gap_keys.append(g_key)
                     reserved_wp.update(joined)
@@ -1524,7 +1568,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 wake_panels=wake_panels, symmetry=symmetry, min_downstream=min_downstream,
                 declared_te_polylines=declared_te_polylines, unstructured_auto_te=unstructured_auto_te,
                 _excluded_bridge_ids=excl_bridges | rejected, _chain_trims=_chain_trims,
-                _check_mirror_bridges=True,
+                _check_mirror_bridges=True, _retry_roots=_retry_roots,
             )
     # Apply any concave junction-pocket end-station trims requested during recursive contact recovery.
     trim_map = dict(_chain_trims or {})
@@ -1743,8 +1787,10 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                         new_excl.update(g_keys_b)
                     else:
                         new_excl.add(b_key)
-            # Drop ONLY the offending bridge gap(s), preserving all clean wing/boom bridges!
+            # A failed extrusion need not imply a free tip. Try the local
+            # symmetric cut once, with the same trace and contact checks.
             if len(new_excl) > len(excl_bridges):
+                retry = new_excl & retryable
                 return candidate_mesh(
                     vertices, faces,
                     reference_area=reference_area,
@@ -1759,7 +1805,8 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     min_downstream=min_downstream,
                     declared_te_polylines=declared_te_polylines,
                     unstructured_auto_te=unstructured_auto_te,
-                    _excluded_bridge_ids=new_excl,
+                    _excluded_bridge_ids=new_excl - retry,
+                    _retry_roots=_retry_roots | retry,
                     _check_mirror_bridges=_check_mirror_bridges,
                 )
             if not any_unmatched_outboard:
@@ -1855,6 +1902,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 declared_te_polylines=declared_te_polylines,
                 unstructured_auto_te=unstructured_auto_te,
                 _excluded_bridge_ids=_excluded_bridge_ids,
+                _retry_roots=_retry_roots,
                 _chain_trims=new_trims,
                 _check_mirror_bridges=_check_mirror_bridges,
             )

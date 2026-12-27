@@ -270,7 +270,7 @@ def precompute_config_fingerprint(
         "wake_chords": round(float(eff_wake_chords), 6),
     }
     if eff_wake_mode == TRAINING_WAKE_MODE:
-        payload["fixed_wake_mirror_bridge_policy"] = "reflected_ridge_and_edge_kind_v1"
+        payload["fixed_wake_mirror_bridge_policy"] = "exclusive_continuations_local_root_v2"
         payload["te_sampling_policy"] = "paired_incident_edges_v1"
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     payload["fingerprint"] = digest

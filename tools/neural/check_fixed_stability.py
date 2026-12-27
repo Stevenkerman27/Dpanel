@@ -6,6 +6,7 @@ from concurrent.futures import ProcessPoolExecutor
 import json
 import multiprocessing as mp
 from pathlib import Path
+import time
 
 import numpy as np
 
@@ -75,31 +76,99 @@ def _check_jump(mesh, state, geom, outlet):
                 rmse=float(np.sqrt(np.mean(np.square(estimate - native)))))
 
 
+def _cut_spans(group):
+    nodes = group.wake_attachment_nodes
+    # A smooth contact interpolates two neighbouring physical TE stations.
+    smooth = np.count_nonzero(group.gamma_hat[nodes], axis=1) > 1
+    return np.flatnonzero(np.diff(np.r_[False, smooth, False])).reshape(-1, 2)
+
+
+def _ridge_summary(group):
+    """Describe the actual positive-side attachments, including smooth wall cuts."""
+    line = group.wake_xyz[group.wake_attachment_nodes]
+    cuts = []
+    for lo, hi in _cut_spans(group):
+        path = line[lo-1:hi+1]
+        if path[-1, 1] <= 0:
+            continue
+        half = path[path[:, 1] >= 0]
+        cuts.append(dict(root=bool(path[0, 1] < 0), start=half[0].tolist(), end=half[-1].tolist(),
+                         length=float(np.linalg.norm(np.diff(half, axis=0), axis=1).sum())))
+    return dict(name=group.name, y_min=float(group.gamma_y.min()), y_max=float(group.gamma_y.max()),
+                stations=len(group.gamma_y)-2, cuts=cuts)
+
+
+def _isolated_root(mesh, choice):
+    """Select by span, never by part metadata. Require a real symmetric contact."""
+    ridges = sorted((g for g in mesh.groups if g.gamma_y.max() > 0), key=lambda g: g.gamma_y.max())
+    if not ridges or (choice == "inner" and len(ridges) < 2):
+        raise ValueError("No requested positive-span ridge")
+    group = ridges[-1] if choice == "outer" else ridges[0]
+    wall = group.wake_wall_indices[group.wake_attachment_nodes]
+    for lo, hi in _cut_spans(group):
+        a, b = map(int, wall[[lo-1, hi]])
+        if mesh.xyz[a, 1] < 0 < mesh.xyz[b, 1]:
+            return group, ("gap", a, b)
+    raise ValueError("Selected ridge has no smooth root bridge")
+
+
+def _check_isolation(base, control, selected, gap):
+    """Require the two halves and all other wake sheets to be preserved."""
+    def ids(g):
+        return tuple(g.wake_wall_indices[g.wake_attachment_nodes])
+
+    before = {ids(g): g for g in base.groups if g is not selected}
+    after = {ids(g): g for g in control.groups}
+    wall = ids(selected)
+    halves = {wall[:wall.index(gap[1])+1], wall[wall.index(gap[2]):]}
+    if set(after) != set(before) | halves:
+        raise ValueError("Root removal changed additional attachments")
+    for key, g in before.items():
+        other = after[key]
+        if not (np.array_equal(other.wake_xyz, g.wake_xyz)
+                and np.array_equal(other.gamma_hat, g.gamma_hat)):
+            raise ValueError("Root removal also changed a neighbouring wake")
+
+
 def _run(job):
-    root, case, scale, mach, angles, device, no_bridges, reynolds = job
-    result = dict(case=case, scale=scale, mach=mach, rows=[], no_bridges=no_bridges)
+    start = time.perf_counter()
+    result = _evaluate(job)
+    result["elapsed_s"] = time.perf_counter() - start
+    return result
+
+
+def _evaluate(job):
+    root, case, scale, mach, angles, device, mode, reynolds = job
+    result = dict(case=case, scale=scale, mach=mach, rows=[], no_bridges=mode == "all")
     try:
         folder = root / f"case_{case}"
         area, chord = (float((folder / name).read_text()) for name in ("reference_area_m2.txt", "mac.txt"))
         xyz, faces, meta = mesh_exposed_skin(
             *_half_stl(folder / f"design_{case}.stl"), mesh_scale=scale, half_model=True, return_meta=True)
         result["mesh_sha16"] = mesh_content_sha16(xyz, faces)
-        if no_bridges:
+        if mode != "all":
+            mesh = build_panel_mesh(xyz, faces, ref_area=area, ref_chord=chord, component_id=meta["face_component_id"])
+        if mode:
             from panel.automatic_wake import candidate_mesh
             from panel.solver_config import load_dpanel_solver_config
 
             wm = load_dpanel_solver_config().wake_mesh
-            mesh = candidate_mesh(
+            options = {"continuous_root": False}
+            if mode != "all":
+                result["isolated_root"] = mode
+                selected, gap = _isolated_root(mesh, mode)
+                options = {"_excluded_bridge_ids": {gap}, "_check_mirror_bridges": True}
+            control = candidate_mesh(
                 xyz, faces, reference_area=area, reference_chord=chord, symmetry=True,
                 wake_panels=wm.wake_panels, wake_chords=wm.wake_chords, max_wedge_deg=wm.max_wedge_deg,
-                min_downstream=wm.min_downstream, unstructured_auto_te=True, continuous_root=False)
-        else:
-            mesh = build_panel_mesh(xyz, faces, ref_area=area, ref_chord=chord, component_id=meta["face_component_id"])
+                min_downstream=wm.min_downstream, unstructured_auto_te=True, **options)
+            if mode != "all":
+                _check_isolation(mesh, control, selected, gap)
+            mesh = control
         if not mesh.half_model:
             raise ValueError("Expected a positive-y half model")
         result.update(faces=len(faces), ridges=[
-            dict(name=g.name, y_min=float(g.gamma_y.min()), y_max=float(g.gamma_y.max()),
-                 stations=len(g.gamma_y)-2) for g in mesh.groups if g.gamma_y.max() > 0])
+            _ridge_summary(g) for g in mesh.groups if g.gamma_y.max() > 0])
     except Exception as exc:
         result["error"] = repr(exc)
         return result
@@ -136,19 +205,23 @@ def main():
     parser.add_argument("--mach", type=float, default=.2)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--workers", type=int, default=3)
-    parser.add_argument("--compare-joins", action="store_true", help="Also solve with all automatic ridge joins disabled")
+    compare = parser.add_mutually_exclusive_group()
+    compare.add_argument("--compare-joins", action="store_true", help="Also solve with all automatic ridge joins disabled")
+    compare.add_argument("--isolate-root", choices=("outer", "inner"),
+                         help="Disable only the root bridge on the largest or smallest positive-span ridge")
     parser.add_argument("--reynolds", type=float, default=3.e6, help="For v5 derived features only")
     args = parser.parse_args()
     if len(set(args.angles)) != len(args.angles):
         parser.error("Supply each angle once")
+    mode = "all" if args.compare_joins else args.isolate_root
     jobs = [(args.data, case, scale, args.mach, args.angles, args.device, disable,
-             args.reynolds if args.compare_joins else None)
+             args.reynolds if mode else None)
             for case in args.case for scale in args.scales
-            for disable in ([False, True] if args.compare_joins else [False])]
+            for disable in ([None, mode] if mode else [None])]
     with ProcessPoolExecutor(args.workers, mp_context=mp.get_context("spawn")) as pool:
         results = list(pool.map(_run, jobs))
     comparisons = []
-    if args.compare_joins:
+    if mode:
         for baseline, control in zip(results[::2], results[1::2]):
             if ("mesh_sha16" in baseline and "mesh_sha16" in control
                     and baseline["mesh_sha16"] != control["mesh_sha16"]):
@@ -158,7 +231,8 @@ def main():
     count = sum(row["accepted"] for r in results for row in r["rows"])
     planned = len(jobs)*len(args.angles)
     report = dict(planned=planned, accepted=count, angles=args.angles, results=results)
-    if args.compare_joins:
+    if mode:
+        report["control"] = mode
         report.update(v5_reynolds=args.reynolds, signal_comparisons=comparisons)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")

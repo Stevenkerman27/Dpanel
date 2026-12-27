@@ -11,6 +11,35 @@ from panel.run_p1_closed import icosphere
 from tools.web.solve_runner import solve_fixed, solve_free
 
 
+def test_overlapping_wing_and_tail_do_not_merge_through_a_center_stub():
+    from panel.automatic_wake import _spanwise_continuations
+
+    # Both inboard ends are within reach, but only one can continue the stub.
+    # The outboard wing still has to reconnect across a second gap.
+    x = np.array([[1., 0., 0.], [1., .2, 0.], [1., .4, 0.], [1.1, .9, 0.],
+                  [.7, .5, 0.], [.7, 1., 0.], [.7, 1.1, 0.], [.7, 2., 0.]])
+    fragments = [((0, i), [2*i, 2*i+1]) for i in range(4)]
+    expected = {((0, 0), (0, 1)), ((0, 2), (0, 3))}
+    for scale, order in ((1., fragments), (.001, fragments[::-1])):
+        assert set(_spanwise_continuations(x*scale, order, scale)) == expected
+
+
+def test_root_cut_mirrors_only_available_downstream_facing_wall_edges():
+    from panel.automatic_wake import _root_cut
+
+    # The shorter route is hidden. The longer one must have both sides
+    # free, including its reflected vertices, or no bridge is available.
+    x = np.array([[0., 0., 0.], [0., 1., 0.], [0., 1., .5], [0., 2., 0.],
+                  [0., -1., 0.], [0., -1., .5], [0., -2., 0.]])
+    partner = np.array([0, 4, 5, 6, 1, 2, 3])
+    normals = np.array([[1., 0., 0.], [-1., 0., 0.]])
+    edges = {(0, 1): [(1, 0, 1)], (1, 3): [(0, 1, 3)],
+             (0, 2): [(0, 0, 2)], (2, 3): [(0, 2, 3)]}
+    args = x, edges, normals, 3, partner
+    np.testing.assert_array_equal(_root_cut(*args, set(), 1e-10), [5, 0, 2])
+    assert _root_cut(*args, {5}, 1e-10) is None
+
+
 def test_automatic_fin_rotation_preserves_pressure_and_free_wake():
     from panel.p1_steady_free_wake import solve_steady_free_wake
 
