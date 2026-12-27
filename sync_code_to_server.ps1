@@ -24,7 +24,7 @@ try {
     if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
         throw "Server config is missing: $cfgPath"
     }
-    $probe = @"
+    $probe = @'
 import json, sys
 cfg = json.loads(open(sys.argv[1], encoding='utf-8').read())
 want = sys.argv[2].strip() or str(cfg.get('default_server', ''))
@@ -37,10 +37,10 @@ for h in hosts:
         match = h
         break
 if match is None:
-    raise SystemExit(f"Unknown server '{want}' in {sys.argv[1]}")
+    raise SystemExit('Unknown server: ' + want + ' in ' + sys.argv[1])
 print(json.dumps([match['ssh'], match['repo'], match['id']]))
-"@
-    $info = & $python -c $probe $cfgPath $Server
+'@
+    $info = $probe | & $python - $cfgPath $Server
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to resolve server '$Server' from $cfgPath"
     }
@@ -85,17 +85,17 @@ print(json.dumps([match['ssh'], match['repo'], match['id']]))
     Write-Output "Target ${resolvedId}: ${hostName}:${remoteProject} (bare ${remoteGit})"
 
     # Idempotent: ensures bare repository exists on master.
-    & ssh @sshArgs $hostName "mkdir -p '${remoteProject}' && git init --bare -b master '${remoteGit}'"
+    & ssh @sshArgs $hostName "mkdir -p '${remoteProject}' && (test -d '${remoteGit}/objects' || git init --bare -b master '${remoteGit}')"
     if ($LASTEXITCODE -ne 0) {
         throw "Bare repository initialization on ${hostName} failed."
     }
 
-    & git push "ssh://${hostName}${remoteGit}" "${source}:master"
+    & git push "ssh://${hostName}${remoteGit}" "+${source}:refs/heads/master"
     if ($LASTEXITCODE -ne 0) {
         throw 'Git push to the server failed.'
     }
 
-    $checkout = "git --git-dir='${remoteGit}' --work-tree='${remoteProject}' checkout -f master && git --git-dir='${remoteGit}' --work-tree='${remoteProject}' rev-parse --short HEAD"
+    $checkout = "git --git-dir='${remoteGit}' --work-tree='${remoteProject}' checkout -f -q master && git --git-dir='${remoteGit}' --work-tree='${remoteProject}' rev-parse --short HEAD"
     $remoteHead = (& ssh @sshArgs $hostName $checkout).Trim()
     if ($LASTEXITCODE -ne 0) {
         throw 'Server worktree checkout failed.'

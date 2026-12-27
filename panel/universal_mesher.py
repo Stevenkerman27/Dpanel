@@ -2416,10 +2416,10 @@ def _build_exact_apex_extension(
         # Close finite trimmed-shoulder end flat at y = y_max_design.
         nc_end = len(prev_up) - 1
         if nc_end >= 2:
+            out_faces.append([int(prev_lo[1]), int(prev_up[0]), int(prev_up[1])])
             for k in range(1, nc_end - 1):
-                out_faces.append([int(prev_up[k]), int(prev_lo[k]), int(prev_lo[k + 1])])
-                out_faces.append([int(prev_up[k]), int(prev_lo[k + 1]), int(prev_up[k + 1])])
-            out_faces.insert(len(out_faces) - 2 * max(nc_end - 2, 0), [int(prev_lo[1]), int(prev_up[0]), int(prev_up[1])])
+                out_faces.append([int(prev_lo[k]), int(prev_up[k]), int(prev_lo[k + 1])])
+                out_faces.append([int(prev_up[k]), int(prev_up[k + 1]), int(prev_lo[k + 1])])
             out_faces.append([int(prev_lo[nc_end - 1]), int(prev_up[nc_end - 1]), int(prev_up[nc_end])])
     return out_faces
 
