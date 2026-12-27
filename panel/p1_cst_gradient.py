@@ -363,7 +363,7 @@ def _disk_coupling_terms(model, wing, mesh, xyz, U, meta, disk_tensors, work_dev
     disks = meta.get("disks")
     if not disks:
         return None, None, None, None, None
-    from .actuator_disk import duffy_rule_torch, evaluate_disk_field, weak_source_rhs
+    from .actuator_disk import duffy_rule_torch, disk_wall_field, weak_source_rhs
     from .p1_te_recovery import matched_te_face_weights
 
     param_keys = meta.get("disk_param_keys") or ()
@@ -375,8 +375,8 @@ def _disk_coupling_terms(model, wing, mesh, xyz, U, meta, disk_tensors, work_dev
     # fixed_wake_geometry always assembles the full-domain Galerkin wall matrix
     # (no half-domain algebraic reduction), so expand_disks only mirrors disks
     # physically without imposing half-domain swirl restrictions.
-    v_disk_face, dcp0_face = evaluate_disk_field(
-        disks, mesh["centers"], U, symmetry=False,
+    v_disk_face, dcp0_face = disk_wall_field(
+        disks, mesh["triangles"], U, symmetry=False,
         inflows=disk_inflows, param_overrides=overrides_arg,
     )
     sigma_disk = (v_disk_face * mesh["normals"]).sum(dim=1)

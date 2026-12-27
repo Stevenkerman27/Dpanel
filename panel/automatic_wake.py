@@ -2067,7 +2067,7 @@ def fixed_candidate_loads(mesh, wall_xyz, alpha_deg, *, reference_area=None,
         wall_xyz = .5*(wall_xyz + wall_xyz[partner]*wall_xyz.new_tensor([1., -1., 1.]))
 
     if not mesh.groups:
-        from .actuator_disk import coerce_disks, evaluate_disk_field, weak_source_rhs
+        from .actuator_disk import coerce_disks, disk_wall_field, weak_source_rhs
         from .p1_assembly_torch import cuda_assembly_chunks, mesh_kernel, weak_doublet_matrix
         from .p1_galerkin_wall import _duffy_rule
 
@@ -2116,8 +2116,8 @@ def fixed_candidate_loads(mesh, wall_xyz, alpha_deg, *, reference_area=None,
                     for v in disk_inflows
                 ]
             )
-            v_disk_face, dcp0_face = evaluate_disk_field(
-                disk_tuple, geometry["centers"], flow,
+            v_disk_face, dcp0_face = disk_wall_field(
+                disk_tuple, geometry["triangles"], flow,
                 symmetry=False, inflows=inflows_t, param_overrides=overrides_arg,
             )
             sigma_disk = (v_disk_face * geometry["normals"]).sum(dim=1)

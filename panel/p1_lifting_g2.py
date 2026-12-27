@@ -526,7 +526,7 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
         coerce_disks,
         compute_two_way_inflows,
         disks_symmetry_error,
-        evaluate_disk_field,
+        disk_wall_field,
         expand_disks,
     )
     from .compressibility import (
@@ -582,14 +582,14 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
     requested = kutta
     fallback = None
 
-    def _run_once(inflows_arg, c_iter=0, c_res=0.0):
+    def _run_once(inflows_arg, c_iter=0, c_res=0.0, disk_field=None):
         nonlocal fallback
         try:
             return solve_multi_torch(
                 mesh, alpha_deg, kutta=kutta, kut_weight=kut_weight,
                 max_nfev=max_nfev, operators=operators, device=device,
                 pressure_recovery=pressure_recovery,
-                disks=disk_tuple, disk_inflows=inflows_arg,
+                disks=disk_tuple, disk_inflows=inflows_arg, disk_field=disk_field,
                 far_wake_v_inc=far_wake_v_inc,
                 coupling_iterations=c_iter, coupling_residual=c_res,
             )
@@ -602,7 +602,7 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
                 mesh, alpha_deg, kutta='pressure', kut_weight=kut_weight,
                 max_nfev=max_nfev, operators=operators, device=device,
                 pressure_recovery=pressure_recovery,
-                disks=disk_tuple, disk_inflows=inflows_arg,
+                disks=disk_tuple, disk_inflows=inflows_arg, disk_field=disk_field,
                 far_wake_v_inc=far_wake_v_inc,
                 coupling_iterations=c_iter, coupling_residual=c_res,
             )
@@ -626,16 +626,16 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
             expanded = expand_disks(disk_tuple, symmetry=use_sym)
             cur_inflows = [U_t.clone() for _ in expanded]
             ms = operators["mesh"]
-            centers_t = torch.as_tensor(ms.centers, dtype=torch.float64, device=device)
+            tris_t = torch.as_tensor(ms.triangles, dtype=torch.float64, device=device)
             normals_t = torch.as_tensor(ms.normals, dtype=torch.float64, device=device)
             fixed_maps = []
             for it in range(int(coupling_max_iter) + 1):
-                out = _run_once(cur_inflows, it)
                 with torch.no_grad():
-                    v_d, _ = evaluate_disk_field(
-                        disk_tuple, centers_t, U_t, symmetry=use_sym, inflows=cur_inflows,
+                    field = disk_wall_field(
+                        disk_tuple, tris_t, U_t, symmetry=use_sym, inflows=cur_inflows,
                     )
-                    sigma_d = (v_d * normals_t).sum(dim=1)
+                    sigma_d = (field[0] * normals_t).sum(dim=1)
+                out = _run_once(cur_inflows, it, disk_field=field)
                 prop_inflows = compute_two_way_inflows(
                     mesh, disk_tuple, out["mu"], out["gamma"], U_t,
                     symmetry=use_sym, current_inflows=cur_inflows,

@@ -973,6 +973,7 @@ def attach_actuator_disk_fields(
     *,
     inflows=None,
     param_overrides=None,
+    triangles: torch.Tensor | None = None,
 ) -> SurfaceGeometry:
     """Attach differentiable Conway (1995) ``(disk_vel, disk_dcp0)`` fields to ``geom`` (for ``features_v5``).
 
@@ -981,10 +982,12 @@ def attach_actuator_disk_fields(
     flows cleanly w.r.t. ``geom.centers``, ``alpha_deg``, and ``param_overrides``.
     """
     from collections.abc import Mapping, Sequence
-    from ..actuator_disk import ActuatorDisk, coerce_disks, evaluate_disk_field
+    from ..actuator_disk import ActuatorDisk, coerce_disks, disk_wall_field, evaluate_disk_field
 
     batch, n_faces, _ = geom.centers.shape
     dtype, device = geom.centers.dtype, geom.centers.device
+    if triangles is not None and triangles.shape != (batch, n_faces, 3, 3):
+        raise ValueError("Expected physical triangles [B, N, 3, 3]")
     alpha_b = _as_batch_1d(alpha_deg, batch, dtype=torch.float64, device=device)
 
     is_per_batch = (
@@ -1019,9 +1022,10 @@ def attach_actuator_disk_fields(
         is_half_b = bool(geom.symmetry_factor is not None and float(geom.symmetry_factor[b].item()) > 1.5)
         inf_b = inflows[b] if (inflows is not None and is_per_batch) else inflows
         ov_b = param_overrides[b] if (param_overrides is not None and is_per_batch) else param_overrides
-        v_b, dp_b = evaluate_disk_field(
+        evaluate = evaluate_disk_field if triangles is None else disk_wall_field
+        v_b, dp_b = evaluate(
             d_b,
-            geom.centers[b].to(dtype=torch.float64),
+            (geom.centers[b] if triangles is None else triangles[b]).to(device=device, dtype=torch.float64),
             u_inf_b,
             symmetry=is_half_b,
             inflows=inf_b,

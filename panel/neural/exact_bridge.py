@@ -348,7 +348,8 @@ def extract_panel_outlet_from_state(
         if m_val or len(rows) != len(expand_disks(eff_disks, symmetry=is_half_out)):
             raise ValueError("Disk outlet requires incompressible state and all physical disk inflows")
         inflows = [u_g.new_tensor(row["u_inflow"]) for row in rows]
-        geom_64 = attach_actuator_disk_fields(geom_64, eff_disks, a_deg, inflows=inflows)
+        geom_64 = attach_actuator_disk_fields(geom_64, eff_disks, a_deg, inflows=inflows,
+                                              triangles=xyz_64[faces].unsqueeze(0))
         # The potential carries the wall response, not the direct slipstream.
         # Project their sum just as in the wall pressure recovery.
         u_g = u_g + geom_64.disk_vel[0]

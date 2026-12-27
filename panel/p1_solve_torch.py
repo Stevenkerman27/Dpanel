@@ -179,7 +179,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         coerce_disks,
         disks_symmetry_error,
         duffy_rule_torch,
-        evaluate_disk_field,
+        disk_wall_field,
         summarize_propulsion,
         weak_source_rhs,
     )
@@ -198,8 +198,8 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             v_disk_face = v_disk_face.to(device=device, dtype=DTYPE)
             dcp0_face = dcp0_face.to(device=device, dtype=DTYPE).reshape(-1)
         elif disk_tuple:
-            v_disk_face, dcp0_face = evaluate_disk_field(
-                disk_tuple, centers, U, symmetry=(symmetry is not None), inflows=disk_inflows,
+            v_disk_face, dcp0_face = disk_wall_field(
+                disk_tuple, _t(ms.triangles, device), U, symmetry=(symmetry is not None), inflows=disk_inflows,
             )
         else:
             v_disk_face = torch.zeros_like(centers)

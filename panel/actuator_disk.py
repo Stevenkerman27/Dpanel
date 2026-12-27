@@ -994,6 +994,26 @@ def evaluate_disk_field(disks: Sequence[ActuatorDisk], points: torch.Tensor,
     return vel, dcp0
 
 
+def disk_wall_field(disks, triangles, freestream, **kwargs):
+    """Project slipstream and total pressure onto constant wall-face fields.
+
+    Four equal subdivisions per edge give 16 equal-area microtriangles.
+    Their centroid rule is invariant to vertex permutations, including mirrors.
+    Only quadrature changes, never the geometry or the wall unknown count.
+    """
+    bary = triangles.new_tensor([
+        (i + a, j + a, 4 - i - j - 2*a)
+        for n, a in ((4, 1/3), (3, 2/3))
+        for i in range(n) for j in range(n-i)
+    ]) / 4
+    fields = []
+    for block in triangles.split(512):
+        points = torch.einsum("qk,fkj->fqj", bary, block)
+        velocity, jump = evaluate_disk_field(disks, points, freestream, **kwargs)
+        fields.append((velocity.mean(1), jump.mean(1)))
+    return torch.cat([v for v, _ in fields]), torch.cat([dp for _, dp in fields])
+
+
 def disk_quadrature_points(disk: ActuatorDisk, *, n_radial: int = 4, n_theta: int = 8,
                            device="cpu") -> tuple[torch.Tensor, torch.Tensor]:
     """Area-weighted quadrature points (M, 3) and normalized weights (M,) on a disk."""
@@ -1458,8 +1478,7 @@ def disk_exterior_velocity(mesh, disks: Sequence[ActuatorDisk], freestream: torc
         e2 = tris[:, 2] - tris[:, 0]
         raw = torch.linalg.cross(e1, e2)
         normals = raw / torch.linalg.vector_norm(raw, dim=1, keepdim=True)
-        centers = tris.mean(dim=1)
-        v_wall, _ = evaluate_disk_field(disk_tuple, centers, U, symmetry=symmetry, inflows=inflows)
+        v_wall, _ = disk_wall_field(disk_tuple, tris, U, symmetry=symmetry, inflows=inflows)
         sigma = (v_wall * normals).sum(dim=1)
         active = torch.nonzero(sigma.abs() > 1e-15, as_tuple=False).reshape(-1)
         if active.numel() == 0:

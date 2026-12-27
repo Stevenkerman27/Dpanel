@@ -147,7 +147,7 @@ def init_two_way_disks(disks, wall_mesh_kernel, alpha_deg, symmetry, solve_devic
         inflows=None,
         coupling_res=0.0,
         U_disk_t=None,
-        wall_centers_t=None,
+        wall_triangles_t=None,
         wall_normals_t=None,
     )
     if use_two_way:
@@ -161,7 +161,7 @@ def init_two_way_disks(disks, wall_mesh_kernel, alpha_deg, symmetry, solve_devic
         )
         ctx["U_disk_t"] = U_disk_t
         ctx["inflows"] = [U_disk_t.clone() for _ in expand_disks(disk_tuple, symmetry=bool(symmetry))]
-        ctx["wall_centers_t"] = torch.as_tensor(wall_mesh_kernel.centers, dtype=torch.float64, device=solve_device)
+        ctx["wall_triangles_t"] = torch.as_tensor(wall_mesh_kernel.triangles, dtype=torch.float64, device=solve_device)
         ctx["wall_normals_t"] = torch.as_tensor(wall_mesh_kernel.normals, dtype=torch.float64, device=solve_device)
     return ctx
 
@@ -171,12 +171,12 @@ def step_two_way_disks(current, disk_ctx, state, symmetry, solve_device):
     if not disk_ctx["use_two_way"]:
         return
     import torch
-    from .actuator_disk import compute_two_way_inflows, evaluate_disk_field
+    from .actuator_disk import compute_two_way_inflows, disk_wall_field
 
     with torch.no_grad():
-        v_w, _ = evaluate_disk_field(
+        v_w, _ = disk_wall_field(
             disk_ctx["disks"],
-            disk_ctx["wall_centers_t"],
+            disk_ctx["wall_triangles_t"],
             disk_ctx["U_disk_t"],
             symmetry=bool(symmetry),
             inflows=disk_ctx["inflows"],
