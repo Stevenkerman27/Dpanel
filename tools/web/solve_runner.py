@@ -32,15 +32,27 @@ def _automatic_wall(data, reference, *, wake_panels, wake_chords=12.):
 
 
 def _full_field(model, cp, refinement=None):
+    from tools.web.wake_display import extract_wake_display_overlay
+
     vertices = model.xyz.tolist()
-    wakes = []
-    for group in model.groups:
-        wakes.extend((group.wake_faces + len(vertices)).tolist())
-        vertices.extend(group.wake_xyz.tolist())
-    field = dict(vertices=vertices, faces=model.faces.tolist(), cp=cp.tolist(),
-                wake_faces=wakes, mirror=False, chord=model.reference_chord)
+    overlay = extract_wake_display_overlay(model, is_fixed=True)
+    w_offset = len(vertices)
+    vertices.extend(overlay["wake_vertices"])
+    wakes = [[int(v) + w_offset for v in tri] for tri in overlay["wake_faces"]]
+    field = dict(
+        vertices=vertices,
+        faces=model.faces.tolist(),
+        cp=cp.tolist(),
+        wake_faces=wakes,
+        trailing_edges=overlay["trailing_edges"],
+        mirror=False,
+        chord=model.reference_chord,
+    )
     if refinement:
-        field.update(refinement)
+        ref_clean = dict(refinement)
+        if "refined_wake" in ref_clean and len(ref_clean["refined_wake"]) != len(wakes):
+            ref_clean.pop("refined_wake", None)
+        field.update(ref_clean)
     return field
 
 
@@ -219,8 +231,42 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
             offset = len(vertices)
             vertices = vertices + wing.wake_xyz.tolist()
             wake_faces = (wing.wake_faces + offset).tolist()
-        field = dict(vertices=vertices, faces=faces, cp=cp.tolist(),
-                     wake_faces=wake_faces, chord=model.reference_chord, mirror=not structured)
+        from tools.web.wake_display import extract_wake_display_overlay
+
+        overlay = extract_wake_display_overlay(model, is_fixed=True)
+        trailing_edges = overlay["trailing_edges"]
+        if not structured and not wake_faces and overlay["wake_faces"]:
+            import numpy as np
+
+            w_verts = np.asarray(overlay["wake_vertices"], dtype=np.float64)
+            w_faces = np.asarray(overlay["wake_faces"], dtype=np.int64)
+            keep_w = w_verts[w_faces, 1].mean(axis=1) >= -1e-6
+            if np.any(keep_w):
+                w_faces_k = w_faces[keep_w]
+                u_wv, inv_wv = np.unique(w_faces_k, return_inverse=True)
+                w_off = len(vertices)
+                vertices = list(vertices) + w_verts[u_wv].tolist()
+                wake_faces = (inv_wv.reshape(w_faces_k.shape) + w_off).tolist()
+        if not structured:
+            from tools.web.wake_display import _clip_polyline_pos_y
+            import numpy as np
+
+            clipped_tes = []
+            for te in trailing_edges:
+                pts_te = np.asarray(te["points"], dtype=np.float64)
+                for seg in _clip_polyline_pos_y(pts_te):
+                    if len(seg) >= 2:
+                        clipped_tes.append({**te, "points": np.round(seg, 5).tolist()})
+            trailing_edges = clipped_tes
+        field = dict(
+            vertices=vertices,
+            faces=faces,
+            cp=cp.tolist(),
+            wake_faces=wake_faces,
+            trailing_edges=trailing_edges,
+            chord=model.reference_chord,
+            mirror=not structured,
+        )
         if structured:
             import numpy as np
 

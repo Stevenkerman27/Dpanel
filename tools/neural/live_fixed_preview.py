@@ -12,6 +12,7 @@ from panel.neural import (build_panel_mesh, integrate_surface_loads, load_dpanel
 from panel.skin_mesh import smooth_patches
 from tools.neural.dataset_eval_fields import (build_case_eval_context, checkpoint_info_dict,
                                               evaluate_hybrid_mode, round_list)
+from tools.web.wake_display import extract_wake_display_overlay
 
 
 def _solve(st, xyz, faces, mesh, ci):
@@ -43,14 +44,15 @@ def _solve(st, xyz, faces, mesh, ci):
     device = "cuda" if os.environ.get("DPANEL_WEB_GPU") == "1" and torch.cuda.is_available() else "cpu"
     ci["solve_device"] = device
     ci["panel_mach"] = panel_mach
-    _, state, geom, outlet = solve_exact_panel_outlet(
+    final_model, state, geom, outlet = solve_exact_panel_outlet(
         model, a, mach=panel_mach, wake_mode="fixed", operator_cache=operators,
         solver_config=cfg, dtype=torch.float32, assembly_device=device, solve_device=device)
     ok, status, _ = panel_state_acceptance(state, "fixed")
     if not ok:
         raise ValueError(status)
     loads = dict(CL=float(state["CL"]), CD=float(state["CD_pressure"]), CM_y=float(state["CM_y"]))
-    result = (geom, outlet, loads, state.get("CDi"))
+    overlay = extract_wake_display_overlay(final_model, is_fixed=True)
+    result = (geom, outlet, loads, state.get("CDi"), overlay)
     if len(st.solved) >= 12:
         st.solved.pop(next(iter(st.solved)))
     st.solved[a] = result
@@ -165,11 +167,20 @@ def evaluate(payload, native, st, heads, proxies, t0):
     if cf is not None:
         payload["fields"]["cf_true"] = round_list(np.linalg.norm(cf, axis=-1), 6)
     try:
-        (geom, outlet, loads, cdi), cached = _solve(st, xyz, faces, payload["mesh"], ci)
+        (geom, outlet, loads, cdi, overlay), cached = _solve(st, xyz, faces, payload["mesh"], ci)
     except Exception as exc:
         ci["solve_error"] = str(exc)
     else:
-        ci.update(free_wake_status="fixed_completed", cache_hit=cached, CDi=cdi)
+        payload["mesh"]["wake_vertices"] = overlay["wake_vertices"]
+        payload["mesh"]["wake_faces"] = overlay["wake_faces"]
+        payload["mesh"]["trailing_edges"] = overlay["trailing_edges"]
+        ci.update(
+            free_wake_status="fixed_completed",
+            cache_hit=cached,
+            CDi=cdi,
+            wake_groups=int(overlay["wake_groups"]),
+            wake_panels=int(len(overlay["wake_faces"])),
+        )
         payload["fields"]["cp"] = round_list(outlet.cp[0].numpy(), 5)
         payload["loads"]["panel_inviscid"] = loads
         if cp is not None:

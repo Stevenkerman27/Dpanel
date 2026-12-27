@@ -12,6 +12,11 @@ import numpy as np
 
 from panel.universal_mesher import mesh_exposed_skin
 from tools.neural.audit_cocoanet import _half_stl, _read_vtp, _stl_vertices
+from tools.neural.mesh_cache import (
+    dataset_mesh_cache_dir,
+    load_cached_mesh,
+    save_cached_mesh_atomic,
+)
 from tools.neural.precompute_engine import AeroCaseSpec, file_sha256
 
 
@@ -64,15 +69,15 @@ def _load_wall(path, lower, upper):
 
 
 def _mesh_job(job):
-    geom, stl, cache = job
+    geom, stl, cache, fp = job
     try:
-        if not cache.is_file():
+        src_key = file_sha256(stl)
+        if load_cached_mesh(cache, source_key=src_key, meshing_fp=fp) is None:
             points, faces = _half_stl(stl)
             x, f, meta = mesh_exposed_skin(points, faces, half_model=True, return_meta=True)
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            tmp = cache.with_name(f"{cache.stem}.{os.getpid()}.npz")
-            np.savez_compressed(tmp, xyz=x, faces=f, components=meta["face_component_id"])
-            os.replace(tmp, cache)
+            save_cached_mesh_atomic(
+                cache, x, f, source_key=src_key, meshing_fp=fp, components=meta["face_component_id"]
+            )
         return geom, None
     except (OSError, ValueError, RuntimeError) as exc:
         return geom, repr(exc)
@@ -80,7 +85,8 @@ def _mesh_job(job):
 
 def _cached_mesh(path):
     with np.load(path, allow_pickle=False) as f:
-        return f["xyz"], f["faces"], {"face_component_id": f["components"]}
+        comp = f["components"] if "components" in f else f["face_component_id"]
+        return f["xyz"], f["faces"], {"face_component_id": comp}
 
 
 def build_cocoanet_specs(root, audit_path, names, fold, meshing_fp, *, pool=None):
@@ -101,9 +107,9 @@ def build_cocoanet_specs(root, audit_path, names, fold, meshing_fp, *, pool=None
     for row in wanted:
         by_geom[row["case_id"]].append(row)
     stls = {g: root / f"case_{g}" / f"design_{g}.stl" for g in by_geom}
-    caches = {g: root.parent / "panel_mesh_cache" / "cocoanet" / meshing_fp /
-              f"{file_sha256(p)}.npz" for g, p in stls.items() if p.is_file()}
-    jobs = list({caches[g]: (g, stls[g], caches[g]) for g in caches}.values())
+    cache_dir, eff_fp = dataset_mesh_cache_dir(root.parent, "cocoanet", meshing_fp=meshing_fp)
+    caches = {g: cache_dir / f"{file_sha256(p)}.npz" for g, p in stls.items() if p.is_file()}
+    jobs = list({caches[g]: (g, stls[g], caches[g], eff_fp) for g in caches}.values())
     mesh_errors = {caches[g]: error for g, error in (pool.map(_mesh_job, jobs) if pool else []) if error}
     failures, specs = [], []
     for geom, rows in by_geom.items():

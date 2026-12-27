@@ -6262,53 +6262,96 @@ def _mesh_canonical_skin(
     """Only the exposed wall and explicit resolution controls enter mesh decisions."""
     from .half_surface_mesh import _orient_open_half_wall
     from .neural.rans_config import load_rans_mesh_smoothing_config
-    from .skin_mesh import _measures, canonical_skin, remesh_skin, topology
+    from .skin_mesh import _measures, canonical_skin, estimate_convergence_face_budget, remesh_skin, topology
 
     cfg = load_rans_mesh_smoothing_config().surface_meshing
     half = cfg.half_model if half_model is None else bool(half_model)
     if not np.isfinite(mesh_scale) or mesh_scale <= 0:
         raise ValueError("mesh_scale must be positive")
-    goal = (int(round(cfg.base_target_faces / max(mesh_scale ** 2, .09)))
-            if target_faces is None else int(target_faces) // (1 if half else 2))
-    if goal < 4:
-        raise ValueError("Invalid half-model panel budget")
-    signature, labels, coherent = topology(x, f)
+
+    # Normalize to canonical bounding-box extent 1.6 so PyMeshLab planarweight,
+    # curvature integrals, and local thickness tolerances are strictly invariant to physical scale.
+    c_scale = 1.6
+    x_raw = np.asarray(x, dtype=np.float64)
+    scale_L = max(float(np.ptp(x_raw, axis=0).max()), 1e-12)
+    x_u = np.round(x_raw * (c_scale / scale_L), decimals=11)
+    x_u[x_raw[:, 1] == 0.0, 1] = 0.0
+
+    signature, labels, coherent = topology(x_u, f)
     if not coherent:
-        f, _, _ = _orient_open_half_wall(x, f, 1e-10)
-        x, f = canonical_skin(x, f)
-        signature, labels, _ = topology(x, f)
-    area, volume = _measures(x, f)
+        f, _, _ = _orient_open_half_wall(x_u, f, 1e-10 * c_scale)
+        x_u, f = canonical_skin(x_u, f)
+        signature, labels, _ = topology(x_u, f)
+    area, volume = _measures(x_u, f)
     volumes = np.bincount(labels, weights=volume)
     if np.any(area <= 0) or np.any(volumes == 0):
         raise ValueError("Degenerate exposed surface")
     if np.any(volumes < 0):
         reverse = volumes[labels] < 0
         f[reverse] = f[reverse][:, [0, 2, 1]]
-        x, f = canonical_skin(x, f)
+        x_u, f = canonical_skin(x_u, f)
 
     sheet = None
-    if signature == (1, 1, 1) and _horizontal_extent(x):
-        wall = TriSurface3D(x, f)
-        mht = float(cfg.min_half_thickness_ratio if min_half_thickness_ratio is None else min_half_thickness_ratio)
+    mht = float(cfg.min_half_thickness_ratio if min_half_thickness_ratio is None else min_half_thickness_ratio)
+    if signature == (1, 1, 1) and _horizontal_extent(x_u):
+        wall = TriSurface3D(x_u, f)
         try:
             sheet = _extract_single_sheet_from_trisurface(wall, mht, cfg.sharp_tip_min_chord_ratio)
         except _NotSingleSheet:
             # A connected aircraft with overlapping or separated chords is
             # a valid 3-D skin. Never fill the gap with a wing envelope.
             pass
+
+    conv_c = 1.0
+    if target_faces is None:
+        eff_turn = float(cfg.curvature_turn_deg if curvature_turn_deg is None else curvature_turn_deg)
+        _, conv_c = estimate_convergence_face_budget(
+            x_u,
+            f,
+            base_target=int(cfg.base_target_faces),
+            curvature_turn_deg=eff_turn,
+            span_anisotropy_max=float(cfg.span_anisotropy_max),
+        )
+        if sheet is not None:
+            sheet_c = 1.0 if conv_c <= 1.06 else min(float(conv_c), 1.22)
+            goal = int(round((float(cfg.base_target_faces) * sheet_c) / max(mesh_scale ** 2, .09)))
+        else:
+            goal = int(round((1100.0 * float(conv_c)) / max(mesh_scale ** 2, .09)))
+    else:
+        goal = int(target_faces) // (1 if half else 2)
+    if goal < 4:
+        raise ValueError("Invalid half-model panel budget")
+
     if sheet is not None:
         y, le, te, eval_z, tip, span, trim = sheet
-        return build_planform_collar_gmsh5_mesh(
+        res = build_planform_collar_gmsh5_mesh(
             y, le, te, eval_z, target_faces=goal if half else 2 * goal, half_model=half,
             min_half_thickness_ratio=mht, flat_coarsen_factor=flat_coarsen_factor,
             curvature_turn_deg=curvature_turn_deg, cap_bulge=0.0, auto_trim_tip=trim,
             exact_envelope=True, tip_surface_tris=tip, y_max_target=span, return_meta=return_meta)
-    p, g, meta = remesh_skin(x, f, goal, signature, base_target=cfg.base_target_faces)
-    if not half:  # explicit legacy full-model comparison only
-        p, g = mirror_parts([(p, g)])
-        meta.update(half_model=False, face_component_id=np.tile(meta["face_component_id"], 2),
-                    full_stats=_check_manifold_stats(p, g))
-    return (p, g, meta) if return_meta else (p, g)
+        if return_meta:
+            p, g, meta = res
+        else:
+            p, g = res
+            meta = None
+    else:
+        p, g, meta = remesh_skin(x_u, f, goal, signature, base_target=cfg.base_target_faces)
+        if not half:  # explicit legacy full-model comparison only
+            p, g = mirror_parts([(p, g)])
+            meta.update(half_model=False, face_component_id=np.tile(meta["face_component_id"], 2),
+                        full_stats=_check_manifold_stats(p, g))
+
+    inv_scale = scale_L / c_scale
+    p = np.asarray(p, dtype=np.float64) * inv_scale
+    p[np.abs(p[:, 1]) <= 1e-12 * scale_L, 1] = 0.0
+    if return_meta:
+        assert meta is not None
+        meta = dict(meta)
+        meta["convergence_complexity"] = round(float(conv_c), 4)
+        if "h_base" in meta:
+            meta["h_base"] = float(meta["h_base"]) * inv_scale
+        return p, g, meta
+    return p, g
 
 
 def mesh_geometry_universal(

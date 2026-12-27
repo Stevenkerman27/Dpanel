@@ -40,8 +40,9 @@ def test_cocoanet_uses_native_wall_loads_and_rejects_crossed_run(tmp_path, monke
                   CL_error=.01, CD_error=-.001, CMy_stl_zero_error=-.1, force_asymmetry=.001)
     audit.write_text("\n".join(json.dumps(dict(common, run_id=r)) for r in ("1", "2")))
     monkeypatch.setattr(cocoa, "_stl_vertices", lambda p: np.array([[0,-1,-.2], [2,1,.2]]))
-    cache = tmp_path / "panel_mesh_cache" / "cocoanet" / "fp" / f"{cocoa.file_sha256(stl)}.npz"
-    cache.parent.mkdir(parents=True)
+    from tools.neural.mesh_cache import dataset_mesh_cache_dir
+    cdir, _ = dataset_mesh_cache_dir(tmp_path, "cocoanet", meshing_fp="fp")
+    cache = cdir / f"{cocoa.file_sha256(stl)}.npz"
     cache.touch()
     specs, failed = cocoa.build_cocoanet_specs(root, audit, {"cocoa_1_r1", "cocoa_1_r2"}, "fold_0", "fp")
     assert len(specs) == 1 and failed[0]["case_name"] == "cocoa_1_r2"

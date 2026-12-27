@@ -810,6 +810,14 @@ function toHalfModelScene(scene) {
     errArr: pick(scene.errArr),
     wake: halfWake,
     refinedWake: halfRefinedWake,
+    trailingEdges: Array.isArray(scene.trailingEdges)
+      ? scene.trailingEdges
+          .map((te) => ({
+            ...te,
+            points: Array.isArray(te.points) ? te.points.filter((pt) => (pt?.[1] ?? 0) >= -1e-5) : [],
+          }))
+          .filter((te) => te.points.length >= 2)
+      : scene.trailingEdges,
     mirror: false,
     half_model: true,
   };
@@ -824,6 +832,7 @@ function sceneMesh() {
   if (!state.mesh) return null;
   return toHalfModelScene({ vertices: state.mesh.coordinates, faces: state.mesh.faces,
            wake: state.mesh.wake_faces || [],
+           trailingEdges: state.mesh.trailing_edges || [],
            mode: 'mesh', mirror: false, fitFacesOnly: true });
 }
 function angles() {
@@ -1316,7 +1325,16 @@ function sceneField() {
   if (!field || (!field.cp?.length && !state.result?.dataset_case?.case_info?.live_fixed)) return null;
   if (isMeshPreview()) {
     if (!field.cp_rans_true || state.resultViewMode === 'mesh_only') {
-      return toHalfModelScene({ vertices: field.vertices, faces: field.faces, mode: 'mesh', mirror: false, fitFacesOnly: true, crispMeshEdges: true });
+      return toHalfModelScene({
+        vertices: field.vertices,
+        faces: field.faces,
+        wake: field.wake_faces || [],
+        trailingEdges: field.trailing_edges || [],
+        mode: 'mesh',
+        mirror: false,
+        fitFacesOnly: true,
+        crispMeshEdges: true,
+      });
     }
     return toHalfModelScene({
       vertices: field.vertices,
@@ -1325,7 +1343,8 @@ function sceneField() {
       sensitivity: false,
       isCf: false,
       fieldKey: 'cp_rans_true',
-      wake: [],
+      wake: field.wake_faces || [],
+      trailingEdges: field.trailing_edges || [],
       mode: 'cp',
       mirror: false,
       fitFacesOnly: true,
@@ -1342,10 +1361,24 @@ function sceneField() {
   if (!resolvedArr) return null;
   const isSigned = key === 'dCL_dn' || key === 'dCD_dn' || key === 'cp_delta' || key === 'cp_err_head';
   const isCf = key === 'cf_head' || key === 'cf_true';
-  return toHalfModelScene({ vertices: field.vertices, faces: field.faces, cp: resolvedArr, sensitivity: isSigned,
-           isCf, fieldKey: key,
-           refined: key === 'cp' && field.refined, refinedWake: key === 'cp' && field.refined_wake,
-           wake: field.wake_faces || [], mode: 'cp', mirror: false, fitFacesOnly: true });
+  const showWakeOnSingle = !state.result?.dataset_case
+    || state.result?.dataset_case?.case_info?.dataset === 'freeass_showcase'
+    || ['cp', 'dCL_dn', 'dCD_dn', 'mesh_only'].includes(key);
+  return toHalfModelScene({
+    vertices: field.vertices,
+    faces: field.faces,
+    cp: resolvedArr,
+    sensitivity: isSigned,
+    isCf,
+    fieldKey: key,
+    refined: key === 'cp' && field.refined,
+    refinedWake: key === 'cp' && field.refined_wake,
+    wake: showWakeOnSingle ? (field.wake_faces || []) : [],
+    trailingEdges: showWakeOnSingle ? (field.trailing_edges || []) : [],
+    mode: 'cp',
+    mirror: false,
+    fitFacesOnly: true,
+  });
 }
 
 function triangleAreaBelow(y, ymin, ymid, ymax) {
@@ -2783,15 +2816,15 @@ function renderScene(scene, width, height, targetOptions) {
 
   if (scene.wake && scene.wake.length) {
     target.save();
-    target.fillStyle = 'rgba(90,170,255,0.10)';
-    target.strokeStyle = 'rgba(90,170,255,0.28)';
-    target.lineWidth = 0.5;
+    target.fillStyle = 'rgba(72, 187, 255, 0.16)';
+    target.strokeStyle = 'rgba(96, 205, 255, 0.48)';
+    target.lineWidth = 0.65;
     const wakeOffsets = scene.mirror ? [0, count] : [0];
     for (const wOff of wakeOffsets) {
       for (const [i, face] of scene.wake.entries()) {
         if (scene.refinedWake) {
-          target.strokeStyle = scene.refinedWake[i] ? '#ed16a8' : 'rgba(90,170,255,0.28)';
-          target.lineWidth = scene.refinedWake[i] ? 1 : .5;
+          target.strokeStyle = scene.refinedWake[i] ? '#ed16a8' : 'rgba(96, 205, 255, 0.48)';
+          target.lineWidth = scene.refinedWake[i] ? 1 : 0.65;
         }
         const pts = face.map((index) => toScreen(projected[wOff + index]));
         target.beginPath();
@@ -2803,6 +2836,36 @@ function renderScene(scene, width, height, targetOptions) {
       }
     }
     target.restore();
+  }
+  if (scene.trailingEdges && scene.trailingEdges.length && options.showTrailingEdges !== false) {
+    for (const te of scene.trailingEdges) {
+      if (!Array.isArray(te.points) || te.points.length < 2) continue;
+      const isBridge = te.kind === 'root_bridge';
+      const drawTePoly = (flipY) => {
+        const pts = te.points.map((pt) => toScreen(project(flipY ? [pt[0], -pt[1], pt[2]] : pt)));
+        target.save();
+        target.lineJoin = 'round';
+        target.lineCap = 'round';
+        target.strokeStyle = 'rgba(8, 12, 18, 0.85)';
+        target.lineWidth = 3.8;
+        target.setLineDash([]);
+        target.beginPath();
+        target.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i += 1) target.lineTo(pts[i][0], pts[i][1]);
+        target.stroke();
+
+        target.strokeStyle = isBridge ? '#38bdf8' : '#ffb454';
+        target.lineWidth = isBridge ? 1.9 : 2.2;
+        if (isBridge) target.setLineDash([5, 3]);
+        target.beginPath();
+        target.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i += 1) target.lineTo(pts[i][0], pts[i][1]);
+        target.stroke();
+        target.restore();
+      };
+      drawTePoly(false);
+      if (scene.mirror) drawTePoly(true);
+    }
   }
   if (options.overlays !== false && state.tab !== 'result' && state.build && state.build.mesh_features) {
     const features = state.build.mesh_features.features || [];

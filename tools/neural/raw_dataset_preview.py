@@ -1,5 +1,7 @@
 """Read-only previews of external datasets, independent of teacher shards."""
 import csv
+import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +10,8 @@ from panel.neural import load_rans_mesh_smoothing_config, project_surface_rans_t
 from panel.universal_mesher import Geometry3D, mesh_geometry_universal, mesh_exposed_skin
 from tools.neural import cocoanet_io as cocoa
 from tools.neural.audit_cocoanet import _clip_positive, _loads
+from tools.neural.mesh_cache import load_or_build_cached_mesh
+from tools.neural.precompute_engine import file_sha256
 
 
 def _uav_airfoil_map(root: Path, cache: dict) -> dict[int, np.ndarray]:
@@ -146,17 +150,35 @@ def sample(root: Path, dataset, rng, geom_name, case_name, cache):
         folder = root / f"case_{row['case_id']}"
         stl = folder / f"design_{row['case_id']}.stl"
         area, chord = (float((folder / fn).read_text()) for fn in ("reference_area_m2.txt", "mac.txt"))
-        files = [stl]
+        stl_sha = file_sha256(stl)
+        xyz, faces, _ = load_or_build_cached_mesh(
+            root.parent,
+            "cocoanet",
+            stl_sha,
+            stl_sha,
+            lambda: mesh_exposed_skin(*cocoa._half_stl(stl), half_model=True, return_meta=True),
+            return_meta=True,
+        )
     else:
         area, chord = float(row["FullPlanformSurface"]), float(row["MAC"])
-        files = [root / f"uav_aid_1000_wing_{kind}.csv" for kind in ("polars", "airfoils")]
-    sig = (geom, load_rans_mesh_smoothing_config().meshing_fingerprint(),
-           *((p, p.stat().st_mtime_ns) for p in files))
-    if cache.get(dataset, (None,))[0] != sig:
-        mesh = (mesh_exposed_skin(*cocoa._half_stl(stl), half_model=True) if cocoa_mode
-                else _uav_mesh(root, row, cache))
-        cache[dataset] = (sig, mesh)
-    xyz, faces = cache[dataset][1]
+        wid = int(row["Wing_ID"])
+        foil_map = _uav_airfoil_map(root, cache)
+        geom_sig = {
+            k: str(row.get(k, ""))
+            for k in ("Wing_ID", "b_1", "b_2", "c_1", "c_2", "c_3", "sweep_1", "sweep_2",
+                      "dihedral_1", "dihedral_2", "twist_1", "twist_2", "FullPlanformSurface")
+        }
+        h = hashlib.sha256(json.dumps(geom_sig, sort_keys=True).encode("utf-8"))
+        if wid in foil_map:
+            h.update(foil_map[wid].tobytes())
+        src_key = h.hexdigest()[:16]
+        xyz, faces = load_or_build_cached_mesh(
+            root.parent,
+            "uav_aid",
+            f"uav_{wid}",
+            src_key,
+            lambda: _uav_mesh(root, row, cache),
+        )
     cases = []
     for g, n, r in rows:
         if g != geom:

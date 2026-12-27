@@ -95,9 +95,12 @@ def _load_freeass_cache_payload(
     deterministic = seed is not None
     used_seed = int(seed) if deterministic else random.SystemRandom().randint(1, 2_147_483_646)
     from panel.neural import load_dpanel_solver_config, load_rans_mesh_smoothing_config
+    from tools.neural.mesh_cache import current_web_sampler_fingerprint, ensure_latest_cache_dir
     from tools.neural.sample_dataset_case import latest_rans_checkpoint_tag
     ckpt_tag = latest_rans_checkpoint_tag() if track == "track1" else "na"
-    key = load_rans_mesh_smoothing_config().meshing_fingerprint() + "_" + load_dpanel_solver_config().fingerprint()
+    sampler_fp = current_web_sampler_fingerprint()
+    ensure_latest_cache_dir(FREEASS_CACHE_DIR, sampler_fp)
+    key = sampler_fp + "_" + load_rans_mesh_smoothing_config().meshing_fingerprint() + "_" + load_dpanel_solver_config().fingerprint()
     cache_path = FREEASS_CACHE_DIR / f"{family}_s{used_seed}_{key}_{track}_{ckpt_tag}.json"
     if deterministic and cache_path.is_file():
         return json.loads(cache_path.read_text(encoding="utf-8")), "local-seed-cache"
@@ -115,6 +118,7 @@ def _load_freeass_cache_payload(
         "from tools.neural.freeass_sampler import sample_freeass_aircraft_spec\n"
         "from tools.web.params import plain as _plain\n"
         "from tools.web.solve_runner import _format_group_rows, _format_history_row\n"
+        "from tools.web.wake_display import extract_wake_display_overlay\n"
         "t0 = time.perf_counter()\n"
         f"fam = {family!r}\n"
         f"used_seed = {int(used_seed)}\n"
@@ -161,23 +165,10 @@ def _load_freeass_cache_payload(
         "xyz_h = np.asarray(final_cm.xyz[:n_hv], dtype=float)\n"
         "faces_h = np.asarray(final_cm.faces[:n_hf], dtype=int)\n"
         "cp_wall = [round(float(v), 5) for v in np.asarray(res['cp'], dtype=float)[:n_hf]]\n"
-        "wake_verts = []\n"
-        "wake_faces = []\n"
-        "v_base = int(len(xyz_h))\n"
-        "for g in final_cm.groups:\n"
-        "    wxyz = np.asarray(g.wake_xyz, dtype=float)\n"
-        "    wf = np.asarray(g.wake_faces, dtype=int)\n"
-        "    if len(wf) == 0:\n"
-        "        continue\n"
-        "    y_avg = wxyz[wf, 1].mean(axis=1)\n"
-        "    keep = y_avg >= -1e-6\n"
-        "    if not np.any(keep):\n"
-        "        continue\n"
-        "    wf_k = wf[keep]\n"
-        "    u_v, inv_v = np.unique(wf_k, return_inverse=True)\n"
-        "    wake_verts.extend(np.round(wxyz[u_v], 5).tolist())\n"
-        "    wake_faces.extend((inv_v.reshape(wf_k.shape) + v_base).tolist())\n"
-        "    v_base += int(len(u_v))\n"
+        "overlay = extract_wake_display_overlay(final_cm, is_fixed=(wake_mode_used == 'fixed'))\n"
+        "wake_verts = overlay['wake_vertices']\n"
+        "wake_faces = [[int(v) + int(len(xyz_h)) for v in tri] for tri in overlay['wake_faces']]\n"
+        "trailing_edges = overlay['trailing_edges']\n"
         "hist_rows = [_format_history_row(r) for r in (res.get('history') or [])] if wake_mode_used == 'free_filament' else None\n"
         "group_rows = _format_group_rows(res)\n"
         "n_unknowns = int((len(res['mu']) if res.get('mu') is not None else 0) + (len(res['gamma']) if res.get('gamma') is not None else 0))\n"
@@ -196,6 +187,7 @@ def _load_freeass_cache_payload(
         "    faces=faces_h.tolist(),\n"
         "    wake_vertices=wake_verts,\n"
         "    wake_faces=wake_faces,\n"
+        "    trailing_edges=trailing_edges,\n"
         "    wake_panels=int(len(wake_faces)),\n"
         "    reference_area=float(spec['reference_area']),\n"
         "    reference_chord=float(spec['reference_chord']),\n"
@@ -293,6 +285,7 @@ def _load_freeass_case_record(
     faces = payload["faces"]
     wake_verts = list(payload.get("wake_vertices") or [])
     wake_faces = list(payload.get("wake_faces") or [])
+    te_lines = list(payload.get("trailing_edges") or [])
     combined_coords = coords + wake_verts
     cp_vals = payload["cp"][: len(faces)]
     ref_area = float(payload.get("reference_area", 1.0))
@@ -328,6 +321,7 @@ def _load_freeass_case_record(
         coordinates=combined_coords,
         faces=faces,
         wake_faces=wake_faces,
+        trailing_edges=te_lines,
         mirror=False,
         half_model=True,
         reference_area=ref_area,
@@ -338,6 +332,7 @@ def _load_freeass_case_record(
         vertices=combined_coords,
         faces=faces,
         wake_faces=wake_faces,
+        trailing_edges=te_lines,
         chord=ref_chord,
         mirror=False,
         half_model=True,
@@ -473,8 +468,10 @@ def _load_freeass_case_record(
         f"[DPanel {track_tag} α={alpha_deg:.1f}°] 尾迹组={payload.get('wake_groups', 0)}, CL={load_trip['CL']:.4f}, CDi={load_trip.get('CDi', 0.0)*1e4:.1f} cts, CDp={load_trip['CD_pressure']*1e4:.1f} cts, CMy={load_trip['CM_y']:.4f}, 耗时={payload.get('seconds', 0.0):.2f}s",
     ]
     mesh_stub = dict(
-        coordinates=coords,
+        coordinates=combined_coords,
         faces=faces,
+        wake_faces=wake_faces,
+        trailing_edges=te_lines,
         mirror=False,
         half_model=True,
         reference_area=ref_area,
@@ -619,12 +616,22 @@ _SAMPLER_WORKERS_LOCK = threading.Lock()
 
 
 def _get_sampler_worker(key: tuple, cmd: list[str], *, cwd: str | None, label: str) -> _PersistentSamplerWorker:
+    from tools.neural.mesh_cache import current_web_sampler_fingerprint
+
+    fp = current_web_sampler_fingerprint()
+    full_key = (*key, fp)
+    stale: list[_PersistentSamplerWorker] = []
     with _SAMPLER_WORKERS_LOCK:
-        worker = _SAMPLER_WORKERS.get(key)
+        for existing_key in list(_SAMPLER_WORKERS.keys()):
+            if existing_key[:-1] == key and existing_key != full_key:
+                stale.append(_SAMPLER_WORKERS.pop(existing_key))
+        worker = _SAMPLER_WORKERS.get(full_key)
         if worker is None:
             worker = _PersistentSamplerWorker(cmd, cwd=cwd, label=label)
-            _SAMPLER_WORKERS[key] = worker
-        return worker
+            _SAMPLER_WORKERS[full_key] = worker
+    for w in stale:
+        w.close()
+    return worker
 
 
 def _shutdown_sampler_workers() -> None:
@@ -744,15 +751,21 @@ def load_dataset_case_record(
 
     coords = mesh_raw["coordinates"]
     faces = mesh_raw["faces"]
+    wake_verts = list(mesh_raw.get("wake_vertices") or [])
+    raw_wf = list(mesh_raw.get("wake_faces") or [])
+    offset_wf = [[int(v) + len(coords) for v in tri] for tri in raw_wf]
+    combined_coords = coords + wake_verts
+    te_lines = list(mesh_raw.get("trailing_edges") or [])
     ref_area = float(mesh_raw.get("reference_area", 1.0))
     ref_chord = float(mesh_raw.get("reference_chord", 1.0))
     ref_point = list(mesh_raw.get("reference_point", [0.0, 0.0, 0.0]))
 
     surface_dict = dict(
         schema="dpanel.dataset_case.v2_half",
-        coordinates=coords,
+        coordinates=combined_coords,
         faces=faces,
-        wake_faces=[],
+        wake_faces=offset_wf,
+        trailing_edges=te_lines,
         mirror=False,
         half_model=True,
         reference_area=ref_area,
@@ -760,9 +773,10 @@ def load_dataset_case_record(
         moment_reference=ref_point,
     )
     field_dict: dict[str, object] = dict(
-        vertices=coords,
+        vertices=combined_coords,
         faces=faces,
-        wake_faces=[],
+        wake_faces=offset_wf,
+        trailing_edges=te_lines,
         mirror=False,
         half_model=True,
         cp=flds["cp"],
@@ -842,7 +856,8 @@ def load_dataset_case_record(
         mach=round(float(ci["mach"]), 3),
         CL=primary.get("CL"), CD=primary.get("CD"), CM=primary.get("CM_y"), CDi=ci.get("CDi"),
         panels=int(ci["n_faces"]),
-        wake_panels=0,
+        wake_panels=int(len(offset_wf)),
+        wake_groups=int(ci.get("wake_groups", 0)),
         reference_area=ref_area,
         seconds=payload["elapsed_seconds"] if live else float(payload.get("inference_ms", 0.0)) / 1000.0,
         device_label=source_host,
@@ -955,8 +970,10 @@ def load_dataset_case_record(
                 f"风险={gds.get('risk_warning')} (预测CD误差={gds.get('pred_cd_err_counts')} cts)"
             )
     mesh_stub = dict(
-        coordinates=coords,
+        coordinates=combined_coords,
         faces=faces,
+        wake_faces=offset_wf,
+        trailing_edges=te_lines,
         mirror=False,
         half_model=True,
         reference_area=ref_area,

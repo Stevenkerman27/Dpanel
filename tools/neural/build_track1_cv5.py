@@ -515,10 +515,11 @@ def _build_fold_specs(
     case_meta = plan["case_meta"]
     wanted_datasets = {case_meta[n]["dataset"] for n in wanted_names}
     rcfg = load_rans_mesh_smoothing_config()
-    meshing_fp = rcfg.meshing_fingerprint()
+    from tools.neural.mesh_cache import current_meshing_cache_fingerprint, dataset_mesh_cache_dir, ensure_latest_cache_dir
+    meshing_fp = current_meshing_cache_fingerprint()
     specs: list[AeroCaseSpec] = []
     fold_failures: list[dict[str, str]] = []
-    mesh_cache_root = out_dir / "mesh_cache"
+    mesh_cache_root = data_root / "panel_mesh_cache"
     simple_loaders = {}
     if plan.get("sa_sources") and "multiwing_sa_rans" in wanted_datasets:
         for source in plan["sa_sources"]:
@@ -566,13 +567,13 @@ def _build_fold_specs(
             vtk_by_g: dict[str, Path] = {}
             for c in cases:
                 vtk_by_g.setdefault(c.geom_name, c.vtk_path)
-            m_dir = mesh_cache_root / "blendednet" / sp
+            m_dir = dataset_mesh_cache_dir(data_root, "blendednet", meshing_fp=meshing_fp)[0] / sp
             if prepare_meshes:
                 print(f"[track1_cv5:{f_key}] Exporting {len(sub_gp)} BlendedNet ({sp}) half-meshes (workers={mesh_workers}) ...", flush=True)
                 try:
                     mesh_paths = export_blendednet_loft_meshes(
                         sub_gp, m_dir, vtk_paths=vtk_by_g, data_root=data_root, split=sp,
-                        model_vsp3=bn_ext / "model.vsp3", workers=mesh_workers,
+                        model_vsp3=bn_ext / "model.vsp3", workers=mesh_workers, overwrite_stale=True,
                     )
                 except Exception as batch_exc:
                     print(f"[track1_cv5:{f_key}] WARN BlendedNet ({sp}) batch export failed ({batch_exc!r}); retrying per geometry ...", flush=True)
@@ -584,7 +585,7 @@ def _build_fold_specs(
                             one = export_blendednet_loft_meshes(
                                 {g: sub_gp[g]}, m_dir, vtk_paths={g: vtk_by_g[g]},
                                 data_root=data_root, split=sp, model_vsp3=bn_ext / "model.vsp3",
-                                workers=1,
+                                workers=1, overwrite_stale=True,
                             )
                             mesh_paths.update(one)
                         except Exception as g_exc:
@@ -635,7 +636,7 @@ def _build_fold_specs(
     dd_root = data_root / "double_delta"
     dd_manifest = dd_root / "dpanel_ready" / "manifest.json"
     if "double_delta" in wanted_datasets and dd_manifest.is_file():
-        dd_cache = mesh_cache_root / "double_delta"
+        dd_cache = dataset_mesh_cache_dir(data_root, "double_delta", meshing_fp=meshing_fp)[0]
         warm_tasks = []
         seen_warm: set[str] = set()
         for sp in DATASET_RAW_SPLITS["double_delta"]:
@@ -667,7 +668,7 @@ def _build_fold_specs(
     # 3. OptiWing3D (pre-warmed to NPZ in isolated processes so prefetch threads never invoke Gmsh concurrently)
     ow_root = data_root / "optiwing3d"
     if "optiwing3d" in wanted_datasets and (ow_root / "dpanel_ready" / "manifest.json").is_file():
-        ow_cache = mesh_cache_root / "optiwing3d"
+        ow_cache = dataset_mesh_cache_dir(data_root, "optiwing3d", meshing_fp=meshing_fp)[0]
         ow_warm_tasks: list[tuple[str, np.ndarray, np.ndarray, float, str, str, str]] = []
         seen_ow: set[str] = set()
         for sp in DATASET_RAW_SPLITS["optiwing3d"]:
@@ -724,7 +725,7 @@ def _build_fold_specs(
     # 4. MF-VortexNet (pre-warmed to NPZ in isolated processes so prefetch threads never invoke Gmsh concurrently)
     mv_root = data_root / "mf_vortexnet"
     if "mf_vortexnet" in wanted_datasets and (mv_root / "dpanel_ready" / "manifest.json").is_file():
-        mv_cache = mesh_cache_root / "mf_vortexnet"
+        mv_cache = dataset_mesh_cache_dir(data_root, "mf_vortexnet", meshing_fp=meshing_fp)[0]
         mv_warm_tasks: list[tuple[str, float, str, float, float, str, str, str]] = []
         seen_mv: set[str] = set()
         mv_pkl_meta = None

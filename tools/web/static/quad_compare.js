@@ -204,6 +204,7 @@
       vertices: baseField.vertices,
       faces: baseField.faces,
       wake: baseField.wake_faces || [],
+      trailingEdges: baseField.trailing_edges || [],
       mode: 'quad_compare',
       quadKey: viewMode,
       spec,
@@ -289,6 +290,7 @@
       if (exM.cp_rmse_panel != null) tl.push('RMSE vs 真值 ' + fmt(exM.cp_rmse_panel, 4));
       else if (exM.tap_rmse_panel != null) tl.push('测点RMSE ' + fmt(exM.tap_rmse_panel, 4));
       if (exL.panel_inviscid?.CL != null) tl.push('CL ' + fmt(exL.panel_inviscid.CL, 4));
+      if (ci.wake_groups != null && Number(ci.wake_groups) > 0) tl.push('后缘组 ' + ci.wake_groups);
 
       if (b.hasSurrogate) {
         if (vp.cp_rmse_vs_panel != null) tr.push('vs DPanel ' + fmt(vp.cp_rmse_vs_panel, 4));
@@ -356,9 +358,32 @@
       ctx.clip();
       ctx.translate(qx, qy);
       const sc = arr
-        ? { vertices: scene.vertices, faces: scene.faces, cp: arr, mode: 'cp', mirror: Boolean(scene.mirror), sensitivity: Boolean(opts.signed) }
-        : { vertices: scene.vertices, faces: scene.faces, mode: 'plain', mirror: Boolean(scene.mirror), sensitivity: false };
-      deps.renderScene(sc, halfW, halfH, { boundsOverride: opts.bounds, skipLegend: true, overlays: false, panScale: 0.5 });
+        ? {
+            vertices: scene.vertices,
+            faces: scene.faces,
+            cp: arr,
+            mode: 'cp',
+            mirror: Boolean(scene.mirror),
+            sensitivity: Boolean(opts.signed),
+            wake: opts.showWake ? (scene.wake || []) : [],
+            trailingEdges: opts.showWake ? (scene.trailingEdges || []) : [],
+          }
+        : {
+            vertices: scene.vertices,
+            faces: scene.faces,
+            mode: 'plain',
+            mirror: Boolean(scene.mirror),
+            sensitivity: false,
+            wake: opts.showWake ? (scene.wake || []) : [],
+            trailingEdges: opts.showWake ? (scene.trailingEdges || []) : [],
+          };
+      deps.renderScene(sc, halfW, halfH, {
+        boundsOverride: opts.bounds,
+        skipLegend: true,
+        overlays: false,
+        showTrailingEdges: Boolean(opts.showWake),
+        panScale: 0.5,
+      });
       if (opts.tapVals && opts.tapSrc) {
         deps.drawTapsOverlay(ctx, opts.tapSrc.xyz, opts.tapVals, halfW, halfH, opts.bounds, Boolean(opts.signed), { mirror: Boolean(scene.mirror), panScale: 0.5 });
       }
@@ -367,7 +392,7 @@
 
     // Option A layout:
     // TL: DPanel | TR: Panel surrogate | BL: Actual RANS | BR: DPanel(/Surrogate) + RANS head
-    renderQuad(0, 0, scene.panelArr, { bounds: sharedBounds, signed: spec.physicalSigned });
+    renderQuad(0, 0, scene.panelArr, { bounds: sharedBounds, signed: spec.physicalSigned, showWake: true });
     renderQuad(halfW, 0, scene.surrogateArr, { bounds: sharedBounds, signed: spec.physicalSigned });
     renderQuad(0, halfH, scene.trueArr, {
       bounds: sharedBounds,
