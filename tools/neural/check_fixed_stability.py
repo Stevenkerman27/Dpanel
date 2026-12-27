@@ -15,8 +15,50 @@ from tools.neural.cocoanet_io import _half_stl
 from tools.neural.precompute_engine import mesh_content_sha16
 
 
+def _signals(geom, outlet, angle, mach, reynolds):
+    """Measure the actual v5 inputs, not a downstream trained model's sensitivity."""
+    from panel.neural.features import build_derived_features
+
+    if outlet.phi is None:
+        raise ValueError("Fixed v5 diagnostic requires the perturbation potential")
+    d = build_derived_features(geom, outlet, angle, mach, reynolds, feature_version="v5")
+    fields = dict(cp=d.cp_panel, velocity=d.u_e_tan, phi=d.phi_panel, cf_base=d.cf_base,
+                  streamwise_dcp=d.phys_features[..., 2], pressure_recovery=d.phys_features[..., 6],
+                  cross_wash=d.phys_features[..., 10], deflection=d.phys_features[..., 11])
+    values = {k: v[0].detach().cpu().numpy() for k, v in fields.items()}
+    if not all(np.isfinite(v).all() for v in values.values()):
+        raise ValueError("Nonfinite v5 diagnostic")
+    return values
+
+
+def _compare_signals(baseline, control, angles):
+    """Compare a topology change at each incidence to the same-wall end-to-end angle response."""
+    base = baseline.pop("_signals", {})
+    alt = control.pop("_signals", {})
+    area = baseline.pop("_area", None)
+    control.pop("_area", None)
+    if not base or not alt:
+        return {"error": "Missing successful paired fields"}
+    weights = area / area.sum()
+
+    def distance(a, b):
+        delta = (a - b).reshape(len(weights), -1)
+        return float(np.sqrt(weights @ np.square(delta).sum(axis=1)))
+
+    lo, hi = min(angles), max(angles)
+    response = {}
+    if lo != hi and lo in base and hi in base:
+        response = {k: distance(base[lo][k], base[hi][k]) for k in base[lo]}
+    pairs = []
+    for angle in sorted(base.keys() & alt.keys()):
+        drift = {k: distance(v, alt[angle][k]) for k, v in base[angle].items()}
+        pairs.append(dict(alpha=angle, join_rms=drift, relative_to_angle_response={
+            k: drift[k] / ref if ref > 0 else None for k, ref in response.items()}))
+    return dict(angle_range=[lo, hi], angle_rms=response, paired=pairs)
+
+
 def _run(job):
-    root, case, scale, mach, angles, device, no_bridges = job
+    root, case, scale, mach, angles, device, no_bridges, reynolds = job
     result = dict(case=case, scale=scale, mach=mach, rows=[], no_bridges=no_bridges)
     try:
         folder = root / f"case_{case}"
@@ -48,7 +90,7 @@ def _run(job):
         row = dict(alpha=angle, accepted=False)
         result["rows"].append(row)
         try:
-            _, state, _, _ = solve_exact_panel_outlet(
+            _, state, geom, outlet = solve_exact_panel_outlet(
                 mesh, angle, mach=mach, wake_mode="fixed", assembly_device=device,
                 solve_device=device, operator_cache=cache, component_id=meta["face_component_id"])
             ok, status, _ = panel_state_acceptance(state, "fixed")
@@ -57,6 +99,10 @@ def _run(job):
             if not np.isfinite(list(loads.values())).all():
                 raise ValueError("Nonfinite load")
             row.update(accepted=ok, **loads)
+            if ok and reynolds is not None:
+                result["_area"] = geom.areas[0].cpu().numpy()
+                result.setdefault("_signals", {})[angle] = _signals(geom, outlet, angle, mach, reynolds)
+                row["te_stations"] = int(geom.te_valid.sum())
         except Exception as exc:
             row["error"] = repr(exc)
     return result
@@ -73,19 +119,29 @@ def main():
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--compare-joins", action="store_true", help="Also solve with all automatic ridge joins disabled")
+    parser.add_argument("--reynolds", type=float, default=3.e6, help="For v5 derived features only")
     args = parser.parse_args()
-    jobs = [(args.data, case, scale, args.mach, args.angles, args.device, disable)
+    if len(set(args.angles)) != len(args.angles):
+        parser.error("Supply each angle once")
+    jobs = [(args.data, case, scale, args.mach, args.angles, args.device, disable,
+             args.reynolds if args.compare_joins else None)
             for case in args.case for scale in args.scales
             for disable in ([False, True] if args.compare_joins else [False])]
     with ProcessPoolExecutor(args.workers, mp_context=mp.get_context("spawn")) as pool:
         results = list(pool.map(_run, jobs))
+    comparisons = []
     if args.compare_joins:
         for baseline, control in zip(results[::2], results[1::2]):
-            if baseline.get("mesh_sha16") != control.get("mesh_sha16"):
+            if ("mesh_sha16" in baseline and "mesh_sha16" in control
+                    and baseline["mesh_sha16"] != control["mesh_sha16"]):
                 raise ValueError("Different wall meshes in paired comparison")
+            comparisons.append(dict(case=baseline["case"], scale=baseline["scale"],
+                                    **_compare_signals(baseline, control, args.angles)))
     count = sum(row["accepted"] for r in results for row in r["rows"])
     planned = len(jobs)*len(args.angles)
     report = dict(planned=planned, accepted=count, angles=args.angles, results=results)
+    if args.compare_joins:
+        report.update(v5_reynolds=args.reynolds, signal_comparisons=comparisons)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")
     print(f"fixed: {count}/{planned} with finite diagnostics; {sum('error' in r for r in results)} mesh failures")
