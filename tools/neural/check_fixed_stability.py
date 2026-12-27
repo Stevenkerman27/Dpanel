@@ -76,6 +76,28 @@ def _check_jump(mesh, state, geom, outlet):
                 rmse=float(np.sqrt(np.mean(np.square(estimate - native)))))
 
 
+def _pressure_profiles(geom, outlet, angle, bounds):
+    """Conservative 1-D decompositions on common raw-skin x and y coordinates."""
+    import torch
+    from panel.neural.sensors import integrate_surface_loads
+
+    cp = outlet.cp
+    zero = torch.zeros_like(geom.normals)
+    nodes = cp.new_tensor(np.linspace(0., 1., 6))
+    profiles = {}
+    for axis, key in enumerate(("x", "y")):
+        lo, hi = bounds[:, axis]
+        coord = ((geom.centers[..., axis] - float(lo)) / float(hi-lo)).clamp(0., 1.)
+        weights = (1. - (coord[..., None] - nodes).abs() * (len(nodes)-1)).clamp_min(0.)
+        loads = [integrate_surface_loads(cp*w, zero, geom, angle)["loads"][0]
+                 for w in weights.unbind(-1)]
+        values = torch.stack(loads).detach().cpu().numpy()
+        if not np.isfinite(values).all():
+            raise ValueError("Nonfinite pressure profile")
+        profiles[key] = values.tolist()
+    return profiles
+
+
 def _cut_spans(group):
     nodes = group.wake_attachment_nodes
     # A smooth contact interpolates two neighbouring physical TE stations.
@@ -143,8 +165,10 @@ def _evaluate(job):
     try:
         folder = root / f"case_{case}"
         area, chord = (float((folder / name).read_text()) for name in ("reference_area_m2.txt", "mac.txt"))
+        skin = _half_stl(folder / f"design_{case}.stl")
+        bounds = np.stack((skin[0].min(axis=0), skin[0].max(axis=0)))
         xyz, faces, meta = mesh_exposed_skin(
-            *_half_stl(folder / f"design_{case}.stl"), mesh_scale=scale, half_model=True, return_meta=True)
+            *skin, mesh_scale=scale, half_model=True, return_meta=True)
         result["mesh_sha16"] = mesh_content_sha16(xyz, faces)
         if mode != "all":
             mesh = build_panel_mesh(xyz, faces, ref_area=area, ref_chord=chord, component_id=meta["face_component_id"])
@@ -167,7 +191,7 @@ def _evaluate(job):
             mesh = control
         if not mesh.half_model:
             raise ValueError("Expected a positive-y half model")
-        result.update(faces=len(faces), ridges=[
+        result.update(faces=len(faces), bounds=bounds.tolist(), ridges=[
             _ridge_summary(g) for g in mesh.groups if g.gamma_y.max() > 0])
     except Exception as exc:
         result["error"] = repr(exc)
@@ -185,11 +209,14 @@ def _evaluate(job):
             loads = {key: float(state[key]) for key in ("CL", "CL_gamma", "CDi", "CD_pressure", "CM_y")}
             if not np.isfinite(list(loads.values())).all():
                 raise ValueError("Nonfinite load")
-            row.update(accepted=ok, **loads)
+            row.update(**loads)
+            if ok and mode is None and reynolds is None:
+                row["pressure_profiles"] = _pressure_profiles(geom, outlet, angle, bounds)
             if ok and reynolds is not None:
                 result["_area"] = geom.areas[0].cpu().numpy()
-                result.setdefault("_signals", {})[angle] = _signals(geom, outlet, angle, mach, reynolds)
                 row["te_jump"] = _check_jump(mesh, state, geom, outlet)
+                result.setdefault("_signals", {})[angle] = _signals(geom, outlet, angle, mach, reynolds)
+            row["accepted"] = ok
         except Exception as exc:
             row["error"] = repr(exc)
     return result
