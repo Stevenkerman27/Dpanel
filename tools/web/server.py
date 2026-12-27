@@ -148,6 +148,7 @@ class Handler(BaseHTTPRequestHandler):
                                  faces=data.get("faces") or [],
                                  wake_faces=data.get("wake_faces") or [],
                                  wake_panels=len(data.get("wake_faces") or []),
+                                 trailing_edges=data.get("trailing_edges") or [],
                                  mirror=data.get("mirror", True),
                                  size=(job.mesh_options or {}).get("size"),
                                  sizes=(job.mesh_options or {}).get("sizes"),

@@ -66,6 +66,7 @@ def load_run(run_id):
                                 faces=data["mesh"].get("faces") or [],
                                 wake_faces=data["mesh"].get("wake_faces") or [],
                                 wake_panels=len(data["mesh"].get("wake_faces") or []),
+                                trailing_edges=data["mesh"].get("trailing_edges") or [],
                                 mirror=data["mesh"].get("mirror", True),
                                 size=(data["mesh_options"] or {}).get("size"),
                                 sizes=(data["mesh_options"] or {}).get("sizes"),
