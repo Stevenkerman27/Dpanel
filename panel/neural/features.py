@@ -1641,8 +1641,16 @@ def extract_mesh_wake_seam_meta(
     xyz_half: np.ndarray,
     faces_half: np.ndarray,
     comp_id_half: np.ndarray | None,
+    *,
+    local_support: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """Extract compact static TE segment pairs for ``features_v4``."""
+    """Extract static TE pairs; optionally bound each strip by its actual bank edges.
+
+    Local support is an audit variant for automatic meshes with paired
+    banks. It leaves the wall solution untouched and does not extrapolate a
+    station over a smooth wall contact or a tip. Legacy structured groups
+    have no incident edge pairs and retain their existing sampling.
+    """
     x_h = np.asarray(xyz_half, dtype=np.float64)
     f_h = np.asarray(faces_half, dtype=np.int64)
     n_f_half = len(f_h)
@@ -1682,6 +1690,16 @@ def extract_mesh_wake_seam_meta(
             continue
         te_pts = np.asarray(g.te_xyz, dtype=np.float64)
         n_st = len(te_pts)
+        use_local = local_support and g.te_face_pairs is not None
+        if use_local:
+            if g.wake_wall_indices is None or g.wake_attachment_nodes is None:
+                raise ValueError("Local TE support requires ordered wall attachments")
+            chain = g.wake_wall_indices[g.wake_attachment_nodes]
+            chain_pos = {int(v): i for i, v in enumerate(chain)}
+            # Smooth links belong to the solver's wall connection, not to the
+            # shedding source. Includes links with no interior contact station.
+            cuts = {i for first, length in (g.wall_contact_intervals or ())
+                    for i in range(first, first + length)}
         # Keep strictly positive-y half TE stations (y >= -tol_y) for half-model representation
         for m in range(n_st):
             pm = te_pts[m]
@@ -1699,14 +1717,14 @@ def extract_mesh_wake_seam_meta(
                         edge = set(pmesh.faces[upper]).intersection(pmesh.faces[lower])
                         if len(edge) == 2:
                             mid = pmesh.xyz[list(edge)].mean(axis=0)
-                            pairs.append((tuple(mid), int(upper), int(lower)))
+                            pairs.append((tuple(mid), int(upper), int(lower), edge))
                 # At a tip one triangle may support both incident edges.
                 if (len(pairs) not in (1, 2) or {p[1] for p in pairs} != set(top_fs)
                         or {p[2] for p in pairs} != set(bot_fs)):
                     raise ValueError("Trailing-edge banks do not form matching wall edges")
                 pairs.sort(key=lambda item: item[0])
-                f_t, f_b = map(_map_face, pairs[0][1:])
-                f_t2, f_b2 = map(_map_face, pairs[-1][1:])
+                f_t, f_b = map(_map_face, pairs[0][1:3])
+                f_t2, f_b2 = map(_map_face, pairs[-1][1:3])
             elif hasattr(pmesh, "face_bank") and hasattr(pmesh, "dof_face") and m < len(g.te_pairs):
                 up_d, dn_d = int(g.te_pairs[m, 0]), int(g.te_pairs[m, 1])
                 f_ids_g = np.asarray(g.face_ids, dtype=np.int64)
@@ -1725,7 +1743,27 @@ def extract_mesh_wake_seam_meta(
                 f_t2, f_b2 = f_t, f_b
             else:
                 continue
-            if m == 0 and n_st >= 2:
+            if use_local:
+                pa = pb = pm
+                for mid, _, _, edge in pairs:
+                    if not edge <= chain_pos.keys():
+                        raise ValueError("Trailing-edge bank pair is outside the wake attachment chain")
+                    left, right = sorted(edge, key=chain_pos.__getitem__)
+                    if chain_pos[right] != chain_pos[left]+1:
+                        raise ValueError("Trailing-edge bank pair is not a wake attachment edge")
+                    if chain_pos[left] in cuts:
+                        continue
+                    # A station contributes half of each of its real incident
+                    # sharp edges. A missing side has no geometric support.
+                    if np.array_equal(pmesh.xyz[right], pm):
+                        pa = np.asarray(mid)
+                    elif np.array_equal(pmesh.xyz[left], pm):
+                        pb = np.asarray(mid)
+                    else:
+                        raise ValueError("Trailing-edge bank pair does not contain its station")
+                if np.array_equal(pa, pb):
+                    continue
+            elif m == 0 and n_st >= 2:
                 pa = pm - 0.5 * (te_pts[1] - pm)
                 pb = 0.5 * (pm + te_pts[1])
             elif m == n_st - 1 and n_st >= 2:
@@ -1747,6 +1785,8 @@ def extract_mesh_wake_seam_meta(
                 elif pb[1] < 0.0:
                     t0 = -pb[1] / max(pa[1] - pb[1], 1e-12)
                     pb = pb + t0 * (pa - pb)
+                if use_local and np.array_equal(pa, pb):
+                    continue
             te_top.append((f_t, f_t2))
             te_bot.append((f_b, f_b2))
             te_pa.append(pa)

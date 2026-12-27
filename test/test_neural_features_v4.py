@@ -132,6 +132,54 @@ def test_te_tip_one_triangle_can_support_two_edges():
     assert sorted(meta["te_bot_face"][0].tolist()) == [1, 2]
 
 
+def test_local_wake_hint_respects_smooth_links_and_physical_tip():
+    from panel.neural import build_panel_mesh
+    from panel.skin_mesh import positive_skin
+
+    wing = make_wing(chord_panels=5, span_panels=20)
+    x = wing.xyz.copy()
+    y = np.abs(x[:, 1])
+    swell = ((y < .19) | (np.abs(y-.8) < .19)) & (x[:, 0] > .89) & (x[:, 0] < 1.)
+    x[swell, 2] = .09 * np.sign(x[swell, 2])
+    x, f = positive_skin(x, wing.faces)
+    mesh = build_panel_mesh(x, f, ref_area=4., ref_chord=1., wake_chords=3., wake_panels=2)
+    legacy = extract_mesh_wake_seam_meta(mesh, x, f, None)
+    local = extract_mesh_wake_seam_meta(mesh, x, f, None, local_support=True)
+    for key in ("te_top_face", "te_bot_face", "te_comp_id", "te_valid"):
+        torch.testing.assert_close(local[key], legacy[key])
+
+    def bounds(meta):
+        a, b = (meta[key][:, 1].numpy() for key in ("te_pos_a", "te_pos_b"))
+        return np.minimum(a, b), np.maximum(a, b)
+
+    old_lo, old_hi = bounds(legacy)
+    lo, hi = bounds(local)
+    group, = mesh.groups
+    line = group.wake_xyz[group.wake_attachment_nodes]
+    assert len(group.wall_contact_intervals) == 3
+    for start, length in group.wall_contact_intervals:
+        left, right = sorted(line[[start, start + length], 1])
+        left = max(left, 0.)
+        if left >= right:
+            continue
+        assert np.any((old_lo < right - 1e-6) & (old_hi > left + 1e-6))
+        assert not np.any((lo < right - 1e-6) & (hi > left + 1e-6))
+    assert lo.min() >= 0.
+    assert hi.max() <= line[:, 1].max() + 1e-6
+    assert hi.max() == pytest.approx(old_hi.max())  # undisrupted tip region
+
+    # The comparison also accepts a no-wake body and a structured legacy wing.
+    from dataclasses import replace
+
+    no_wake = replace(mesh, groups=())
+    assert not extract_mesh_wake_seam_meta(no_wake, x, f, None, local_support=True)["te_valid"].numel()
+    structured = _single_half_wing_mesh()
+    base = extract_mesh_wake_seam_meta(structured, structured.xyz, structured.faces, None)
+    audit = extract_mesh_wake_seam_meta(structured, structured.xyz, structured.faces, None, local_support=True)
+    for key, value in base.items():
+        torch.testing.assert_close(audit[key], value)
+
+
 def test_phi_invariance_and_te_circulation_recovery():
     m1 = _single_half_wing_mesh(scale=1.0, shift=(0.0, 0.0, 0.0))
     m2 = _scale_shift_mesh(m1, scale=3.0, shift=(5.0, 0.0, -2.0))
