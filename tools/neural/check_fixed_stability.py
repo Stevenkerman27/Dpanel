@@ -98,6 +98,39 @@ def _pressure_profiles(geom, outlet, angle, bounds):
     return profiles
 
 
+def _aft_wake_probe(mesh, state, skin, bounds, mach):
+    """Outer ridge wake alone, evaluated on identical raw aft skin for each resolution.
+
+    A diagnostic decomposition, not a new boundary condition or the total
+    downwash (the bound wall doublets and the shorter wakes are excluded).
+    """
+    from panel.p1_analytic_sheet_velocity import AnalyticSheetField
+
+    beta = np.sqrt(1. - mach**2)
+    scale = np.array([1., beta, beta])
+    width = max(np.max(np.abs(g.gamma_y)) for g in mesh.groups)
+    parts = []
+    for group, row in zip(mesh.groups, state["group_results"], strict=True):
+        if not np.isclose(np.max(np.abs(group.gamma_y)), width):
+            continue
+        gamma = np.asarray(row["gamma"]) * beta**2
+        values = (group.gamma_hat @ gamma)[group.wake_faces]
+        parts.append((group.wake_xyz * scale, group.wake_faces, values))
+    tri = skin[0][skin[1]]
+    av = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    centers = tri.mean(axis=1)
+    aft = centers[:, 0] > bounds[0, 0] + .7 * np.ptp(bounds[:, 0])
+    ids = np.flatnonzero(aft & (abs(av[:, 2]) > .7 * np.linalg.norm(av, axis=1)))
+    if not len(ids):
+        raise ValueError("No aft skin probes")
+    # Equal projected-area strata bound evaluation cost on dense original STL.
+    cdf = np.cumsum(abs(av[ids, 2]))
+    ix = ids[np.searchsorted(cdf, cdf[-1] * ((np.arange(256)+.5) / 256))]
+    vz = AnalyticSheetField(parts, freestream=(0., 0., 0.)).evaluate_many(centers[ix]*scale)[:, 2]/beta
+    return dict(mean=float(vz.mean()), median=float(np.median(vz)), rms=float(np.sqrt(vz @ vz / len(vz))),
+                outer_sheets=len(parts), probes=len(np.unique(ix)))
+
+
 def _cut_spans(group):
     nodes = group.wake_attachment_nodes
     # A smooth contact interpolates two neighbouring physical TE stations.
@@ -153,22 +186,54 @@ def _check_isolation(base, control, selected, gap):
 
 
 def _run(job):
+    import cProfile
+    import pstats
+
+    profile = cProfile.Profile() if job[-1] else None
     start = time.perf_counter()
-    result = _evaluate(job)
+    if profile is None:
+        result = _evaluate(job[:-1])
+    else:
+        result = profile.runcall(_evaluate, job[:-1])
+        result["timings"] = {
+            name: dict(calls=nc, inclusive_s=ct, self_s=tt)
+            for (_, _, name), (_, nc, tt, ct, _) in pstats.Stats(profile).stats.items()
+            if name in ("mesh_exposed_skin", "candidate_mesh", "geometry_audit",
+                        "_deflect_wake_clear_of_walls", "solve_exact_panel_outlet",
+                        "_drape_wake_outside_walls", "classify_swept_wall")}
     result["elapsed_s"] = time.perf_counter() - start
     return result
 
 
 def _evaluate(job):
-    root, case, scale, mach, angles, device, mode, reynolds = job
+    root, case, scale, mach, angles, device, mode, reynolds, probe, incidence, frozen_wall = job
     result = dict(case=case, scale=scale, mach=mach, rows=[], no_bridges=mode == "all")
     try:
         folder = root / f"case_{case}"
         area, chord = (float((folder / name).read_text()) for name in ("reference_area_m2.txt", "mac.txt"))
         skin = _half_stl(folder / f"design_{case}.stl")
         bounds = np.stack((skin[0].min(axis=0), skin[0].max(axis=0)))
+        result["aft_incidence_deg"] = incidence
+        result["frozen_wall"] = frozen_wall
+        wall_input = skin
+        if incidence:
+            # Identical deformation on the raw skin (probes) and optional fixed connectivity.
+            x0 = bounds[0, 0] + .7 * np.ptp(bounds[:, 0])
+
+            def bend(points):
+                moved = points.copy()
+                moved[:, 2] -= np.maximum(points[:, 0] - x0, 0.) * np.tan(np.deg2rad(incidence))
+                return moved
+
+            skin = (bend(skin[0]), skin[1])
+            if not frozen_wall:
+                wall_input = skin
         xyz, faces, meta = mesh_exposed_skin(
-            *skin, mesh_scale=scale, half_model=True, return_meta=True)
+            *wall_input, mesh_scale=scale, half_model=True, return_meta=True)
+        if frozen_wall:
+            result["base_mesh_sha16"] = mesh_content_sha16(xyz, faces)
+            if incidence:
+                xyz = bend(xyz)
         result["mesh_sha16"] = mesh_content_sha16(xyz, faces)
         if mode != "all":
             mesh = build_panel_mesh(xyz, faces, ref_area=area, ref_chord=chord, component_id=meta["face_component_id"])
@@ -212,6 +277,11 @@ def _evaluate(job):
             row.update(**loads)
             if ok and mode is None and reynolds is None:
                 row["pressure_profiles"] = _pressure_profiles(geom, outlet, angle, bounds)
+                if probe:
+                    try:
+                        row["aft_wake"] = _aft_wake_probe(mesh, state, skin, bounds, mach)
+                    except Exception as exc:
+                        row["aft_wake_error"] = repr(exc)
             if ok and reynolds is not None:
                 result["_area"] = geom.areas[0].cpu().numpy()
                 row["te_jump"] = _check_jump(mesh, state, geom, outlet)
@@ -232,6 +302,12 @@ def main():
     parser.add_argument("--mach", type=float, default=.2)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--workers", type=int, default=3)
+    parser.add_argument("--profile", action="store_true", help="Record inclusive CPU call timings")
+    parser.add_argument("--aft-probe", action="store_true")
+    parser.add_argument("--frozen-wall", action="store_true",
+                        help="Bend existing wall nodes instead of remeshing; rebuild automatic wakes")
+    parser.add_argument("--aft-incidence", type=float, nargs="+", default=[0.],
+                        help="Slope change in degrees aft of 70%% raw x extent before remeshing")
     compare = parser.add_mutually_exclusive_group()
     compare.add_argument("--compare-joins", action="store_true", help="Also solve with all automatic ridge joins disabled")
     compare.add_argument("--isolate-root", choices=("outer", "inner"),
@@ -241,9 +317,12 @@ def main():
     if len(set(args.angles)) != len(args.angles):
         parser.error("Supply each angle once")
     mode = "all" if args.compare_joins else args.isolate_root
+    if mode and args.aft_probe:
+        parser.error("Aft probes require standalone solves")
     jobs = [(args.data, case, scale, args.mach, args.angles, args.device, disable,
-             args.reynolds if mode else None)
+             args.reynolds if mode else None, args.aft_probe, incidence, args.frozen_wall, args.profile)
             for case in args.case for scale in args.scales
+            for incidence in args.aft_incidence
             for disable in ([None, mode] if mode else [None])]
     with ProcessPoolExecutor(args.workers, mp_context=mp.get_context("spawn")) as pool:
         results = list(pool.map(_run, jobs))
