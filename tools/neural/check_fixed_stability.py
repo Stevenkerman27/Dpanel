@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from panel.neural.exact_bridge import build_panel_mesh, panel_state_acceptance, solve_exact_panel_outlet
+from panel.neural.features import trailing_edge_jump
 from panel.universal_mesher import mesh_exposed_skin
 from tools.neural.cocoanet_io import _half_stl
 from tools.neural.precompute_engine import mesh_content_sha16
@@ -57,6 +58,23 @@ def _compare_signals(baseline, control, angles):
     return dict(angle_range=[lo, hi], angle_rms=response, paired=pairs)
 
 
+def _check_jump(mesh, state, geom, outlet):
+    """Compare neural face estimates to independently solved nodal jumps on automatic half meshes."""
+    groups = {row["name"]: row for row in state["group_results"]}
+    tol = 1e-5 * max(float(np.ptp(mesh.xyz[:mesh.n_half_vertices], axis=0).max()), 1.)
+    native = []
+    for group in mesh.groups:
+        gamma = np.asarray(groups[group.name]["gamma"])
+        if len(gamma) != len(group.te_xyz):
+            return {"unavailable": "Non-nodal circulation basis"}
+        native.extend(gamma[group.te_xyz[:, 1] >= -tol] / mesh.reference_chord)
+    estimate = trailing_edge_jump(geom, outlet.phi)[geom.te_valid].cpu().numpy()
+    if not native or len(estimate) != len(native):
+        return {"unavailable": "No one-to-one match", "stations": len(estimate), "native": len(native)}
+    return dict(stations=len(native), native_rms=float(np.sqrt(np.mean(np.square(native)))),
+                rmse=float(np.sqrt(np.mean(np.square(estimate - native)))))
+
+
 def _run(job):
     root, case, scale, mach, angles, device, no_bridges, reynolds = job
     result = dict(case=case, scale=scale, mach=mach, rows=[], no_bridges=no_bridges)
@@ -102,7 +120,7 @@ def _run(job):
             if ok and reynolds is not None:
                 result["_area"] = geom.areas[0].cpu().numpy()
                 result.setdefault("_signals", {})[angle] = _signals(geom, outlet, angle, mach, reynolds)
-                row["te_stations"] = int(geom.te_valid.sum())
+                row["te_jump"] = _check_jump(mesh, state, geom, outlet)
         except Exception as exc:
             row["error"] = repr(exc)
     return result

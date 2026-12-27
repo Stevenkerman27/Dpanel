@@ -22,6 +22,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
+from panel.neural.features import trailing_edge_jump
 from panel.neural import (
     AphynityAugmentedLagrangian,
     AphynityCorrectionNet,
@@ -453,14 +454,13 @@ def _train_and_eval_surrogate(
                 wn = w / w.sum(dim=1, keepdim=True).clamp_min(1e-12)
                 phi_errs.append(torch.sqrt(((pred.phi - tgt.phi).square() * wn).sum(dim=1)).cpu())
                 if g.te_valid is not None and bool(g.te_valid.any()):
-                    n_f = pred.phi.shape[1]
-                    ti = g.te_top_face.clamp(0, n_f - 1)
-                    bi = g.te_bot_face.clamp(0, n_f - 1)
+                    pred_jump = trailing_edge_jump(g, pred.phi)
+                    tgt_jump = trailing_edge_jump(g, tgt.phi)
                     for i_b in range(pred.phi.shape[0]):
                         m_b = g.te_valid[i_b]
                         if int(m_b.sum()) >= 3:
-                            gp = (torch.gather(pred.phi[i_b], 0, ti[i_b]) - torch.gather(pred.phi[i_b], 0, bi[i_b]))[m_b].cpu().numpy()
-                            gt = (torch.gather(tgt.phi[i_b], 0, ti[i_b]) - torch.gather(tgt.phi[i_b], 0, bi[i_b]))[m_b].cpu().numpy()
+                            gp = pred_jump[i_b, m_b].cpu().numpy()
+                            gt = tgt_jump[i_b, m_b].cpu().numpy()
                             gam_errs.append(float(np.sqrt(np.mean((gp - gt) ** 2))))
                             if np.std(gp) > 1e-8 and np.std(gt) > 1e-8:
                                 gam_corrs.append(float(np.corrcoef(gp, gt)[0, 1]))

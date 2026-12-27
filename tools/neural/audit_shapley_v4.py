@@ -49,7 +49,7 @@ from panel.neural import (
     integrate_surface_loads,
     solve_exact_panel_outlet,
 )
-from panel.neural.features import gothert_pullback_outlet, saturate_panel_cp
+from panel.neural.features import gothert_pullback_outlet, saturate_panel_cp, trailing_edge_jump
 from tools.neural.training_common import (
     PrecomputedAeroDataset,
     _collate_cases,
@@ -303,12 +303,9 @@ def _surrogate_metrics_vec(
     u_err = torch.sqrt(((out["u_e"] - tgt.u_e).square().mean(dim=-1) * geom.areas * v.float()).sum(dim=1) / (geom.areas * v.float()).sum(dim=1).clamp_min(1e-12))
     gamma_rmse = torch.zeros_like(out["CL"])
     if geom.te_top_face is not None and geom.te_bot_face is not None and geom.te_valid is not None and geom.te_valid.shape[1] > 0:
-        n_f = out["phi"].shape[1]
-        ti = geom.te_top_face.clamp(0, max(n_f - 1, 0))
-        bi = geom.te_bot_face.clamp(0, max(n_f - 1, 0))
         tv = geom.te_valid.to(dtype=out["phi"].dtype)
-        gp = torch.gather(out["phi"], 1, ti) - torch.gather(out["phi"], 1, bi)
-        gt = torch.gather(tgt.phi, 1, ti) - torch.gather(tgt.phi, 1, bi)
+        gp = trailing_edge_jump(geom, out["phi"])
+        gt = trailing_edge_jump(geom, tgt.phi)
         gamma_rmse = torch.sqrt(((gp - gt).square() * tv).sum(dim=1) / tv.sum(dim=1).clamp_min(1.0))
     return {
         # Outputs (for output SHAP)

@@ -23,6 +23,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
+from panel.neural.features import trailing_edge_jump
 from panel.neural import (
     AphynityCorrectionNet,
     HybridAeroModel,
@@ -169,12 +170,9 @@ def _surrogate_loss(
             and g.te_valid.shape[1] > 0
             and bool(g.te_valid.any())
         ):
-            n_f = pred.phi.shape[1]
-            t_idx = g.te_top_face.clamp(0, max(n_f - 1, 0))
-            b_idx = g.te_bot_face.clamp(0, max(n_f - 1, 0))
             vm = g.te_valid.to(dtype=pred.phi.dtype)
-            gp = torch.gather(pred.phi, 1, t_idx) - torch.gather(pred.phi, 1, b_idx)
-            gt = torch.gather(tgt.phi, 1, t_idx) - torch.gather(tgt.phi, 1, b_idx)
+            gp = trailing_edge_jump(g, pred.phi)
+            gt = trailing_edge_jump(g, tgt.phi)
             gamma_loss = ((gp - gt).square() * vm).sum() / vm.sum().clamp_min(1.0)
 
     grad_pred = surface_gradient_k3(pred.cp, g.centers, g.normals, g.neighbors, g.neighbor_mask, g.ref_length)

@@ -69,8 +69,8 @@ class SurfaceGeometry:
     component_id: torch.Tensor | None = None  # [B, N] optional int64 connected-component id per face
     symmetry_factor: torch.Tensor | None = None  # [B] 2.0 for y>=0 half-model, 1.0 for full-model
     # Static trailing-edge segment topology (used by features_v4)
-    te_top_face: torch.Tensor | None = None   # [B, M_te] int64 upper TE face index
-    te_bot_face: torch.Tensor | None = None   # [B, M_te] int64 lower TE face index
+    te_top_face: torch.Tensor | None = None   # [B, M_te, 2] upper faces of incident TE edges
+    te_bot_face: torch.Tensor | None = None   # [B, M_te, 2] paired lower faces; repeat a lone edge
     te_pos_a: torch.Tensor | None = None      # [B, M_te, 3] segment start (3D)
     te_pos_b: torch.Tensor | None = None      # [B, M_te, 3] segment end (3D)
     te_comp_id: torch.Tensor | None = None    # [B, M_te] int64 owner component id
@@ -393,6 +393,8 @@ def surface_geometry_from_xyz(
             out = out.unsqueeze(0).expand(batch, *out.shape).contiguous()
         return out
 
+    # A legacy seam has one face per station, with the same rank as te_valid.
+    bank_rank = 3 if te_top_face is not None and te_valid is not None and te_top_face.ndim > te_valid.ndim else 2
     return SurfaceGeometry(
         centers=centers,
         normals=normals,
@@ -406,8 +408,8 @@ def surface_geometry_from_xyz(
         ref_point=ref_pt_b,
         component_id=comp_b,
         symmetry_factor=sym_b,
-        te_top_face=_opt_te(te_top_face, 2, torch.long),
-        te_bot_face=_opt_te(te_bot_face, 2, torch.long),
+        te_top_face=_opt_te(te_top_face, bank_rank, torch.long),
+        te_bot_face=_opt_te(te_bot_face, bank_rank, torch.long),
         te_pos_a=_opt_te(te_pos_a, 3, dtype),
         te_pos_b=_opt_te(te_pos_b, 3, dtype),
         te_comp_id=_opt_te(te_comp_id, 2, torch.long),
@@ -1463,6 +1465,23 @@ def _rosenhead_ray_vel(
     return out
 
 
+def trailing_edge_jump(geom: SurfaceGeometry, phi: torch.Tensor) -> torch.Tensor:
+    """Estimate one potential jump per station from its incident edge traces."""
+    top, bot, valid = geom.te_top_face, geom.te_bot_face, geom.te_valid
+    if top is None or bot is None or valid is None:
+        raise ValueError("Missing trailing-edge face pairs")
+    if top.shape != bot.shape or top.shape[:2] != valid.shape or top.ndim not in (2, 3):
+        raise ValueError("Inconsistent trailing-edge face pairs")
+
+    def sample(indices):
+        return phi.gather(1, indices.flatten(1)).reshape_as(indices)
+
+    jump = sample(top) - sample(bot)
+    if jump.ndim == 3:
+        jump = jump.mean(dim=-1)
+    return jump.masked_fill(~valid, 0.)
+
+
 def _derive_wake_causal_features_v4(
     geom: SurfaceGeometry,
     phi_panel: torch.Tensor,
@@ -1508,9 +1527,7 @@ def _derive_wake_causal_features_v4(
     if has_te:
         te_v = geom.te_valid.to(dtype=torch.bool, device=device)
         te_v_f = te_v.to(dtype=dtype)
-        top_idx = geom.te_top_face.to(dtype=torch.long, device=device).clamp(0, max(n_faces - 1, 0))
-        bot_idx = geom.te_bot_face.to(dtype=torch.long, device=device).clamp(0, max(n_faces - 1, 0))
-        gamma_te = (torch.gather(phi_panel, 1, top_idx) - torch.gather(phi_panel, 1, bot_idx)) * te_v_f
+        gamma_te = trailing_edge_jump(geom, phi_panel)
 
         pos_a = geom.te_pos_a.to(dtype=dtype, device=device) * inv_l[:, None, None]
         pos_b = geom.te_pos_b.to(dtype=dtype, device=device) * inv_l[:, None, None]
@@ -1650,8 +1667,8 @@ def extract_mesh_wake_seam_meta(
         _, idx_m = half_tree.query(p_m, k=1)
         return int(idx_m)
 
-    te_top: list[int] = []
-    te_bot: list[int] = []
+    te_top: list[tuple[int, int]] = []
+    te_bot: list[tuple[int, int]] = []
     te_pa: list[np.ndarray] = []
     te_pb: list[np.ndarray] = []
     te_cid: list[int] = []
@@ -1670,8 +1687,22 @@ def extract_mesh_wake_seam_meta(
                 top_fs, bot_fs = g.te_face_pairs[m]
                 if len(top_fs) == 0 or len(bot_fs) == 0:
                     continue
-                f_t = _map_face(int(top_fs[0]))
-                f_b = _map_face(int(bot_fs[0]))
+                # The banks are independently sorted by face number. Match
+                # actual edges before folding mirrored faces into the half mesh.
+                pairs = []
+                for upper in top_fs:
+                    for lower in bot_fs:
+                        edge = set(pmesh.faces[upper]).intersection(pmesh.faces[lower])
+                        if len(edge) == 2:
+                            mid = pmesh.xyz[list(edge)].mean(axis=0)
+                            pairs.append((tuple(mid), int(upper), int(lower)))
+                # At a tip one triangle may support both incident edges.
+                if (len(pairs) not in (1, 2) or {p[1] for p in pairs} != set(top_fs)
+                        or {p[2] for p in pairs} != set(bot_fs)):
+                    raise ValueError("Trailing-edge banks do not form matching wall edges")
+                pairs.sort(key=lambda item: item[0])
+                f_t, f_b = map(_map_face, pairs[0][1:])
+                f_t2, f_b2 = map(_map_face, pairs[-1][1:])
             elif hasattr(pmesh, "face_bank") and hasattr(pmesh, "dof_face") and m < len(g.te_pairs):
                 up_d, dn_d = int(g.te_pairs[m, 0]), int(g.te_pairs[m, 1])
                 f_ids_g = np.asarray(g.face_ids, dtype=np.int64)
@@ -1687,6 +1718,7 @@ def extract_mesh_wake_seam_meta(
                     continue
                 f_t = _map_face(found_tb[0])
                 f_b = _map_face(found_tb[1])
+                f_t2, f_b2 = f_t, f_b
             else:
                 continue
             if m == 0 and n_st >= 2:
@@ -1711,8 +1743,8 @@ def extract_mesh_wake_seam_meta(
                 elif pb[1] < 0.0:
                     t0 = -pb[1] / max(pa[1] - pb[1], 1e-12)
                     pb = pb + t0 * (pa - pb)
-            te_top.append(f_t)
-            te_bot.append(f_b)
+            te_top.append((f_t, f_t2))
+            te_bot.append((f_b, f_b2))
             te_pa.append(pa)
             te_pb.append(pb)
             te_cid.append(int(c_id[f_t]))
@@ -1727,8 +1759,8 @@ def extract_mesh_wake_seam_meta(
             "te_valid": torch.ones((len(te_top),), dtype=torch.bool),
         }
     return {
-        "te_top_face": torch.zeros((0,), dtype=torch.long),
-        "te_bot_face": torch.zeros((0,), dtype=torch.long),
+        "te_top_face": torch.zeros((0, 2), dtype=torch.long),
+        "te_bot_face": torch.zeros((0, 2), dtype=torch.long),
         "te_pos_a": torch.zeros((0, 3), dtype=torch.float32),
         "te_pos_b": torch.zeros((0, 3), dtype=torch.float32),
         "te_comp_id": torch.zeros((0,), dtype=torch.long),

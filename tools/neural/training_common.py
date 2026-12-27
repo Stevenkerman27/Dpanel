@@ -119,6 +119,8 @@ def _load_shards(
                 cfg.get("dpanel_solver_fp") != expected["dpanel_solver_fp"]
                 or cfg.get("rans_smoothing_fp") != expected["rans_smoothing_fp"]
                 or cfg.get("half_wall_policy") != expected["half_wall_policy"]
+                or cfg.get("te_sampling_policy") != expected["te_sampling_policy"]
+                or cfg.get("fixed_wake_mirror_bridge_policy") != expected["fixed_wake_mirror_bridge_policy"]
                 or cfg.get("projection_version") != expected["projection_version"]
                 or cfg.get("preserve_loads") != expected["preserve_loads"]
                 or manifest_fp != cfg.get("fingerprint") or manifest_fp != config_hash
@@ -1034,8 +1036,8 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
     has_any_phi = any("phi_panel" in it and it["phi_panel"] is not None for it in batch)
     has_any_te = any("te_top_face" in it and it["te_top_face"] is not None and len(it["te_top_face"]) > 0 for it in batch)
     m_te_max = max((int(len(it["te_top_face"])) for it in batch if "te_top_face" in it and it["te_top_face"] is not None), default=0) if has_any_te else 0
-    te_top_face = torch.zeros((bsz, m_te_max), dtype=torch.long) if has_any_te else None
-    te_bot_face = torch.zeros((bsz, m_te_max), dtype=torch.long) if has_any_te else None
+    te_top_face = torch.zeros((bsz, m_te_max, 2), dtype=torch.long) if has_any_te else None
+    te_bot_face = torch.zeros((bsz, m_te_max, 2), dtype=torch.long) if has_any_te else None
     te_pos_a = torch.zeros((bsz, m_te_max, 3), dtype=torch.float32) if has_any_te else None
     te_pos_b = torch.zeros((bsz, m_te_max, 3), dtype=torch.float32) if has_any_te else None
     te_comp_id = torch.zeros((bsz, m_te_max), dtype=torch.long) if has_any_te else None
@@ -1123,8 +1125,13 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
             phi_panel[b, :n_f] = item["phi_panel"].to(torch.float32)
         if has_any_te and item.get("te_top_face") is not None and len(item["te_top_face"]) > 0:
             mt = int(len(item["te_top_face"]))
-            te_top_face[b, :mt] = item["te_top_face"].to(torch.long)
-            te_bot_face[b, :mt] = item["te_bot_face"].to(torch.long)
+            for key, target in (("te_top_face", te_top_face), ("te_bot_face", te_bot_face)):
+                indices = item[key].long()
+                if indices.shape == (mt,):  # single-edge legacy diagnostics
+                    indices = indices[:, None].expand(-1, 2)
+                if indices.shape != (mt, 2) or (indices < 0).any() or (indices >= n_f).any():
+                    raise ValueError(f"Invalid trailing-edge support: {key}")
+                target[b, :mt] = indices
             te_pos_a[b, :mt] = item["te_pos_a"].to(torch.float32)
             te_pos_b[b, :mt] = item["te_pos_b"].to(torch.float32)
             te_comp_id[b, :mt] = item["te_comp_id"].to(torch.long)

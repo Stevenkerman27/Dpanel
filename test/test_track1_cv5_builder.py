@@ -72,6 +72,7 @@ def test_partial_fold_fixed_wake_manifest_guards(tmp_path: Path):
     )
     plan = {
         "n_folds": 5,
+        "folds": {f"fold_{k}": ["bn_train_c0"] if k == 0 else [] for k in range(5)},
         "fold_stats": {f"fold_{k}": {} for k in range(5)},
         "case_meta": {
             "bn_train_c0": {
@@ -100,6 +101,14 @@ def test_partial_fold_fixed_wake_manifest_guards(tmp_path: Path):
     assert len(loaded["train_recs"]) == 1
     assert loaded["train_recs"][0]["wake_mode"] == "fixed"
     assert loaded["train_recs"][0]["has_valid_vjp"] is True
+    from tools.neural.training_common import _collate_cases, _build_diff_geom, _to_device
+    from panel.neural.features import trailing_edge_jump
+    batch = _to_device(_collate_cases(loaded["train_recs"]), torch.device("cpu"))
+    geom = batch["geom"]
+    assert geom.te_valid.any() and geom.te_top_face.shape == (*geom.te_valid.shape, 2)
+    diff = _build_diff_geom(batch, batch["xyz"].requires_grad_())
+    phi = batch["outlet"].phi
+    torch.testing.assert_close(trailing_edge_jump(geom, phi), trailing_edge_jump(diff, phi))
 
     # Formal 5-fold mode MUST reject unpopulated fold_1..4
     with pytest.raises(RuntimeError, match="not populated"):

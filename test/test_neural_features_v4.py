@@ -20,6 +20,7 @@ from panel.neural import (
     feature_dims,
     surface_geometry_from_xyz,
 )
+from panel.neural.features import trailing_edge_jump
 from panel.p1_lifting_g1 import make_wing
 from panel.p1_lifting_g2 import combine_wings, solve_multi
 
@@ -88,6 +89,49 @@ def _scale_shift_mesh(mesh, scale: float, shift=(0.0, 0.0, 0.0)):
     )
 
 
+def test_te_jump_is_independent_of_face_numbering_and_batch_padding():
+    from types import SimpleNamespace
+    from panel.neural.features import face_neighbors_k3
+    from tools.neural.training_common import _collate_cases
+
+    # Two adjacent edges meet at station 1. Reorder only the lower bank.
+    x = np.array([[1., 0., 0.], [1., 1., 0.], [1., 2., 0.],
+                  [0., 1., .1], [0., 1., -.1]])
+    faces = np.array([[0, 1, 3], [1, 2, 3], [1, 0, 4], [2, 1, 4]])
+    phi = torch.tensor([2., 8., 1., 3.])
+    records = []
+    for order in ([0, 1, 2, 3], [0, 1, 3, 2]):
+        f = faces[order]
+        group = SimpleNamespace(te_xyz=x[[1]], te_face_pairs=[([0, 1], [2, 3])])
+        mesh = SimpleNamespace(xyz=x, faces=f, half_model=True, n_half_faces=len(f), groups=[group])
+        meta = extract_mesh_wake_seam_meta(mesh, x, f, None)
+        for u, l in zip(meta["te_top_face"][0], meta["te_bot_face"][0]):
+            assert len(set(f[u]).intersection(f[l])) == 2
+        nbr, mask = face_neighbors_k3(f, x)
+        records.append(dict(xyz=torch.tensor(x), faces=torch.tensor(f), neighbors=nbr, neighbor_mask=mask,
+                            phi_panel=phi[order], alpha_deg=4., mach=.2, reynolds=3.e6, symmetry_factor=2., **meta))
+    records.append({k: v for k, v in records[0].items() if not k.startswith("te_")})
+    batch = _collate_cases(records)
+    potential = batch["outlet"].phi.requires_grad_()
+    jump = trailing_edge_jump(batch["geom"], potential)
+    torch.testing.assert_close(jump[:, 0], torch.tensor([3., 3., 0.]))
+    jump.sum().backward()
+    torch.testing.assert_close(potential.grad[0], torch.tensor([.5, .5, -.5, -.5]))
+    assert not potential.grad[2].any()
+
+
+def test_te_tip_one_triangle_can_support_two_edges():
+    from types import SimpleNamespace
+
+    x = np.array([[0., .8, 0.], [1., 1., .1], [1., .8, 0.], [0., .9, -.1]])
+    faces = np.array([[0, 1, 2], [1, 0, 3], [2, 1, 3]])
+    group = SimpleNamespace(te_xyz=x[[1]], te_face_pairs=[([0], [2, 1])])
+    mesh = SimpleNamespace(xyz=x, faces=faces, half_model=True, n_half_faces=3, groups=[group])
+    meta = extract_mesh_wake_seam_meta(mesh, x, faces, None)
+    assert meta["te_top_face"].tolist() == [[0, 0]]
+    assert sorted(meta["te_bot_face"][0].tolist()) == [1, 2]
+
+
 def test_phi_invariance_and_te_circulation_recovery():
     m1 = _single_half_wing_mesh(scale=1.0, shift=(0.0, 0.0, 0.0))
     m2 = _scale_shift_mesh(m1, scale=3.0, shift=(5.0, 0.0, -2.0))
@@ -106,9 +150,7 @@ def test_phi_invariance_and_te_circulation_recovery():
 
     # TE circulation recovery: phi_top - phi_bot matches Gamma_phys / L_ref
     assert g1.te_top_face is not None and g1.te_top_face.shape[1] > 0
-    jumps_phi = (
-        torch.gather(o1.phi, 1, g1.te_top_face) - torch.gather(o1.phi, 1, g1.te_bot_face)
-    )[0].cpu().numpy()
+    jumps_phi = trailing_edge_jump(g1, o1.phi)[0].cpu().numpy()
     gamma_phys = np.asarray(s1["gamma"], dtype=np.float64) / float(m1.reference_chord)
     corr = float(np.corrcoef(jumps_phi, gamma_phys)[0, 1])
     assert corr > 0.98, f"Expected TE phi jump correlation > 0.98 with Gamma, got {corr:.4f}"

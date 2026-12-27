@@ -6,6 +6,8 @@
 
 读取[同一公开五折清单](../rans_head/experiment_records.md)与相同折号。代理监督来自 DPanel 场、载荷及有效形状梯度，不用 RANS 值替代无黏目标。两模型均拒收含本机多翼的旧库。`public_cv5` 只冻结计划，暂停制标与训练；独立 freeAss 采样不计入 RANS 分母或自动混训。
 
+代理后缘损失与修正头的派生尾迹量共用 `trailing_edge_jump`。监督目标是白盒面心势的相邻共边差值均值，不直接读取白盒节点环量；节点值只作独立校核。新分片指纹 `te_sampling_policy=paired_incident_edges_v1`。旧单面索引只供历史诊断，不能作为新策略的训练分片。详见[同网格对照](../rans_head/experiment_records.md)。
+
 ## 20261226_deterministic_fixed · 固定采点与跨机重放
 
 [采集定义与命令](../../docs/ROADMAP_P3_NEURAL.md#dpanel-代理采点固定策略-freeass_balanced_sobol_v1)。本机按累计批数 1 → 2 排样，另起进程一次生成 2 批，比较完整清单（含全部外形和各工况分折）相同。120 架均为 live freeAss，5 折各 144 个前向、24 个梯度计划；两批实际排样角度 −9.88° 到 19.90°，M=0.00957 到 0.69826。完整清单位于实验的 `precompute/fold_plan.json`。

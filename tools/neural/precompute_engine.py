@@ -271,6 +271,7 @@ def precompute_config_fingerprint(
     }
     if eff_wake_mode == TRAINING_WAKE_MODE:
         payload["fixed_wake_mirror_bridge_policy"] = "reflected_ridge_and_edge_kind_v1"
+        payload["te_sampling_policy"] = "paired_incident_edges_v1"
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     payload["fingerprint"] = digest
     return payload
@@ -837,6 +838,7 @@ def precompute_cases(
                 if (
                     not bool(torch.isfinite(cp_p).all())
                     or not bool(torch.isfinite(ue_p).all())
+                    or phi_p is None or not bool(torch.isfinite(phi_p).all())
                     or not bool(np.isfinite([st["CL"], st["CD_pressure"], st["CM_y"]]).all())
                     or float(cp_p.abs().max()) > 500.0
                 ):
