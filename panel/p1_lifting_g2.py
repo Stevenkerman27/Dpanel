@@ -41,6 +41,8 @@ class LiftingGroup:
     wake_wall_indices: object = None
     shared_wall: bool = False
     material_station: object = None
+    # (first attachment-edge index, number of edges), in chain order.
+    wall_contact_intervals: tuple[tuple[int, int], ...] | None = None
 
 
 @dataclass(frozen=True)

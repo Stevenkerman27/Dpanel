@@ -59,6 +59,16 @@ def _compare_signals(baseline, control, angles):
     return dict(angle_range=[lo, hi], angle_rms=response, paired=pairs)
 
 
+def _compare_loads(base, control):
+    base_rows = {r["alpha"]: r for r in base["rows"] if r["accepted"]}
+    control_rows = {r["alpha"]: r for r in control["rows"] if r["accepted"]}
+    return [
+        dict(alpha=a, **{k: control_rows[a][k] - base_rows[a][k]
+                        for k in ("CL", "CL_gamma", "CDi", "CD_pressure", "CM_y")})
+        for a in sorted(base_rows.keys() & control_rows.keys())
+    ]
+
+
 def _check_jump(mesh, state, geom, outlet):
     """Compare neural face estimates to independently solved nodal jumps on automatic half meshes."""
     groups = {row["name"]: row for row in state["group_results"]}
@@ -132,6 +142,8 @@ def _aft_wake_probe(mesh, state, skin, bounds, mach):
 
 
 def _cut_spans(group):
+    if group.wall_contact_intervals is not None:
+        return [(first+1, first+length) for first, length in group.wall_contact_intervals]
     nodes = group.wake_attachment_nodes
     # A smooth contact interpolates two neighbouring physical TE stations.
     smooth = np.count_nonzero(group.gamma_hat[nodes], axis=1) > 1
@@ -142,15 +154,28 @@ def _ridge_summary(group):
     """Describe the actual positive-side attachments, including smooth wall cuts."""
     line = group.wake_xyz[group.wake_attachment_nodes]
     cuts = []
+    sharp = []
+    start = 0
     for lo, hi in _cut_spans(group):
+        sharp.append(line[start:lo])
+        start = hi
         path = line[lo-1:hi+1]
         if path[-1, 1] <= 0:
             continue
         half = path[path[:, 1] >= 0]
         cuts.append(dict(root=bool(path[0, 1] < 0), start=half[0].tolist(), end=half[-1].tolist(),
                          length=float(np.linalg.norm(np.diff(half, axis=0), axis=1).sum())))
+    sharp.append(line[start:])
+    # Keep interpolated smooth cuts separate from the physical TE support.
+    # A root repair may extend a sheet without restoring any sharp stations.
+    sharp_spans = []
+    for run in sharp:
+        positive = run[run[:, 1] >= 0]
+        if len(positive):
+            sharp_spans.append(dict(start=positive[0].tolist(), end=positive[-1].tolist(),
+                                    nodes=len(positive)))
     return dict(name=group.name, y_min=float(group.gamma_y.min()), y_max=float(group.gamma_y.max()),
-                stations=len(group.gamma_y)-2, cuts=cuts)
+                stations=len(group.gamma_y)-2, cuts=cuts, sharp_spans=sharp_spans)
 
 
 def _isolated_root(mesh, choice):
@@ -189,12 +214,13 @@ def _run(job):
     import cProfile
     import pstats
 
-    profile = cProfile.Profile() if job[-1] else None
+    *args, refine_fixed, use_profile = job
+    profile = cProfile.Profile() if use_profile else None
     start = time.perf_counter()
     if profile is None:
-        result = _evaluate(job[:-1])
+        result = _evaluate(args, refine_fixed=refine_fixed)
     else:
-        result = profile.runcall(_evaluate, job[:-1])
+        result = profile.runcall(_evaluate, args, refine_fixed=refine_fixed)
         result["timings"] = {
             name: dict(calls=nc, inclusive_s=ct, self_s=tt)
             for (_, _, name), (_, nc, tt, ct, _) in pstats.Stats(profile).stats.items()
@@ -205,7 +231,7 @@ def _run(job):
     return result
 
 
-def _evaluate(job):
+def _evaluate(job, *, refine_fixed=False):
     root, case, scale, mach, angles, device, mode, reynolds, probe, incidence, frozen_wall = job
     result = dict(case=case, scale=scale, mach=mach, rows=[], no_bridges=mode == "all")
     try:
@@ -229,14 +255,30 @@ def _evaluate(job):
             if not frozen_wall:
                 wall_input = skin
         xyz, faces, meta = mesh_exposed_skin(
-            *wall_input, mesh_scale=scale, half_model=True, return_meta=True)
+            *wall_input, mesh_scale=1. if refine_fixed else scale, half_model=True, return_meta=True)
         if frozen_wall:
             result["base_mesh_sha16"] = mesh_content_sha16(xyz, faces)
             if incidence:
                 xyz = bend(xyz)
         result["mesh_sha16"] = mesh_content_sha16(xyz, faces)
+        component_id = meta["face_component_id"]
         if mode != "all":
-            mesh = build_panel_mesh(xyz, faces, ref_area=area, ref_chord=chord, component_id=meta["face_component_id"])
+            mesh = build_panel_mesh(xyz, faces, ref_area=area, ref_chord=chord, component_id=component_id)
+        if refine_fixed:
+            from panel.adaptive_mesh import bisect_wall
+            from panel.skin_mesh import _measures
+
+            # Refine only the discretization of the same polyhedron; keep
+            # all wake geometry and material attachments inherited from it.
+            growth = scale**-2 - 1.
+            result.update(base_mesh_sha16=result["mesh_sha16"], base_faces=len(faces),
+                          requested_growth=growth)
+            if growth:
+                mesh = bisect_wall(mesh, _measures(xyz, faces)[0], growth)
+                xyz = mesh.xyz[:mesh.n_half_vertices]
+                faces = mesh.faces[:mesh.n_half_faces]
+                component_id = mesh.face_component_id
+                result["mesh_sha16"] = mesh_content_sha16(xyz, faces)
         if mode:
             from panel.automatic_wake import candidate_mesh
             from panel.solver_config import load_dpanel_solver_config
@@ -268,14 +310,14 @@ def _evaluate(job):
         try:
             _, state, geom, outlet = solve_exact_panel_outlet(
                 mesh, angle, mach=mach, wake_mode="fixed", assembly_device=device,
-                solve_device=device, operator_cache=cache, component_id=meta["face_component_id"])
+                solve_device=device, operator_cache=cache, component_id=component_id)
             ok, status, _ = panel_state_acceptance(state, "fixed")
             row.update(status=status)
             loads = {key: float(state[key]) for key in ("CL", "CL_gamma", "CDi", "CD_pressure", "CM_y")}
             if not np.isfinite(list(loads.values())).all():
                 raise ValueError("Nonfinite load")
             row.update(**loads)
-            if ok and mode is None and reynolds is None:
+            if ok and (probe or (mode is None and reynolds is None)):
                 row["pressure_profiles"] = _pressure_profiles(geom, outlet, angle, bounds)
                 if probe:
                     try:
@@ -306,6 +348,8 @@ def main():
     parser.add_argument("--aft-probe", action="store_true")
     parser.add_argument("--frozen-wall", action="store_true",
                         help="Bend existing wall nodes instead of remeshing; rebuild automatic wakes")
+    parser.add_argument("--refine-frozen-wake", action="store_true",
+                        help="Bisect a default-scale wall using face areas and inherit its exact wake")
     parser.add_argument("--aft-incidence", type=float, nargs="+", default=[0.],
                         help="Slope change in degrees aft of 70%% raw x extent before remeshing")
     compare = parser.add_mutually_exclusive_group()
@@ -317,10 +361,12 @@ def main():
     if len(set(args.angles)) != len(args.angles):
         parser.error("Supply each angle once")
     mode = "all" if args.compare_joins else args.isolate_root
-    if mode and args.aft_probe:
-        parser.error("Aft probes require standalone solves")
+    if args.refine_frozen_wake and (mode or args.frozen_wall
+                                  or not all(np.sqrt(.5) <= s <= 1. for s in args.scales)):
+        parser.error("Frozen-wake refinement needs scales in [sqrt(.5), 1] without wall/bridge controls")
     jobs = [(args.data, case, scale, args.mach, args.angles, args.device, disable,
-             args.reynolds if mode else None, args.aft_probe, incidence, args.frozen_wall, args.profile)
+             args.reynolds if mode else None, args.aft_probe, incidence, args.frozen_wall,
+             args.refine_frozen_wake, args.profile)
             for case in args.case for scale in args.scales
             for incidence in args.aft_incidence
             for disable in ([None, mode] if mode else [None])]
@@ -333,6 +379,8 @@ def main():
                     and baseline["mesh_sha16"] != control["mesh_sha16"]):
                 raise ValueError("Different wall meshes in paired comparison")
             comparisons.append(dict(case=baseline["case"], scale=baseline["scale"],
+                                    aft_incidence_deg=baseline["aft_incidence_deg"],
+                                    control_minus_base_loads=_compare_loads(baseline, control),
                                     **_compare_signals(baseline, control, args.angles)))
     count = sum(row["accepted"] for r in results for row in r["rows"])
     planned = len(jobs)*len(args.angles)

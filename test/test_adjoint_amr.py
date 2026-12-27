@@ -116,3 +116,32 @@ def test_half_refinement_keeps_wake_and_dual_transfer():
     rng = np.random.default_rng(9)
     u, v = rng.normal(size=x.shape), rng.normal(size=(P.shape[0], 3))
     np.testing.assert_allclose((v * (P @ u)).sum(), (u * (P.T @ v)).sum())
+
+
+def test_half_refinement_preserves_multiple_wall_contact_cuts():
+    from panel.adaptive_mesh import bisect_wall
+    from panel.neural import build_panel_mesh
+    from panel.p1_lifting_g1 import make_wing
+    from panel.p1_symmetry import symmetry_maps
+    from panel.skin_mesh import positive_skin
+
+    wing = make_wing(chord_panels=5, span_panels=20)
+    x = wing.xyz.copy()
+    # Interrupt the sharp edge at the centre and two reflected shoulder cuts.
+    y = np.abs(x[:, 1])
+    swell = ((y < .19) | (np.abs(y-.8) < .19)) & (x[:, 0] > .89) & (x[:, 0] < 1.)
+    x[swell, 2] = .09 * np.sign(x[swell, 2])
+    x, f = positive_skin(x, wing.faces)
+    mesh = build_panel_mesh(x, f, ref_area=4., ref_chord=1., wake_chords=3., wake_panels=2)
+    assert len(mesh.groups) == 1
+    original = mesh.groups[0]
+    assert len(original.wall_contact_intervals) == 3
+    assert sum(length == 1 for _, length in original.wall_contact_intervals) == 2
+    refined = bisect_wall(mesh, np.ones(len(f)), .25)
+    assert refined.n_half_faces > len(f)
+    updated = refined.groups[0]
+    np.testing.assert_array_equal(updated.te_xyz, original.te_xyz)
+    np.testing.assert_array_equal(updated.contact_gamma_hat, original.contact_gamma_hat)
+    np.testing.assert_array_equal(updated.wake_xyz, original.wake_xyz)
+    np.testing.assert_array_equal(symmetry_maps(refined)[1], symmetry_maps(mesh)[1])
+    assert updated.wall_contact_intervals == original.wall_contact_intervals

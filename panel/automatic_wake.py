@@ -1307,8 +1307,13 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     if frozen_groups is not None:
         chains = [g.wake_wall_indices[g.wake_attachment_nodes] for g in frozen_groups]
         for k, group in enumerate(frozen_groups):
-            if group.contact_pairs is not None:
-                bridges[k] = [(len(group.te_pairs)//2, len(group.contact_pairs)+1)]
+            # One sheet can have several cuts, including one-edge contacts
+            # with no interior contact pair. Their counts cannot locate them.
+            intervals = group.wall_contact_intervals
+            if intervals:
+                bridges[k] = list(intervals)
+            elif intervals is None and group.contact_pairs is not None:
+                raise ValueError("Frozen wake with wall contact requires explicit attachment intervals")
     elif continuous_root and len(chains) == 2:
         joined, first, length = _aft_bridge(x, f, chains, labels, tol)
         chains = [joined]
@@ -1712,6 +1717,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             wake_faces=local.reshape(wake.shape), gamma_y=gamma_y, gamma_hat=basis, **contact,
             shared_wall=shared, wake_wall_indices=anchors,
             material_station=station,
+            wall_contact_intervals=tuple(iv_list),
             chord=reference_chord, reference_area=reference_area,
             te_face_pairs=tuple(trace["te_face_pairs"][s] for s in stations),
             wake_attachment_nodes=np.searchsorted(wake_nodes, chain)))

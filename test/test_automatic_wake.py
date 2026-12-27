@@ -56,6 +56,27 @@ def test_automatic_fin_rotation_preserves_pressure_and_free_wake():
                                wing_run["mesh"].groups[0].wake_xyz @ rotation, atol=1e-7)
 
 
+def test_unlabeled_half_wing_keeps_its_sharp_edge_when_pitched():
+    from panel.skin_mesh import positive_skin
+
+    wing = make_wing(chord_panels=6, span_panels=8)
+    # The two banks still meet at the same physical edge after pitching the
+    # wing, even if one bank's outward normal no longer points downstream.
+    c, s = np.cos(np.deg2rad(8.)), np.sin(np.deg2rad(8.))
+    pitch = np.array([[c, 0., -s], [0., 1., 0.], [s, 0., c]])
+
+    def attach(points):
+        x, f = positive_skin(points, wing.faces)
+        model = candidate_mesh(x, f, reference_area=4., reference_chord=1.,
+                               wake_chords=3., wake_panels=3, symmetry=True,
+                               unstructured_auto_te=True)
+        assert model.half_model and len(model.groups) == 1
+        return model.groups[0].te_xyz
+
+    np.testing.assert_allclose(attach(wing.xyz @ pitch.T), attach(wing.xyz) @ pitch.T,
+                               rtol=0., atol=1e-9)
+
+
 def test_folded_tip_with_span_reversal():
     wing = make_wing(chord_panels=5, span_panels=8)
     x = wing.xyz.copy()
