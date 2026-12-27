@@ -281,11 +281,14 @@ class ActuatorDisk:
         )
         if self.CT is not None:
             out["CT"] = self.CT
-            out["CP"] = self.CP
-            out["J"] = self.J
         else:
             out["Tc"] = self.Tc
+        if self.CP is not None:
+            out["CP"] = self.CP
+        else:
             out["Qc"] = self.Qc
+        if self.J is not None:
+            out["J"] = self.J
         if self.rpm is not None:
             out["rpm"] = self.rpm
         if self.vinf is not None:
@@ -1265,83 +1268,108 @@ def summarize_propulsion(disks: Sequence[ActuatorDisk], freestream: torch.Tensor
     )
 
 
+def _wake_velocity_rows(tri, points, stencil, step):
+    """Differentiate on each side separately; a potential jump is not velocity."""
+    from .p1_assembly_torch import _doublet_block
+
+    normal = torch.linalg.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    normal = normal / torch.linalg.vector_norm(normal, dim=1, keepdim=True)
+    delta = points[:, None] - tri[None, :, 0]
+    height = (delta * normal).sum(-1, keepdim=True)
+    # Keep every +/- step probe on its own side. Inside this thin band
+    # interpolate the velocities, giving the mean trace on the sheet itself.
+    band = 2 * step
+    def trace(h):
+        center = points[:, None] + (h - height) * normal
+        x = center[:, None, None] + stencil[None, :, :, None, :]
+        rows = _doublet_block(tri, x.flatten(0, 2), None, check=False)
+        rows = rows.reshape(len(points), 3, 2, len(tri), 3)
+        return (rows[:, :, 1] - rows[:, :, 0]) / (2 * step)
+
+    side = torch.where(height >= 0, 1., -1.)
+    near = trace(side * height.abs().clamp_min(band))
+    weight = (0.5 - height.abs() / (2 * band)).clamp_min(0.)
+    far = trace(-side * band)
+    return torch.lerp(near, far, weight[:, None])
+
+
+def _probe_operators(mesh, pts, step_fraction, include_wake, with_source, weights=None):
+    """Linear maps from wall, source and wake strengths to exterior velocity.
+
+    For fixed disk feedback, reduce the probes to one vector per disk before
+    retaining the maps. No geometry work is repeated between coupling steps.
+    """
+    from .p1_assembly_torch import _doublet_block
+
+    dev = pts.device
+    step = float(step_fraction) * float(mesh.numerical_chord)
+    if not math.isfinite(step) or step <= 0:
+        raise ValueError("Expected positive exterior probe step")
+    stencil = torch.eye(3, dtype=DTYPE, device=dev)[:, None] * pts.new_tensor([-step, step])[:, None]
+    n = len(pts) if weights is None else len(weights)
+    wall = pts.new_zeros(n, 3, mesh.ndof_mu)
+    source = pts.new_zeros(n, 3, len(mesh.faces)) if with_source else None
+    wake = []
+    tris = torch.as_tensor(mesh.xyz, dtype=DTYPE, device=dev)[torch.as_tensor(mesh.faces, dtype=torch.long, device=dev)]
+    dofs = torch.as_tensor(mesh.dof_face, dtype=torch.long, device=dev)
+    x = (pts[:, None, None] + stencil).reshape(-1, 3)
+    chunk = 128 if dev.type == "cuda" else 64
+
+    def reduce(rows):
+        if weights is None:
+            return rows
+        return (weights @ rows.flatten(1)).reshape(n, *rows.shape[1:])
+
+    def gradient(rows):
+        r = rows.reshape(len(pts), 3, 2, -1)
+        return reduce((r[:, :, 1] - r[:, :, 0]) / (2 * step))
+
+    for start in range(0, len(tris), chunk):
+        sl = slice(start, start + chunk)
+        rows = _doublet_block(tris[sl], x, None, check=False)
+        wall.index_add_(2, dofs[sl].reshape(-1), gradient(rows))
+        if with_source:
+            source[:, :, sl] = gradient(_single_layer_block(tris[sl], x, None))
+    if include_wake:
+        for group in mesh.groups:
+            xyz = torch.as_tensor(group.wake_xyz, dtype=DTYPE, device=dev)
+            faces = torch.as_tensor(group.wake_faces, dtype=torch.long, device=dev)
+            nodal = pts.new_zeros(n, 3, len(xyz))
+            for start in range(0, len(faces), chunk):
+                f = faces[start:start + chunk]
+                rows = _wake_velocity_rows(xyz[f], pts, stencil, step)
+                nodal.index_add_(2, f.reshape(-1), reduce(rows.flatten(2)))
+            wake.append(nodal @ torch.as_tensor(group.gamma_hat, dtype=DTYPE, device=dev))
+    return wall, source, torch.cat(wake, dim=2) if wake else None
+
+
+def _probe_velocity(operators, mu, gamma, sigma_disk):
+    wall, source, wake = operators
+    def vector(values):
+        return torch.as_tensor(values, dtype=wall.dtype, device=wall.device).reshape(-1)
+    v = wall @ vector(mu)
+    if source is not None:
+        v = v + source @ vector(sigma_disk)
+    if wake is not None:
+        v = v + wake @ vector(gamma)
+    return v
+
+
 def exterior_perturbation_velocity(mesh, mu: torch.Tensor, gamma: torch.Tensor,
                                    points: torch.Tensor, *,
                                    sigma_disk: torch.Tensor | None = None,
                                    step_fraction: float = 1e-4,
                                    device=None,
                                    include_wake: bool = True) -> torch.Tensor:
-    """Evaluate body (+ wake + wall source) perturbation velocity grad(phi) at exterior points.
-
-    Uses exact analytic P1 doublet potential + analytic constant-source single-layer
-    potential with centered finite differences in pure PyTorch FP64.
-    """
-    from .p1_assembly_torch import _doublet_block
-
+    """Exterior perturbation velocity with mean velocity traces on wake sheets."""
     pts = torch.as_tensor(points, dtype=DTYPE, device=device).reshape(-1, 3)
-    dev = pts.device
-    n_pts = int(pts.shape[0])
-    if n_pts == 0:
+    if not len(pts):
         return pts.new_zeros((0, 3))
-
-    step = float(step_fraction) * float(mesh.reference_chord)
-    eye = torch.eye(3, dtype=DTYPE, device=dev)
-    signs = torch.tensor([-1.0, 1.0], dtype=DTYPE, device=dev)
-    probes = (pts[:, None, None, :] + step * signs[None, None, :, None] * eye[None, :, None, :]).reshape(-1, 3)
-    n_probes = int(probes.shape[0])
-
-    xyz = torch.as_tensor(mesh.xyz, dtype=DTYPE, device=dev)
-    faces = torch.as_tensor(mesh.faces, dtype=torch.long, device=dev)
-    wall_tris = xyz[faces]
-    dof_face = torch.as_tensor(mesh.dof_face, dtype=torch.long, device=dev)
-    mu_t = torch.as_tensor(mu, dtype=DTYPE, device=dev)
-    mu_face = mu_t[dof_face]
-    sig_t = None if sigma_disk is None else torch.as_tensor(sigma_disk, dtype=DTYPE, device=dev).reshape(-1)
-
-    phi = torch.zeros(n_probes, dtype=DTYPE, device=dev)
-    chunk_s = 128 if dev.type == "cuda" else 64
-    chunk_p = 512 if dev.type == "cuda" else 256
-    for p0 in range(0, n_probes, chunk_p):
-        p1 = min(n_probes, p0 + chunk_p)
-        X = probes[p0:p1]
-        acc = torch.zeros(p1 - p0, dtype=DTYPE, device=dev)
-        for s0 in range(0, len(wall_tris), chunk_s):
-            s1 = min(len(wall_tris), s0 + chunk_s)
-            t_sub = wall_tris[s0:s1]
-            rows = _doublet_block(t_sub, X, None, check=False)
-            acc = acc + torch.einsum("pfk,fk->p", rows, mu_face[s0:s1])
-            if sig_t is not None:
-                s_sub = sig_t[s0:s1]
-                if bool((s_sub.abs() > 1e-15).any()):
-                    acc = acc + _single_layer_block(t_sub, X, None) @ s_sub
-        phi[p0:p1] = phi[p0:p1] + acc
-
-    if include_wake and mesh.groups:
-        gamma_t = torch.as_tensor(gamma, dtype=DTYPE, device=dev)
-        offset = 0
-        for g in mesh.groups:
-            ng = int(g.gamma_hat.shape[1])
-            g_gamma = gamma_t[offset:offset + ng]
-            offset += ng
-            w_xyz = torch.as_tensor(g.wake_xyz, dtype=DTYPE, device=dev)
-            w_faces = torch.as_tensor(g.wake_faces, dtype=torch.long, device=dev)
-            if len(w_faces) == 0:
-                continue
-            ghat = torch.as_tensor(g.gamma_hat, dtype=DTYPE, device=dev)
-            w_mu = (ghat @ g_gamma)[w_faces]
-            w_tris = w_xyz[w_faces]
-            for p0 in range(0, n_probes, chunk_p):
-                p1 = min(n_probes, p0 + chunk_p)
-                X = probes[p0:p1]
-                acc = torch.zeros(p1 - p0, dtype=DTYPE, device=dev)
-                for s0 in range(0, len(w_tris), chunk_s):
-                    s1 = min(len(w_tris), s0 + chunk_s)
-                    rows = _doublet_block(w_tris[s0:s1], X, None, check=False)
-                    acc = acc + torch.einsum("pfk,fk->p", rows, w_mu[s0:s1])
-                phi[p0:p1] = phi[p0:p1] + acc
-
-    phi_3 = phi.reshape(n_pts, 3, 2)
-    return (phi_3[:, :, 1] - phi_3[:, :, 0]) / (2.0 * step)
+    return torch.cat([
+        _probe_velocity(_probe_operators(mesh, block, step_fraction, include_wake,
+                                         sigma_disk is not None), mu, gamma, sigma_disk)
+        for block in pts.split(64)
+    ])
 
 
 def compute_two_way_inflows(mesh, disks: Sequence[ActuatorDisk], mu: torch.Tensor,
@@ -1350,6 +1378,7 @@ def compute_two_way_inflows(mesh, disks: Sequence[ActuatorDisk], mu: torch.Tenso
                             current_inflows: Sequence[torch.Tensor | None] | None = None,
                             sigma_disk: torch.Tensor | None = None,
                             n_radial: int = 4, n_theta: int = 8,
+                            _fixed_maps=None,
                             device="cpu") -> list[torch.Tensor]:
     """Compute effective area-averaged inflow U_in for each physical disk.
 
@@ -1365,30 +1394,24 @@ def compute_two_way_inflows(mesh, disks: Sequence[ActuatorDisk], mu: torch.Tenso
     # Probe non-mirror two-way disks; mirror partners inherit reflected inflow exactly.
     parent_inflow: dict[int, torch.Tensor] = {}
     probe_meta: list[tuple[int, int, torch.Tensor, torch.Tensor]] = []
-    all_pts = []
     for phys_idx, (disk, is_mirror, parent_idx) in enumerate(expanded):
         if disk.coupling != "two_way":
             inflows_out[phys_idx] = U
-            continue
-        if symmetry and is_mirror and parent_idx in parent_inflow:
             continue
         if symmetry and is_mirror:
             continue
         pts, wts = disk_quadrature_points(disk, n_radial=n_radial, n_theta=n_theta, device=dev)
         probe_meta.append((phys_idx, parent_idx, pts, wts))
-        all_pts.append(pts)
 
-    if all_pts:
-        cat_pts = torch.cat(all_pts, dim=0)
+    if probe_meta:
         with torch.no_grad():
-            v_bw = exterior_perturbation_velocity(
-                mesh, mu, gamma, cat_pts, sigma_disk=sigma_disk, device=dev,
-            )
-        cursor = 0
-        for phys_idx, parent_idx, pts, wts in probe_meta:
-            m = int(pts.shape[0])
-            v_local = v_bw[cursor:cursor + m]
-            cursor += m
+            maps = [] if _fixed_maps is None else _fixed_maps
+            if not maps:
+                for _, _, pts, wts in probe_meta:
+                    maps.append(_probe_operators(mesh, pts, 1e-4, True, sigma_disk is not None,
+                                                 weights=wts[None]))
+            v_bw = torch.cat([_probe_velocity(op, mu, gamma, sigma_disk) for op in maps])
+        for v_mean, (phys_idx, parent_idx, pts, wts) in zip(v_bw, probe_meta):
             # Add mutual induction from all OTHER physical disks (excluding self).
             if len(expanded) > 1:
                 with torch.no_grad():
@@ -1397,8 +1420,8 @@ def compute_two_way_inflows(mesh, disks: Sequence[ActuatorDisk], mu: torch.Tenso
                         inflows=current_inflows,
                         exclude_physical_index=phys_idx,
                     )
-                v_local = v_local + v_other
-            u_avg = U + (wts[:, None] * v_local).sum(dim=0)
+                v_mean = v_mean + wts @ v_other
+            u_avg = U + v_mean
             inflows_out[phys_idx] = u_avg
             parent_inflow[parent_idx] = u_avg
 

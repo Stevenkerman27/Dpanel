@@ -105,7 +105,9 @@ def _doublet_block(t, X, mask, bad_flags=None, check=True):
     g2 = torch.linalg.cross(normal, e1) / scale[:, None]
     G = torch.stack((-g1 - g2, g1, g2), dim=1)
     ctr = t.mean(dim=1)
-    r = t[None, :, :, :] - X[:, None, None, :]
+    # Sheet traces can have a distinct target on each source plane.
+    xf = X[:, None, :] if X.ndim == 2 else X
+    r = t[None, :, :, :] - xf[:, :, None, :]
     L = torch.linalg.vector_norm(r, dim=3)
     if check:
         if bad_flags is None:
@@ -119,7 +121,7 @@ def _doublet_block(t, X, mask, bad_flags=None, check=True):
            + (b * c).sum(dim=2) * L[:, :, 0]
            + (c * a).sum(dim=2) * L[:, :, 1])
     D = -2.0 * torch.atan2((a * torch.linalg.cross(b, c)).sum(dim=2), den) / (4.0 * torch.pi)
-    h = ((X[:, None, :] - t[None, :, 0, :]) * normal[None]).sum(dim=2)
+    h = ((xf - t[None, :, 0, :]) * normal[None]).sum(dim=2)
     gd = torch.zeros_like(r[:, :, 0])
     for k, l in ((0, 1), (1, 2), (2, 0)):
         edge = t[:, l] - t[:, k]
@@ -142,10 +144,10 @@ def _doublet_block(t, X, mask, bad_flags=None, check=True):
             else:
                 bad_flags[2] |= (gap <= 0).any()
         gd = gd - out[None] * torch.log1p(2.0 * ll[None] / gap)[:, :, None]
-    M = (X[:, None, :] - ctr[None]) * D[:, :, None] + h[:, :, None] * gd / (4.0 * torch.pi)
+    M = (xf - ctr[None]) * D[:, :, None] + h[:, :, None] * gd / (4.0 * torch.pi)
     rows = D[:, :, None] / 3.0 + torch.einsum("tfi,fki->tfk", M, G)
     if mask is not None:
-        B = 1.0 / 3.0 + torch.einsum("tfk,fik->tfi", X[:, None, :] - ctr[None], G)
+        B = 1.0 / 3.0 + torch.einsum("tfk,fik->tfi", xf - ctr[None], G)
         rows = torch.where(mask[:, :, None], -0.5 * B, rows)
     return rows
 

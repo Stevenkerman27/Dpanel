@@ -124,6 +124,12 @@ def _adaptive(model, alpha, mode, device, amr, solve_device="cpu", **settings):
     return value
 
 
+def _check_disk_feedback(state):
+    prop = state.get("propulsion") or {}
+    if prop.get("coupling") == "two_way" and not prop.get("coupling_converged"):
+        raise RuntimeError(f"作动盘双向入流未收敛，残差 {prop.get('coupling_residual')}")
+
+
 def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", sensitivity=False, amr=None,
                 solve_device="cpu", mach=0.0, disks=()):
     """Fixed wake with the same full-span P1 model as the free-wake solver."""
@@ -132,6 +138,8 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
     from panel.p1_lifting_g2 import solve_multi
 
     disk_tuple = coerce_disks(disks)
+    if amr and disk_tuple:
+        raise ValueError("作动盘暂不支持自适应加密")
     mach_val, beta_val = validate_mach(mach)
     if mach_val > 0.0 and disk_tuple:
         raise ValueError("作动盘推进器当前仅支持不可压模式（M=0）")
@@ -150,6 +158,7 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
                                                        assembly_device=assembly_device,
                                                        solve_device=solve_device,
                                                        mach=mach_val, disks=disk_tuple)
+        _check_disk_feedback(state)
         cdi, cdi_method = _drag_with_method(state, model.reference_area)
         guidance = fixed_wake_drag_guidance(panels=len(model.faces), tier=tier)
         print(f"阻力口径提示: {guidance['summary']}", flush=True)
@@ -197,6 +206,7 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
     )
     guidance = fixed_wake_drag_guidance(panels=len(model.faces), tier=tier)
     print(f"阻力口径提示: {guidance['summary']}", flush=True)
+    _check_disk_feedback(state)
     faces = data.get("faces") or []
     if multi_lifting:
         cp = state["cp"]
@@ -326,6 +336,8 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
                relaxation=None, amr=None, static_cache=None, solve_device="cpu", disks=(),
                partial_out: Path | None = None, runner_meta: dict | None = None):
     """Steady free wake: the wake shape and mu/Gamma are solved together."""
+    if amr and disks:
+        raise ValueError("作动盘暂不支持自适应加密")
     from panel.p1_steady_free_wake import solve_steady_free_wake
     from panel.solver_config import load_dpanel_solver_config
 
@@ -348,7 +360,8 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
         if not model.groups:
             if amr:
                 raise ValueError("未找到可加密的尾迹")
-            result = solve_fixed(surface, alpha, reference, kutta, assembly_device, solve_device=solve_device)
+            result = solve_fixed(surface, alpha, reference, kutta, assembly_device, solve_device=solve_device,
+                                 disks=disks)
             result.update(mode="free", wake_method=wake_method, wake_method_requested=wake_method,
                           status="no_sharp_ridge", iterations=0, history=[], converged=None,
                           geometry_stable=None, group_results=[])
@@ -620,7 +633,8 @@ def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *
             cdi_method = row_method
         row = dict(alpha=alpha, CL=state["CL"], CDi=drag, CD_pressure=state["CD_pressure"],
                          CM_y=state["CM_y"], wake_selection=receipt,
-                   resolved=all(g["wake_activity"]!="unresolved" for g in state["group_results"]))
+                   resolved=(all(g["wake_activity"]!="unresolved" for g in state["group_results"])
+                             and (state.get("propulsion") or {}).get("coupling_converged", True)))
         if state.get("propulsion"):
             row["propulsion"] = state["propulsion"]
         if fields:

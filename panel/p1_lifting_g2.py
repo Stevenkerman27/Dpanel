@@ -411,6 +411,42 @@ def pressure_kutta_acceptance(*, result, fun, jac, z, wall_operator, wall_rhs, p
 PRODUCTION_KUTTA = 'pressure'
 
 
+def _check_disk_clearance(mesh, expanded):
+    """Reject a swept annulus cutting or immersed in the solid (not its wake)."""
+    from .universal_mesher import _solid_angle_winding_number
+
+    tris = mesh.xyz[mesh.faces]
+    for disk, _, _ in expanded:
+        axis = np.asarray(disk.axis)
+        center = np.asarray(disk.center)
+        rel = tris - center
+        height = rel @ axis
+        eps = 1e-10 * disk.radius
+        cut = (height.min(1) <= eps) & (height.max(1) >= -eps)
+        error = f"Actuator disk {disk.name!r} intersects the solid wall"
+        for tri, h in zip(rel[cut], height[cut]):
+            points = list(tri[abs(h) <= eps])
+            for i, j in ((0, 1), (1, 2), (2, 0)):
+                if h[i] * h[j] < 0:
+                    points.append(tri[i] + h[i] / (h[i] - h[j]) * (tri[j] - tri[i]))
+            if not points or max(np.linalg.norm(p) for p in points) < disk.hub_radius - eps:
+                continue
+            for a, b in zip(points, points[1:] + points[:1]):
+                ab = b - a
+                t = np.clip(-(a @ ab) / max(ab @ ab, eps**2), 0., 1.)
+                if np.linalg.norm(a + t * ab) <= disk.radius + eps:
+                    raise ValueError(error)
+            if np.all(abs(h) <= eps):
+                signs = np.cross(tri, np.roll(tri, -1, axis=0)) @ axis
+                if signs.min() >= 0 or signs.max() <= 0:
+                    raise ValueError(error)
+        # Without an intersection the connected annulus is either all in or all out.
+        tangent = np.cross(axis, np.eye(3)[np.argmin(abs(axis))])
+        sample = center + 0.5 * (disk.radius + disk.hub_radius) * tangent / np.linalg.norm(tangent)
+        if abs(_solid_angle_winding_number(sample[None], mesh.xyz, mesh.faces)[0]) > 0.5:
+            raise ValueError(error)
+
+
 class FixedWakePolarSolver:
     """One immutable wall/wake topology and one ordered sequence of incidences."""
     def __init__(self, mesh, *, symmetry=None, assembly_device="cpu", galerkin_order=3,
@@ -427,7 +463,7 @@ class FixedWakePolarSolver:
         if self.disks:
             sym_err = disks_symmetry_error(self.disks)
             if sym_err is not None:
-                if symmetry is True:
+                if symmetry is True or mesh.half_model:
                     raise ValueError(sym_err)
                 if symmetry is None and mesh.symmetry:
                     symmetry = False
@@ -451,6 +487,8 @@ class FixedWakePolarSolver:
             self.ops["_polar"].pop("previous", None)
             self.ops["_polar"].pop("previous_disk", None)
         active_disks = self.disks if disks is None else disks
+        if self.mach > 0 and active_disks:
+            raise ValueError("Actuator disks require incompressible mode (mach=0.0)")
         solve_alpha = gothert_alpha_deg(alpha, self.mach)
         out = solve_multi(self._solve_mesh, solve_alpha, operators=self.ops,
                           mach=0.0, disks=active_disks, **self.settings)
@@ -518,9 +556,10 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
         raise ValueError("kutta=pressure, signed_speed or potential_jump")
     backend,backend_source=resolve_backend(backend)
     if disk_tuple:
+        _check_disk_clearance(mesh, expand_disks(disk_tuple))
         sym_err = disks_symmetry_error(disk_tuple)
         if sym_err is not None:
-            if symmetry is True or (operators is not None and "symmetry" in operators):
+            if mesh.half_model or symmetry is True or (operators is not None and "symmetry" in operators):
                 raise ValueError(sym_err)
             if symmetry is None and operators is None and mesh.symmetry:
                 symmetry = False
@@ -574,6 +613,9 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
         out = _run_once(disk_inflows, coupling_iterations, coupling_residual)
     else:
         import torch
+        if not (0 < coupling_relax <= 1 and np.isfinite(coupling_tol) and coupling_tol > 0
+                and int(coupling_max_iter) == coupling_max_iter and coupling_max_iter >= 1):
+            raise ValueError("Invalid actuator disk coupling controls")
         created_cache = "_material_wall_cache" not in operators
         if created_cache:
             operators["_material_wall_cache"] = {}
@@ -586,11 +628,9 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
             ms = operators["mesh"]
             centers_t = torch.as_tensor(ms.centers, dtype=torch.float64, device=device)
             normals_t = torch.as_tensor(ms.normals, dtype=torch.float64, device=device)
-            out = _run_once(cur_inflows, 0, 0.0)
-            c_res = 0.0
-            c_iter = 0
-            for it in range(1, max(int(coupling_max_iter), 1) + 1):
-                c_iter = it
+            fixed_maps = []
+            for it in range(int(coupling_max_iter) + 1):
+                out = _run_once(cur_inflows, it)
                 with torch.no_grad():
                     v_d, _ = evaluate_disk_field(
                         disk_tuple, centers_t, U_t, symmetry=use_sym, inflows=cur_inflows,
@@ -599,18 +639,20 @@ def solve_multi(mesh, alpha_deg=5., *, kutta=None,kut_weight=5.,
                 prop_inflows = compute_two_way_inflows(
                     mesh, disk_tuple, out["mu"], out["gamma"], U_t,
                     symmetry=use_sym, current_inflows=cur_inflows,
-                    sigma_disk=sigma_d, device=device,
+                    sigma_disk=sigma_d, device=device, _fixed_maps=fixed_maps,
                 )
-                diffs = [float(torch.linalg.vector_norm(new_u - old_u).detach())
-                         for new_u, old_u in zip(prop_inflows, cur_inflows)]
-                c_res = max(diffs) if diffs else 0.0
+                delta = torch.stack(prop_inflows) - torch.stack(cur_inflows)
+                c_res = float(torch.linalg.vector_norm(delta, dim=1).max())
+                if not np.isfinite(c_res):
+                    raise FloatingPointError("Nonfinite actuator disk inflow residual")
+                out["propulsion"].update(coupling_residual=c_res, coupling_tol=float(coupling_tol),
+                                         coupling_converged=c_res <= coupling_tol)
+                if c_res <= coupling_tol or it == coupling_max_iter:
+                    break
                 cur_inflows = [
                     (1.0 - float(coupling_relax)) * old_u + float(coupling_relax) * new_u
                     for old_u, new_u in zip(cur_inflows, prop_inflows)
                 ]
-                out = _run_once(cur_inflows, c_iter, c_res)
-                if c_res <= float(coupling_tol):
-                    break
         finally:
             if created_cache:
                 operators.pop("_material_wall_cache", None)

@@ -549,4 +549,5 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         backend="torch", device=str(device), solve_seconds=time.perf_counter()-start)
     if propulsion is not None:
         out["propulsion"] = propulsion
+        out["disks"] = [disk.to_dict() for disk in disk_tuple]
     return out

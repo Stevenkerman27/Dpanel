@@ -99,6 +99,9 @@ def panel_state_acceptance(state: dict, wake_mode: str) -> tuple[bool, str, dict
     if mode == "fixed":
         if not finite_ok:
             return False, "fixed_nonfinite", {"finite": False}
+        prop = state.get("propulsion") or {}
+        if prop.get("coupling") == "two_way" and prop.get("coupling_converged") is not True:
+            return False, "fixed_disk_unconverged", {"residual": prop.get("coupling_residual")}
         nonlinear = state.get("nonlinear")
         group_results = state.get("group_results") or []
         unresolved_groups = [
@@ -338,6 +341,17 @@ def extract_panel_outlet_from_state(
     dofs = torch.as_tensor(model.dof_face[:f_cnt], dtype=torch.long, device=device)
     mu = torch.as_tensor(state["mu"], dtype=torch.float64, device=device)
     u_g = torch.einsum("fki,fk->fi", mk_g["basis_gradients"], mu[dofs])
+    eff_disks = state.get("disks") or disks
+    if eff_disks:
+        from ..actuator_disk import expand_disks
+        rows = (state.get("propulsion") or {}).get("disks", ())
+        if m_val or len(rows) != len(expand_disks(eff_disks, symmetry=is_half_out)):
+            raise ValueError("Disk outlet requires incompressible state and all physical disk inflows")
+        inflows = [u_g.new_tensor(row["u_inflow"]) for row in rows]
+        geom_64 = attach_actuator_disk_fields(geom_64, eff_disks, a_deg, inflows=inflows)
+        # The potential carries the wall response, not the direct slipstream.
+        # Project their sum just as in the wall pressure recovery.
+        u_g = u_g + geom_64.disk_vel[0]
     u_e_phys = _gothert_velocity_to_physical(u_g, geom_64.normals[0], a_deg, m_val)
 
     # Zero-mean dimensionless physical perturbation velocity potential phi_tilde = (mu_g - u_inf_g . x_g) / (beta^2 * L_ref)
@@ -373,15 +387,14 @@ def extract_panel_outlet_from_state(
             te_pos_b=geom_64.te_pos_b.to(dtype=dtype) if geom_64.te_pos_b is not None else None,
             te_comp_id=geom_64.te_comp_id,
             te_valid=geom_64.te_valid,
+            disk_vel=geom_64.disk_vel.to(dtype=dtype) if eff_disks else None,
+            disk_dcp0=geom_64.disk_dcp0.to(dtype=dtype) if eff_disks else None,
         )
         outlet = PanelOutlet(
             cp=cp_phys.to(dtype=dtype).unsqueeze(0),
             u_e=u_e_phys.to(dtype=dtype).unsqueeze(0),
             phi=phi_phys.to(dtype=dtype).unsqueeze(0),
         )
-    eff_disks = disks or state.get("disks") or ()
-    if eff_disks:
-        geom = attach_actuator_disk_fields(geom, eff_disks, a_deg)
     return geom, outlet
 
 
@@ -462,6 +475,7 @@ def solve_exact_panel_outlet(
         fw_res = solve_filament_free_wake(
             model,
             alpha_deg,
+            disks=disks,
             iterations=eff_iters,
             relaxation=eff_relax,
             max_nfev=eff_max_nfev,
@@ -518,7 +532,7 @@ def solve_exact_panel_outlet(
 
         options = dict(kutta=eff_kutta, max_nfev=eff_max_nfev, assembly_device=assembly_device,
                        device=eff_solve_dev, mach=m_val, galerkin_order=fw_cfg.galerkin_order)
-        if operator_cache is None or disks:
+        if operator_cache is None:
             state = solve_multi(model, alpha_deg, disks=disks, **options)
         else:
             # The solver owns the immutable mesh for the cache lifetime. Reuse the
@@ -529,7 +543,7 @@ def solve_exact_panel_outlet(
             if polar is None:
                 polar = FixedWakePolarSolver(model, warm_start=False, **options)
                 operator_cache[key] = polar
-            state = polar.solve(alpha_deg)
+            state = polar.solve(alpha_deg, disks=disks)
         final_mesh = model
     else:
         raise ValueError(f"Unsupported wake_mode {eff_wake_mode!r}; expected 'free_filament' or 'fixed'")

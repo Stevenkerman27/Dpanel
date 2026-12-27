@@ -127,6 +127,10 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 
 ### 推进器作动盘接口（`panel/actuator_disk.py`）
 
+- 固定尾迹仅 M=0，正半模使用镜像对转。盘环不得穿入实体，允许穿过尾迹；不支持与 Web 自适应加密同时开启。双向模式以盘面外来速度的面积平均更新工作点，含其他盘及镜像、排除自身。固定 CT/Tc 不会自动调推力；要模拟定转速桨对入流的响应，请给 CT、CP、J 和对应曲线或斜率。无旋喷流不计算轴扭矩，功率是理想动量估计。
+- `propulsion.coupling_converged` 表示**返回工作点**的最大逐盘未松弛速度残差是否满足 `coupling_tol`。外部冻结入流不视为自洽解。仅当双向迭代和壁面求解均通过时才可用作教师。形状伴随冻结盘入流，不含外层固定点导数。
+- 滑流沿指定盘轴，按外来入流均值反馈；不能解析桨盘分区负荷、滑流弯折/收缩、翼后黏性亏损或叶片脉动。位置检查命令：`python -m tools.verify_disk_positions --workers 3 --out runs/verification/actuator_disk/positions.json`；可追加 `--case tractor pusher tandem --span 12 16 24 32` 比较展向网格。
+
 - 数据类 `ActuatorDisk(center, axis=(1,0,0), diameter=..., hub_diameter=0., CT=..., CP=..., J=..., rpm=..., vinf=..., Tc=..., Qc=..., swirl=True, spin=1, mirror_spin='counter', loading='conway_elliptic', coupling='two_way', ct_curve=None, cp_curve=None, dCT_dJ=None, dCP_dJ=None, ...)`（默认双向耦合与异向对称对转镜像；设 `swirl=False` 启用无旋流涵道/喷气模式；支持 `ActuatorDisk.from_dict` 反序列化）。
 - `solve_multi`、`FixedWakePolarSolver`（支持跨迎角与推力复用预分解）、`solve_filament_free_wake`、`solve_steady_free_wake`、`fixed_wake_geometry`、`fixed_candidate_loads` 与 `face_sensitivity`（支持冻结双向收敛入流 `disk_inflows`）均接收 `disks=()`；可微路径支持传入可求导张量列表 `disk_params` 同时反传壁面 `xyz` 与盘参数梯度（兼容 CPU 与 `solve_device="cuda"`）。
 - CLI 与 Web：`tools.web.solve_runner` 支持 `--disks '<json>'`（或 JSON 文件路径），兼容单点固定/自由尾迹、极曲线扫角、`--sensitivity` 及远程 SSH GPU 透传；Web 3D 侧栏提供螺旋桨/无旋流涵道双模式、RPM+$V_\infty$/$J$/$T_c$ 切换与实时圆盘/滑流预览，并在「只读对照」下拉列表内置 VSPAERO 3.57.1 牵引桨与 TU Delft `TUD-PROWIM-CAMB`（常规/翼尖）3 项可克隆风洞对照算例。

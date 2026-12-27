@@ -227,6 +227,58 @@ def test_two_way_coupling_senses_wing_blockage_and_upwash():
     assert two_way["CL"] > one_way["CL"]
 
 
+def _half_wing():
+    wing = make_wing(chord_panels=4, span_panels=8, span=4., chord=1.)
+    positive = (wing.xyz[wing.faces, 1] >= -1e-10).all(1)
+    return candidate_mesh(wing.xyz, wing.faces[positive], reference_area=4.,
+                          reference_chord=1., symmetry=True)
+
+
+def test_pusher_sheet_trace_matches_independent_analytic_velocity():
+    from panel.actuator_disk import exterior_perturbation_velocity
+    from panel.p1_analytic_sheet_velocity import AnalyticSheetField
+
+    mesh = _half_wing()
+    result = solve_multi(mesh, 5.)
+    assert mesh.half_model and len(mesh.groups) == 1
+    g = mesh.groups[0]
+    gamma = g.gamma_hat @ result["gamma"]
+    field = AnalyticSheetField([
+        (mesh.xyz, mesh.faces, result["mu"][mesh.dof_face]),
+        (g.wake_xyz, g.wake_faces, gamma[g.wake_faces]),
+    ], freestream=(0., 0., 0.))
+    probes = np.array([[1.3, .72, 0.], [1.3, .72, .17], [1.3, .72, -.17]])
+    dz = np.array([0., 0., 1.e-6])
+    expected = (field.evaluate_many(probes + dz) + field.evaluate_many(probes - dz)) / 2
+    assert expected[0, 2] < 0
+    for step in (1.e-4, 1.e-5):
+        actual = exterior_perturbation_velocity(mesh, result["mu"], result["gamma"],
+                                                probes, step_fraction=step)
+        np.testing.assert_allclose(actual, expected, atol=1.e-6)
+
+
+def test_fixed_disk_outlet_and_convergence_follow_returned_operating_point():
+    from panel.neural.exact_bridge import extract_panel_outlet_from_state, panel_state_acceptance
+
+    mesh = _half_wing()
+    disk = ActuatorDisk(center=(-.2, .8, 0.), diameter=.7, CT=.25, CP=.3, J=.85,
+                        dCT_dJ=-.22, dCP_dJ=-.18)
+    out = solve_multi(mesh, 5., disks=[disk])
+    assert panel_state_acceptance(out, "fixed")[0]
+    assert out["propulsion"]["disks"][0]["CT"] != disk.CT
+    for dtype in (torch.float64, torch.float32):
+        geom, outlet = extract_panel_outlet_from_state(mesh, out, dtype=dtype)
+        assert geom.symmetry_factor.item() == 2.
+        torch.testing.assert_close(outlet.cp, 1 - outlet.u_e.square().sum(-1) + geom.disk_dcp0)
+    failed = solve_multi(mesh, 5., disks=[disk], coupling_max_iter=1, coupling_relax=.01)
+    assert failed["propulsion"]["coupling_converged"] is False
+    assert panel_state_acceptance(failed, "fixed")[:2] == (False, "fixed_disk_unconverged")
+    with pytest.raises(ValueError, match="incompressible"):
+        FixedWakePolarSolver(mesh, mach=.2).solve(5., disks=[disk])
+    with pytest.raises(ValueError, match="intersects"):
+        solve_multi(mesh, 5., disks=[dict(disk.to_dict(), center=(.45, .8, 0.))])
+
+
 def test_polar_solver_reuses_factorization_across_alpha_and_thrust():
     mesh = _make_symmetric_wing(chord_panels=4, span_panels=6, span=4.0, chord=1.0)
     polar = FixedWakePolarSolver(mesh, symmetry=True, kutta="pressure")
