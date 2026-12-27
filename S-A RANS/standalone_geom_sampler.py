@@ -379,7 +379,7 @@ def _build_froude_prop_disk(
         "mirror_spin": "counter" if sym == 1 else "none",
         "swirl": bool(sym == 1),
         "loading": "conway_elliptic",
-        "coupling": "one_way",
+        "coupling": "two_way",
     }
     return vdm_spec, dp_spec
 

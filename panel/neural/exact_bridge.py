@@ -685,6 +685,14 @@ def differentiable_exact_panel_outlet(
                 dim=0,
             )
 
+    disks = (forward_state or {}).get("disks") or ()
+    inflows = None
+    if disks:
+        if m_val or not panel_state_acceptance(forward_state, resolved_mode)[0]:
+            raise ValueError("Powered gradients require a converged incompressible forward state")
+        inflows = [xyz_64.new_tensor(r["u_inflow"]) for r in forward_state["propulsion"]["disks"]]
+        geom = attach_actuator_disk_fields(geom, disks, alpha_deg, inflows=inflows,
+                                           triangles=xyz_64[faces].unsqueeze(0))
     eff_solve_dev = None if solve_device is None else _resolve_solve_device(assembly_device, solve_device)
     out_vec, info = fixed_wake_geometry(
         op_mesh_g,
@@ -698,13 +706,20 @@ def differentiable_exact_panel_outlet(
         assembly_device=assembly_device,
         solve_device=eff_solve_dev,
         initial_state=init_state_g,
+        disks=disks,
+        disk_inflows=inflows,
         capture_adjoint_ctx=bool(capture_adjoint_ctx),
     )
     state_phys = out_vec[2:]  # [mu; gamma] with exact implicit adjoint
 
     mk_g = mesh_kernel(xyz_out_g, faces, device=device, dtype=torch.float64)
     u_g = torch.einsum("fkj,fk->fj", mk_g["basis_gradients"], state_phys[dofs])
+    if disks:
+        u_g = u_g + geom.disk_vel[0]
+        u_g = u_g - (u_g * geom.normals[0]).sum(-1, keepdim=True) * geom.normals[0]
     cp_g = 1.0 - (u_g * u_g).sum(dim=1)
+    if disks:
+        cp_g = cp_g + geom.disk_dcp0[0]
 
     cp_phys = cp_g / (beta * beta)
     u_e_phys = _gothert_velocity_to_physical(u_g, geom.normals[0], alpha_deg, m_val)
@@ -737,6 +752,8 @@ def differentiable_exact_panel_outlet(
             te_bot_face=seam_meta["te_bot_face"],
             te_pos_a=seam_meta["te_pos_a"].to(dtype=xyz.dtype),
             te_pos_b=seam_meta["te_pos_b"].to(dtype=xyz.dtype),
+            disk_vel=geom.disk_vel.to(dtype=xyz.dtype) if disks else None,
+            disk_dcp0=geom.disk_dcp0.to(dtype=xyz.dtype) if disks else None,
             te_comp_id=seam_meta["te_comp_id"],
             te_valid=seam_meta["te_valid"],
         )
@@ -786,6 +803,23 @@ def compute_exact_panel_load_gradients(
 
     # 1. Forward solve with detached adjoint context (zero double graph)
     xyz_in = torch.tensor(model.xyz[:v_in], dtype=torch.float64, device=work_dev)
+    if (forward_state or {}).get("disks"):
+        # The disk-free batched adjoint omits source and slipstream derivatives.
+        # Reuse the powered implicit solve and freeze the accepted disk inflow.
+        with torch.enable_grad():
+            xyz_in.requires_grad_(True)
+            geom, outlet, info = differentiable_exact_panel_outlet(
+                model, xyz_in, alpha_deg, mach=m_val, wake_mode=wake_mode,
+                max_nfev=eff_max_nfev, assembly_device=assembly_device,
+                solve_device=eff_solve_dev, forward_state=forward_state,
+                component_id=component_id, solver_config=scfg)
+            loads = integrate_surface_loads(outlet.cp, torch.zeros_like(outlet.u_e), geom, alpha_deg)["loads"][0]
+            reference = loads.new_tensor([forward_state[k] for k in ("CL", "CD_pressure", "CM_y")])
+            if not torch.allclose(loads.detach(), reference, atol=1e-5, rtol=1e-4):
+                raise ValueError("Powered gradient solve disagrees with forward airframe loads")
+            gradients = torch.stack([torch.autograd.grad(loads[k], xyz_in, retain_graph=k < 2)[0]
+                                     for k in range(3)])
+        return loads.detach().cpu(), gradients.detach().cpu(), dict(info, disk_inflow="frozen")
     with torch.no_grad():
         _, _, info = differentiable_exact_panel_outlet(
             model,

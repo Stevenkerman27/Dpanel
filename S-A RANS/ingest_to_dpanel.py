@@ -632,6 +632,9 @@ def ingest_sa_rans_results(
                     "symmetry_factor": 2.0,
                     "pure_airframe": not bool(case_meta.get("prop_active", False)),
                     "prop_active": bool(case_meta.get("prop_active", False)),
+                    # The prescribed disk model is incompressible. Use that same
+                    # panel condition for the paired off run, not for the RANS labels.
+                    **({"panel_mach": 0.0} if case_meta.get("prop_disks") else {}),
                     "dpanel_disks": case_meta.get("dpanel_disks", []) if case_meta.get("prop_active") else [],
                     "prop_disks": case_meta.get("prop_disks", []),
                     "convergence_tier": res["convergence_tier"],

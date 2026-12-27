@@ -82,11 +82,37 @@ class AeroCaseSpec:
     projected_surface: dict | None = None
     shape_gradient_target: bool = True
 
+    @property
+    def panel_mach(self) -> float:
+        """Explicit panel condition; paired incompressible runs retain the RANS Mach."""
+        return float((self.extra_meta or {}).get("panel_mach", self.mach))
+
+    @property
+    def disks(self):
+        from panel.actuator_disk import coerce_disks, disks_symmetry_error
+        meta = self.extra_meta or {}
+        disks = coerce_disks(meta.get("dpanel_disks"))
+        if bool(disks) != bool(meta.get("prop_active")) or disks_symmetry_error(disks):
+            raise ValueError("Powered case requires consistent symmetric actuator disk definitions")
+        return disks
+
+
+DISK_TEACHER = "direct_disk_wall_mean_v1"
+
 
 def valid_half_case(rec: dict) -> bool:
     """Shared input checks, independent of the panel solution's success."""
     xyz = rec.get("xyz")
-    if (rec.get("meta") or {}).get("prop_active"):
+    meta = rec.get("meta") or {}
+    if bool(meta.get("prop_active")) != bool(meta.get("dpanel_disks")):
+        return False
+    if meta.get("prop_active"):
+        prop = rec.get("propulsion") or {}
+        if (rec.get("disk_teacher") != DISK_TEACHER or rec.get("panel_mach") != 0.
+                or not prop.get("disks") or prop.get("coupling") not in ("one_way", "two_way")
+                or (prop["coupling"] == "two_way" and rec.get("wake_mode") == "fixed"
+                    and prop.get("coupling_converged") is not True)):
+            return False
         nf = len(rec["faces"])
         for key, shape in (("disk_vel", (nf, 3)), ("disk_dcp0", (nf,))):
             value = rec.get(key)
@@ -205,6 +231,8 @@ def case_content_signature(c: AeroCaseSpec, mesh_sha16: str, provenance=None) ->
         payload["tap_content_hash"] = str(c.tap_content_hash) if c.tap_content_hash is not None else None
     if c.extra_meta is not None:
         payload["extra_meta"] = c.extra_meta
+        if c.extra_meta.get("prop_active"):
+            payload["disk_teacher"] = DISK_TEACHER
     if not c.shape_gradient_target:
         payload["shape_gradient_target"] = False
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
@@ -479,7 +507,7 @@ def precompute_cases(
         if eff_wake_mode == "fixed":
             # Only the current group needs a dense factorization: inputs are
             # sorted by geometry and Mach before the sequential solve loop.
-            key = f"{key}|{float(spec.mach)!r}"
+            key = f"{key}|{spec.panel_mach!r}"
             if key not in op_cache_by_geom:
                 op_cache_by_geom.clear()
         if key in op_cache_by_geom:
@@ -605,7 +633,8 @@ def precompute_cases(
                 final_mesh, st_bf, _, _ = solve_exact_panel_outlet(
                     pmesh,
                     spec.alpha_deg,
-                    mach=spec.mach,
+                    mach=spec.panel_mach,
+                    disks=spec.disks,
                     wake_mode=eff_wake_mode,
                     iterations=eff_iters,
                     max_nfev=eff_max_nfev,
@@ -624,7 +653,7 @@ def precompute_cases(
                     _, g_xyz, _ = compute_exact_panel_load_gradients(
                         final_mesh,
                         spec.alpha_deg,
-                        mach=spec.mach,
+                        mach=spec.panel_mach,
                         wake_mode=eff_wake_mode,
                         max_nfev=max(eff_max_nfev, scfg.adjoint.max_nfev),
                         assembly_device=device,
@@ -636,6 +665,8 @@ def precompute_cases(
                         if tuple(g_xyz.shape) != (3, len(rec["xyz"]), 3):
                             raise ValueError("Backfill VJP shape mismatch")
                         rec["load_grad_xyz"] = g_xyz.to(torch.float32)
+                        if spec.disks:
+                            rec["disk_gradient_inflow"] = "frozen"
                         rec["has_valid_vjp"] = True
                         rec["vjp_seconds"] = float(time.perf_counter() - t_vjp)
                         changed = True
@@ -808,6 +839,7 @@ def precompute_cases(
             xyz, faces, m_sha, nbr, nmask, comp_id, pmesh, cur_sig, cp_rans, cf_rans, proj_diag, vtk_loads_vec, proj_loads_vec, panel_error = prepared
 
             t0 = time.perf_counter()
+            disks = c.disks
             if ((cp_rans is not None and not np.isfinite(cp_rans).all())
                     or (cf_rans is not None and not np.isfinite(cf_rans).all())):
                 raise ValueError("Non-finite RANS projection")
@@ -817,7 +849,8 @@ def precompute_cases(
                 final_mesh, st, surface, outlet = solve_exact_panel_outlet(
                     pmesh,
                     c.alpha_deg,
-                    mach=c.mach,
+                    mach=c.panel_mach,
+                    disks=disks,
                     wake_mode=eff_wake_mode,
                     iterations=eff_iters,
                     max_nfev=eff_max_nfev,
@@ -848,7 +881,7 @@ def precompute_cases(
 
                 panel_valid, fw_status, acc_details = panel_state_acceptance(st, eff_wake_mode)
             except (RuntimeError, ValueError) as exc:
-                if c.projected_surface is None or eff_wake_mode != TRAINING_WAKE_MODE:
+                if disks or c.projected_surface is None or eff_wake_mode != TRAINING_WAKE_MODE:
                     raise
                 # The source and the projection were independently audited.
                 # Never write a synthetic solver output when the teacher failed.
@@ -872,7 +905,7 @@ def precompute_cases(
                     _, g_xyz, _ = compute_exact_panel_load_gradients(
                         final_mesh,
                         c.alpha_deg,
-                        mach=c.mach,
+                        mach=c.panel_mach,
                         wake_mode=eff_wake_mode,
                         max_nfev=max(eff_max_nfev, scfg.adjoint.max_nfev),
                         assembly_device=device,
@@ -919,6 +952,7 @@ def precompute_cases(
                 "wake_mode": eff_wake_mode,
                 "alpha_deg": float(c.alpha_deg),
                 "mach": float(c.mach),
+                "panel_mach": c.panel_mach,
                 "reynolds": float(c.reynolds),
                 "alt_kft": float(c.alt_kft),
                 "ref_area": float(c.ref_area),
@@ -949,23 +983,13 @@ def precompute_cases(
                 record.update(cp_panel=cp_p, u_e_panel=ue_p, phi_panel=phi_p,
                               loads_panel=torch.tensor([st["CL"], st["CD_pressure"], st["CM_y"]],
                                                        dtype=torch.float32))
-            # Same airframe panel teacher for both states. The V5 head receives
-            # the slipstream separately; this is NOT a powered panel solution.
-            meta = c.extra_meta or {}
-            if meta.get("prop_active"):
-                from panel.neural.features import attach_actuator_disk_fields
-                from panel.actuator_disk import coerce_disks, disks_symmetry_error
-                disks = coerce_disks(meta.get("dpanel_disks") or ())
-                if not disks or disks_symmetry_error(disks):
-                    raise ValueError("Powered case requires symmetric actuator disk definitions")
-                if surface is None:
-                    from panel.neural import surface_geometry_from_xyz
-                    surface = surface_geometry_from_xyz(torch.from_numpy(xyz), torch.from_numpy(faces),
-                                                        ref_area=c.ref_area, ref_chord=c.ref_chord,
-                                                        ref_point=c.ref_point, symmetry_factor=2.)
-                conditioned = attach_actuator_disk_fields(surface, disks, c.alpha_deg)
+            if disks:
+                # Never synthesize a powered record from an airframe-only solve.
+                record.update(disk_teacher=DISK_TEACHER, propulsion=st["propulsion"])
+                if has_valid_vjp:
+                    record["disk_gradient_inflow"] = "frozen"
                 for key in ("disk_vel", "disk_dcp0"):
-                    values = getattr(conditioned, key)[0].detach().cpu().float()
+                    values = getattr(surface, key)[0].detach().cpu().float()
                     if not torch.isfinite(values).all():
                         raise ValueError(f"Invalid {key} for {c.case_name}")
                     record[key] = values

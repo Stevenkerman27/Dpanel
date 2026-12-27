@@ -235,10 +235,7 @@ def _eval_dpanel_conway_pair(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float]:
     """Run white-box DPanel P1 fixed-wake (M=0, Prop-Off & Conway Prop-On) sharing one Galerkin operator."""
     import torch
-    from panel.actuator_disk import ActuatorDisk
-    from panel.neural import build_panel_mesh, extract_panel_outlet_from_state
-    from panel.p1_galerkin_wall import assemble_galerkin_multi
-    from panel.p1_lifting_g2 import solve_multi
+    from panel.neural import build_panel_mesh, panel_state_acceptance, solve_exact_panel_outlet
 
     with np.load(npz_path, allow_pickle=False) as d:
         xyz = np.asarray(d["xyz"], dtype=np.float64)
@@ -256,13 +253,15 @@ def _eval_dpanel_conway_pair(
         symmetry=True,
         component_id=comp_id,
     )
-    ops = assemble_galerkin_multi(pmesh, order=3, assembly_device=dev, symmetry=True)
-    r_off = solve_multi(pmesh, alpha_deg, operators=ops, symmetry=True, mach=0.0, disks=())
-    disks = tuple(ActuatorDisk.from_dict(dk) for dk in dpanel_disks)
-    r_on = solve_multi(pmesh, alpha_deg, operators=ops, symmetry=True, mach=0.0, disks=disks)
-
-    g_off, out_off = extract_panel_outlet_from_state(pmesh, r_off, alpha_deg=alpha_deg, mach=0.0)
-    _g_on, out_on = extract_panel_outlet_from_state(pmesh, r_on, alpha_deg=alpha_deg, mach=0.0)
+    if not dpanel_disks:
+        raise ValueError("Missing active disk definitions")
+    options = dict(wake_mode="fixed", mach=0., assembly_device=dev, solve_device=dev, operator_cache={})
+    _, r_off, g_off, out_off = solve_exact_panel_outlet(pmesh, alpha_deg, **options)
+    _, r_on, _, out_on = solve_exact_panel_outlet(pmesh, alpha_deg, disks=dpanel_disks, **options)
+    for result in (r_off, r_on):
+        ok, status, _ = panel_state_acceptance(result, "fixed")
+        if not ok:
+            raise RuntimeError(status)
     centers = g_off.centers[0].detach().cpu().numpy()
     cp_off = out_off.cp[0].detach().cpu().numpy()
     cp_on = out_on.cp[0].detach().cpu().numpy()

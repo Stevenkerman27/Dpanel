@@ -208,7 +208,7 @@ def build_propon_pair_manifests(
             "mirror_spin": "counter" if sym == 1 else "none",
             "swirl": bool(sym == 1),
             "loading": "conway_elliptic",
-            "coupling": "one_way",
+            "coupling": "two_way",
         })
 
     def _make_manifest(tag: str, active: bool) -> dict[str, Any]:

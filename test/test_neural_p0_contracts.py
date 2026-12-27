@@ -62,6 +62,36 @@ def test_fixed_training_reuses_only_one_immutable_mesh_and_mach():
     assert len(cache) == 3
 
 
+def test_powered_shard_is_a_direct_panel_solution(tmp_path):
+    from tools.neural.precompute_engine import valid_panel_teacher
+
+    wing = _wing_4x4()
+    xyz, faces, _ = compact_surface_mesh(wing.xyz, wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0])
+    disk = dict(center=[-.3, .8, 0.], diameter=.8, CT=.25, CP=.30, J=.85,
+                spin=-1, dCT_dJ=-.22, dCP_dJ=-.18)
+    off = AeroCaseSpec("probe", "train", "off", "wing", 4., .15, 2.e6,
+                       lambda: (xyz, faces), ref_area=4., extra_meta={"panel_mach": 0.},
+                       shape_gradient_target=False)
+    on = replace(off, case_name="on", extra_meta={"prop_active": True, "dpanel_disks": [disk],
+                                                  "panel_mach": 0.}, shape_gradient_target=True)
+    precompute_cases([off, on], tmp_path, "train", dataset_config={}, device="cpu",
+                     compute_vjp=True, prefetch_workers=0)
+    recs = _load_shards(tmp_path / "shards/train", require_rans=False)
+    clean, powered = sorted(recs, key=lambda r: r["case_name"])
+    assert clean["mesh_sha16"] == powered["mesh_sha16"]
+    assert powered["mach"] == .15 and clean["panel_mach"] == powered["panel_mach"] == 0.
+    assert powered["propulsion"]["disks"][0]["CT"] > disk["CT"]
+    assert not torch.allclose(clean["cp_panel"], powered["cp_panel"])
+    torch.testing.assert_close(powered["cp_panel"],
+                               1 - powered["u_e_panel"].square().sum(-1) + powered["disk_dcp0"])
+    assert powered["has_valid_vjp"] and torch.isfinite(powered["load_grad_xyz"]).all()
+    assert not valid_panel_teacher(dict(powered, disk_teacher=None))
+    assert not valid_panel_teacher(dict(powered, propulsion=dict(powered["propulsion"],
+                                                                 coupling_converged=False)))
+    batch = _collate_cases([PrecomputedAeroDataset(recs)[i] for i in range(2)])
+    assert batch["geom"].disk_dcp0.abs().max() > 0
+
+
 def test_audited_rans_survives_broken_panel_mesh_without_fake_teacher(tmp_path, monkeypatch):
     from panel.neural.rans_config import load_rans_mesh_smoothing_config
     from tools.neural import precompute_engine as engine

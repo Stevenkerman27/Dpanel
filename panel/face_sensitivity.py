@@ -63,6 +63,8 @@ def face_sensitivity(mesh, alpha, *, kutta="pressure", device="cpu", solve_devic
         st = solve_multi(op_mesh, alpha, kutta=kutta, assembly_device=device,
                          device=solve_device or "cpu", disks=disk_tuple)
         prop = st.get("propulsion") or {}
+        if not prop.get("coupling_converged"):
+            raise ValueError("Cannot freeze an unconverged actuator disk inflow")
         if prop.get("disks"):
             disk_inflows = [d["u_inflow"] for d in prop["disks"]]
     mirror = mirror_indices(op_mesh.xyz, op_mesh.reference_chord*1e-9)
