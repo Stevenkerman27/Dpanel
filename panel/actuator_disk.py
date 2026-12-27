@@ -230,6 +230,8 @@ class ActuatorDisk:
         cp_curve = _normalize_curve(self.cp_curve, "cp_curve")
         dCT_dJ = None if self.dCT_dJ is None else float(self.dCT_dJ)
         dCP_dJ = None if self.dCP_dJ is None else float(self.dCP_dJ)
+        if any(v is not None and not math.isfinite(v) for v in (dCT_dJ, dCP_dJ)):
+            raise ValueError("Performance slopes must be finite")
         if (ct_curve is not None or cp_curve is not None or dCT_dJ is not None or dCP_dJ is not None) and J_val is None:
             raise ValueError("J (or rpm + vinf) is required when performance curves or slopes are specified")
 
@@ -818,13 +820,16 @@ def _disk_operating_tensors(disk: ActuatorDisk, freestream: torch.Tensor,
     delta_x = disk.edge_smoothing * radius
 
     u_in_vec = freestream if inflow is None else inflow.to(device=device, dtype=DTYPE)
-    u_a_inf = torch.clamp((freestream * axis).sum(), min=0.05)
-    u_a_in = torch.clamp((u_in_vec * axis).sum(), min=0.05)
-    u_perp_in = u_in_vec - (u_in_vec * axis).sum() * axis
+    u_a_in = (u_in_vec * axis).sum()
+    if not bool(torch.isfinite(u_a_in) & (u_a_in >= 0)):
+        raise ValueError("Actuator disk requires finite, nonnegative axial inflow")
+    u_perp_in = u_in_vec - u_a_in * axis
 
     J_nom = (ov["J"].to(device=device, dtype=DTYPE) if "J" in ov
              else (None if disk.J is None else torch.tensor(disk.J, dtype=DTYPE, device=device)))
-    J_eff = None if J_nom is None else J_nom * (u_a_in / u_a_inf)
+    # J_nom = V_inf/(nD); velocities are in units of V_inf. Dividing by
+    # cos(incidence) here would cancel the effect of a tilted disk.
+    J_eff = None if J_nom is None else J_nom * u_a_in
 
     if "Tc" in ov:
         Tc = ov["Tc"].to(device=device, dtype=DTYPE)
@@ -878,7 +883,7 @@ def _disk_operating_tensors(disk: ActuatorDisk, freestream: torch.Tensor,
     I_1 = basis["I_1"]
     I_2 = basis["I_2"]
     disc = torch.clamp((I_1 * u_a_in) ** 2 + I_2 * Tc, min=0.04 * (I_1 * u_a_in) ** 2)
-    c_w = Tc / (2.0 * (I_1 * u_a_in + torch.sqrt(disc)))
+    c_w = Tc / (2.0 * (I_1 * u_a_in + torch.sqrt(disc)).clamp_min(1e-30))
 
     area_disk = math.pi * radius * radius
     area_ann = torch.clamp(math.pi * (radius * radius - hub_radius * hub_radius), min=1e-30)

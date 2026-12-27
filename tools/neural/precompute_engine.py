@@ -97,7 +97,7 @@ class AeroCaseSpec:
         return disks
 
 
-DISK_TEACHER = "direct_disk_wall_mean_v1"
+DISK_TEACHER = "direct_disk_wall_mean_axial_v2"
 
 
 def valid_half_case(rec: dict) -> bool:

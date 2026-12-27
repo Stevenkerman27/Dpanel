@@ -67,6 +67,16 @@ def main():
                                      round(d["power"], 5)) for d in r["disks"]])
     if not all(r["accepted"] for rows in results.values() for r in rows.values()):
         raise SystemExit("One or more installation solves were not accepted")
+    # Independent controls on this geometry and descending CT(J) curve.
+    # No assumed minimum lift increment or ranking of marginal tip placements.
+    for span in args.span:
+        if {"tractor", "pusher", "tandem"}.issubset(args.case):
+            front, rear = results[f"tandem_{span}"]["two_way"]["disks"]
+            tractor = results[f"tractor_{span}"]["two_way"]["disks"][0]
+            pusher = results[f"pusher_{span}"]["two_way"]["disks"][0]
+            for paired, isolated in ((front, tractor), (rear, pusher)):
+                if not (paired["u_axial_in"] > isolated["u_axial_in"] and paired["CT"] < isolated["CT"]):
+                    raise SystemExit(f"Missing mutual induction at {paired['name']} (span={span})")
 
 
 if __name__ == "__main__":

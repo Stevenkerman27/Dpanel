@@ -128,6 +128,7 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 ### 推进器作动盘接口（`panel/actuator_disk.py`）
 
 - 固定尾迹仅 M=0，正半模使用镜像对转。盘环不得穿入实体，允许穿过尾迹；不支持与 Web 自适应加密同时开启。双向模式以盘面外来速度的面积平均更新工作点，含其他盘及镜像、排除自身。固定 CT/Tc 不会自动调推力；要模拟定转速桨对入流的响应，请给 CT、CP、J 和对应曲线或斜率。无旋喷流不计算轴扭矩，功率是理想动量估计。
+- 桨盘速度以自由流速度归一。名义 J = V∞/(nD) 用于推力和扭矩归一化；轴向 J_eff = J × (u_in · axis) 用于双向性能表或斜率，斜率以 J 为基点。单向指定 CT/CP 保持不变。反向入流不在模型范围内。带盘分片须有直接求解版本、盘工作点与面平均场，调试读取也拒绝历史叠加场。
 - `propulsion.coupling_converged` 表示**返回工作点**的最大逐盘未松弛速度残差是否满足 `coupling_tol`。外部冻结入流不视为自洽解。仅当双向迭代和壁面求解均通过时才可用作教师。形状伴随冻结盘入流，不含外层固定点导数。
 - 滑流沿指定盘轴，按外来入流均值反馈；不能解析桨盘分区负荷、滑流弯折/收缩、翼后黏性亏损或叶片脉动。位置检查命令：`python -m tools.verify_disk_positions --workers 3 --out runs/verification/actuator_disk/positions.json`；可追加 `--case tractor pusher tandem --span 12 16 24 32` 比较展向网格。
 

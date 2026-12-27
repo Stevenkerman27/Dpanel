@@ -212,6 +212,11 @@ def _load_shards(
 
             conv, panel_valid = _record_panel_valid(rec)
             meta = rec.get("meta") or {}
+            # Relaxing convergence for diagnostics cannot turn an old, post-hoc
+            # slipstream into a directly solved powered teacher.
+            if (meta.get("prop_active") or meta.get("dpanel_disks")) and not valid_half_case(rec):
+                stats["rejected_status"] = int(stats["rejected_status"]) + 1
+                continue
             gates = meta.get("gates") or {}
             unpaired = (
                 direct_rans and not conv and rec.get("dataset") == "multiwing_sa_rans"

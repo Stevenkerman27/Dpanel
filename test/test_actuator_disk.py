@@ -209,6 +209,29 @@ def test_half_mesh_counter_rotating_symmetry_matches_full_mesh():
     assert abs(sym_res["propulsion"]["CD_prop"] - full_res["propulsion"]["CD_prop"]) < 1e-12
 
 
+def test_tilted_disk_uses_axial_speed_for_performance_but_freestream_for_thrust_scale():
+    from panel.actuator_disk import summarize_propulsion
+
+    disk = ActuatorDisk(center=(0., .8, 0.), axis=(.8, 0., .6), diameter=.5,
+                        rpm=3000., vinf=20., CT=.2, CP=.25, dCT_dJ=-.1,
+                        cp_curve=((.6, .3), (.8, .25)))
+    def point(velocity):
+        return summarize_propulsion(
+            [disk], torch.tensor([1., 0., 0.]), torch.tensor([0., 0., 1.]), 4., 1.,
+            torch.zeros(3), symmetry=True, inflows=[torch.tensor(velocity, dtype=torch.float64)]*2,
+        )["disks"][0]
+
+    # Same 16 m/s normal component, different tangential component.
+    for velocity in ([1., 0., 0.], [.64, 0., .48]):
+        row = point(velocity)
+        assert row["J_eff"] == pytest.approx(16. / (50. * .5))
+        assert row["CT"] == pytest.approx(.216)
+        assert row["CP"] == pytest.approx(.29)
+        assert row["Tc"] == pytest.approx(8 * .216 / (math.pi * .8**2))
+    with pytest.raises(ValueError, match="axial inflow"):
+        point([-1., 0., 0.])
+
+
 def test_two_way_coupling_senses_wing_blockage_and_upwash():
     mesh = _make_symmetric_wing(chord_panels=6, span_panels=8, span=4.0, chord=1.0, camber=0.02)
     base_kwargs = dict(
