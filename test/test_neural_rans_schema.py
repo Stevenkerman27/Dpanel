@@ -32,7 +32,7 @@ from tools.neural.unified_db import UNIFIED_SCHEMA
 def test_default_rans_config_loads_and_matches_schema():
     cfg = load_rans_mesh_smoothing_config()
     assert cfg.schema == RANS_MESH_SMOOTHING_SCHEMA_ID
-    assert cfg.config_version == "rans_smoothing_v15"
+    assert cfg.config_version == "rans_smoothing_v17"
     assert cfg.projection.projection_version == "dual_p1_conservative_v8"
     assert cfg.projection.k_nearest == 12
     assert cfg.projection.normal_weight == pytest.approx(0.15)
@@ -42,7 +42,7 @@ def test_default_rans_config_loads_and_matches_schema():
     assert cfg.taps.max_dist_chord_frac == pytest.approx(0.06)
     assert cfg.taps.section_tap_stride == 2
     sm = cfg.surface_meshing
-    assert sm.mesher_version == "gmsh5_exposed_skin_v15"
+    assert sm.mesher_version == "gmsh5_exposed_skin_v17"
     assert sm.engine == "gmsh5_unified_geom"
     assert sm.half_model is True
     assert sm.base_target_faces == 1350
@@ -333,7 +333,9 @@ def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
         encoding="utf-8",
     )
 
-    def _run_sample(ds_key: str) -> dict:
+    empty_surr_root = tmp_path / "models" / "empty_panel_surrogate"
+
+    def _run_sample(ds_key: str, surr_root_override: Path | None = None) -> dict:
         proc = subprocess.run(
             [
                 sys.executable,
@@ -347,6 +349,8 @@ def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
                 str(mp),
                 "--models-root",
                 str(models_root),
+                "--surrogate-models-root",
+                str(surr_root_override if surr_root_override is not None else empty_surr_root),
                 "--seed",
                 "0",
             ],
@@ -386,3 +390,67 @@ def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
     assert len(pt["fields"]["taps_3d"]["xyz"]) == 2
     assert len(pt["fields"]["taps_3d"]["mach_true"]) == 2
     assert pt["metrics"]["tap_rmse_head"] is not None
+    # When no surrogate checkpoint exists, backend falls back gracefully to Exact only
+    assert pd["available_head_inputs"] == ["exact"]
+    assert pd["mode_outputs"]["fast"] is None
+    assert pd["surrogate_info"] is None
+
+    # Attach a compatible panel_surrogate checkpoint (one_fold_overfit, non-OOF) and verify dual-mode output
+    from panel.neural import PanelSurrogateNet
+
+    surr_root = tmp_path / "models" / "panel_surrogate"
+    surr_dir = surr_root / "20261224_track1_v3_fold0_overfit"
+    surr_dir.mkdir(parents=True)
+    surr = PanelSurrogateNet(width=16, edge_width=8, heads=2, layers=1, slices=(4,), feature_version="v3")
+    hyb_s = HybridAeroModel(corr, panel_surrogate=surr).eval()
+    hyb_s.fast_trust_monitor.fit(torch.randn(16, hyb_s.fast_trust_monitor.feature_dim))
+    torch.save(
+        {
+            "schema": "dpanel_p3_surrogate_v2",
+            "model_config": surr.config,
+            "panel_surrogate": surr.state_dict(),
+            "fast_trust_monitor": hyb_s.fast_trust_monitor.state_dict(),
+            "cv_mode": "one_fold_overfit",
+            "cv_fold": 0,
+            "best_epoch": 3,
+        },
+        surr_dir / "best.pt",
+    )
+    proc_dual = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tools.neural.sample_dataset_case",
+            "--mode",
+            "full",
+            "--dataset",
+            "blendednet",
+            "--manifest",
+            str(mp),
+            "--models-root",
+            str(models_root),
+            "--surrogate-models-root",
+            str(surr_root),
+            "--seed",
+            "0",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    sd = proc_dual.stdout.index("__JSON_START__") + len("__JSON_START__")
+    ed = proc_dual.stdout.index("__JSON_END__")
+    p_dual = json.loads(proc_dual.stdout[sd:ed].strip())
+    assert p_dual["available_head_inputs"] == ["exact", "fast"]
+    assert p_dual["case_info"]["has_surrogate"] is True
+    assert p_dual["surrogate_info"]["is_oof"] is False
+    assert p_dual["surrogate_info"]["cv_mode"] == "one_fold_overfit"
+    assert p_dual["surrogate_info"]["vs_panel"]["cp_rmse_vs_panel"] is not None
+    fast_out = p_dual["mode_outputs"]["fast"]
+    assert fast_out is not None
+    assert len(fast_out["fields"]["cp"]) == nf_half
+    assert len(fast_out["fields"]["cp_rans_head"]) == nf_half
+    assert np.isfinite(fast_out["fields"]["cp"]).all()
+    assert np.isfinite(fast_out["fields"]["cp_rans_head"]).all()
+    assert fast_out["guards"]["trust_monitor_calibrated"] is True
+    assert fast_out["loads"]["rans_head"]["CL"] is not None

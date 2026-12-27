@@ -2,6 +2,22 @@
 
 更新：2026-12-27。本目录存放 `AphynityCorrectionNet` 与对照基线 `DirectAeroNet` 的所有训练实验权重（`best.pt`）、指标（`metrics.json`）、日志（`train.log`）与可视化图表（`*.png`）。
 
+## 20261227_v17_conformal_le_and_m0_teacher · 纯几何内腔剔除、共形前缘加密与 `panel_mach = 0.0` 教师
+
+在独立提交 UAV-AID 预览重构与短弦翼网格修复（`abe4913`，`876/876` 机翼通过）后，针对 COCOANet 贯通涵道拓扑（`364/401 = 90.8%` 完整贯通，仅 `37/401` 封闭/夹捏如 `cocoa_1556`）、前缘锯齿与压缩性负压拒收落地 **Upgrade 1 + Upgrade 2A**（配置版本 `rans_smoothing_v17` / `gmsh5_exposed_skin_v17`）：
+
+- **纯几何内腔剔除与连续根部桥接**（[skin_mesh.py](../../panel/skin_mesh.py)、[automatic_wake.py](../../panel/automatic_wake.py)）：使用 72 向 Golden-spiral 球面光线可见性（`sky_full < 0.28` 或 `sky_up < 0.24`）剔除涵道内壁与环形喷口唇边，零结构化 CAD/部件标签；`_root_cut` 放宽至局部弦长窗口与 `n_x > -0.30`；`_aft_bridge` 同步评估背/腹两侧并按 `arc + 1.8·max|Δx|` 择优。
+- **拓扑不变共形前缘二分加密（`skin_conformal_le`）**：替换易在分区边界自交的 PyMeshLab `selectedonly=True` 分区重划网（旧版仅 `13/60` 成功），改为在通过校验的全局网格上预清理 `y=0` 微耳，再沿薄翼前缘鼻部（`n_x < -0.40`）执行 2 轮纯 NumPy Rivara 最长边共形二分 + 守卫投影与切向松弛 + 自交回滚。合成翼身算例中机身面数不变（`819→825`），前缘/翼内中位面积比 `0.329`、前缘/机身面积比 `0.073`。
+- **`panel_mach = 0.0` 不可压固定尾迹先验**（[exact_bridge.py](../../panel/neural/exact_bridge.py)、[precompute_engine.py](../../tools/neural/precompute_engine.py)、[backbones.py](../../panel/neural/backbones.py)）：Track 1 固定尾迹默认按 `panel_mach = 0.0` 求解（单几何跨全部马赫/迎角复用 1 次矩阵分解），真实 `mach` 完整输入修正头 $F_a$；`PanelSurrogateNet` 支持 `incompressible_prior=True`。
+
+**`.58` 实测验收（RTX PRO 6000 GPU 1，`--workers 4`，零旧缓存）**：
+1. **COCOANet 60 架分层审计**：`60/60` 拓扑守恒且 `max_ar ≤ 30`，**`56/60 (93.3%)` `skin_conformal_le`**（`4/60` 安全回退 `skin_isotropic`），中位 `3206` 面、`p95_ar = 3.15`、中位耗时 `8.25 s`。`cocoa_1571` 最小 `Cp` 由 `-24.46 → -4.51`（上翼面 `p1Cp = -1.99`，前缘 `n=294` 区间 `[-2.77, +0.28]`），`cocoa_2265` 由 `-24.58 → -4.38`（`p1Cp = -2.05`）；主翼与尾翼均恢复全展向连续尾迹（`[-6.35, 6.35]` 与 `[-8.14, 8.14]`），环形喷口假尾迹清零。
+2. **多翼 `freeAss` 零误剔除抽查**：`box_joined_wing`、`twin_boom_bridge`、`three_surface_layout`、`t_tail_layout` **`4/4`** 通过（`2354–3522` 面，`max_ar = 14.4–25.4`），外部升力尾迹全部保留。
+3. **无缓存 `v17` 267 例批量试点（Benchmark C，`fixed_batch_readiness_v17_m0`，折 0 & 2，未启 VJP）**：**`267/267 (100.0%)` `fixed_completed`**，总耗时 **`215.6 s`**（旧版 `161/267`，`362.1 s`）：BlendedNet `123/148 → 148/148`、COCOANet `28/40 → 40/40`、Double-Delta `0/27 → 27/27`、MF-VortexNet `7/39 → 39/39`、OptiWing3D `3/13 → 13/13`。抽查分片确认真实使用新网格（`cocoa_704=3195f`、`cocoa_790=3293f`、`cocoa_2239=3468f`、`cocoa_2283=3012f`，`panel_mach=0.0` 且保留真实 `mach`）。
+4. **跨网格扰动稳定性（Benchmark B，`cocoa_stability_v17_m0.json`，7 架 × 3 档 × 2 改形，`M=0.0`）**：**`42/42`** 有限通过；`cocoa_704`、`790`、`1571`、`2265` 达成 **`12/12`** 全展向连续桥接与物理一致响应（`ΔCL > 0`、`ΔCM_y < 0`）；全集 21 对为 `ΔCL > 0: 17/21`、`ΔCM_y < 0: 18/21`（`r0=21/21`、`r1=20/21` 全展向）。**已知剩余边界**：`cocoa_150`（`0.9/0.8` 档）、`cocoa_158`（`0.9` 档 `skin_isotropic` 回退）与封闭涵道离群例 `cocoa_1556` 在独立重划网间仍发生偶发根桥切换。
+
+**全量 5 折 `16,747` 例生产仍保持暂停，待用户审阅确认后启动。**
+
 ## 20261227_fixed_batch_readiness · 固定尾迹批量试点
 
 `.58` 的 `fixed_batch_readiness/pilot1` 使用 `tools.neural.build_track1_cv5` 正式入口，冻结清单，限制每折几何实体数（`--max-geometries-per-fold 15`），折 0、4 个制标进程和 4 个网格准备进程。没有启用形状梯度。RTX PRO 6000 GPU 1 端到端 362.1 s（含建网、投影、失败、写盘），82/113 可作为固定尾迹教师。原分母分布：BlendedNet 66/78，COCOANet 14/20，OptiWing3D 2/6，Double-Delta 0/9；最后一个来源仅涉及一架。此折无 MF-VortexNet。约 815 条有效样本/小时；把 113 个候选的进度直接换算到 16,747 个候选约 15 小时，不代表更稀疏几何、更难算例及代理梯度的总工期。31 个失败都由绝对压力检查判定，原 RANS 标签和拒收状态仍留在诊断中。例如双三角翼该架的最强吸力 $C_p=-82\ldots-241$，升力误差约 −0.14 至 −0.22，力矩误差约 +0.23 至 +0.44，不能靠忽略个别面把该几何计为有效。压力门槛只检查绝对压力为正，不是失速或跨声速模型，也不充当白盒精度判据。

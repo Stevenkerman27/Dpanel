@@ -1067,6 +1067,7 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
 
     alphas = torch.zeros((bsz,), dtype=torch.float32)
     machs = torch.zeros((bsz,), dtype=torch.float32)
+    panel_machs = torch.zeros((bsz,), dtype=torch.float32)
     reynolds = torch.zeros((bsz,), dtype=torch.float32)
     case_names: list[str] = []
     geom_names: list[str] = []
@@ -1203,6 +1204,7 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
 
         alphas[b] = float(item["alpha_deg"])
         machs[b] = float(item["mach"])
+        panel_machs[b] = float(item.get("panel_mach", item["mach"]))
         reynolds[b] = float(item["reynolds"])
 
     geom = SurfaceGeometry(
@@ -1253,6 +1255,7 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         "targets": targets,
         "alpha_deg": alphas,
         "mach": machs,
+        "panel_mach": panel_machs,
         "reynolds": reynolds,
         "case_names": case_names,
         "geom_names": geom_names,
@@ -1303,6 +1306,7 @@ def _to_device(batch: dict, device: torch.device) -> dict:
         "targets": targets_d,
         "alpha_deg": batch["alpha_deg"].to(device),
         "mach": batch["mach"].to(device),
+        "panel_mach": batch.get("panel_mach", batch["mach"]).to(device),
         "reynolds": batch["reynolds"].to(device),
         "case_names": batch.get("case_names", []),
         "geom_names": batch.get("geom_names", []),

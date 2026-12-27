@@ -71,7 +71,7 @@ def _fit_surrogate_normalizers(model: PanelSurrogateNet, loader: DataLoader, dev
         g = b["geom"]
         valid = g.valid
         geom_g, geom_feat, inviscid_cond, alpha_g_deg, beta = model.build_surrogate_inputs(
-            g, b["alpha_deg"], b["mach"]
+            g, b["alpha_deg"], b.get("panel_mach", b["mach"])
         )
         cond_exp = inviscid_cond[:, None, :].expand(-1, geom_feat.shape[1], -1)
         x_raw = torch.cat((geom_feat, cond_exp), dim=-1)[valid].double()
@@ -151,7 +151,7 @@ def _surrogate_loss(
         xyz_req = None
         g = batch["geom"]
 
-    pred, bal = model(g, batch["alpha_deg"], batch["mach"], return_balance=True)
+    pred, bal = model(g, batch["alpha_deg"], batch.get("panel_mach", batch["mach"]), return_balance=True)
     tgt = batch["outlet"]
 
     w = g.areas * g.valid.float()
@@ -250,7 +250,7 @@ def evaluate_surrogate(model: PanelSurrogateNet, loader: DataLoader, device: tor
             with torch.enable_grad():
                 xyz_req = b["xyz"].detach().requires_grad_(True)
                 g = _build_diff_geom(b, xyz_req)
-                pred = model(g, b["alpha_deg"], b["mach"], return_balance=False)
+                pred = model(g, b["alpha_deg"], b.get("panel_mach", b["mach"]), return_balance=False)
                 zero_cf = torch.zeros_like(pred.u_e)
                 p_l = integrate_surface_loads(pred.cp, zero_cf, g, b["alpha_deg"])
                 g_list = []
@@ -283,7 +283,7 @@ def evaluate_surrogate(model: PanelSurrogateNet, loader: DataLoader, device: tor
         else:
             with torch.no_grad():
                 g_eval = b["geom"]
-                pred = model(g_eval, b["alpha_deg"], b["mach"], return_balance=False)
+                pred = model(g_eval, b["alpha_deg"], b.get("panel_mach", b["mach"]), return_balance=False)
                 zero_cf = torch.zeros_like(pred.u_e)
                 p_l = integrate_surface_loads(pred.cp, zero_cf, g_eval, b["alpha_deg"])
                 pred_cp, pred_ue = pred.cp, pred.u_e
@@ -366,7 +366,7 @@ def fit_fast_trust_monitor(
     for raw in train_loader:
         b = _to_device(raw, device)
         bsz = int(b["alpha_deg"].shape[0])
-        outlet_fa = hybrid.panel_surrogate(b["geom"], b["alpha_deg"], b["mach"], return_balance=False)
+        outlet_fa = hybrid.panel_surrogate(b["geom"], b["alpha_deg"], b.get("panel_mach", b["mach"]), return_balance=False)
         d = build_derived_features(
             b["geom"], outlet_fa, b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
         )
@@ -569,7 +569,19 @@ def main() -> None:
     )
 
     slices = (16, 8) if args.layers == 2 else tuple([16] * args.layers)
-    use_gw = (args.feature_version in ("v4", "v5")) if args.gothert_wrapper is None else bool(args.gothert_wrapper)
+    all_incomp_panel = bool(train_recs) and all(
+        abs(float(r.get("panel_mach", r["mach"]))) <= 1e-8 for r in train_recs
+    )
+    use_gw = (
+        False
+        if all_incomp_panel
+        else ((args.feature_version in ("v4", "v5")) if args.gothert_wrapper is None else bool(args.gothert_wrapper))
+    )
+    use_incomp_prior = (
+        (not use_gw)
+        and (args.feature_version in ("v3", "v4", "v5"))
+        and all_incomp_panel
+    )
     model = PanelSurrogateNet(
         width=args.width,
         heads=args.heads,
@@ -580,6 +592,7 @@ def main() -> None:
         include_normal_dot=(not args.no_normal_dot) if args.use_k3 else False,
         feature_version=args.feature_version,
         gothert_wrapper=use_gw,
+        incompressible_prior=use_incomp_prior,
     ).to(dev)
     _fit_surrogate_normalizers(model, fit_loader, dev)
 

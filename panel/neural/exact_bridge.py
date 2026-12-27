@@ -154,7 +154,7 @@ def panel_state_acceptance(state: dict, wake_mode: str) -> tuple[bool, str, dict
     raise ValueError(f"Unsupported wake_mode {wake_mode!r}; expected 'fixed', 'free_filament', or 'free_sheet'")
 
 
-FIXED_TEACHER_FIELD_POLICY = "positive_absolute_pressure_v1"
+FIXED_TEACHER_FIELD_POLICY = "incompressible_prior_v2"
 
 
 def panel_teacher_acceptance(
@@ -174,14 +174,17 @@ def panel_teacher_acceptance(
         return False, "invalid_teacher_outlet", details
     if float(cp.abs().max()) > 500.0:  # keep the existing numerical blow-up check
         return False, "invalid_teacher_outlet", details
-    if ok and wake_mode == "fixed" and mach > 0.0:
-        ratio = static_pressure_ratio(cp, mach)
-        outside = ratio <= 0.0
-        area = geom.areas[geom.valid]
-        details.update(field_policy=FIXED_TEACHER_FIELD_POLICY, min_pressure_ratio=float(ratio.min()),
-                       nonpositive_pressure_area_fraction=float(area[outside].sum() / area.sum()))
-        if bool(outside.any()):
-            return False, "fixed_nonphysical_pressure", details
+    if ok and wake_mode == "fixed":
+        if mach > 0.0:
+            ratio = static_pressure_ratio(cp, mach)
+            outside = ratio <= 0.0
+            area = geom.areas[geom.valid]
+            details.update(field_policy=FIXED_TEACHER_FIELD_POLICY, min_pressure_ratio=float(ratio.min()),
+                           nonpositive_pressure_area_fraction=float(area[outside].sum() / area.sum()))
+            if bool(outside.any()):
+                return False, "fixed_nonphysical_pressure", details
+        else:
+            details.update(field_policy=FIXED_TEACHER_FIELD_POLICY)
     return ok, status, details
 
 

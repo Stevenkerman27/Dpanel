@@ -43,7 +43,7 @@ from panel.neural import (
     project_surface_rans_to_panel,
     solve_exact_panel_outlet,
 )
-from panel.neural.exact_bridge import FIXED_TEACHER_FIELD_POLICY, panel_teacher_acceptance
+from panel.neural.exact_bridge import FIXED_TEACHER_FIELD_POLICY, panel_state_acceptance, panel_teacher_acceptance
 
 # Training uses Track 1. Free-wake solves remain available for independent studies.
 TRAINING_WAKE_MODE = "fixed"
@@ -85,8 +85,8 @@ class AeroCaseSpec:
 
     @property
     def panel_mach(self) -> float:
-        """Explicit panel condition; paired incompressible runs retain the RANS Mach."""
-        return float((self.extra_meta or {}).get("panel_mach", self.mach))
+        """Explicit panel condition; fixed-wake teachers default to incompressible 0.0 while retaining RANS Mach."""
+        return _effective_panel_mach(self, TRAINING_WAKE_MODE)
 
     @property
     def disks(self):
@@ -96,6 +96,14 @@ class AeroCaseSpec:
         if bool(disks) != bool(meta.get("prop_active")) or disks_symmetry_error(disks):
             raise ValueError("Powered case requires consistent symmetric actuator disk definitions")
         return disks
+
+
+def _effective_panel_mach(spec: AeroCaseSpec, wake_mode: str) -> float:
+    """Resolve panel-solver Mach for a case/wake mode (fixed-wake teacher defaults to 0.0)."""
+    meta = spec.extra_meta or {}
+    if "panel_mach" in meta:
+        return float(meta["panel_mach"])
+    return 0.0 if str(wake_mode) == "fixed" else float(spec.mach)
 
 
 DISK_TEACHER = "direct_disk_wall_mean_axial_v2"
@@ -310,7 +318,7 @@ def precompute_config_fingerprint(
         "wake_chords": round(float(eff_wake_chords), 6),
     }
     if eff_wake_mode == TRAINING_WAKE_MODE:
-        payload["fixed_wake_mirror_bridge_policy"] = "exclusive_continuations_local_root_v2"
+        payload["fixed_wake_mirror_bridge_policy"] = "raw_exterior_te_and_root_v3"
         payload["te_sampling_policy"] = "paired_incident_edges_v1"
         payload["fixed_teacher_field_policy"] = FIXED_TEACHER_FIELD_POLICY
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
@@ -520,8 +528,8 @@ def precompute_cases(
         key = _geom_key(spec)
         if eff_wake_mode == "fixed":
             # Only the current group needs a dense factorization: inputs are
-            # sorted by geometry and Mach before the sequential solve loop.
-            key = f"{key}|{spec.panel_mach!r}"
+            # sorted by geometry and effective panel Mach before the sequential solve loop.
+            key = f"{key}|{_effective_panel_mach(spec, eff_wake_mode)!r}"
             if key not in op_cache_by_geom:
                 op_cache_by_geom.clear()
         if key in op_cache_by_geom:
@@ -651,10 +659,11 @@ def precompute_cases(
                 _, _, _, _, _, _, pmesh, provenance, _ = _get_geom_bundle(spec)
                 if pmesh is None:
                     continue
+                p_mach_bf = _effective_panel_mach(spec, eff_wake_mode)
                 final_mesh, st_bf, _, _ = solve_exact_panel_outlet(
                     pmesh,
                     spec.alpha_deg,
-                    mach=spec.panel_mach,
+                    mach=p_mach_bf,
                     disks=spec.disks,
                     wake_mode=eff_wake_mode,
                     iterations=eff_iters,
@@ -674,7 +683,7 @@ def precompute_cases(
                     _, g_xyz, _ = compute_exact_panel_load_gradients(
                         final_mesh,
                         spec.alpha_deg,
-                        mach=spec.panel_mach,
+                        mach=p_mach_bf,
                         wake_mode=eff_wake_mode,
                         max_nfev=max(eff_max_nfev, scfg.adjoint.max_nfev),
                         assembly_device=device,
@@ -712,8 +721,8 @@ def precompute_cases(
             existing_shards=existing_shards,
         )
 
-    # Group pending cases by (geom, mach, alpha) to maximize operator_cache hits across alpha.
-    pending.sort(key=lambda c: (c.geom_name, round(float(c.mach), 6), float(c.alpha_deg), c.case_name))
+    # Group pending cases by (geom, effective panel_mach, alpha) to maximize operator_cache hits across alpha/Mach.
+    pending.sort(key=lambda c: (c.geom_name, round(_effective_panel_mach(c, eff_wake_mode), 6), float(c.alpha_deg), c.case_name))
     print(
         f"[precompute:{split}] fp={expected_fp['fingerprint']} solver={scfg.solver_code_version} "
         f"core_mode={scfg.vortex_core.core_mode} total={len(cases)}, "
@@ -867,10 +876,11 @@ def precompute_cases(
             try:
                 if pmesh is None:
                     raise ValueError(panel_error)
+                p_mach = _effective_panel_mach(c, eff_wake_mode)
                 final_mesh, st, surface, outlet = solve_exact_panel_outlet(
                     pmesh,
                     c.alpha_deg,
-                    mach=c.panel_mach,
+                    mach=p_mach,
                     disks=disks,
                     wake_mode=eff_wake_mode,
                     iterations=eff_iters,
@@ -890,7 +900,7 @@ def precompute_cases(
                     else None
                 )
                 panel_valid, fw_status, acc_details = panel_teacher_acceptance(
-                    st, eff_wake_mode, surface, outlet, mach=c.panel_mach)
+                    st, eff_wake_mode, surface, outlet, mach=p_mach)
                 if not panel_valid and fw_status in ("invalid_teacher_outlet", "fixed_nonfinite", "free_nonfinite"):
                     cp_p = ue_p = phi_p = None  # never serialize invalid tensor payloads
             except (RuntimeError, ValueError) as exc:
@@ -918,7 +928,7 @@ def precompute_cases(
                     _, g_xyz, _ = compute_exact_panel_load_gradients(
                         final_mesh,
                         c.alpha_deg,
-                        mach=c.panel_mach,
+                        mach=p_mach,
                         wake_mode=eff_wake_mode,
                         max_nfev=max(eff_max_nfev, scfg.adjoint.max_nfev),
                         assembly_device=device,
@@ -965,7 +975,7 @@ def precompute_cases(
                 "wake_mode": eff_wake_mode,
                 "alpha_deg": float(c.alpha_deg),
                 "mach": float(c.mach),
-                "panel_mach": c.panel_mach,
+                "panel_mach": _effective_panel_mach(c, eff_wake_mode),
                 "reynolds": float(c.reynolds),
                 "alt_kft": float(c.alt_kft),
                 "ref_area": float(c.ref_area),

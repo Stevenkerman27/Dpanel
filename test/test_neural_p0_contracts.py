@@ -98,6 +98,26 @@ def test_powered_shard_is_a_direct_panel_solution(tmp_path):
     assert batch["geom"].disk_dcp0.abs().max() > 0
 
 
+def test_fixed_wake_teacher_defaults_to_incompressible_and_preserves_true_mach(tmp_path):
+    """Track 1 fixed-wake teacher solves at panel_mach=0.0 while retaining true freestream Mach."""
+    wing = _wing_4x4()
+    xyz, faces, _ = compact_surface_mesh(wing.xyz, wing.faces[wing.xyz[wing.faces, 1].mean(1) > 0])
+    m_low = AeroCaseSpec("probe", "train", "m02", "wing", 4., .20, 2.e6, lambda: (xyz, faces), ref_area=4.)
+    m_hi = replace(m_low, case_name="m06", mach=.60)
+    assert m_low.panel_mach == 0.0 and m_hi.panel_mach == 0.0
+    assert m_low.mach == 0.20 and m_hi.mach == 0.60
+    precompute_cases([m_low, m_hi], tmp_path, "train", dataset_config={}, device="cpu", prefetch_workers=0)
+    recs = sorted(_load_shards(tmp_path / "shards/train", require_rans=False), key=lambda r: r["case_name"])
+    assert len(recs) == 2
+    assert recs[0]["mach"] == pytest.approx(0.20) and recs[1]["mach"] == pytest.approx(0.60)
+    assert recs[0]["panel_mach"] == 0.0 and recs[1]["panel_mach"] == 0.0
+    torch.testing.assert_close(recs[0]["cp_panel"], recs[1]["cp_panel"])
+    assert recs[0]["panel_acceptance"]["field_policy"] == "incompressible_prior_v2"
+    batch = _collate_cases([PrecomputedAeroDataset(recs)[i] for i in range(2)])
+    assert torch.allclose(batch["mach"], torch.tensor([0.20, 0.60]))
+    assert torch.allclose(batch["panel_mach"], torch.tensor([0.0, 0.0]))
+
+
 def test_audited_rans_survives_broken_panel_mesh_without_fake_teacher(tmp_path, monkeypatch):
     from panel.neural.rans_config import load_rans_mesh_smoothing_config
     from tools.neural import precompute_engine as engine

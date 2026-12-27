@@ -1,6 +1,6 @@
 {
   "schema": "dpanel.rans_mesh_smoothing.v1",
-  "config_version": "rans_smoothing_v15",
+  "config_version": "rans_smoothing_v17",
   "projection": {
     "projection_version": "dual_p1_conservative_v8",
     "k_nearest": 12,
@@ -21,7 +21,7 @@
     "section_tap_stride": 2
   },
   "surface_meshing": {
-    "mesher_version": "gmsh5_exposed_skin_v15",
+    "mesher_version": "gmsh5_exposed_skin_v17",
     "engine": "gmsh5_unified_geom",
     "half_model": true,
     "base_target_faces": 1350,

@@ -456,16 +456,22 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
         include_normal_dot: bool = False,
         feature_version: str = "v2",
         gothert_wrapper: bool = False,
+        incompressible_prior: bool = False,
     ) -> None:
         slice_list = [slices] * layers if isinstance(slices, int) else list(slices)
         if len(slice_list) != layers:
             raise ValueError("slices length must match layers")
         fv = str(feature_version).lower()
         gw = bool(gothert_wrapper)
+        ip = bool(incompressible_prior)
+        if gw and ip:
+            raise ValueError("gothert_wrapper and incompressible_prior are mutually exclusive")
         if gw and fv not in ("v3", "v4", "v5"):
             raise ValueError(f"gothert_wrapper=True requires feature_version in ('v3', 'v4', 'v5'), got {fv!r}")
+        if ip and fv not in ("v3", "v4", "v5"):
+            raise ValueError(f"incompressible_prior=True requires feature_version in ('v3', 'v4', 'v5'), got {fv!r}")
         geom_dim, _, _ = feature_dims(fv)
-        inviscid_cond_dim = 1 if gw else (2 if fv in ("v3", "v4", "v5") else 4)
+        inviscid_cond_dim = 1 if (gw or ip) else (2 if fv in ("v3", "v4", "v5") else 4)
         in_dim = geom_dim + inviscid_cond_dim
         super().__init__(
             in_dim=in_dim,
@@ -484,6 +490,7 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
         self.include_normal_dot = bool(include_normal_dot)
         self.feature_version = fv
         self.gothert_wrapper = gw
+        self.incompressible_prior = ip
         self.inviscid_cond_dim = inviscid_cond_dim
         self.predict_phi = self.feature_version in ("v4", "v5")
         self.out_channels = 5 if self.predict_phi else 4
@@ -496,6 +503,8 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
         )
         if self.gothert_wrapper:
             cfg["gothert_wrapper"] = True
+        if self.incompressible_prior:
+            cfg["incompressible_prior"] = True
         self.config = cfg
         self.head = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, self.out_channels))
         self.register_buffer("out_mean", torch.zeros(self.out_channels))

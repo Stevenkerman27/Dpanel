@@ -12,20 +12,25 @@ from .p1_lifting_g2 import LiftingGroup, MultiLiftingMesh
 from .p1_wake_contact import _edge_table, split_wall_trace_fans
 
 
-def _local_bridge(x, proposal, chord):
-    """Apply the same detour limits to both candidate paths."""
+def _local_bridge(x, proposal, chord, *, symmetric_root=False):
+    """Apply the same detour limits to both candidate paths (wider contour allowance on symmetric root)."""
     joined, first, length = proposal
     p = x[joined[first:first+length+1]]
     span = max(p[-1, 1] - p[0, 1], 1e-9)
     lateral = p[:, [0, 2]]
     ends = lateral[[0, -1]]
     detour = max((lateral.max(0) - ends.max(0)).max(), (ends.min(0) - lateral.min(0)).max())
-    return (np.linalg.norm(np.diff(p, axis=0), axis=1).sum() <= 2.2 * span
-            and detour <= .65 * max(span, .25 * chord))
+    arc_lim = 2.6 if symmetric_root else 2.2
+    detour_lim = 0.90 if symmetric_root else 0.65
+    chord_fac = 0.35 if symmetric_root else 0.25
+    return (np.linalg.norm(np.diff(p, axis=0), axis=1).sum() <= arc_lim * span
+            and detour <= detour_lim * max(span, chord_fac * chord))
 
 
 def _root_cut(x, edges, normals, end, partner, excluded, tol):
     """Shortest outward-facing span-monotone skin cut from the symmetry plane."""
+    y_end = max(float(x[end, 1]), 1e-4)
+    x_min_cut = float(x[end, 0]) - 0.55 * y_end
     links = defaultdict(list)
     for (a, b), pair in edges.items():
         if x[a, 1] > x[b, 1]:
@@ -34,7 +39,9 @@ def _root_cut(x, edges, normals, end, partner, excluded, tol):
             continue
         if a in excluded or b in excluded or partner[a] in excluded or partner[b] in excluded:
             continue
-        if max(normals[i, 0] for i, _, _ in pair) <= 0:
+        if (x[a, 0] < x_min_cut and a != end) or (x[b, 0] < x_min_cut and b != end):
+            continue
+        if max(normals[i, 0] for i, _, _ in pair) <= -0.30:
             continue
         links[a].append(b)
     dist, prev = {}, {}
@@ -56,7 +63,7 @@ def _root_cut(x, edges, normals, end, partner, excluded, tol):
     return np.r_[partner[path[1:]], np.asarray(path[-2:0:-1], dtype=np.intp)]
 
 
-def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructured=False, partner=None):
+def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructured=False, partner=None, chord=None):
     """Follow the aft silhouette between the two inner ends on one wall."""
     if len(chains) != 2:
         raise ValueError("Continuous root requires two ridges")
@@ -70,7 +77,7 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
         excl_pos = {int(partner[v]) for v in excluded}
         joined_pos, _fst_p, ln_p = _aft_bridge(
             x, faces, [left_pos, right_pos], labels, tol, excl_pos,
-            allow_unstructured=allow_unstructured, partner=partner,
+            allow_unstructured=allow_unstructured, partner=partner, chord=chord,
         )
         return partner[joined_pos[::-1]], len(left) - 1, ln_p
     edge_pairs = _edge_table(faces)
@@ -90,6 +97,7 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
             z_mid_t = 0.5 * (float(x[start, 2]) + float(x[end, 2]))
             c_est = max(0.35 * y_span_loc, float(np.ptp(x[labels == body_lbl, 2])) * 0.25, 1e-4)
             w_b = max(y_span_loc, 0.45 * c_est)
+            chord_check = float(chord) if chord is not None else c_est
             # Exclude both dorsal and ventral vertical-fin-only vertices well away from the wing plane.
             is_vert_fin_face = (
                 (np.abs(body_nrm[:, 1]) > 0.78)
@@ -111,7 +119,8 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
             is_through_body = x_body_max > x_root_max + 0.95 * w_b
             min_trans_edge = max(tol, 1e-6 * y_span_loc)
 
-            def _run_window(x_lo_w: float, x_hi_w: float):
+            def _run_window(x_lo_w: float, x_hi_w: float, *, use_transverse_cost: bool | None = None, flip_skin_side: bool = False):
+                use_trans = is_through_body if use_transverse_cost is None else bool(use_transverse_cost)
                 undir = defaultdict(list)
                 for a, b in edge_pairs:
                     if labels[a] != body_lbl or labels[b] != body_lbl:
@@ -143,6 +152,8 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
                     z_body_hi = z_mid_t + 0.5 * w_b
                 z_body_mid = 0.5 * (z_body_lo + z_body_hi)
                 prefer_ventral = z_mid_t <= z_body_mid
+                if flip_skin_side:
+                    prefer_ventral = not prefer_ventral
                 z_ref_skin = z_body_lo if prefer_ventral else z_body_hi
                 w_b_safe = max(w_b, 1e-4)
 
@@ -154,7 +165,7 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
                         if labels[v0] == body_lbl and int(partner[v0]) == int(v0) and v0 not in excluded:
                             if float(x[v0, 0]) < x_lo_w or float(x[v0, 0]) > x_hi_w:
                                 continue
-                            if is_through_body:
+                            if use_trans:
                                 z0 = float(x[v0, 2])
                                 side_pen0 = abs(z0 - z_ref_skin)
                                 c0 = 0.85 * abs(float(x[v0, 0]) - x_mid_t) + 2.5 * side_pen0
@@ -187,7 +198,7 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
                         dy_back = max(0.0, float(x[u, 1] - x[v, 1]))
                         x_bar = 0.5 * (float(x[u, 0]) + float(x[v, 0]))
                         z_bar = 0.5 * (float(x[u, 2]) + float(x[v, 2]))
-                        if is_through_body:
+                        if use_trans:
                             z_side_pen = abs(z_bar - z_ref_skin)
                             w = (
                                 1.0 * dy_fwd
@@ -222,10 +233,10 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
                     full_path = [int(partner[w]) for w in path_out[:0:-1]] + path_out
                     mid_nodes = np.asarray(full_path[1:-1], int)
                     if (
-                        is_through_body
+                        use_trans
                         and len(mid_nodes)
                         and x_body_max > x_root_max + 3.0 * y_span_loc
-                        and float(np.max(np.abs(x[mid_nodes, 2] - z_mid_t))) > 0.65 * max(y_span_loc, 1e-4)
+                        and float(np.max(np.abs(x[mid_nodes, 2] - z_mid_t))) > 0.90 * max(y_span_loc, 1e-4)
                     ):
                         return None
                     return np.r_[left, mid_nodes, right], len(left) - 1, len(full_path) - 1
@@ -234,12 +245,50 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
                 mid_nodes = np.asarray(path_out[1:-1], int)
                 return np.r_[left, mid_nodes, right], len(left) - 1, len(path_out) - 1
 
+            def _accept_prop(res):
+                return res is not None and _local_bridge(x, res, chord_check, symmetric_root=sym_half)
+
+            def _bridge_cost(res):
+                joined, first, length = res
+                pts_b = x[joined[first:first + length + 1]]
+                arc = float(np.linalg.norm(np.diff(pts_b, axis=0), axis=1).sum())
+                x_det = float(np.max(np.abs(pts_b[:, 0] - x_mid_t)))
+                return arc + 1.8 * x_det
+
             if is_through_body:
-                res_win = _run_window(x_root_min - 0.30 * w_b, x_root_max + 0.75 * w_b)
-                if res_win is not None:
-                    return res_win
-                return _run_window(x_root_min - 0.55 * w_b, x_root_max + 1.25 * w_b)
-            return _run_window(x_root_min - 0.22 * w_b, x_body_max + 0.05 * w_b)
+                first_bad = None
+                for lo_w, hi_w in (
+                    (x_root_min - 0.30 * w_b, x_root_max + 0.75 * w_b),
+                    (x_root_min - 0.55 * w_b, x_root_max + 1.25 * w_b),
+                ):
+                    valid_cands = []
+                    for flip in (False, True):
+                        res_win = _run_window(lo_w, hi_w, use_transverse_cost=True, flip_skin_side=flip)
+                        if _accept_prop(res_win):
+                            valid_cands.append(res_win)
+                        elif first_bad is None and res_win is not None:
+                            first_bad = res_win
+                    if valid_cands:
+                        return min(valid_cands, key=_bridge_cost)
+                return first_bad
+
+            res_cone = _run_window(x_root_min - 0.22 * w_b, x_body_max + 0.05 * w_b, use_transverse_cost=False)
+            if _accept_prop(res_cone):
+                return res_cone
+            # Aft tailcone detour failed or exceeded local detour cap; try local transverse route.
+            valid_tr = []
+            for flip in (False, True):
+                res_tr = _run_window(
+                    x_root_min - 0.35 * w_b,
+                    min(x_body_max + 0.05 * w_b, x_root_max + 0.75 * w_b),
+                    use_transverse_cost=True,
+                    flip_skin_side=flip,
+                )
+                if _accept_prop(res_tr):
+                    valid_tr.append(res_tr)
+            if valid_tr:
+                return min(valid_tr, key=_bridge_cost)
+            return res_cone
 
         sym_res = _dijkstra_aft_silhouette(True) if (partner is not None and int(partner[start]) == int(end)) else None
         if sym_res is not None:
@@ -264,8 +313,8 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
         if allow_unstructured and ((x[a, 0] < x_lo_dp and a not in (start, end)) or (x[b, 0] < x_lo_dp and b not in (start, end))
                                    or (x[a, 0] > x_hi_dp and a not in (start, end)) or (x[b, 0] > x_hi_dp and b not in (start, end))):
             continue
-        if is_through_body_dp and ((abs(float(x[a, 2]) - z_mid_dp) > 0.65 * y_span_dp and a not in (start, end))
-                                   or (abs(float(x[b, 2]) - z_mid_dp) > 0.65 * y_span_dp and b not in (start, end))):
+        if is_through_body_dp and ((abs(float(x[a, 2]) - z_mid_dp) > 0.90 * y_span_dp and a not in (start, end))
+                                   or (abs(float(x[b, 2]) - z_mid_dp) > 0.90 * y_span_dp and b not in (start, end))):
             continue
         if x[b, 1] < x[a, 1]:
             a, b = b, a
@@ -1086,6 +1135,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     te_tol = 0.10 * float(reference_chord)
     y0_te_tol = max(tol, 1e-6 * float(reference_chord), 1e-7 * max(float(np.ptp(x, axis=0).max()), 1.0))
     edge_tbl = _edge_table(f)
+    cand_te_edges = []
     for (a, b), pair in edge_tbl.items():
         if len(pair) != 2 or pair[0][1:] != pair[1][1:][::-1]:
             raise ValueError("Expected a closed, consistently wound full wall")
@@ -1115,8 +1165,31 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             continue
         if seg_data is not None and not _edge_matches_declared_te(x[a], x[b], seg_data, te_tol):
             continue
-        adjacent[a].add(b)
-        adjacent[b].add(a)
+        cand_te_edges.append((a, b, i, j))
+
+    # Pure-geometry exterior filter: drop internal flow-through duct / annular nozzle inner-lip edges.
+    if auto_mode and seg_data is None and cand_te_edges:
+        from .skin_mesh import enclosed_cavity_face_mask
+        if is_half_input and f_half_in is not None and v_half_in is not None:
+            q_half = sorted({int(i) % f_half_in for _, _, i, j in cand_te_edges}
+                            | {int(j) % f_half_in for _, _, i, j in cand_te_edges})
+            cav_half = enclosed_cavity_face_mask(x[:v_half_in], f[:f_half_in], face_ids=q_half, is_half=True)
+            def _is_cav_face(fi: int) -> bool:
+                return bool(cav_half[int(fi) % f_half_in])
+        else:
+            q_full = sorted({int(i) for _, _, i, j in cand_te_edges} | {int(j) for _, _, i, j in cand_te_edges})
+            cav_full = enclosed_cavity_face_mask(x, f, face_ids=q_full, is_half=False)
+            def _is_cav_face(fi: int) -> bool:
+                return bool(cav_full[int(fi)])
+        for a, b, i, j in cand_te_edges:
+            if _is_cav_face(i) or _is_cav_face(j):
+                continue
+            adjacent[a].add(b)
+            adjacent[b].add(a)
+    else:
+        for a, b, _, _ in cand_te_edges:
+            adjacent[a].add(b)
+            adjacent[b].add(a)
 
     if auto_mode and adjacent:
         changed_prune = True
@@ -1473,6 +1546,50 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             merged_wp = []
             bridge_gap_keys_by_chain: dict[int, list[tuple]] = {}
             global_reserved_wp = set(adjacent)
+            # Exclude internal flow-through duct vertices from fuselage root bridges (pure geometry).
+            cavity_bridge_verts: set[int] = set()
+            if auto_mode and seg_data is None:
+                needs_root_cav = any(
+                    len(idxs_c) >= 2 and any(
+                        partner_sym is not None and float(x[chains[ci][0], 1]) > tol
+                        for ci in idxs_c
+                    )
+                    for idxs_c in grouped_wp.values()
+                )
+                if needs_root_cav:
+                    from .skin_mesh import enclosed_cavity_face_mask
+                    # Query only body faces in the central fuselage corridor around ridge root ends.
+                    root_y_max = max(
+                        (
+                            min(abs(float(x[chains[ci][0], 1])), abs(float(x[chains[ci][-1], 1])))
+                            for idxs_c in grouped_wp.values() if len(idxs_c) >= 2
+                            for ci in idxs_c
+                        ),
+                        default=0.0,
+                    )
+                    root_x_vals = [
+                        float(x[chains[ci][0 if abs(float(x[chains[ci][0], 1])) <= abs(float(x[chains[ci][-1], 1])) else -1], 0])
+                        for idxs_c in grouped_wp.values() if len(idxs_c) >= 2
+                        for ci in idxs_c
+                    ]
+                    if root_x_vals and root_y_max > tol:
+                        rx_lo = min(root_x_vals) - 0.6 * float(reference_chord)
+                        rx_hi = max(root_x_vals) + 1.2 * float(reference_chord)
+                        ry_hi = root_y_max + 0.15 * float(reference_chord)
+                        if is_half_input and f_half_in is not None and v_half_in is not None:
+                            ch_f = centers[:f_half_in]
+                            q_cf = np.flatnonzero((ch_f[:, 0] >= rx_lo) & (ch_f[:, 0] <= rx_hi) & (ch_f[:, 1] <= ry_hi))
+                            if len(q_cf):
+                                cm_h = enclosed_cavity_face_mask(x[:v_half_in], f[:f_half_in], face_ids=q_cf, is_half=True)
+                                cav_v_h = np.zeros(v_half_in, dtype=bool)
+                                ext_v_h = np.zeros(v_half_in, dtype=bool)
+                                cav_v_h[f[:f_half_in][cm_h].ravel()] = True
+                                ext_v_h[f[:f_half_in][~cm_h].ravel()] = True
+                                pure_cav = np.flatnonzero(cav_v_h & ~ext_v_h)
+                                for vv in pure_cav:
+                                    cavity_bridge_verts.add(int(vv))
+                                    if partner_sym is not None:
+                                        cavity_bridge_verts.add(int(partner_sym[vv]))
             retryable = set()
             for (lbl_k, _wp_id), idxs in sorted(grouped_wp.items()):
                 if len(idxs) < 2:
@@ -1500,16 +1617,17 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                             and partner_sym[cur[-1]] == nxt[0])
                     proposal = None
                     if b_key not in excl_bridges and g_key not in excl_bridges and y_l < y_r - tol:
-                        blocked = reserved_wp.difference([cur[-1], nxt[0]])
+                        blocked = (reserved_wp | cavity_bridge_verts).difference([cur[-1], nxt[0]])
                         if g_key not in _retry_roots:
                             try:
                                 proposal = _aft_bridge(
                                     x, f, [cur, nxt], labels, tol, blocked,
                                     allow_unstructured=True, partner=partner_sym,
+                                    chord=reference_chord,
                                 )
                             except ValueError:
                                 pass
-                            if proposal is not None and not _local_bridge(x, proposal, reference_chord):
+                            if proposal is not None and not _local_bridge(x, proposal, reference_chord, symmetric_root=bool(root)):
                                 proposal = None
                             if root and proposal is not None:
                                 retryable.add(g_key)
@@ -1517,7 +1635,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                             cut = _root_cut(x, edge_tbl, normals, nxt[0], partner_sym, blocked, tol)
                             if cut is not None:
                                 trial = (np.r_[cur, cut, nxt], len(cur)-1, len(cut)+1)
-                                if _local_bridge(x, trial, reference_chord):
+                                if _local_bridge(x, trial, reference_chord, symmetric_root=True):
                                     proposal = trial
                     if proposal is None:
                         built_pieces.append((cur, cur_bridges, cur_gap_keys))
