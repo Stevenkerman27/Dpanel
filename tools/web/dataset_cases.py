@@ -685,17 +685,24 @@ def _invoke_sampler(
         req["data_root"] = remote_repo + "/data"
         req["models_root"] = remote_repo + "/models/rans_head"
         req["surrogate_models_root"] = remote_repo + "/models/panel_surrogate"
-    # Choose the GPU with the most free VRAM matching util < 95% and free > 8 GB, else fall back to CPU.
+    # Prefer GPU with util < 95% and >4 GB free VRAM; otherwise pick GPU with most free VRAM >4 GB.
     cmd_str = (
         f"cd {shlex.quote(remote_repo)} || exit 1; "
         "gpu=$(nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.free "
         "--format=csv,noheader,nounits 2>/dev/null | awk -F, "
-        "'$2+0<95 && $4+0>8192 {if (!found || $4+0>best_free) {found=1; best_free=$4+0; best=$1+0}} "
-        "END {if (found) print best}'); "
+        "'$4+0>4096 {if (!any || $4+0>any_free) {any=1; any_free=$4+0; any_idx=$1+0} "
+        "if ($2+0<95 && (!found || $4+0>best_free)) {found=1; best_free=$4+0; best=$1+0}} "
+        "END {if (found) print best; else if (any) print any_idx}'); "
+        f"if [ -n \"$gpu\" ]; then "
         f"PYTHONPATH={shlex.quote(remote_repo)} "
         'CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$gpu" DPANEL_WEB_GPU=1 '
         'OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 '
-        f"{shlex.quote(remote_py)} -B -u -m tools.neural.sample_dataset_case --serve"
+        f"{shlex.quote(remote_py)} -B -u -m tools.neural.sample_dataset_case --serve; "
+        "else "
+        f"PYTHONPATH={shlex.quote(remote_repo)} "
+        'CUDA_VISIBLE_DEVICES="" DPANEL_FORCE_CPU=1 '
+        'OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 '
+        f"{shlex.quote(remote_py)} -B -u -m tools.neural.sample_dataset_case --serve; fi"
     )
     cmd = [
         "ssh",

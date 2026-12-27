@@ -1,4 +1,5 @@
 """Single-case fixed-wake Web comparisons. Never read a precomputed panel field."""
+from dataclasses import fields, is_dataclass
 import hashlib
 import json
 import os
@@ -13,6 +14,22 @@ from panel.skin_mesh import smooth_patches
 from tools.neural.dataset_eval_fields import (build_case_eval_context, checkpoint_info_dict,
                                               evaluate_hybrid_mode, round_list)
 from tools.web.wake_display import extract_wake_display_overlay
+
+
+def _preview_device_str() -> str:
+    if os.environ.get("DPANEL_FORCE_CPU") != "1" and torch.cuda.is_available():
+        return "cuda"
+    return "cpu"
+
+
+def _move_to_device(obj, device: torch.device):
+    if torch.is_tensor(obj):
+        return obj.to(device=device)
+    if is_dataclass(obj) and not isinstance(obj, type):
+        return obj.__class__(**{f.name: _move_to_device(getattr(obj, f.name), device) for f in fields(obj)})
+    if isinstance(obj, dict):
+        return {k: _move_to_device(v, device) for k, v in obj.items()}
+    return obj
 
 
 def _solve(st, xyz, faces, mesh, ci):
@@ -41,7 +58,7 @@ def _solve(st, xyz, faces, mesh, ci):
         ci["panel_mach"] = panel_mach
         return st.solved[a], True
     model, operators = st.polar
-    device = "cuda" if os.environ.get("DPANEL_WEB_GPU") == "1" and torch.cuda.is_available() else "cpu"
+    device = _preview_device_str()
     ci["solve_device"] = device
     ci["panel_mach"] = panel_mach
     final_model, state, geom, outlet = solve_exact_panel_outlet(
@@ -59,7 +76,7 @@ def _solve(st, xyz, faces, mesh, ci):
     return result, False
 
 
-def _model(st, root, kind):
+def _model(st, root, kind, device: torch.device):
     key = "correction_head" if kind == "head" else "panel_surrogate"
     loader = st.load_model if kind == "head" else st.load_surrogate
     candidates = sorted((p for p in root.rglob("best.pt")
@@ -77,7 +94,7 @@ def _model(st, root, kind):
                 st.preview_cache[name] = (sig, compatible)
             if not st.preview_cache[name][1]:
                 continue
-            ck, model = loader(path, torch.device("cpu"))
+            ck, model = loader(path, device)
             if ck.get("wake_mode") != "fixed":
                 continue
             info = checkpoint_info_dict(path, ck, repo_root=root.parent.parent, is_oof=False, fold_idx=None)
@@ -90,32 +107,36 @@ def _model(st, root, kind):
 def _predict(payload, native, st, heads, proxies, geom, outlet):
     ci = payload["case_info"]
     xyz, faces, cp, cf = native
-    alpha, mach, re = [torch.tensor([ci[k]], dtype=torch.float32) for k in ("alpha_deg", "mach", "reynolds")]
+    dev_t = torch.device(_preview_device_str())
+    alpha, mach, re = [torch.tensor([ci[k]], dtype=torch.float32, device=dev_t) for k in ("alpha_deg", "mach", "reynolds")]
     true = payload["loads"]["rans_true"]
     values = [true[k] for k in ("CL", "CD", "CM_y")]
-    targets = dict(has_surface_cp=torch.tensor([cp is not None]), has_surface_cf=torch.tensor([cf is not None]),
-                   tap_mask=torch.zeros((1, 0), dtype=torch.bool),
-                   integral_mask=torch.tensor([[v is not None for v in values]]),
-                   integral_loads=torch.tensor([[v or 0. for v in values]]))
+    targets = dict(has_surface_cp=torch.tensor([cp is not None], device=dev_t),
+                   has_surface_cf=torch.tensor([cf is not None], device=dev_t),
+                   tap_mask=torch.zeros((1, 0), dtype=torch.bool, device=dev_t),
+                   integral_mask=torch.tensor([[v is not None for v in values]], device=dev_t),
+                   integral_loads=torch.tensor([[v or 0. for v in values]], device=dev_t))
     for k, v in (("surface_cp", cp), ("surface_cf", cf)):
         if v is not None:
-            targets[k] = torch.as_tensor(v, dtype=torch.float32)[None]
-    batch = dict(geom=geom, alpha_deg=alpha, mach=mach, reynolds=re, targets=targets)
-    model, ck, info = _model(st, heads, "head")
-    proxy, sc, si = _model(st, proxies, "surrogate")
+            targets[k] = torch.as_tensor(v, dtype=torch.float32, device=dev_t)[None]
+    geom_d = _move_to_device(geom, dev_t)
+    outlet_d = _move_to_device(outlet, dev_t)
+    batch = dict(geom=geom_d, alpha_deg=alpha, mach=mach, reynolds=re, targets=targets)
+    model, ck, info = _model(st, heads, "head", dev_t)
+    proxy, sc, si = _model(st, proxies, "surrogate", dev_t)
     payload.update(model_info=info, surrogate_info=si)
     ctx = build_case_eval_context(batch, xyz, faces, ci, ck)
 
     def corrected(panel):
         start = time.perf_counter()
-        out = model(geom, alpha, mach, re, panel_outlet=panel)
+        out = model(geom_d, alpha, mach, re, panel_outlet=panel)
         bundle = evaluate_hybrid_mode(out, batch, ctx, inference_ms=(time.perf_counter()-start)*1000)
         json.dumps(bundle, allow_nan=False)
         return bundle
 
     if model is not None:
         try:
-            bundle = corrected(outlet)
+            bundle = corrected(outlet_d)
             bundle["loads"]["panel_inviscid"] = payload["loads"]["panel_inviscid"]
             payload.update(bundle)
             payload["available_head_inputs"].append("exact")
@@ -129,11 +150,11 @@ def _predict(payload, native, st, heads, proxies, geom, outlet):
             or sc.get("fixed_teacher_field_policy") == "incompressible_prior_v2"
         )
         proxy_mach = torch.zeros_like(mach) if use_incomp_proxy else mach
-        pred = proxy(geom, alpha, proxy_mach)
+        pred = proxy(geom_d, alpha, proxy_mach)
         if not torch.isfinite(pred.cp).all():
             raise ValueError("代理压力非有限")
-        loads = integrate_surface_loads(pred.cp, torch.zeros_like(pred.u_e), geom, alpha)
-        fast = dict(fields={"cp": round_list(pred.cp[0].numpy(), 5)},
+        loads = integrate_surface_loads(pred.cp, torch.zeros_like(pred.u_e), geom_d, alpha)
+        fast = dict(fields={"cp": round_list(pred.cp[0].detach().cpu().numpy(), 5)},
                     loads={"panel_inviscid": {k: float(loads[k][0]) for k in ("CL", "CD", "CM_y")}})
         payload["mode_outputs"]["fast"] = fast
         ci["has_surrogate"] = True
@@ -181,11 +202,11 @@ def evaluate(payload, native, st, heads, proxies, t0):
             wake_groups=int(overlay["wake_groups"]),
             wake_panels=int(len(overlay["wake_faces"])),
         )
-        payload["fields"]["cp"] = round_list(outlet.cp[0].numpy(), 5)
+        payload["fields"]["cp"] = round_list(outlet.cp[0].detach().cpu().numpy(), 5)
         payload["loads"]["panel_inviscid"] = loads
         if cp is not None:
             payload["metrics"]["cp_rmse_panel"] = float(np.sqrt(np.average(
-                (outlet.cp[0].numpy()-cp)**2, weights=geom.areas[0].numpy())))
+                (outlet.cp[0].detach().cpu().numpy()-cp)**2, weights=geom.areas[0].detach().cpu().numpy())))
         try:
             _predict(payload, native, st, heads, proxies, geom, outlet)
         except Exception as exc:

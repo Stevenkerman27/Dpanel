@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os
 import threading
 
 import numpy as np
@@ -10,6 +11,48 @@ from scipy.sparse.csgraph import connected_components
 
 # Both native backends have shared process state. Use processes for parallel jobs.
 _REMESH_LOCK = threading.RLock()
+
+
+def _preferred_mesh_device():
+    """Prefer CUDA for batched geometry sensors unless ``DPANEL_FORCE_CPU=1``."""
+    import torch
+
+    if os.environ.get("DPANEL_FORCE_CPU") != "1" and torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")
+
+
+def _has_self_intersections(p: np.ndarray, g: np.ndarray) -> bool:
+    """Return True if ``(p, g)`` contains any self-intersecting faces (caller holds ``_REMESH_LOCK``)."""
+    import pymeshlab as ml
+
+    ms = ml.MeshSet()
+    ms.add_mesh(ml.Mesh(p, g))
+    ms.compute_selection_by_self_intersections_per_face()
+    return int(ms.current_mesh().selected_face_number()) > 0
+
+
+def _otsu_1d(vals: np.ndarray) -> float:
+    """Parameter-free 1D Otsu inter-class variance threshold on positive salience values."""
+    v = np.asarray(vals, dtype=np.float64)
+    v = v[np.isfinite(v)]
+    if len(v) < 12:
+        return float(np.median(v)) if len(v) else float("inf")
+    lo, hi = float(np.percentile(v, 2.0)), float(np.percentile(v, 99.5))
+    if hi <= lo + 1e-9:
+        return hi
+    hw, ed = np.histogram(np.clip(v, lo, hi), bins=64)
+    w = hw.astype(np.float64)
+    c = 0.5 * (ed[:-1] + ed[1:])
+    w0 = np.cumsum(w)[:-1]
+    w1 = w.sum() - w0
+    ok = (w0 > 1e-12) & (w1 > 1e-12)
+    if not np.any(ok):
+        return hi
+    m0 = np.cumsum(w * c)[:-1] / np.maximum(w0, 1e-12)
+    m1 = (np.sum(w * c) - np.cumsum(w * c)[:-1]) / np.maximum(w1, 1e-12)
+    var_b = np.where(ok, w0 * w1 * (m0 - m1) ** 2, -1.0)
+    return float(ed[int(np.argmax(var_b)) + 1])
 
 
 def canonical_skin(points, faces):
@@ -128,6 +171,124 @@ def _golden_sphere(n: int = 72) -> np.ndarray:
 _SPHERE_DIRS_72 = _golden_sphere(72)
 
 
+def _batched_cavity_query(
+    x: np.ndarray,
+    f: np.ndarray,
+    query_pts: np.ndarray,
+    query_normals: np.ndarray,
+    *,
+    query_face_ids: np.ndarray | None = None,
+    is_half: bool = True,
+    full_sky_thresh: float = 0.28,
+    up_sky_thresh: float = 0.24,
+) -> np.ndarray:
+    """Scale-invariant GPU/vectorized Torch Moller-Trumbore enclosed-cavity query."""
+    import torch
+
+    x_arr = np.asarray(x, dtype=np.float64)
+    f_arr = np.asarray(f, dtype=np.int64)
+    qp_arr = np.asarray(query_pts, dtype=np.float64)
+    qn_arr = np.asarray(query_normals, dtype=np.float64)
+    n_q = len(qp_arr)
+    out = np.zeros(n_q, dtype=bool)
+    if n_q == 0 or len(f_arr) == 0:
+        return out
+
+    s0 = x_arr.min(axis=0)
+    sc = max(float(np.ptp(x_arr, axis=0).max()), 1e-6)
+    xn = (x_arr - s0) / sc
+    qpn = (qp_arr - s0) / sc
+    n_len = np.linalg.norm(qn_arr, axis=1)
+    qnn = qn_arr / np.maximum(n_len[:, None], 1e-30)
+
+    dev = _preferred_mesh_device()
+    with torch.no_grad():
+        x_t = torch.as_tensor(xn, dtype=torch.float32, device=dev)
+        f_t = torch.as_tensor(f_arr, dtype=torch.long, device=dev)
+        t_pos = x_t[f_t]
+        if is_half:
+            x_mir = x_t.clone()
+            y_plane = float(-s0[1] / sc)
+            x_mir[:, 1] = 2.0 * y_plane - x_t[:, 1]
+            tris = torch.cat((t_pos, x_mir[f_t.flip(1)]), dim=0)
+        else:
+            tris = t_pos
+        v0 = tris[:, 0]
+        e1 = tris[:, 1] - v0
+        e2 = tris[:, 2] - v0
+        n_tris = int(len(v0))
+        dr = torch.as_tensor(_SPHERE_DIRS_72, dtype=torch.float32, device=dev)
+        eps = 1.5e-4
+        t_min = 2.0 * eps
+        t_max = 4.0
+        q_f_t = (
+            torch.as_tensor(np.asarray(query_face_ids, dtype=np.int64), dtype=torch.long, device=dev)
+            if query_face_ids is not None
+            else None
+        )
+        t_idx = torch.arange(n_tris, dtype=torch.long, device=dev) if q_f_t is not None else None
+        bs_q = 24
+        chunk_t = 16384
+        for s_q in range(0, n_q, bs_q):
+            e_q = min(n_q, s_q + bs_q)
+            b_sz = e_q - s_q
+            nb = torch.as_tensor(qnn[s_q:e_q], dtype=torch.float32, device=dev)
+            cb = torch.as_tensor(qpn[s_q:e_q], dtype=torch.float32, device=dev) + eps * nb
+            m_full = (nb @ dr.T) > 0.20
+            act = torch.nonzero(m_full.reshape(-1), as_tuple=False).squeeze(1)
+            hits_flat = torch.zeros(b_sz * 72, dtype=torch.bool, device=dev)
+            if len(act) > 0:
+                d_all = dr.unsqueeze(0).expand(b_sz, 72, 3).reshape(-1, 3)[act]
+                o_all = cb.unsqueeze(1).expand(b_sz, 72, 3).reshape(-1, 3)[act]
+                qf_all = (
+                    q_f_t[s_q:e_q, None].expand(b_sz, 72).reshape(-1)[act]
+                    if q_f_t is not None
+                    else None
+                )
+                r_hit = torch.zeros(len(act), dtype=torch.bool, device=dev)
+                for r0 in range(0, len(act), 256):
+                    r1 = min(len(act), r0 + 256)
+                    dr_b = d_all[r0:r1]
+                    or_b = o_all[r0:r1]
+                    qf_b = qf_all[r0:r1] if qf_all is not None else None
+                    rh_b = torch.zeros(r1 - r0, dtype=torch.bool, device=dev)
+                    for ti in range(0, n_tris, chunk_t):
+                        tj = min(n_tris, ti + chunk_t)
+                        v0c = v0[ti:tj]
+                        e1c = e1[ti:tj]
+                        e2c = e2[ti:tj]
+                        hv = torch.linalg.cross(dr_b[:, None, :].expand(-1, tj - ti, 3), e2c[None, :, :].expand(r1 - r0, -1, 3))
+                        a = (e1c[None, :, :] * hv).sum(dim=-1)
+                        ok = a.abs() > 1e-8
+                        inv_a = torch.where(ok, 1.0 / torch.where(ok, a, torch.ones_like(a)), torch.zeros_like(a))
+                        sv = or_b[:, None, :] - v0c[None, :, :]
+                        u = inv_a * (sv * hv).sum(dim=-1)
+                        ok = ok & (u >= 0.0) & (u <= 1.0)
+                        qv = torch.linalg.cross(sv, e1c[None, :, :].expand(r1 - r0, -1, 3))
+                        v = inv_a * (dr_b[:, None, :] * qv).sum(dim=-1)
+                        th = inv_a * (e2c[None, :, :] * qv).sum(dim=-1)
+                        hit = ok & (v >= 0.0) & (u + v <= 1.0) & (th >= t_min) & (th <= t_max)
+                        if qf_b is not None and t_idx is not None:
+                            hit = hit & (t_idx[None, ti:tj] != qf_b[:, None])
+                        rh_b |= hit.any(dim=1)
+                    r_hit[r0:r1] = rh_b
+                hits_flat[act] = r_hit
+            hits = hits_flat.reshape(b_sz, 72)
+            has_full = m_full.any(dim=1)
+            sky_full = ((~hits) & m_full).sum(dim=1).float() / m_full.sum(dim=1).clamp(min=1).float()
+            m_up = m_full & (dr[None, :, 0] <= 0.02)
+            has_up = m_up.any(dim=1)
+            sky_up = torch.where(
+                has_up,
+                ((~hits) & m_up).sum(dim=1).float() / m_up.sum(dim=1).clamp(min=1).float(),
+                sky_full,
+            )
+            bad = has_full & ((sky_full < float(full_sky_thresh)) | (sky_up < float(up_sky_thresh)))
+            out[s_q:e_q] = bad.cpu().numpy()
+    out &= n_len > 1e-30
+    return out
+
+
 def enclosed_cavity_face_mask(
     x: np.ndarray,
     f: np.ndarray,
@@ -137,14 +298,12 @@ def enclosed_cavity_face_mask(
     full_sky_thresh: float = 0.28,
     up_sky_thresh: float = 0.24,
 ) -> np.ndarray:
-    """Pure-geometry detector for faces lining an enclosed internal duct or nozzle interior.
+    """Pure-geometry GPU/vectorized detector for faces lining an enclosed internal duct or nozzle.
 
     Casts outward-hemisphere rays from each queried face centroid against the full
-    (mirrored when ``is_half=True``) wall triangulation. External wings, tails,
-    biplanes, struts, and outer fuselage skins see open sky along both the full
-    outward hemisphere and the transverse/upstream hemisphere, whereas internal
-    flow-through engine ducts and annular exhaust nozzle inner lips are enclosed
-    by surrounding duct walls (``sky_full < 0.28`` or ``sky_up < 0.24``).
+    (mirrored when ``is_half=True``) wall triangulation. Internal flow-through engine
+    ducts and annular exhaust nozzle inner lips are enclosed by surrounding duct walls
+    (``sky_full < 0.28`` or ``sky_up < 0.24``).
     """
     x_arr = np.asarray(x, dtype=np.float64)
     f_arr = np.asarray(f, dtype=np.int64)
@@ -159,83 +318,20 @@ def enclosed_cavity_face_mask(
         q_ids = q_ids[(q_ids >= 0) & (q_ids < n_f)]
         if len(q_ids) == 0:
             return mask
-
-    t_pos = x_arr[f_arr]
-    if is_half:
-        t_neg = (x_arr * np.array([1.0, -1.0, 1.0]))[f_arr[:, ::-1]]
-        tris = np.vstack((t_pos, t_neg))
-    else:
-        tris = t_pos
-
-    v0 = tris[:, 0]
-    e1 = tris[:, 1] - v0
-    e2 = tris[:, 2] - v0
-    bmin = tris.min(axis=1)
-    bmax = tris.max(axis=1)
-    scale = max(float(np.ptp(x_arr, axis=0).max()), 1e-6)
-    eps = 1e-4 * scale
-    t_min = 2.0 * eps
-    t_max = 4.0 * scale
-
-    ctrs = t_pos[q_ids].mean(axis=1)
-    cr = np.cross(t_pos[q_ids, 1] - t_pos[q_ids, 0], t_pos[q_ids, 2] - t_pos[q_ids, 0])
-    norm = np.linalg.norm(cr, axis=1)
-    nrms = cr / np.maximum(norm[:, None], 1e-30)
-    dirs_all = _SPHERE_DIRS_72
-    n_all_tris = len(tris)
-    tri_idx = np.arange(n_all_tris, dtype=np.int64)
-
-    for k, fi in enumerate(q_ids):
-        if norm[k] <= 1e-30:
-            continue
-        n = nrms[k]
-        dots = dirs_all @ n
-        m_full = dots > 0.20
-        if not np.any(m_full):
-            continue
-        dirs_f = dirs_all[m_full]
-        m_up = m_full & (dirs_all[:, 0] <= 0.02)
-        orig = ctrs[k] + eps * n
-
-        # Vectorized AABB + Moller-Trumbore test per ray (zero external deps, deterministic).
-        hits = np.zeros(len(dirs_f), dtype=bool)
-        for ri, d in enumerate(dirs_f):
-            inv_d = np.where(np.abs(d) > 1e-12, 1.0 / np.where(np.abs(d) > 1e-12, d, 1.0), 1e12)
-            ta = (bmin - orig) * inv_d
-            tb = (bmax - orig) * inv_d
-            tmin_b = np.maximum(np.minimum(ta, tb).max(axis=1), t_min)
-            tmax_b = np.minimum(np.maximum(ta, tb).min(axis=1), t_max)
-            cand = np.flatnonzero((tmax_b >= tmin_b) & (tri_idx != int(fi)))
-            if not len(cand):
-                continue
-            e1c = e1[cand]
-            e2c = e2[cand]
-            v0c = v0[cand]
-            h = np.cross(d[None, :], e2c)
-            a = np.einsum("ij,ij->i", e1c, h)
-            ok = np.abs(a) > 1e-10
-            if not np.any(ok):
-                continue
-            f_inv = 1.0 / a[ok]
-            s = orig - v0c[ok]
-            u = f_inv * np.einsum("ij,ij->i", s, h[ok])
-            ok2 = (u >= 0.0) & (u <= 1.0)
-            if not np.any(ok2):
-                continue
-            q = np.cross(s[ok2], e1c[ok][ok2])
-            v = f_inv[ok2] * (q @ d)
-            t_hit = f_inv[ok2] * np.einsum("ij,ij->i", e2c[ok][ok2], q)
-            if np.any((v >= 0.0) & (u[ok2] + v <= 1.0) & (t_hit >= t_min)):
-                hits[ri] = True
-
-        sky_full = float(np.mean(~hits))
-        if np.any(m_up):
-            up_sel = dirs_all[m_full, 0] <= 0.02
-            sky_up = float(np.mean(~hits[up_sel]))
-        else:
-            sky_up = sky_full
-        if sky_full < float(full_sky_thresh) or sky_up < float(up_sky_thresh):
-            mask[int(fi)] = True
+    t_q = x_arr[f_arr[q_ids]]
+    ctrs = t_q.mean(axis=1)
+    nrms = np.cross(t_q[:, 1] - t_q[:, 0], t_q[:, 2] - t_q[:, 0])
+    bad = _batched_cavity_query(
+        x_arr,
+        f_arr,
+        ctrs,
+        nrms,
+        query_face_ids=q_ids,
+        is_half=is_half,
+        full_sky_thresh=full_sky_thresh,
+        up_sky_thresh=up_sky_thresh,
+    )
+    mask[q_ids[bad]] = True
     return mask
 
 
@@ -289,8 +385,10 @@ def _closest_point_on_triangle(p, a, b, c):
     return a + (vb * denom) * ab + (vc * denom) * ac
 
 
-def _project_vertices_guarded(p, g, t_ref, n_ref, tree_ref, h, *, mask_v=None):
-    """Normal-aware projection onto reference skin; accepts only moves preserving face orientation."""
+def _gpu_reproject_vertices_guarded(p, g, x0, f0, h, *, mask_v=None):
+    """GPU AABB candidate selection + vectorized FP64 Voronoi surface reprojection."""
+    import torch
+
     p_out = p.copy()
     tg = p_out[g]
     ng = np.cross(tg[:, 1] - tg[:, 0], tg[:, 2] - tg[:, 0])
@@ -299,60 +397,108 @@ def _project_vertices_guarded(p, g, t_ref, n_ref, tree_ref, h, *, mask_v=None):
         np.add.at(vn, g[:, k], ng)
     vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-30)
 
-    fans = [[] for _ in range(len(p_out))]
-    for fi, t in enumerate(g):
-        for vid in t:
-            fans[int(vid)].append(fi)
-
-    on_y0 = p_out[:, 1] <= 1e-7 * h
-    q_mask = ~on_y0
+    q_mask = p_out[:, 1] > 1e-7 * h
     if mask_v is not None:
         q_mask &= mask_v
     q_ids = np.flatnonzero(q_mask)
     if not len(q_ids):
         return p_out
 
-    for vid in q_ids:
-        pv = p_out[vid]
-        nv = vn[vid]
-        ball = tree_ref.query_ball_point(pv, r=0.45 * h)
-        if ball:
-            cands = np.asarray(ball, dtype=np.int64)
-        else:
-            _, c_idx = tree_ref.query(pv, k=min(32, len(t_ref)))
-            cands = np.atleast_1d(np.asarray(c_idx, dtype=np.int64))
-        good = cands[(n_ref[cands] @ nv) > 0.25]
-        if not len(good):
+    t_ref = x0[f0]
+    cr_ref = np.cross(t_ref[:, 1] - t_ref[:, 0], t_ref[:, 2] - t_ref[:, 0])
+    n_ref = cr_ref / np.maximum(np.linalg.norm(cr_ref, axis=1, keepdims=True), 1e-30)
+    k_top = min(32, len(t_ref))
+
+    dev = _preferred_mesh_device()
+    with torch.no_grad():
+        bmin = torch.as_tensor(t_ref.min(axis=1), dtype=torch.float32, device=dev)
+        bmax = torch.as_tensor(t_ref.max(axis=1), dtype=torch.float32, device=dev)
+        nt = torch.as_tensor(n_ref, dtype=torch.float32, device=dev)
+        cand_idx = np.empty((len(q_ids), k_top), dtype=np.int64)
+        cand_ok = np.empty((len(q_ids), k_top), dtype=bool)
+        for s in range(0, len(q_ids), 256):
+            e = min(len(q_ids), s + 256)
+            pq = torch.as_tensor(p_out[q_ids[s:e]], dtype=torch.float32, device=dev)
+            vq = torch.as_tensor(vn[q_ids[s:e]], dtype=torch.float32, device=dev)
+            dl = torch.clamp(bmin[None] - pq[:, None], min=0.0) + torch.clamp(pq[:, None] - bmax[None], min=0.0)
+            d2 = torch.where((vq @ nt.T) > 0.35, (dl * dl).sum(dim=-1), torch.full((e - s, len(t_ref)), 1e10, device=dev))
+            vals, idx = torch.topk(d2, k=k_top, dim=1, largest=False)
+            cand_idx[s:e] = idx.cpu().numpy()
+            cand_ok[s:e] = (vals < 1e9).cpu().numpy()
+
+    # Exact vectorized FP64 closest point on (Q, K) candidate triangles.
+    P = p_out[q_ids][:, None, :]
+    T = t_ref[cand_idx]
+    A, B, C = T[:, :, 0], T[:, :, 1], T[:, :, 2]
+    ab, ac = B - A, C - A
+    ap, bp, cp_v = P - A, P - B, P - C
+    d1, d2 = (ab * ap).sum(axis=2), (ac * ap).sum(axis=2)
+    d3, d4 = (ab * bp).sum(axis=2), (ac * bp).sum(axis=2)
+    d5, d6 = (ab * cp_v).sum(axis=2), (ac * cp_v).sum(axis=2)
+    vc = d1 * d4 - d3 * d2
+    vb = d5 * d2 - d1 * d6
+    va = d3 * d6 - d5 * d4
+    denom = 1.0 / np.maximum(va + vb + vc, 1e-30)
+    pts = A + (vb * denom)[:, :, None] * ab + (vc * denom)[:, :, None] * ac
+    m_a = (d1 <= 0.0) & (d2 <= 0.0)
+    m_b = (~m_a) & (d3 >= 0.0) & (d4 <= d3)
+    m_ab = (~m_a) & (~m_b) & (vc <= 0.0) & (d1 >= 0.0) & (d3 <= 0.0)
+    m_c = (~m_a) & (~m_b) & (~m_ab) & (d6 >= 0.0) & (d5 <= d6)
+    m_ac = (~m_a) & (~m_b) & (~m_ab) & (~m_c) & (vb <= 0.0) & (d2 >= 0.0) & (d6 <= 0.0)
+    m_bc = (~m_a) & (~m_b) & (~m_ab) & (~m_c) & (~m_ac) & (va <= 0.0) & ((d4 - d3) >= 0.0) & ((d5 - d6) >= 0.0)
+    pts = np.where(m_bc[:, :, None], B + ((d4 - d3) / np.maximum((d4 - d3) + (d5 - d6), 1e-30))[:, :, None] * (C - B), pts)
+    pts = np.where(m_ac[:, :, None], A + (d2 / np.maximum(d2 - d6, 1e-30))[:, :, None] * ac, pts)
+    pts = np.where(
+        m_c[:, :, None],
+        C,
+        np.where(
+            m_ab[:, :, None],
+            A + (d1 / np.maximum(d1 - d3, 1e-30))[:, :, None] * ab,
+            np.where(m_b[:, :, None], B, np.where(m_a[:, :, None], A, pts)),
+        ),
+    )
+
+    dd2 = np.where(cand_ok, ((pts - P) ** 2).sum(axis=2), 1e30)
+    j_best = np.argmin(dd2, axis=1)
+    best_d2 = dd2[np.arange(len(q_ids)), j_best]
+    best_pts = pts[np.arange(len(q_ids)), j_best]
+
+    fans = [[] for _ in range(len(p_out))]
+    for fi, t in enumerate(g):
+        fans[int(t[0])].append(fi)
+        fans[int(t[1])].append(fi)
+        fans[int(t[2])].append(fi)
+    n_old_len = np.linalg.norm(ng, axis=1)
+    max_d2 = (0.28 * h) ** 2
+    for qi, vid in enumerate(q_ids):
+        bp_i = best_pts[qi]
+        bd2 = float(best_d2[qi])
+        if bp_i[1] <= 1e-6 * h or bd2 > max_d2 or bd2 < 1e-18:
             continue
-        best_pt = pv
-        best_d2 = 1e30
-        for fi in good:
-            pt = _closest_point_on_triangle(pv, t_ref[fi, 0], t_ref[fi, 1], t_ref[fi, 2])
-            dd2 = float(np.sum((pt - pv) ** 2))
-            if dd2 < best_d2:
-                best_d2 = dd2
-                best_pt = pt
-        if best_pt[1] <= 1e-6 * h or best_d2 > (0.35 * h) ** 2 or best_d2 < 1e-18:
-            continue
-        # Guard every incident triangle against flip or collapse.
         inc = fans[int(vid)]
         if not inc:
             continue
-        ok = True
         old_pos = p_out[vid].copy()
-        p_out[vid] = best_pt
-        for fi in inc:
-            a_i, b_i, c_i = p_out[g[fi]]
-            av_new = np.cross(b_i - a_i, c_i - a_i)
-            n_new = float(np.linalg.norm(av_new))
-            av_old = ng[fi]
-            n_old = float(np.linalg.norm(av_old))
-            if n_new <= 0.15 * n_old or float(av_new @ av_old) <= 0.35 * n_new * n_old:
-                ok = False
-                break
-        if not ok:
+        p_out[vid] = bp_i
+        it = p_out[g[inc]]
+        avn = np.cross(it[:, 1] - it[:, 0], it[:, 2] - it[:, 0])
+        nn = np.linalg.norm(avn, axis=1)
+        no = n_old_len[inc]
+        if np.all(nn > 0.18 * no) and np.all((avn * ng[inc]).sum(axis=1) > 0.40 * nn * no):
+            ng[inc] = avn
+            n_old_len[inc] = nn
+        else:
             p_out[vid] = old_pos
     return p_out
+
+
+def _project_vertices_guarded(p, g, t_ref, n_ref, tree_ref, h, *, mask_v=None):
+    """Backward-compatible wrapper delegating to GPU AABB surface reprojection."""
+    del n_ref, tree_ref
+    t_arr = np.asarray(t_ref, dtype=np.float64)
+    x_flat = t_arr.reshape(-1, 3)
+    f_flat = np.arange(len(x_flat), dtype=np.int64).reshape(-1, 3)
+    return _gpu_reproject_vertices_guarded(p, g, x_flat, f_flat, h, mask_v=mask_v)
 
 
 def _face_ar(tris: np.ndarray) -> np.ndarray:
@@ -595,23 +741,110 @@ def _rollback_self_intersections(p_new, p_prev, g):
     return p_prev.copy(), False
 
 
-def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget):
-    """Two-stage thin-leading-edge ridge refinement and 3%-budgeted edge alignment.
+def _split_conformal_min_ar(g: np.ndarray, edge_mid: dict[tuple[int, int], int], p_ext: np.ndarray) -> np.ndarray:
+    """Conformal 1-to-2/3/4 split choosing the lower max-AR quad diagonal."""
+    out_faces = []
+    for t in g:
+        a, b, c = int(t[0]), int(t[1]), int(t[2])
+        m0 = edge_mid.get((a, b) if a < b else (b, a))
+        m1 = edge_mid.get((b, c) if b < c else (c, b))
+        m2 = edge_mid.get((c, a) if c < a else (a, c))
+        n_m = (m0 is not None) + (m1 is not None) + (m2 is not None)
+        if n_m == 0:
+            out_faces.append((a, b, c))
+        elif n_m == 1:
+            if m0 is not None:
+                out_faces.extend(((a, m0, c), (m0, b, c)))
+            elif m1 is not None:
+                out_faces.extend(((a, b, m1), (a, m1, c)))
+            else:
+                out_faces.extend(((a, b, m2), (m2, b, c)))
+        elif n_m == 2:
+            if m1 is None:
+                v0t, v1t, v2t, ma, mc = a, b, c, m0, m2
+            elif m2 is None:
+                v0t, v1t, v2t, ma, mc = b, c, a, m1, m0
+            else:
+                v0t, v1t, v2t, ma, mc = c, a, b, m2, m1
+            out_faces.append((v0t, ma, mc))
+            d1 = np.array([[p_ext[ma], p_ext[v1t], p_ext[v2t]], [p_ext[ma], p_ext[v2t], p_ext[mc]]])
+            d2 = np.array([[p_ext[ma], p_ext[v1t], p_ext[mc]], [p_ext[mc], p_ext[v1t], p_ext[v2t]]])
+            if float(_face_ar(d1).max()) <= float(_face_ar(d2).max()):
+                out_faces.extend(((ma, v1t, v2t), (ma, v2t, mc)))
+            else:
+                out_faces.extend(((ma, v1t, mc), (mc, v1t, v2t)))
+        else:
+            out_faces.extend(((a, m0, m2), (m0, b, m1), (m2, m1, c), (m0, m1, m2)))
+    return np.asarray(out_faces, dtype=np.int64)
 
-    Stage 1 runs a single-pass conformal Rivara bisection on thin leading-edge faces
-    (including coarse straddling faces with positive outward bisector-ray sagitta),
-    projects high-angular-span nose midpoints onto the curved apex along the outward
-    normal bisector, and smooths only non-crest transition vertices.
-    Stage 2 performs 2 rounds of crest-vertex snapping and convex diagonal edge flipping
-    within a strict 3.0% anisotropic face budget (AR > 2.72 -> up to 7.0) so >= 97% of
-    faces stay isotropic and global p95_ar stays strictly below 3.0.
+
+def _harmonic_tangential_relax(p, g, v_mask, *, alpha=0.36, y0_tol=1e-9):
+    """Dirichlet-boundary tangential umbrella relaxation using ALL 1-ring neighbors."""
+    ids = np.flatnonzero(v_mask & (p[:, 1] > y0_tol))
+    if not len(ids):
+        return p
+    p_out = p.copy()
+    tg = p_out[g]
+    ng = np.cross(tg[:, 1] - tg[:, 0], tg[:, 2] - tg[:, 0])
+    vn = np.zeros_like(p_out)
+    nbrs = [set() for _ in range(len(p_out))]
+    fans = [[] for _ in range(len(p_out))]
+    for fi, t in enumerate(g):
+        a, b, c = int(t[0]), int(t[1]), int(t[2])
+        vn[a] += ng[fi]
+        vn[b] += ng[fi]
+        vn[c] += ng[fi]
+        fans[a].append(fi)
+        fans[b].append(fi)
+        fans[c].append(fi)
+        nbrs[a].update((b, c))
+        nbrs[b].update((a, c))
+        nbrs[c].update((a, b))
+    vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-30)
+    n_old_len = np.linalg.norm(ng, axis=1)
+
+    for vid in ids:
+        nb = list(nbrs[int(vid)])
+        if not nb:
+            continue
+        delta = p_out[nb].mean(axis=0) - p_out[vid]
+        nv = vn[vid]
+        cand = p_out[vid] + alpha * (delta - float(delta @ nv) * nv)
+        if cand[1] <= y0_tol:
+            continue
+        inc = fans[int(vid)]
+        old_pos = p_out[vid].copy()
+        p_out[vid] = cand
+        it = p_out[g[inc]]
+        avn = np.cross(it[:, 1] - it[:, 0], it[:, 2] - it[:, 0])
+        nn = np.linalg.norm(avn, axis=1)
+        no = n_old_len[inc]
+        if np.all(nn > 0.18 * no) and np.all((avn * ng[inc]).sum(axis=1) > 0.40 * nn * no):
+            ng[inc] = avn
+            n_old_len[inc] = nn
+        else:
+            p_out[vid] = old_pos
+    return p_out
+
+
+def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget, *, turn_deg=13.0):
+    """GPU-accelerated, geometry-adaptive intrinsic crest-line zero-contour alignment.
+
+    Detects convex high-angular-span ridges from local vertex edge-scale Gaussian normal
+    covariance (Ohtake-Belyaev crest frame) with parameter-free 1D Otsu thresholding and
+    GPU enclosed-cavity exclusion. Aligns triangle edges flush along the true crest via:
+      1. Equilateral half-altitude snapping of near-crest vertices;
+      2. Ridge-linking diagonal flips and conformal ``s = 0`` transverse-normal cuts;
+      3. Stretched ridge-edge midpoint bisection (using purely local edge scale ``lb``);
+      4. Sharp-crease-locked harmonic tangential relaxation, GPU AABB reprojection, and
+         non-ridge min-AR Delaunay edge swaps.
 
     Call only while ``_REMESH_LOCK`` is already held (never re-acquires the lock).
     """
-    import pymeshlab as ml
-    from scipy.spatial import cKDTree
+    import torch
     from .universal_mesher import _collapse_half_slivers_safe
 
+    del budget
     try:
         base_sig = topology(p, g)[0]
         p_c, g_c = _collapse_half_slivers_safe(
@@ -623,434 +856,592 @@ def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget):
     except ValueError:
         pass
 
-    t_ref = x0[f0]
-    c_ref = t_ref.mean(axis=1)
-    cr_ref = np.cross(t_ref[:, 1] - t_ref[:, 0], t_ref[:, 2] - t_ref[:, 0])
-    n_ref = cr_ref / np.maximum(np.linalg.norm(cr_ref, axis=1, keepdims=True), 1e-30)
-    vn0 = np.zeros_like(x0)
-    for k in range(3):
-        np.add.at(vn0, f0[:, k], cr_ref)
-    vn0 /= np.maximum(np.linalg.norm(vn0, axis=1, keepdims=True), 1e-30)
-    tree_ref = cKDTree(c_ref)
-    tree_v = cKDTree(x0)
+    dev = _preferred_mesh_device()
+    h_half_eq = math.sqrt(3.0) / 4.0
+    s_min = math.sin(math.radians(float(turn_deg)))
+    yt = 1e-7 * h
 
-    k_opp = min(48, len(c_ref))
-    _, idx_opp = tree_ref.query(c_ref, k=k_opp)
-    if k_opp == 1:
-        idx_opp = idx_opp[:, None]
-    opp_dots = np.einsum("ij,ikj->ik", n_ref, n_ref[idx_opp])
-    disp = c_ref[idx_opp] - c_ref[:, None, :]
-    opp_dist = np.linalg.norm(disp, axis=2)
-    norm_align = np.abs(np.einsum("ikj,ij->ik", disp, n_ref)) / np.maximum(opp_dist, 1e-12)
-    thin_ref = np.any((opp_dots < -0.50) & (opp_dist < 0.68 * h) & (norm_align > 0.58), axis=1)
-    if not np.any(thin_ref):
-        return None
-    v_thin = np.zeros(len(x0), dtype=bool)
-    v_thin[f0[thin_ref].ravel()] = True
-    thin_ref = np.any(v_thin[f0], axis=1)
-    le_ref = thin_ref & (n_ref[:, 0] < -0.35)
-    if not np.any(le_ref):
-        return None
+    with torch.no_grad():
+        x0_t = torch.as_tensor(x0, dtype=torch.float32, device=dev)
+        f0_t = torch.as_tensor(f0, dtype=torch.long, device=dev)
+        t0 = x0_t[f0_t]
+        c0 = t0.mean(dim=1)
+        cr0 = torch.linalg.cross(t0[:, 1] - t0[:, 0], t0[:, 2] - t0[:, 0])
+        a2 = torch.linalg.norm(cr0, dim=1)
+        a0 = 0.5 * a2
+        n0 = cr0 / a2.unsqueeze(1).clamp_min(1e-20)
+        n09 = (n0[:, :, None] * n0[:, None, :]).reshape(-1, 9)
+        _, fa, fb, _ = _adjacency(f0)
+        n0_cpu = n0.cpu().numpy()
+        sharp_e = np.einsum("ij,ij->i", n0_cpu[fa], n0_cpu[fb]) < 0.0
+        sharp_f = np.zeros(len(f0), dtype=bool)
+        sharp_f[fa[sharp_e]] = True
+        sharp_f[fb[sharp_e]] = True
+        ns_t = torch.as_tensor(~sharp_f, dtype=torch.bool, device=dev)
+        a0_ns = torch.where(ns_t, a0, torch.zeros_like(a0))
 
-    def ray_apex(pt, d_vec):
-        dn = float(np.linalg.norm(d_vec))
-        if dn <= 0.20:
-            return None, None
-        d = d_vec / dn
-        f_ray = tree_ref.query_ball_point(pt + 0.08 * h * d, r=0.35 * h)
-        if not f_ray:
-            return None, None
-        rc = np.asarray(f_ray, dtype=np.int64)
-        rc = rc[(n_ref[rc] @ d) > 0.25]
-        if not len(rc):
-            return None, None
-        v0 = t_ref[rc, 0]
-        e1 = t_ref[rc, 1] - v0
-        e2 = t_ref[rc, 2] - v0
-        hv = np.cross(d[None, :], e2)
-        a = np.einsum("ij,ij->i", e1, hv)
-        ok = np.abs(a) > 1e-10
-        if not np.any(ok):
-            return None, None
-        finv = 1.0 / a[ok]
-        s = pt - v0[ok]
-        u = finv * np.einsum("ij,ij->i", s, hv[ok])
-        q = np.cross(s, e1[ok])
-        v = finv * (q @ d)
-        th = finv * np.einsum("ij,ij->i", e2[ok], q)
-        hit = (u >= -1e-4) & (v >= -1e-4) & (u + v <= 1.0 + 2e-4) & (th >= -0.02 * h) & (th <= 0.35 * h)
-        if not np.any(hit):
-            return None, None
-        rc_h = rc[ok][hit]
-        th_h = th[hit]
-        jb = int(np.argmin(np.abs(th_h)))
-        return pt + th_h[jb] * d, n_ref[rc_h[jb]]
-
-    def est_bisector(mid, evec, nu, nv):
-        br = nu + nv
-        bn = float(np.linalg.norm(br))
-        if bn > 0.25:
-            return br / bn
-        el = float(np.linalg.norm(evec))
-        f_loc = tree_ref.query_ball_point(mid, r=0.28 * h)
-        if f_loc and el > 1e-12:
-            eu_h = evec / el
-            nr = n_ref[np.asarray(f_loc, dtype=np.int64)]
-            perp = (np.abs(nr @ eu_h) < 0.70) & (nr[:, 0] < -0.15)
-            if np.any(perp):
-                bm = nr[perp].mean(axis=0)
-                bl = float(np.linalg.norm(bm))
-                if bl > 0.20:
-                    return bm / bl
-        return np.array([-1.0, 0.0, 0.0], dtype=np.float64)
-
-    iso_ar_thr = 2.55
-    aniso_frac = 0.020
-    aniso_max_ar = 7.0
-    y0_tol = 1e-7 * h
-    refined_any = False
-
-    # Stage 1: Single-pass closed Rivara bisection on thin leading-edge band + straddling faces.
-    tg = p[g]
-    cg = tg.mean(axis=1)
-    crg = np.cross(tg[:, 1] - tg[:, 0], tg[:, 2] - tg[:, 0])
-    n_g = crg / np.maximum(np.linalg.norm(crg, axis=1, keepdims=True), 1e-30)
-    _, nn_r = tree_ref.query(cg, k=1)
-    _, kv_p = tree_v.query(p, k=1)
-    vn_p = vn0[kv_p]
-    f_thin = thin_ref[nn_r] | np.any(v_thin[kv_p[g]], axis=1)
-    d01 = np.einsum("ij,ij->i", vn_p[g[:, 0]], vn_p[g[:, 1]])
-    d12 = np.einsum("ij,ij->i", vn_p[g[:, 1]], vn_p[g[:, 2]])
-    d20 = np.einsum("ij,ij->i", vn_p[g[:, 2]], vn_p[g[:, 0]])
-    min_dot_f = np.minimum(np.minimum(d01, d12), d20)
-    has_fwd_v = np.any(vn_p[g, 0] < -0.20, axis=1) | (vn_p[g][:, :, 2].max(1) * vn_p[g][:, :, 2].min(1) < -0.25)
-    cand_f = (le_ref[nn_r] & (n_g[:, 0] < -0.30)) | (f_thin & (min_dot_f < 0.50) & has_fwd_v & (n_g[:, 0] < 0.15))
-
-    if np.any(cand_f):
-        keep_c = np.zeros(len(g), dtype=bool)
-        for fi in np.flatnonzero(cand_f):
-            if le_ref[nn_r[fi]] and n_g[fi, 0] < -0.30:
-                keep_c[fi] = True
-                continue
-            a, b, c = int(g[fi, 0]), int(g[fi, 1]), int(g[fi, 2])
-            for u, v in ((a, b), (b, c), (c, a)):
-                if float(vn_p[u] @ vn_p[v]) < 0.50:
-                    mid = 0.5 * (p[u] + p[v])
-                    bd = est_bisector(mid, p[v] - p[u], vn_p[u], vn_p[v])
-                    if bd[0] < -0.15:
-                        pt_h, n_h = ray_apex(mid, bd)
-                        if pt_h is not None and float((pt_h - mid) @ bd) > 0.002 * h and float(n_h @ bd) > 0.55:
-                            keep_c[fi] = True
-                            break
-        cand_f = keep_c
-    if np.any(cand_f):
-        cav_mask = enclosed_cavity_face_mask(p, g, face_ids=np.flatnonzero(cand_f), is_half=True)
-        cand_f &= ~cav_mask
-    if np.any(cand_f):
-        max_new = max(90, int(0.14 * budget))
-        cand_edges: dict[tuple[int, int], float] = {}
-        for tri in g[cand_f]:
-            for u, v in ((int(tri[0]), int(tri[1])), (int(tri[1]), int(tri[2])), (int(tri[2]), int(tri[0]))):
-                ek = (u, v) if u < v else (v, u)
-                if ek not in cand_edges:
-                    el = float(np.linalg.norm(p[ek[1]] - p[ek[0]]))
-                    if el > 0.38 * h:
-                        cand_edges[ek] = el
-        if cand_edges:
-            marked = {ek for ek, _ in sorted(cand_edges.items(), key=lambda kv: kv[1], reverse=True)[:max_new]}
-            e0 = np.linalg.norm(p[g[:, 1]] - p[g[:, 0]], axis=1)
-            e1 = np.linalg.norm(p[g[:, 2]] - p[g[:, 1]], axis=1)
-            e2 = np.linalg.norm(p[g[:, 0]] - p[g[:, 2]], axis=1)
-            elens = np.column_stack((e0, e1, e2))
-            emax = elens.max(axis=1)
-            e2f: dict[tuple[int, int], list[int]] = {}
-            for fi, tri in enumerate(g):
-                a, b, c = int(tri[0]), int(tri[1]), int(tri[2])
-                for ek in ((a, b) if a < b else (b, a), (b, c) if b < c else (c, b), (c, a) if c < a else (a, c)):
-                    e2f.setdefault(ek, []).append(fi)
-            queue = list(marked)
-            head = 0
-            while head < len(queue):
-                ek = queue[head]
-                head += 1
-                for fi in e2f.get(ek, ()):
-                    a, b, c = int(g[fi, 0]), int(g[fi, 1]), int(g[fi, 2])
-                    thr = 0.98 * float(emax[fi])
-                    for li, ek2 in enumerate((
-                        (a, b) if a < b else (b, a),
-                        (b, c) if b < c else (c, b),
-                        (c, a) if c < a else (a, c),
-                    )):
-                        if elens[fi, li] >= thr and ek2 not in marked:
-                            marked.add(ek2)
-                            queue.append(ek2)
-
-            nv_old = len(p)
-            p_sub, g_sub, new_v_mask = _subdivide_conformal_bisection(p, g, marked, y0_tol)
-            if len(g_sub) > len(g):
-                sorted_m = sorted(marked)
-                p_proj = p_sub.copy()
-                crest_locked = np.zeros(len(p_proj), dtype=bool)
-                tgs = p_proj[g_sub]
-                ngs = np.cross(tgs[:, 1] - tgs[:, 0], tgs[:, 2] - tgs[:, 0])
-                cars = _face_ar(tgs)
-                aniso_cap_s = int(aniso_frac * len(g_sub))
-                cur_aniso = int(np.sum(cars > iso_ar_thr))
-                fans: list[list[int]] = [[] for _ in range(len(p_proj))]
-                for fi, t in enumerate(g_sub):
-                    for vid in t:
-                        fans[int(vid)].append(fi)
-                cos34 = math.cos(math.radians(34.0))
-                for ii, (u_k, v_k) in enumerate(sorted_m):
-                    vid = nv_old + ii
-                    if p_proj[vid, 1] <= y0_tol:
-                        continue
-                    if float(vn_p[u_k] @ vn_p[v_k]) < cos34:
-                        bd = est_bisector(p_proj[vid], p_proj[v_k] - p_proj[u_k], vn_p[u_k], vn_p[v_k])
-                        if bd[0] < -0.10:
-                            pt_h, n_h = ray_apex(p_proj[vid], bd)
-                            if (
-                                pt_h is not None
-                                and pt_h[1] > y0_tol
-                                and float((pt_h - p_proj[vid]) @ bd) > 0.0015 * h
-                                and float(n_h @ bd) > 0.50
-                            ):
-                                inc = fans[vid]
-                                op = p_proj[vid].copy()
-                                nof = np.linalg.norm(ngs[inc], axis=1)
-                                oc = int(np.sum(cars[inc] > iso_ar_thr))
-                                for af in (1.0, 0.5):
-                                    cpv = op + af * (pt_h - op)
-                                    p_proj[vid] = cpv
-                                    it = p_proj[g_sub[inc]]
-                                    avn = np.cross(it[:, 1] - it[:, 0], it[:, 2] - it[:, 0])
-                                    nnf = np.linalg.norm(avn, axis=1)
-                                    nars = _face_ar(it)
-                                    nc_a = int(np.sum(nars > iso_ar_thr))
-                                    arl = (
-                                        aniso_max_ar
-                                        if (cur_aniso + nc_a - oc <= aniso_cap_s)
-                                        else max(iso_ar_thr, float(cars[inc].max()))
-                                    )
-                                    if (
-                                        np.all(nnf > 0.18 * nof)
-                                        and np.all(np.einsum("ij,ij->i", avn, ngs[inc]) > 0.30 * nnf * nof)
-                                        and float(nars.max()) <= arl
-                                    ):
-                                        ngs[inc] = avn
-                                        cars[inc] = nars
-                                        cur_aniso += nc_a - oc
-                                        crest_locked[vid] = True
-                                        break
-                                    p_proj[vid] = op
-
-                # Smooth only non-crest transition vertices so apex vertices are never pulled backward.
-                le_proj_mask = new_v_mask.copy()
-                inc_new_f = np.any(new_v_mask[g_sub], axis=1)
-                le_proj_mask[g_sub[inc_new_f].ravel()] = True
-                _, nn_sub = tree_ref.query(p_proj[g_sub].mean(axis=1), k=1)
-                old_zone = np.zeros(len(p_proj), dtype=bool)
-                old_zone[g_sub[le_ref[nn_sub] | thin_ref[nn_sub]].ravel()] = True
-                smooth_mask = (le_proj_mask & (new_v_mask | old_zone)) & (~crest_locked)
-                p_proj = _project_vertices_guarded(p_proj, g_sub, t_ref, n_ref, tree_ref, h, mask_v=smooth_mask)
-                p_proj = _tangential_smooth_subset(p_proj, g_sub, smooth_mask, alpha=0.25, y0_tol=y0_tol)
-                p_proj = _project_vertices_guarded(p_proj, g_sub, t_ref, n_ref, tree_ref, h, mask_v=smooth_mask)
-                p_proj, ok_s1 = _rollback_self_intersections(p_proj, p_sub, g_sub)
-                p, g = (p_proj if ok_s1 else p_sub), g_sub
-                refined_any = True
-
-    if not refined_any:
-        return None
-
-    # Stage 2: Strict 3.0% anisotropy-budgeted crest-vertex snapping & convex ridge edge-flipping.
-    _, kv_f = tree_v.query(p, k=1)
-    vn_ref = vn0[kv_f].copy()
-    is_thin = v_thin[kv_f]
-    aniso_cap = int(aniso_frac * len(g))
-    cos52 = math.cos(math.radians(52.0))
-
-    for _round in range(2):
-        nbrs: list[set[int]] = [set() for _ in range(len(p))]
-        fans_s: list[list[int]] = [[] for _ in range(len(p))]
-        tg = p[g]
-        ng = np.cross(tg[:, 1] - tg[:, 0], tg[:, 2] - tg[:, 0])
-        cars = _face_ar(tg)
-        p_snap = p.copy()
-        cur_aniso = int(np.sum(cars > iso_ar_thr))
-        for fi, t in enumerate(g):
-            a, b, c = int(t[0]), int(t[1]), int(t[2])
-            fans_s[a].append(fi)
-            fans_s[b].append(fi)
-            fans_s[c].append(fi)
-            nbrs[a].update((b, c))
-            nbrs[b].update((a, c))
-            nbrs[c].update((a, b))
-
-        v_order = sorted(range(len(p_snap)), key=lambda v: (0 if is_thin[v] else 1, v))
-        for vid in v_order:
-            if p_snap[vid, 1] <= y0_tol:
-                continue
-            nb = list(nbrs[vid])
-            if len(nb) < 3:
-                continue
-            n_nb = vn_ref[nb]
-            if float(np.min(n_nb @ n_nb.T)) > cos52:
-                continue
-            na = np.vstack([vn_ref[vid : vid + 1], n_nb])
-            nm = na.mean(axis=0)
-            nl = float(np.linalg.norm(nm))
-            if nl < 0.22:
-                continue
-            bd = nm / nl
-            if bd[0] > -0.10:
-                continue
-            _, evs = np.linalg.eigh((na - nm).T @ (na - nm))
-            e2 = evs[:, 0]
-            cv = tree_v.query_ball_point(p_snap[vid], r=0.16 * h)
-            if len(cv) < 5:
-                continue
-            cv_arr = np.asarray(cv, dtype=np.int64)
-            ins = np.abs((x0[cv_arr] - p_snap[vid]) @ e2) <= 0.055 * h
-            if int(np.sum(ins)) < 3:
-                continue
-            cvs = cv_arr[ins]
-            ps, ns = x0[cvs], vn0[cvs]
-            pv_b = float(p_snap[vid] @ bd)
-            nbs = [u for u in nb if abs(float((p_snap[u] - p_snap[vid]) @ e2)) < 0.22 * h]
-            if any(float(p_snap[u] @ bd) > pv_b + 0.015 * h for u in nbs):
-                continue
-            al = ns @ bd
-            gs = al > 0.72
-            if not np.any(gs):
-                continue
-            ia = int(np.argmax((ps[gs] @ bd) + 0.02 * h * al[gs]))
-            pa, nap = ps[gs][ia], ns[gs][ia]
-            if pa[1] <= y0_tol or float(np.linalg.norm(pa - p_snap[vid])) > 0.16 * h:
-                continue
-            inc = fans_s[vid]
-            op = p_snap[vid].copy()
-            nof = np.linalg.norm(ng[inc], axis=1)
-            oc = int(np.sum(cars[inc] > iso_ar_thr))
-            for af in (1.0, 0.5):
-                cpv = op + af * (pa - op)
-                if cpv[1] <= y0_tol:
-                    continue
-                p_snap[vid] = cpv
-                it = p_snap[g[inc]]
-                avn = np.cross(it[:, 1] - it[:, 0], it[:, 2] - it[:, 0])
-                nnf = np.linalg.norm(avn, axis=1)
-                nars = _face_ar(it)
-                nc_a = int(np.sum(nars > iso_ar_thr))
-                arl = (
-                    aniso_max_ar
-                    if (cur_aniso + nc_a - oc <= aniso_cap)
-                    else max(iso_ar_thr, float(cars[inc].max()))
+        def eval_crest(q_np, nh_np, l_np):
+            q_len = len(q_np)
+            qt = torch.as_tensor(q_np, dtype=torch.float32, device=dev)
+            nht = torch.as_tensor(nh_np, dtype=torch.float32, device=dev)
+            lt = torch.as_tensor(l_np, dtype=torch.float32, device=dev).clamp_min(0.25 * float(h))
+            rs_o = np.zeros(q_len, dtype=np.float64)
+            sv_o = np.zeros(q_len, dtype=np.float64)
+            bv_o = np.zeros((q_len, 3), dtype=np.float64)
+            ep_o = np.zeros((q_len, 3), dtype=np.float64)
+            e3_o = np.zeros((q_len, 3), dtype=np.float64)
+            ap_o = np.asarray(q_np, dtype=np.float64).copy()
+            hap_o = np.zeros(q_len, dtype=bool)
+            for s in range(0, q_len, 512):
+                e = min(q_len, s + 512)
+                qb, nhb, lb = qt[s:e], nht[s:e], lt[s:e]
+                b_sz = e - s
+                sig2 = (0.5 * lb[:, None]) ** 2
+                d2 = torch.cdist(qb, c0).pow(2)
+                w = torch.where(
+                    d2 < (1.6 * lb[:, None]) ** 2,
+                    a0_ns[None, :] * torch.exp(-d2 / (2.0 * sig2)),
+                    torch.zeros_like(d2),
                 )
-                if (
-                    np.all(nnf > 0.20 * nof)
-                    and np.all(np.einsum("ij,ij->i", avn, ng[inc]) > 0.30 * nnf * nof)
-                    and float(nars.max()) <= arl
-                ):
-                    if af == 1.0:
-                        vn_ref[vid] = nap
-                    ng[inc] = avn
-                    cars[inc] = nars
-                    cur_aniso += nc_a - oc
-                    break
-                p_snap[vid] = op
+                ws = w.sum(dim=1).clamp_min(1e-20)
+                nb = (w @ n0) / ws[:, None]
+                cm = (w @ c0) / ws[:, None]
+                cv = ((qb - cm) * nb).sum(dim=1)
+                cov = ((w @ n09) / ws[:, None]).reshape(b_sz, 3, 3) - nb[:, :, None] * nb[:, None, :]
+                ev, vc = torch.linalg.eigh(cov)
+                l3, l1 = ev[:, 0].clamp_min(0.0), ev[:, 2].clamp_min(0.0)
+                nn = torch.linalg.norm(nb, dim=1)
+                bv = nb / nn.unsqueeze(1).clamp_min(1e-12)
+                e3 = vc[:, :, 0]
+                fl = torch.where(
+                    e3[:, 1].abs() > 0.25,
+                    e3[:, 1] < 0.0,
+                    torch.where(e3[:, 2].abs() > 0.25, e3[:, 2] < 0.0, e3[:, 0] < 0.0),
+                )
+                e3 = torch.where(fl[:, None], -e3, e3)
+                ep = torch.linalg.cross(e3, bv)
+                ep = ep / torch.linalg.norm(ep, dim=1, keepdim=True).clamp_min(1e-12)
+                ns_idx = (d2 + torch.where((nhb @ n0.T) > -0.05, 0.0, 1e6 * float(h * h))).argmin(dim=1)
+                ns = n0[ns_idx]
+                sc = torch.where(
+                    (cv > 0.0) & (nn > 0.10) & ((ns * bv).sum(dim=1) > -0.25),
+                    torch.sqrt(l1) * (1.0 - (l3 / l1.clamp_min(1e-8)).clamp(0.0, 1.0)),
+                    torch.zeros_like(l1),
+                )
+                ci = torch.nonzero(sc > 0.25 * s_min, as_tuple=False).squeeze(1)
+                ap = qb.clone()
+                hp = torch.zeros(b_sz, dtype=torch.bool, device=dev)
+                if len(ci) > 0:
+                    qc, bc, e3c, epc, lc = qb[ci], bv[ci], e3[ci], ep[ci], lb[ci]
+                    k_c = min(128, int(len(c0)))
+                    d2k, ik = torch.topk(d2[ci], k=k_c, largest=False, dim=1)
+                    ck, nk, tk, nsk = c0[ik], n0[ik], t0[ik], ns_t[ik]
+                    ab = (nk * bc[:, None, :]).sum(dim=-1)
+                    sl = (
+                        nsk
+                        & (d2k < (0.85 * lc[:, None]) ** 2)
+                        & (((ck - qc[:, None, :]) * e3c[:, None, :]).sum(dim=-1).abs() < 0.20 * lc[:, None])
+                        & (ab > 0.35)
+                    )
+                    score_sl = (
+                        ((ck - qc[:, None, :]) * bc[:, None, :]).sum(dim=-1)
+                        - 0.10 * lc[:, None] * (nk * epc[:, None, :]).sum(dim=-1).abs()
+                    )
+                    bj = torch.where(sl, score_sl, torch.full_like(d2k, -1e20)).argmax(dim=1)
+                    hs = sl.any(dim=1)
+                    sa = torch.where(hs[:, None], ck[torch.arange(len(ci), device=dev), bj], qc)
+                    og = sa - 0.25 * lc[:, None] * bc
+                    v0k = tk[:, :, 0]
+                    e1k = tk[:, :, 1] - v0k
+                    e2k = tk[:, :, 2] - v0k
+                    hv = torch.linalg.cross(bc[:, None, :].expand(-1, k_c, 3), e2k)
+                    a_mt = (e1k * hv).sum(dim=-1)
+                    ok = nsk & (a_mt.abs() > 1e-8) & (ab > 0.30)
+                    inv_a = torch.where(ok, 1.0 / torch.where(ok, a_mt, torch.ones_like(a_mt)), torch.zeros_like(a_mt))
+                    sr = og[:, None, :] - v0k
+                    ur = inv_a * (sr * hv).sum(dim=-1)
+                    qr = torch.linalg.cross(sr, e1k)
+                    vr = inv_a * (bc[:, None, :] * qr).sum(dim=-1)
+                    th = inv_a * (e2k * qr).sum(dim=-1) - 0.25 * lc[:, None]
+                    ht = (
+                        ok
+                        & (ur >= -1e-3)
+                        & (vr >= -1e-3)
+                        & (ur + vr <= 1.002)
+                        & (th >= -0.15 * lc[:, None])
+                        & (th <= 0.35 * lc[:, None])
+                    )
+                    ah = ht.any(dim=1)
+                    tb = th.gather(1, torch.where(ht, th, torch.full_like(th, -1e20)).argmax(dim=1)[:, None]).squeeze(1)
+                    ap[ci] = torch.where(ah[:, None], sa + tb[:, None] * bc, sa)
+                    hp[ci] = hs | ah
+                rs_o[s:e] = sc.cpu().numpy()
+                sv_o[s:e] = (ns * ep).sum(dim=1).cpu().numpy()
+                bv_o[s:e] = bv.cpu().numpy()
+                ep_o[s:e] = ep.cpu().numpy()
+                e3_o[s:e] = e3.cpu().numpy()
+                ap_o[s:e] = ap.to(torch.float64).cpu().numpy()
+                hap_o[s:e] = hp.cpu().numpy()
+            return rs_o, sv_o, bv_o, ep_o, e3_o, ap_o, hap_o
 
-        p_safe, ok_s = _rollback_self_intersections(p_snap, p, g)
+        pc, gc = p.copy(), g.copy()
+        tg = pc[gc]
+        ng = np.cross(tg[:, 1] - tg[:, 0], tg[:, 2] - tg[:, 0])
+        vn = np.zeros_like(pc)
+        for k in range(3):
+            np.add.at(vn, gc[:, k], ng)
+        vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-30)
+
+        la = np.zeros(len(pc), dtype=np.float64)
+        lc = np.zeros(len(pc), dtype=np.float64)
+        for ue, ve in ((gc[:, 0], gc[:, 1]), (gc[:, 1], gc[:, 2]), (gc[:, 2], gc[:, 0])):
+            el = np.linalg.norm(pc[ve] - pc[ue], axis=1)
+            np.add.at(la, ue, el)
+            np.add.at(la, ve, el)
+            np.add.at(lc, ue, 1.0)
+            np.add.at(lc, ve, 1.0)
+        lb = la / np.maximum(lc, 1.0)
+
+        rs, sv, bv, ep, e3, ap, hp = eval_crest(pc, vn, lb)
+        pos = rs[rs > 0.25 * s_min]
+        if len(pos) < 10 or float(rs.max()) <= s_min:
+            return pc, gc
+        cv_m = (rs >= max(_otsu_1d(pos), s_min)) & hp
+        if not np.any(cv_m):
+            return pc, gc
+        c_ids = np.flatnonzero(cv_m)
+        cv_m[c_ids[_batched_cavity_query(x0, f0, ap[c_ids], bv[c_ids], is_half=True)]] = False
+        if not np.any(cv_m):
+            return pc, gc
+
+        # Step A: Equilateral half-altitude snapping of near-crest vertices.
+        ib = cv_m.copy()
+        ib[gc[np.any(cv_m[gc], axis=1)].ravel()] = True
+        ib &= hp
+        da = np.linalg.norm(ap - pc, axis=1)
+        on_r = np.zeros(len(pc), dtype=bool)
+        nb_s = [set() for _ in range(len(pc))]
+        fn_s = [[] for _ in range(len(pc))]
+        for fi, t in enumerate(gc):
+            a, b, c = int(t[0]), int(t[1]), int(t[2])
+            fn_s[a].append(fi)
+            fn_s[b].append(fi)
+            fn_s[c].append(fi)
+            nb_s[a].update((b, c))
+            nb_s[b].update((a, c))
+            nb_s[c].update((a, b))
+
+        snap_order = np.flatnonzero(cv_m & (da < h_half_eq * lb) & (pc[:, 1] > yt))
+        snap_order = snap_order[np.argsort(da[snap_order] / np.maximum(lb[snap_order], 1e-12))]
+        pt = pc.copy()
+        ngc = ng.copy()
+        cars_s = _face_ar(pt[gc])
+        snapped_ids = []
+        for vid_raw in snap_order:
+            vid = int(vid_raw)
+            if ap[vid, 1] <= yt:
+                continue
+            if any(on_r[u] and abs(float((pt[u] - ap[vid]) @ e3[vid])) < 0.30 * lb[vid] for u in nb_s[vid]):
+                continue
+            op = pt[vid].copy()
+            pt[vid] = ap[vid]
+            inc = fn_s[vid]
+            it = pt[gc[inc]]
+            av = np.cross(it[:, 1] - it[:, 0], it[:, 2] - it[:, 0])
+            nnf = np.linalg.norm(av, axis=1)
+            nof = np.linalg.norm(ngc[inc], axis=1)
+            nars = _face_ar(it)
+            if (
+                np.all(nnf > 0.18 * nof)
+                and np.all((av * ngc[inc]).sum(axis=1) > 0.25 * nnf * nof)
+                and float(nars.max()) <= max(3.6, float(cars_s[inc].max()) * 1.18)
+            ):
+                ngc[inc] = av
+                cars_s[inc] = nars
+                on_r[vid] = True
+                snapped_ids.append(vid)
+            else:
+                pt[vid] = op
+        ps, ok_s = _rollback_self_intersections(pt, pc, gc)
         if ok_s:
-            p = p_safe
+            for vid in snapped_ids:
+                if float(np.linalg.norm(ps[vid] - pc[vid])) <= 1e-10 * h:
+                    on_r[vid] = False
+                else:
+                    sv[vid] = 0.0
+            pc = ps
+        else:
+            on_r[:] = False
 
-        cars = _face_ar(p[g])
-        cur_aniso = int(np.sum(cars > iso_ar_thr))
-        for _ in range(3):
-            em: dict[tuple[int, int], list[tuple[int, int, int, int]]] = {}
-            for fi in range(len(g)):
-                a, b, c = int(g[fi, 0]), int(g[fi, 1]), int(g[fi, 2])
+        def flip_ridge_diagonals(pa, ga, or_m, sa):
+            gw = ga.copy()
+            for _ in range(3):
+                em = {}
+                for fi in range(len(gw)):
+                    a, b, c = int(gw[fi, 0]), int(gw[fi, 1]), int(gw[fi, 2])
+                    for u, v, w in ((a, b, c), (b, c, a), (c, a, b)):
+                        em.setdefault((u, v) if u < v else (v, u), []).append((fi, u, v, w))
+                gt = gw.copy()
+                lck = np.zeros(len(gt), dtype=bool)
+                ex = set(em.keys())
+                changed = False
+                for items in em.values():
+                    if len(items) != 2:
+                        continue
+                    (f1, u1, v1, w1), (f2, u2, v2, w2) = items
+                    if not (u1 == v2 and v1 == u2) or w1 == w2 or lck[f1] or lck[f2]:
+                        continue
+                    if or_m[w1] and or_m[w2] and (not or_m[u1]) and (not or_m[v1]) and sa[u1] * sa[v1] < 0.0:
+                        nk = (w1, w2) if w1 < w2 else (w2, w1)
+                        if nk in ex:
+                            continue
+                        nv = np.cross(pa[v1] - pa[u1], pa[w1] - pa[u1]) + np.cross(pa[u1] - pa[v1], pa[w2] - pa[v1])
+                        nl = float(np.linalg.norm(nv))
+                        if nl <= 1e-20:
+                            continue
+                        nv /= nl
+                        nt = np.array([[pa[w1], pa[u1], pa[w2]], [pa[w2], pa[v1], pa[w1]]])
+                        t1 = np.cross(nt[0, 1] - nt[0, 0], nt[0, 2] - nt[0, 0])
+                        t2 = np.cross(nt[1, 1] - nt[1, 0], nt[1, 2] - nt[1, 0])
+                        a1, a2f = float(np.linalg.norm(t1)), float(np.linalg.norm(t2))
+                        if a1 > 1e-16 and a2f > 1e-16 and float(t1 @ nv) > 0.25 * a1 and float(t2 @ nv) > 0.25 * a2f:
+                            gt[f1] = (w1, u1, w2)
+                            gt[f2] = (w2, v1, w1)
+                            lck[f1] = lck[f2] = True
+                            ex.add(nk)
+                            changed = True
+                if not changed or _has_self_intersections(pa, gt):
+                    break
+                gw = gt
+            return gw
+
+        # Step B: Ridge-linking flips + conformal s=0 straddling edge cut.
+        gc = flip_ridge_diagonals(pc, gc, on_r, sv)
+        ec = {}
+        cl, cn, clb, ck = [], [], [], []
+        for t in gc:
+            a, b, c = int(t[0]), int(t[1]), int(t[2])
+            if not (cv_m[a] or cv_m[b] or cv_m[c]):
+                continue
+            for u, v in ((a, b), (b, c), (c, a)):
+                if on_r[u] or on_r[v] or not (ib[u] and ib[v]):
+                    continue
+                if float(ep[u] @ ep[v]) > 0.25 and sv[u] * sv[v] < -0.04:
+                    ek = (u, v) if u < v else (v, u)
+                    if ek not in ec and da[ek[0]] >= 0.26 * lb[ek[0]] and da[ek[1]] >= 0.26 * lb[ek[1]]:
+                        ec[ek] = -1
+                        tc = float(np.clip(abs(sv[ek[0]]) / max(abs(sv[ek[0]]) + abs(sv[ek[1]]), 1e-12), 0.25, 0.75))
+                        mp = (1.0 - tc) * pc[ek[0]] + tc * pc[ek[1]]
+                        if abs(pc[ek[0], 1]) <= yt and abs(pc[ek[1], 1]) <= yt:
+                            mp[1] = 0.0
+                        ck.append(ek)
+                        cl.append(mp)
+                        cn.append(bv[ek[0]] + bv[ek[1]])
+                        clb.append(0.5 * (lb[ek[0]] + lb[ek[1]]))
+        if ck:
+            cla = np.asarray(cl, dtype=np.float64)
+            cna = np.asarray(cn, dtype=np.float64)
+            clba = np.asarray(clb, dtype=np.float64)
+            _, _, _, _, _, cap, chp = eval_crest(cla, cna, clba)
+            ccv = _batched_cavity_query(x0, f0, cap, cna, is_half=True)
+            nv0 = len(pc)
+            cpj = []
+            for i, ek in enumerate(ck):
+                pn = cap[i] if (chp[i] and not ccv[i]) else cla[i]
+                el = float(np.linalg.norm(pc[ek[1]] - pc[ek[0]]))
+                if min(float(np.linalg.norm(pn - pc[ek[0]])), float(np.linalg.norm(pn - pc[ek[1]]))) < 0.24 * el:
+                    pn = 0.5 * pn + 0.5 * cla[i]
+                disp = pn - cla[i]
+                dl = float(np.linalg.norm(disp))
+                if dl > 0.45 * el:
+                    pn = cla[i] + (0.45 * el / dl) * disp
+                if abs(pc[ek[0], 1]) <= yt and abs(pc[ek[1], 1]) <= yt:
+                    pn[1] = 0.0
+                elif pn[1] <= yt:
+                    pn = cla[i].copy()
+                ec[ek] = nv0 + i
+                cpj.append(pn)
+            pl = np.vstack([pc, cla])
+            pe = np.vstack([pc, np.asarray(cpj, dtype=np.float64)])
+            on_r = np.concatenate([on_r, np.ones(len(cpj), dtype=bool)])
+            bv = np.vstack([bv, cna])
+            lb = np.concatenate([lb, clba])
+            gcut = _split_conformal_min_ar(gc, ec, pe)
+            tl = pl[gcut]
+            nl = np.cross(tl[:, 1] - tl[:, 0], tl[:, 2] - tl[:, 0])
+            al = np.linalg.norm(nl, axis=1)
+            te = pe[gcut]
+            ne = np.cross(te[:, 1] - te[:, 0], te[:, 2] - te[:, 0])
+            ae = np.linalg.norm(ne, axis=1)
+            bad_f = (ae <= 0.18 * al) | ((ne * nl).sum(axis=1) <= 0.28 * ae * al)
+            if np.any(bad_f):
+                bad_v = np.unique(gcut[bad_f])
+                pe[bad_v] = pl[bad_v]
+            ps, ok_c = _rollback_self_intersections(pe, pl, gcut)
+            pc = ps if ok_c else pl
+            gc = flip_ridge_diagonals(pc, gcut, on_r, np.concatenate([sv, np.zeros(len(cpj), dtype=np.float64)]))
+
+        # Step C: 2-pass stretched ridge-edge midpoint bisection using local edge scale lb.
+        ar_bisect = 4.0 / math.sqrt(3.0)
+        for _ in range(2):
+            hi = np.flatnonzero(_face_ar(pc[gc]) > ar_bisect)
+            if not len(hi):
+                break
+            rm = {}
+            rlin, rnh, rlb, rkeys = [], [], [], []
+            for fi in hi:
+                a, b, c = int(gc[fi, 0]), int(gc[fi, 1]), int(gc[fi, 2])
+                els = [
+                    float(np.linalg.norm(pc[b] - pc[a])),
+                    float(np.linalg.norm(pc[c] - pc[b])),
+                    float(np.linalg.norm(pc[a] - pc[c])),
+                ]
+                emx = max(els)
+                for (u, v), el in zip(((a, b), (b, c), (c, a)), els):
+                    lb_min = min(float(lb[u]), float(lb[v])) if max(u, v) < len(lb) else h
+                    if on_r[u] and on_r[v] and el >= 0.82 * emx and el > 0.25 * lb_min:
+                        ek = (u, v) if u < v else (v, u)
+                        if ek not in rm:
+                            rm[ek] = -1
+                            mp = 0.5 * (pc[ek[0]] + pc[ek[1]])
+                            if abs(pc[ek[0], 1]) <= yt and abs(pc[ek[1], 1]) <= yt:
+                                mp[1] = 0.0
+                            rkeys.append(ek)
+                            rlin.append(mp)
+                            rnh.append(bv[ek[0]] + bv[ek[1]] if max(ek) < len(bv) else np.array([-1.0, 0.0, 0.0]))
+                            rlb.append(0.5 * (lb[ek[0]] + lb[ek[1]]) if max(ek) < len(lb) else h)
+            if not rkeys:
+                break
+            rla = np.asarray(rlin, dtype=np.float64)
+            rnha = np.asarray(rnh, dtype=np.float64)
+            rlba = np.asarray(rlb, dtype=np.float64)
+            _, _, _, _, _, rap, rhp = eval_crest(rla, rnha, rlba)
+            nvo = len(pc)
+            rpj = []
+            for i, ek in enumerate(rkeys):
+                el = float(np.linalg.norm(pc[ek[1]] - pc[ek[0]]))
+                pn = (
+                    rap[i]
+                    if (rhp[i] and rap[i, 1] > yt and float(np.linalg.norm(rap[i] - rla[i])) < 0.35 * el)
+                    else rla[i]
+                )
+                if abs(pc[ek[0], 1]) <= yt and abs(pc[ek[1], 1]) <= yt:
+                    pn[1] = 0.0
+                rm[ek] = nvo + i
+                rpj.append(pn)
+            pl = np.vstack([pc, rla])
+            pe = np.vstack([pc, np.asarray(rpj, dtype=np.float64)])
+            on_r_n = np.concatenate([on_r, np.ones(len(rpj), dtype=bool)])
+            gcut = _split_conformal_min_ar(gc, rm, pe)
+            tl_b = pl[gcut]
+            nl_b = np.cross(tl_b[:, 1] - tl_b[:, 0], tl_b[:, 2] - tl_b[:, 0])
+            al_b = np.linalg.norm(nl_b, axis=1)
+            te_b = pe[gcut]
+            ne_b = np.cross(te_b[:, 1] - te_b[:, 0], te_b[:, 2] - te_b[:, 0])
+            ae_b = np.linalg.norm(ne_b, axis=1)
+            ar_tl = _face_ar(tl_b)
+            ar_te = _face_ar(te_b)
+            bad_f = (
+                (ae_b <= 0.18 * al_b)
+                | ((ne_b * nl_b).sum(axis=1) <= 0.28 * ae_b * al_b)
+                | (ar_te > np.maximum(12.0, 1.5 * ar_tl))
+            )
+            if np.any(bad_f):
+                bad_v = np.unique(gcut[bad_f])
+                bad_new = bad_v[bad_v >= nvo]
+                if len(bad_new):
+                    pe[bad_new] = pl[bad_new]
+            ps, ok_b = _rollback_self_intersections(pe, pl, gcut)
+            pc = ps if ok_b else pl
+            gc = gcut
+            on_r = on_r_n
+            bv = np.vstack([bv, rnha])
+            lb = np.concatenate([lb, rlba])
+
+        # Step D: Sub-scale non-feature sliver collapse + crease-locked harmonic relaxation
+        # + GPU AABB reprojection + non-feature min-AR Delaunay edge swaps.
+        cos_feat = math.cos(math.radians(42.0))
+        cur_sig = topology(pc, gc)[0]
+
+        def _feature_sets(p_cur, g_cur, r_mask):
+            t_cur = p_cur[g_cur]
+            n_cur = np.cross(t_cur[:, 1] - t_cur[:, 0], t_cur[:, 2] - t_cur[:, 0])
+            n_cur /= np.maximum(np.linalg.norm(n_cur, axis=1, keepdims=True), 1e-30)
+            _, fa_c, fb_c, _ = _adjacency(g_cur)
+            fe: set[tuple[int, int]] = set()
+            oc = np.zeros(len(p_cur), dtype=bool)
+            s_m = (n_cur[fa_c] * n_cur[fb_c]).sum(axis=1) < cos_feat
+            for fia, fib in zip(fa_c[s_m], fb_c[s_m]):
+                sh = sorted(set(g_cur[fia]).intersection(g_cur[fib]))
+                if len(sh) == 2:
+                    u_s, v_s = int(sh[0]), int(sh[1])
+                    fe.add((u_s, v_s))
+                    oc[u_s] = oc[v_s] = True
+            for t_i in g_cur:
+                a_i, b_i, c_i = int(t_i[0]), int(t_i[1]), int(t_i[2])
+                for u_i, v_i in ((a_i, b_i), (b_i, c_i), (c_i, a_i)):
+                    if r_mask[u_i] and r_mask[v_i]:
+                        fe.add((u_i, v_i) if u_i < v_i else (v_i, u_i))
+            return fe, oc, (r_mask | oc)
+
+        for d_pass in range(3):
+            feat_e, on_crease, on_feat = _feature_sets(pc, gc, on_r)
+            if d_pass < 2:
+                la_d = np.zeros(len(pc), dtype=np.float64)
+                lc_d = np.zeros(len(pc), dtype=np.float64)
+                for ue_d, ve_d in ((gc[:, 0], gc[:, 1]), (gc[:, 1], gc[:, 2]), (gc[:, 2], gc[:, 0])):
+                    el_d = np.linalg.norm(pc[ve_d] - pc[ue_d], axis=1)
+                    np.add.at(la_d, ue_d, el_d)
+                    np.add.at(la_d, ve_d, el_d)
+                    np.add.at(lc_d, ue_d, 1.0)
+                    np.add.at(lc_d, ve_d, 1.0)
+                lb_d = la_d / np.maximum(lc_d, 1.0)
+                ars0 = _face_ar(pc[gc])
+                fans_d: list[set[int]] = [set() for _ in range(len(pc))]
+                for fi, t_i in enumerate(gc):
+                    fans_d[int(t_i[0])].add(fi)
+                    fans_d[int(t_i[1])].add(fi)
+                    fans_d[int(t_i[2])].add(fi)
+                cand_col = []
+                for fi in np.flatnonzero(ars0 > 2.75):
+                    a_i, b_i, c_i = int(gc[fi, 0]), int(gc[fi, 1]), int(gc[fi, 2])
+                    for u_i, v_i in ((a_i, b_i), (b_i, c_i), (c_i, a_i)):
+                        ek = (u_i, v_i) if u_i < v_i else (v_i, u_i)
+                        if (
+                            ek in feat_e
+                            or (pc[u_i, 1] <= yt and pc[v_i, 1] <= yt)
+                            or (on_crease[u_i] and on_crease[v_i])
+                        ):
+                            continue
+                        el_d = float(np.linalg.norm(pc[v_i] - pc[u_i]))
+                        if el_d < 0.52 * min(float(lb_d[u_i]), float(lb_d[v_i])):
+                            cand_col.append((el_d, ek[0], ek[1]))
+                if cand_col:
+                    cand_col.sort()
+                    pw = pc.copy()
+                    on_r_w = on_r.copy()
+                    parent = np.arange(len(pw), dtype=np.int64)
+                    frozen = np.zeros(len(pw), dtype=bool)
+                    t_all = pw[gc]
+                    n_all = np.cross(t_all[:, 1] - t_all[:, 0], t_all[:, 2] - t_all[:, 0])
+                    n_len = np.linalg.norm(n_all, axis=1)
+                    for _, u_i, v_i in cand_col:
+                        if frozen[u_i] or frozen[v_i]:
+                            continue
+                        shared = fans_d[u_i] & fans_d[v_i]
+                        if len(shared) != 2:
+                            continue
+                        common = set(gc[list(fans_d[u_i])].flat) & set(gc[list(fans_d[v_i])].flat)
+                        if common != set(gc[list(shared)].flat):
+                            continue
+                        u_fix = pc[u_i, 1] <= yt or on_feat[u_i]
+                        v_fix = pc[v_i, 1] <= yt or on_feat[v_i]
+                        if u_fix:
+                            tgt = pw[u_i].copy()
+                        elif v_fix:
+                            tgt = pw[v_i].copy()
+                        else:
+                            tgt = 0.5 * (pw[u_i] + pw[v_i])
+                        if tgt[1] <= yt and not (pc[u_i, 1] <= yt or pc[v_i, 1] <= yt):
+                            continue
+                        aff = list(fans_d[u_i] ^ fans_d[v_i])
+                        tt = parent[gc[aff]].copy()
+                        z = pw[tt]
+                        z[(tt == u_i) | (tt == v_i)] = tgt
+                        av = np.cross(z[:, 1] - z[:, 0], z[:, 2] - z[:, 0])
+                        nn = np.linalg.norm(av, axis=1)
+                        if (
+                            np.any(nn <= 0.20 * n_len[aff])
+                            or np.any((av * n_all[aff]).sum(axis=1) <= 0.45 * nn * n_len[aff])
+                        ):
+                            continue
+                        if float(_face_ar(z).max()) > max(3.0, float(ars0[aff].max()) * 0.94):
+                            continue
+                        parent[v_i] = u_i
+                        pw[u_i] = tgt
+                        on_r_w[u_i] = bool(on_r_w[u_i] or on_r_w[v_i])
+                        frozen[list(common)] = True
+                    if frozen.any():
+                        gn = parent[gc]
+                        keep = (np.diff(np.sort(gn, axis=1), axis=1) != 0).all(axis=1)
+                        gn = gn[keep]
+                        gn = gn[~np.all(pw[gn, 1] <= yt, axis=1)]
+                        if len(gn) > 0:
+                            used_v, inv_v = np.unique(gn, return_inverse=True)
+                            pw_c = pw[used_v].copy()
+                            gn_c = inv_v.reshape(gn.shape).astype(np.int64)
+                            on_r_c = on_r_w[used_v].copy()
+                            try:
+                                bnd_ids = np.unique(_adjacency(gn_c)[0])
+                                if not np.any(np.abs(pw_c[bnd_ids, 1]) > 0.1 * h):
+                                    pw_c[bnd_ids, 1] = 0.0
+                                    if (
+                                        not np.any(pw_c[:, 1] < 0.0)
+                                        and topology(pw_c, gn_c)[0] == cur_sig
+                                        and not _has_self_intersections(pw_c, gn_c)
+                                    ):
+                                        pc, gc, on_r = pw_c, gn_c, on_r_c
+                                        feat_e, on_crease, on_feat = _feature_sets(pc, gc, on_r)
+                            except ValueError:
+                                pass
+
+            sm = ~on_crease
+            p_prev = pc.copy()
+            p_rel = _harmonic_tangential_relax(pc, gc, sm, alpha=0.35, y0_tol=yt)
+            p_rel = _gpu_reproject_vertices_guarded(p_rel, gc, x0, f0, h, mask_v=sm)
+            ps, ok_m = _rollback_self_intersections(p_rel, p_prev, gc)
+            if ok_m:
+                pc = ps
+
+            tc = pc[gc]
+            ngc = np.cross(tc[:, 1] - tc[:, 0], tc[:, 2] - tc[:, 0])
+            nrc = ngc / np.maximum(np.linalg.norm(ngc, axis=1, keepdims=True), 1e-30)
+            ars = _face_ar(tc)
+            em = {}
+            for fi in range(len(gc)):
+                a, b, c = int(gc[fi, 0]), int(gc[fi, 1]), int(gc[fi, 2])
                 for u, v, w in ((a, b, c), (b, c, a), (c, a, b)):
                     em.setdefault((u, v) if u < v else (v, u), []).append((fi, u, v, w))
-            cands = []
-            for items in em.values():
-                if len(items) != 2:
+            swaps = []
+            for ek, items in em.items():
+                if len(items) != 2 or ek in feat_e:
                     continue
                 (f1, u1, v1, w1), (f2, u2, v2, w2) = items
                 if not (u1 == v2 and v1 == u2) or w1 == w2:
                     continue
-                if abs(p[w1, 1]) <= y0_tol and abs(p[w2, 1]) <= y0_tol:
+                om = max(float(ars[f1]), float(ars[f2]))
+                if om <= 2.00 or float(nrc[f1] @ nrc[f2]) < cos_feat:
                     continue
-                t1 = np.cross(p[v1] - p[u1], p[w1] - p[u1])
-                a1 = float(np.linalg.norm(t1))
-                if a1 <= 1e-16 or float((p[w2] - p[u1]) @ (t1 / a1)) > 0.008 * h:
-                    continue
-                ac = math.degrees(math.acos(float(np.clip(vn_ref[u1] @ vn_ref[v1], -1.0, 1.0))))
-                an = math.degrees(math.acos(float(np.clip(vn_ref[w1] @ vn_ref[w2], -1.0, 1.0))))
-                if ac > 28.0 and an < ac - 14.0:
-                    tb = 50.0 if (is_thin[u1] or is_thin[v1] or is_thin[w1] or is_thin[w2]) else 0.0
-                    cands.append((tb + ac - an, f1, f2, u1, v1, w1, w2))
-            if not cands:
-                break
-            cands.sort(reverse=True)
-            gt = g.copy()
-            lck = np.zeros(len(gt), dtype=bool)
-            ex = set(em.keys())
-            pairs = []
-            for _, f1, f2, u, v, w1, w2 in cands:
-                if lck[f1] or lck[f2]:
-                    continue
-                nek = (w1, w2) if w1 < w2 else (w2, w1)
-                if nek in ex or float(np.linalg.norm(p[w2] - p[w1])) > 1.30 * h:
-                    continue
-                nav = np.cross(p[v] - p[u], p[w1] - p[u]) + np.cross(p[u] - p[v], p[w2] - p[v])
-                nn = float(np.linalg.norm(nav))
-                if nn <= 1e-20:
-                    continue
-                nav /= nn
-                nt = np.array([[p[w1], p[u], p[w2]], [p[w2], p[v], p[w1]]], dtype=np.float64)
-                tn1 = np.cross(nt[0, 1] - nt[0, 0], nt[0, 2] - nt[0, 0])
-                tn2 = np.cross(nt[1, 1] - nt[1, 0], nt[1, 2] - nt[1, 0])
-                an1, an2 = float(np.linalg.norm(tn1)), float(np.linalg.norm(tn2))
-                if an1 <= 1e-16 or an2 <= 1e-16 or (tn1 @ nav) <= 0.38 * an1 or (tn2 @ nav) <= 0.38 * an2:
-                    continue
-                nars = _face_ar(nt)
-                oc = int(cars[f1] > iso_ar_thr) + int(cars[f2] > iso_ar_thr)
-                nc_a = int(nars[0] > iso_ar_thr) + int(nars[1] > iso_ar_thr)
-                arl = (
-                    aniso_max_ar
-                    if (cur_aniso + nc_a - oc <= aniso_cap)
-                    else max(iso_ar_thr, float(max(cars[f1], cars[f2])))
-                )
-                if float(nars.max()) > arl:
-                    continue
-                gt[f1] = (w1, u, w2)
-                gt[f2] = (w2, v, w1)
-                lck[f1] = lck[f2] = True
-                cars[f1], cars[f2] = nars[0], nars[1]
-                cur_aniso += nc_a - oc
-                ex.discard((u, v) if u < v else (v, u))
-                ex.add(nek)
-                pairs.append((f1, f2))
-            if not pairs:
-                break
-            chk = ml.MeshSet()
-            chk.add_mesh(ml.Mesh(p, gt))
-            chk.compute_selection_by_self_intersections_per_face()
-            if int(chk.current_mesh().selected_face_number()) > 0:
-                si = chk.current_mesh().face_selection_array().astype(bool)
-                for f1, f2 in pairs:
-                    if si[f1] or si[f2]:
-                        gt[f1] = g[f1]
-                        gt[f2] = g[f2]
-                chk2 = ml.MeshSet()
-                chk2.add_mesh(ml.Mesh(p, gt))
-                chk2.compute_selection_by_self_intersections_per_face()
-                if int(chk2.current_mesh().selected_face_number()) > 0:
-                    break
-            g = gt
+                nt = np.array([[pc[w1], pc[u1], pc[w2]], [pc[w2], pc[v1], pc[w1]]])
+                t1 = np.cross(nt[0, 1] - nt[0, 0], nt[0, 2] - nt[0, 0])
+                t2 = np.cross(nt[1, 1] - nt[1, 0], nt[1, 2] - nt[1, 0])
+                a1, a2f = float(np.linalg.norm(t1)), float(np.linalg.norm(t2))
+                nv = ngc[f1] + ngc[f2]
+                nl = float(np.linalg.norm(nv))
+                if a1 > 1e-16 and a2f > 1e-16 and nl > 1e-16:
+                    n_avg = nv / nl
+                    if float(t1 @ n_avg) > 0.65 * a1 and float(t2 @ n_avg) > 0.65 * a2f:
+                        na = float(_face_ar(nt).max())
+                        if na < 0.96 * om:
+                            swaps.append((om - na, f1, f2, u1, v1, w1, w2))
+            if swaps:
+                swaps.sort(reverse=True)
+                gt = gc.copy()
+                lck = np.zeros(len(gt), dtype=bool)
+                ex = set(em.keys())
+                applied = False
+                for _, f1, f2, u, v, w1, w2 in swaps:
+                    nk = (w1, w2) if w1 < w2 else (w2, w1)
+                    if not lck[f1] and not lck[f2] and nk not in ex:
+                        gt[f1] = (w1, u, w2)
+                        gt[f2] = (w2, v, w1)
+                        lck[f1] = lck[f2] = True
+                        ex.add(nk)
+                        applied = True
+                if applied and not _has_self_intersections(pc, gt):
+                    gc = gt
 
-    p, g = _finish_half(p, g, h)
-    return p, g
+    return _finish_half(pc, gc, h)
 
 
 def _remesh(x, f, goal, h, *, conservative, base_target, retain_vertices=False):
@@ -1075,7 +1466,7 @@ def _remesh(x, f, goal, h, *, conservative, base_target, retain_vertices=False):
         splitflag=True, collapseflag=True, swapflag=True, smoothflag=not conservative,
         iterations=5, targetlen=ml.PureValue((.85 * coarse if conservative else .88) * h),
         featuredeg=52. if conservative else 50.,
-        maxsurfdist=ml.PureValue((.03 / coarse if conservative else .05) * h))
+        maxsurfdist=ml.PureValue((.02 / coarse if conservative else .022) * h))
     out = ms.current_mesh()
     return out.vertex_matrix(), out.face_matrix().astype(np.int64)
 
@@ -1244,8 +1635,8 @@ def _resolve_thin_bases(p, g, h, *, cavity_faces=None):
     return p, g
 
 
-def remesh_skin(x, f, goal, signature, *, base_target):
-    """Adapt the actual wall. Preserve smooth thin-wing leading edges first, then fallback safely."""
+def remesh_skin(x, f, goal, signature, *, base_target, turn_deg=13.0):
+    """Adapt the actual wall with GPU crest-line leading-edge alignment and safe fallbacks."""
     from .mesh_quality import compute_mesh_quality_metrics
 
     area, volume = _measures(x, f)
@@ -1253,15 +1644,13 @@ def remesh_skin(x, f, goal, signature, *, base_target):
         x0, f0, mode = _prepare(x, f, goal, signature)
     rejected = []
     used_method = "skin_isotropic"
-    # Primary pass tries curvature/thickness-aware multi-zone remeshing (dense smooth LE),
-    # followed by existing conservative isotropic passes if any gate rejects it.
+    # Bounded finite fallback ladder (zero risk of unbounded escalation).
     attempts = (
         (goal, False, False, True),
-        (round(1.20 * goal), False, False, True),
+        (round(1.18 * goal), False, False, True),
         (goal, True, False, goal >= 1000),
         (goal, False, False, False),
         (goal, True, False, False),
-        (round(1.25 * goal), True, False, False),
         (goal, True, True, False),
     )
     for budget, conservative, retain_vertices, conformal_le in attempts:
@@ -1271,20 +1660,15 @@ def remesh_skin(x, f, goal, signature, *, base_target):
                 p, g = _remesh(x0, f0, budget, h, conservative=conservative, base_target=base_target,
                                retain_vertices=retain_vertices)
                 p, g = _finish_half(p, g, h)
-                if not conservative:
-                    from scipy.spatial import cKDTree
-                    t_r0 = x0[f0]
-                    cr_r0 = np.cross(t_r0[:, 1] - t_r0[:, 0], t_r0[:, 2] - t_r0[:, 0])
-                    n_r0 = cr_r0 / np.maximum(np.linalg.norm(cr_r0, axis=1, keepdims=True), 1e-30)
-                    p_pr = _project_vertices_guarded(p, g, t_r0, n_r0, cKDTree(t_r0.mean(axis=1)), h)
+                if conformal_le:
+                    if _has_self_intersections(p, g):
+                        raise ValueError("Self-intersection before crest alignment")
+                    p, g = _align_and_refine_curved_ridges(p, g, x0, f0, h, budget, turn_deg=turn_deg)
+                elif not conservative:
+                    p_pr = _gpu_reproject_vertices_guarded(p, g, x0, f0, h)
                     p_pr, ok_pr = _rollback_self_intersections(p_pr, p, g)
                     if ok_pr:
                         p = p_pr
-                if conformal_le:
-                    le_res = _align_and_refine_curved_ridges(p, g, x0, f0, h, budget)
-                    if le_res is None:
-                        continue
-                    p, g = le_res
             p, g, stats, ratios = _validate(p, g, h, signature, area, volume)
             n_before = len(p)
             cav_mask = None

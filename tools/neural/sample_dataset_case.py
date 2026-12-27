@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import argparse
 from collections import OrderedDict
+from dataclasses import fields, is_dataclass
 import json
+import os
 from pathlib import Path
 import random
 import sys
@@ -66,6 +68,22 @@ def _find_latest_rans_checkpoint(
     )
 
 
+def _preferred_inference_device() -> torch.device:
+    if os.environ.get("DPANEL_FORCE_CPU") != "1" and torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")
+
+
+def _move_to_device(obj, device: torch.device):
+    if torch.is_tensor(obj):
+        return obj.to(device=device)
+    if is_dataclass(obj) and not isinstance(obj, type):
+        return obj.__class__(**{f.name: _move_to_device(getattr(obj, f.name), device) for f in fields(obj)})
+    if isinstance(obj, dict):
+        return {k: _move_to_device(v, device) for k, v in obj.items()}
+    return obj
+
+
 def latest_rans_checkpoint_tag(models_root: Path = DEFAULT_MODELS_ROOT) -> str:
     """Short cache tag identifying the newest local RANS head checkpoint (or 'none')."""
     try:
@@ -108,10 +126,11 @@ def predict_rans_head_on_surface(
             ckpt_path, is_oof = _find_latest_rans_checkpoint(models_root, fold=None, allow_one_fold=True)
         if not Path(ckpt_path).is_file():
             return None
-        ckpt, model = _DEFAULT_STATE.load_model(Path(ckpt_path), torch.device("cpu"))
+        dev = _preferred_inference_device()
+        ckpt, model = _DEFAULT_STATE.load_model(Path(ckpt_path), dev)
         geom, outlet = extract_panel_outlet_from_state(
             mesh, state, alpha_deg=float(alpha_deg), mach=float(mach),
-            component_id=component_id, dtype=torch.float32, device="cpu",
+            component_id=component_id, dtype=torch.float32, device=str(dev),
         )
         c_ref = float(geom.ref_chord[0].item())
         ctrs_np = geom.centers[0].cpu().numpy()
@@ -135,7 +154,7 @@ def predict_rans_head_on_surface(
             else:
                 comp_p = face_connected_components(nbr_p, nmask_p).numpy().astype(np.int64)
             seam_p = extract_mesh_wake_seam_meta(mesh, xyz_pos, faces_pos, comp_p)
-            geom_in = surface_geometry_from_xyz(
+            geom_in = _move_to_device(surface_geometry_from_xyz(
                 torch.from_numpy(xyz_pos.astype(np.float32)),
                 torch.from_numpy(faces_pos.astype(np.int64)),
                 neighbors=nbr_p,
@@ -152,8 +171,8 @@ def predict_rans_head_on_surface(
                 te_pos_b=seam_p["te_pos_b"].to(dtype=torch.float32),
                 te_comp_id=seam_p["te_comp_id"],
                 te_valid=seam_p["te_valid"],
-            )
-            pos_t = torch.from_numpy(pos_idx)
+            ), dev)
+            pos_t = torch.from_numpy(pos_idx).to(device=dev)
             cp_p = outlet.cp[:, pos_t]
             ue_p = outlet.u_e[:, pos_t, :]
             phi_p = None
@@ -275,8 +294,8 @@ class _SamplerState:
         self._geom_shards_cache: dict[tuple[Path, int | None, str, str], tuple[tuple, dict, list, dict]] = {}
         self._prowim_full_cache: dict[Path, tuple[tuple, list[dict]]] = {}
         self.shard_lru: OrderedDict[Path, tuple[tuple[int, int], str | None, list[dict]]] = OrderedDict()
-        self.model_cache: dict[Path, tuple[tuple[int, int], dict, HybridAeroModel]] = {}
-        self.surrogate_cache: dict[Path, tuple[tuple[int, int], dict, object]] = {}
+        self.model_cache: dict[tuple[Path, str], tuple[tuple[int, int], dict, HybridAeroModel]] = {}
+        self.surrogate_cache: dict[tuple[Path, str], tuple[tuple[int, int], dict, object]] = {}
         self.preview_cache: dict[str, tuple[tuple, object]] = {}
 
     def policy(self) -> dict:
@@ -339,23 +358,23 @@ class _SamplerState:
         return records
 
     def load_model(self, ckpt_path: Path, device: torch.device) -> tuple[dict, HybridAeroModel]:
-        key = ckpt_path.resolve()
-        sig = _file_sig(key)
+        key = (ckpt_path.resolve(), str(device))
+        sig = _file_sig(key[0])
         hit = self.model_cache.get(key)
         if hit is not None and hit[0] == sig:
             return hit[1], hit[2]
-        ckpt = torch.load(key, map_location=device, weights_only=False)
+        ckpt = torch.load(key[0], map_location=device, weights_only=False)
         model = build_rans_hybrid(ckpt, device)
         self.model_cache[key] = (sig, ckpt, model)
         return ckpt, model
 
     def load_surrogate(self, ckpt_path: Path, device: torch.device) -> tuple[dict, object]:
-        key = ckpt_path.resolve()
-        sig = _file_sig(key)
+        key = (ckpt_path.resolve(), str(device))
+        sig = _file_sig(key[0])
         hit = self.surrogate_cache.get(key)
         if hit is not None and hit[0] == sig:
             return hit[1], hit[2]
-        ckpt = torch.load(key, map_location=device, weights_only=False)
+        ckpt = torch.load(key[0], map_location=device, weights_only=False)
         surr = build_surrogate_model(ckpt, device)
         self.surrogate_cache[key] = (sig, ckpt, surr)
         return ckpt, surr
@@ -1640,14 +1659,14 @@ def sample_case_payload(
         )
 
     torch.set_num_threads(2)
-    device = torch.device("cpu")
+    device = _preferred_inference_device()
     ckpt_obj, model = st.load_model(ckpt_path, device)
     req_fv = str(ckpt_obj.get("model_config", {}).get("feature_version", "v5")).lower()
 
     if not _is_usable_rec(rec):
         raise ValueError("Expected a valid half-model free-filament record")
     ds_item = PrecomputedAeroDataset([rec])[0]
-    batch = _collate_cases([ds_item])
+    batch = _move_to_device(_collate_cases([ds_item]), device)
     xyz = rec["xyz"].detach().cpu().numpy().astype(np.float64)
     faces = rec["faces"].detach().cpu().numpy().astype(np.int64)
     ctx = build_case_eval_context(batch, xyz, faces, rec, ckpt_obj)
