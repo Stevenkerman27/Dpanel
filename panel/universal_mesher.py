@@ -1467,6 +1467,24 @@ def _make_fast_xy_skin_evaluator(
             any_hit = np.any(ins, axis=1)
             z_masked = np.where(ins, z_cand, -1e30 if pick_max else 1e30)
             z_hit = np.max(z_masked, axis=1) if pick_max else np.min(z_masked, axis=1)
+            if not np.all(any_hit) and len(bt) > kk:
+                miss = np.flatnonzero(~any_hit)
+                kk2 = min(160, len(bt))
+                _, idx2 = tree.query(q[miss], k=kk2)
+                if kk2 == 1:
+                    idx2 = idx2[:, None]
+                px2 = q[miss, 0:1] - v0[idx2, 0]
+                py2 = q[miss, 1:2] - v0[idx2, 1]
+                u2 = (px2 * v2[idx2, 1] - py2 * v2[idx2, 0]) / safe_det[idx2]
+                v2_b = (v1[idx2, 0] * py2 - v1[idx2, 1] * px2) / safe_det[idx2]
+                ins2 = good[idx2] & (u2 >= -4e-3) & (v2_b >= -4e-3) & (u2 + v2_b <= 1.004)
+                z_cand2 = z0[idx2] + np.clip(u2, 0.0, 1.0) * dz1[idx2] + np.clip(v2_b, 0.0, 1.0) * dz2[idx2]
+                hit2 = np.any(ins2, axis=1)
+                if np.any(hit2):
+                    zm2 = np.where(ins2, z_cand2, -1e30 if pick_max else 1e30)
+                    zh2 = np.max(zm2, axis=1) if pick_max else np.min(zm2, axis=1)
+                    z_hit[miss[hit2]] = zh2[hit2]
+                    any_hit[miss[hit2]] = True
             z_fb = bt[idx[:, 0], :, 2].mean(axis=1)
             return np.where(any_hit, z_hit, z_fb)
 
@@ -2600,7 +2618,8 @@ def build_planform_collar_gmsh5_mesh(
     f_one_skin_fine = max(50.0, 0.484 * f_fine_equiv)
     f_one_skin_budget = max(40.0, 0.484 * f_half_target)
     h_nom = math.sqrt((4.0 / math.sqrt(3.0)) * max(area_skin_met, area_2d_met, 1e-8) / f_one_skin_fine)
-    h_floor_abs = 0.30 * h_nom
+    c_p10 = max(float(np.percentile(ch_g, 10)), 1e-5)
+    h_floor_abs = min(0.12 * h_nom, c_p10 / float(max(m_ppc, 6)))
     h_chord_1d = np.maximum(ch_g / float(max(m_ppc, 4)), h_floor_abs)
     h_grid = np.minimum(h_nom, h_chord_1d[None, :]) / np.sqrt(m3d_grid)
 
@@ -2675,7 +2694,8 @@ def build_planform_collar_gmsh5_mesh(
     pred_one_skin = float(np.sum((4.0 / math.sqrt(3.0)) * da_met / np.maximum(h_grid * h_grid, 1e-16)))
     if pred_one_skin > 1.16 * f_one_skin_budget:
         sc_b = min(math.sqrt(pred_one_skin / (1.08 * f_one_skin_budget)), 1.48)
-        h_grid = h_grid * (1.0 + (sc_b - 1.0) * w_xi_in)
+        h_inflated = h_grid * (1.0 + (sc_b - 1.0) * w_xi_in)
+        h_grid = np.minimum(h_inflated, np.maximum(h_grid, (ch_g / 6.0)[None, :]))
 
     # Smooth Lipschitz gradation across metric-space distances on the (xi, eta) grid
     dx_xi = np.hypot(np.diff(xg_2d, axis=0), np.diff(ymg_2d, axis=0))
@@ -2730,8 +2750,13 @@ def build_planform_collar_gmsh5_mesh(
                     ym_s[idx_n] = float(ky_m)
         return ym_s
 
-    ym_le = _sample_edge_curve_m(xl_p, 0.92, max(5, int(round(12 * scale_n))), max(12, int(round(58 * scale_n))))
-    ym_te = _sample_edge_curve_m(xt_p, 0.96, max(4, int(round(9 * scale_n))), max(10, int(round(48 * scale_n))))
+    l_le_m = float(np.sum(np.hypot(np.diff(xl_p), np.diff(ym_p))))
+    l_te_m = float(np.sum(np.hypot(np.diff(xt_p), np.diff(ym_p))))
+    c_slender_ref = max(float(np.percentile(ch_p, 15)), 0.08 * float(np.max(ch_p)), 1e-5)
+    n_max_le = min(int(round(180 * scale_n)), max(12, int(round(58 * scale_n)), int(round(4.0 * l_le_m / c_slender_ref))))
+    n_max_te = min(int(round(150 * scale_n)), max(10, int(round(48 * scale_n)), int(round(3.4 * l_te_m / c_slender_ref))))
+    ym_le = _sample_edge_curve_m(xl_p, 0.92, max(5, int(round(12 * scale_n))), n_max_le)
+    ym_te = _sample_edge_curve_m(xt_p, 0.96, max(4, int(round(9 * scale_n))), n_max_te)
     y_le_phys = _ym_to_y(ym_le)
     y_te_phys = _ym_to_y(ym_te)
     x_le = np.interp(y_le_phys, ys_p, xl_p)
@@ -2748,7 +2773,9 @@ def build_planform_collar_gmsh5_mesh(
 
     ds_le_g = np.interp(ymg_1d, ym_le, _node_arc_spacing(x_le, ym_le))
     ds_te_g = np.interp(ymg_1d, ym_te, _node_arc_spacing(x_te, ym_te))
-    h_bnd_floor = (1.0 - xi_g)[:, None] * (0.86 * ds_le_g[None, :]) + xi_g[:, None] * (0.86 * ds_te_g[None, :])
+    h_bnd_raw = (1.0 - xi_g)[:, None] * (0.86 * ds_le_g[None, :]) + xi_g[:, None] * (0.86 * ds_te_g[None, :])
+    h_bnd_cap = (ch_g / max(0.72 * float(m_ppc), 6.5))[None, :]
+    h_bnd_floor = np.minimum(h_bnd_raw, np.maximum(h_grid, h_bnd_cap))
     h_grid = np.maximum(h_grid, h_bnd_floor)
     for _ in range(4):
         for i in range(ng - 1):
@@ -2906,6 +2933,8 @@ def build_planform_collar_gmsh5_mesh(
             k_rows = np.full(m_pts, max(1, int(explicit_rows)), dtype=np.int64)
         else:
             k_hi = max(1, int(max_rows))
+            d_perp_phys = np.hypot(off_vec[:, 0], _ym_to_y(pts_e[:, 1] + off_vec[:, 1]) - pe_phys[:, 1])
+            d_ar_ref = np.minimum(s3_tot, np.maximum(d_perp_phys, 0.72 * s3_tot))
             if sign_in_x > 0.0:
                 h_ref = np.maximum(0.78 * ds_edge_phys, np.minimum(ds_edge_phys, 0.95 * h_int_phys))
                 ratio_s = s3_tot / np.maximum(0.76 * h_ref, 1e-8)
@@ -2915,20 +2944,20 @@ def build_planform_collar_gmsh5_mesh(
                     + (ratio_s >= 1.78).astype(np.int64)
                     + (ratio_s >= 2.38).astype(np.int64)
                 )
-                k_ar_cap = np.maximum(1, np.floor(s3_tot / np.maximum(0.42 * ds_edge_phys, 1e-8))).astype(np.int64)
+                k_ar_cap = np.maximum(1, np.floor(d_ar_ref / np.maximum(0.62 * ds_edge_phys, 1e-8))).astype(np.int64)
                 k_cap = np.minimum(
                     k_ar_cap,
-                    np.maximum(1, np.floor(0.32 * ch_phys / np.maximum(0.32 * ds_edge_phys, 1e-8))).astype(np.int64),
+                    np.maximum(1, np.floor(0.32 * ch_phys / np.maximum(0.38 * ds_edge_phys, 1e-8))).astype(np.int64),
                 )
                 k_raw = np.minimum(k_cap, np.clip(k_iso, 1, k_hi))
             else:
                 h_ref = np.maximum(0.82 * ds_edge_phys, np.minimum(ds_edge_phys, 0.95 * h_int_phys))
                 ratio_s = s3_tot / np.maximum(0.82 * h_ref, 1e-8)
                 k_iso = 1 + (ratio_s >= 1.35).astype(np.int64) + (ratio_s >= 2.20).astype(np.int64)
-                k_ar_cap = np.maximum(1, np.floor(s3_tot / np.maximum(0.45 * ds_edge_phys, 1e-8))).astype(np.int64)
+                k_ar_cap = np.maximum(1, np.floor(d_ar_ref / np.maximum(0.65 * ds_edge_phys, 1e-8))).astype(np.int64)
                 k_cap = np.minimum(
                     k_ar_cap,
-                    np.maximum(1, np.floor(0.24 * ch_phys / np.maximum(0.35 * ds_edge_phys, 1e-8))).astype(np.int64),
+                    np.maximum(1, np.floor(0.24 * ch_phys / np.maximum(0.42 * ds_edge_phys, 1e-8))).astype(np.int64),
                 )
                 k_raw = np.minimum(k_cap, np.clip(k_iso, 1, k_hi))
             k_rows = k_raw.copy()
@@ -5620,7 +5649,7 @@ def _horizontal_extent(pts):
     y_max = float(pts[:, 1].max())
     if dx <= 1e-8 or y_max <= 0.05 * dx:
         return False
-    if dz > 0.45 * dx:
+    if dz > 0.45 * max(dx, y_max):
         return False
     # TriSurface3D: verify thin horizontal profile along y=0 and across span (reject fuselage+fin / winglets)
     y0m = np.abs(pts[:, 1]) <= 0.015 * max(y_max, 1e-6)
@@ -6192,6 +6221,18 @@ def exposed_skin(geometry: Geometry3D) -> tuple[np.ndarray, np.ndarray]:
         rings = solids[0].sections
         if (len(solids) == 1 and all(np.ptp(r[:, 1]) == 0 and len(r) % 2 == 0 for r in rings)
                 and rings[0][0, 1] == 0 and np.all(np.diff([r[0, 1] for r in rings]) > 0)):
+            if len({len(r) for r in rings}) == 1:
+                y_vals = [float(r[0, 1]) for r in rings]
+                y_span = y_vals[-1] - y_vals[0]
+                dy_target = max(y_span / 32.0, 1e-9)
+                if any(d > dy_target * 1.001 for d in np.diff(y_vals)):
+                    sub_rings = [rings[0]]
+                    for k in range(len(rings) - 1):
+                        n_sub = max(1, int(math.ceil((y_vals[k + 1] - y_vals[k]) / dy_target)))
+                        for s_i in range(1, n_sub + 1):
+                            t = s_i / n_sub
+                            sub_rings.append((1.0 - t) * rings[k] + t * rings[k + 1])
+                    rings = tuple(sub_rings)
             x, f = ring_mesh(rings)
             a, b, c = x[f].transpose(1, 0, 2)
             f = f[np.any(np.cross(b-a, c-a) != 0, axis=1)]

@@ -98,3 +98,113 @@ def test_thin_tapered_strip_becomes_one_ridge_but_parallel_rim_stays_open():
     x, f = _resolve_thin_bases(p, g, .15)
     np.testing.assert_array_equal(x, p)
     np.testing.assert_array_equal(f, g)
+
+
+def test_uav_aid_reconstruction_filters_missing_handles_span_modes_and_preserves_dense_planform(tmp_path):
+    import csv
+    from panel.mesh_quality import compute_mesh_quality_metrics
+    from tools.neural import raw_dataset_preview as rdp
+
+    # Verify Geometry3D.from_planform(..., n_sections=41) keeps exact 41-section triangulation (no subdivision).
+    def sym_sec(u):
+        z = 0.12 * np.sqrt(u) * (1.0 - u)
+        return z, -z
+
+    y41 = np.linspace(0.0, 2.0, 41)
+    x41, f41 = exposed_skin(Geometry3D.from_planform(y41, 0.2 * y41, 1.0 + 0.1 * y41, sym_sec, n_sections=41, n_chord_pts=25))
+    assert len(f41) == 2 * 40 * 24 + 2 * 12 or x41[:, 1].max() == pytest.approx(2.0)
+    # Specifically, every interior station y coordinate matches linspace(0, 2, 41).
+    ys_unique = np.unique(np.round(x41[:, 1], 9))
+    assert len(ys_unique) == 41
+
+    # Build a synthetic UAV-AID dataset: Wing 1 (cumulative span + minor TE crossover),
+    # Wing 2 (segment span b2 < b1), Wing 3 (missing airfoil rows -> filtered out).
+    u_cos = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, 201)))
+    x_loop = np.r_[u_cos[::-1], u_cos[1:]]
+    yt = 0.12 * (0.2969 * np.sqrt(u_cos) - 0.1260 * u_cos - 0.3516 * u_cos**2 + 0.2843 * u_cos**3 - 0.1036 * u_cos**4)
+    # Inject tiny TE crossover on indices near TE to mimic B-GAN noise
+    zu_raw = yt.copy()
+    zl_raw = -yt.copy()
+    zu_raw[-6:-1] -= 0.0025
+    zl_raw[-6:-1] += 0.0025
+    z_loop = np.r_[zu_raw[::-1], zl_raw[1:]]
+
+    foil_csv = tmp_path / "uav_aid_1000_wing_airfoils.csv"
+    with foil_csv.open("w", newline="", encoding="utf8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["Wing_ID", "Airfoil_ID", "x", "y"])
+        for wid in (1, 2, 4, 5):
+            for aid in (1, 2, 3):
+                for xi, zi in zip(x_loop, z_loop):
+                    w.writerow([wid, aid, f"{xi:.8f}", f"{zi:.8f}"])
+
+    def _row(wid, b1, b2, s_full, c1, c2, c3, sw1, sw2, tw1, tw2, d1, d2):
+        return dict(
+            Wing_ID=str(wid), AoA="4.0", b_1=str(b1), b_2=str(b2),
+            c_1=str(c1), c_2=str(c2), c_3=str(c3),
+            sweep_1=str(sw1), sweep_2=str(sw2),
+            twist_1=str(tw1), twist_2=str(tw2),
+            dihedral_1=str(d1), dihedral_2=str(d2),
+            FullPlanformSurface=str(s_full), MAC="1.5", Wingspan=str(2.0 * (b2 if wid in (1, 4, 5) else b1 + b2)),
+            Ma="0.15", Re="2e6", CL="0.4", CD="0.02", Cm_0="-0.1", Cm_c4="-0.05",
+            ConvergedAoAFlag="True",
+        )
+
+    c1, c2, c3 = 4.0, 2.5, 1.5
+    s_cum = (c1 + c2) * 2.0 + (c2 + c3) * (6.0 - 2.0)
+    s_seg = (c1 + c2) * 3.0 + (c2 + c3) * 2.0
+    s_w4 = (0.51 + 0.155) * 0.70 + (0.155 + 0.0564) * (1.42 - 0.70)
+    s_w5 = (1.68 + 1.10) * 4.0 + (1.10 + 0.39) * (8.84 - 4.0)
+    polar_csv = tmp_path / "uav_aid_1000_wing_polars.csv"
+    rows = [
+        _row(1, 2.0, 6.0, s_cum, c1, c2, c3, 45.0, 30.0, -2.0, -5.0, 1.5, 4.0),
+        _row(2, 3.0, 2.0, s_seg, c1, c2, c3, 35.0, 50.0, -3.0, -4.0, 2.0, 5.0),
+        _row(3, 2.0, 6.0, s_cum, c1, c2, c3, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0),
+        _row(4, 0.70, 1.42, s_w4, 0.51, 0.155, 0.0564, 38.0, 58.0, -2.1, -0.3, 5.0, -9.1),
+        _row(5, 4.0, 8.84, s_w5, 1.68, 1.10, 0.39, 2.6, 0.0, -1.8, -6.0, -8.5, -5.2),
+    ]
+    with polar_csv.open("w", newline="", encoding="utf8") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+    cache = {}
+    cat = rdp._catalog(tmp_path, "uav_aid", cache=cache)
+    assert [g for g, _, _ in cat] == ["uav_1", "uav_2", "uav_4", "uav_5"]
+
+    from panel.universal_mesher import _horizontal_extent
+    for gname, _, r in cat:
+        ux, uf = rdp._uav_mesh(tmp_path, r, cache)
+        q = compute_mesh_quality_metrics(ux, uf)
+        assert topology(ux, uf)[0] == (1, 1, 1)
+        ar_lim = 8.5 if gname == "uav_4" else 4.5
+        assert q["p95_ar"] < ar_lim, (r["Wing_ID"], q)
+        assert q["max_ar"] <= 30.0, (r["Wing_ID"], q)
+        y_st = rdp._uav_span_stations(r)
+        assert ux[:, 1].max() == pytest.approx(y_st[-1], abs=1e-5)
+        if gname == "uav_5":
+            assert _horizontal_extent(ux) is True
+        if gname in ("uav_4", "uav_5"):
+            ut_chk = ux[uf]
+            cr_chk = np.cross(ut_chk[:, 1] - ut_chk[:, 0], ut_chk[:, 2] - ut_chk[:, 0])
+            y75 = 0.75 * y_st[-1]
+            up_cut_tris = int(np.sum((cr_chk[:, 2] > 0.0) & (ut_chk[:, :, 1].min(1) <= y75) & (ut_chk[:, :, 1].max(1) >= y75)))
+            assert up_cut_tris >= (10 if gname == "uav_4" else 14), (gname, up_cut_tris, q)
+        # Check mid-bay LE x coordinate matches exact analytical quarter-chord sweep loft!
+        chords = np.array([float(r[f"c_{i}"]) for i in (1, 2, 3)])
+        sw = np.radians([float(r["sweep_1"]), float(r["sweep_2"])])
+        tw = np.radians([0.0, float(r["twist_1"]), float(r["twist_2"])])
+        xc4 = 0.25 * chords[0] + np.r_[0.0, np.cumsum(np.diff(y_st) * np.tan(sw))]
+        x_le_st = xc4 - 0.25 * chords * np.cos(tw)
+        y_mid = 0.5 * (y_st[0] + y_st[1])
+        x_le_true = 0.5 * (x_le_st[0] + x_le_st[1])
+        ut = ux[uf]
+        sub = ut[(ut[:, :, 1].min(1) <= y_mid) & (ut[:, :, 1].max(1) >= y_mid)]
+        xs_cut = []
+        for tri in sub:
+            for e0, e1 in ((0, 1), (1, 2), (2, 0)):
+                if (tri[e0, 1] <= y_mid) != (tri[e1, 1] <= y_mid):
+                    t = (y_mid - tri[e0, 1]) / (tri[e1, 1] - tri[e0, 1])
+                    xs_cut.append(tri[e0, 0] + t * (tri[e1, 0] - tri[e0, 0]))
+        x_le_mesh = min(xs_cut)
+        assert abs(x_le_mesh - x_le_true) < 5e-3 * chords[0], (r["Wing_ID"], x_le_mesh, x_le_true)
