@@ -129,7 +129,7 @@ def _prepare(x, f, goal, signature):
     return x, f, mode
 
 
-def _remesh(x, f, goal, h, *, conservative, base_target):
+def _remesh(x, f, goal, h, *, conservative, base_target, retain_vertices=False):
     import pymeshlab as ml
 
     ms = ml.MeshSet()
@@ -142,7 +142,7 @@ def _remesh(x, f, goal, h, *, conservative, base_target):
         ms.meshing_decimation_quadric_edge_collapse(
             targetfacenum=intermediate, preservetopology=True, preservenormal=True,
             planarquadric=True, planarweight=.003 / coarse**2 if conservative else .005, boundaryweight=30.,
-            qualitythr=.3, preserveboundary=False, optimalplacement=True,
+            qualitythr=.3, preserveboundary=False, optimalplacement=not retain_vertices,
             qualityweight=False, autoclean=True, selected=False)
     # Nearest-surface reprojection can jump to the opposite side of a
     # thin wing. Keep the surface-distance check during local operations.
@@ -314,10 +314,16 @@ def remesh_skin(x, f, goal, signature, *, base_target):
     with _REMESH_LOCK:
         x0, f0, mode = _prepare(x, f, goal, signature)
     rejected = []
-    for budget, conservative in ((goal, False), (goal, True), (round(1.25 * goal), True)):
+    # Edge contraction into an original endpoint can keep closely spaced
+    # surfaces separate when the unconstrained quadric vertex would cross a wall.
+    # Keep the same topology and fidelity checks, and try it only on failure.
+    attempts = ((goal, False, False), (goal, True, False), (round(1.25 * goal), True, False),
+                (goal, True, True))
+    for budget, conservative, retain_vertices in attempts:
         h = np.sqrt(area.sum() / (budget * np.sqrt(3.) / 4))
         with _REMESH_LOCK:
-            p, g = _remesh(x0, f0, budget, h, conservative=conservative, base_target=base_target)
+            p, g = _remesh(x0, f0, budget, h, conservative=conservative, base_target=base_target,
+                           retain_vertices=retain_vertices)
         try:
             p, g, stats, ratios = _validate(p, g, h, signature, area, volume)
             n_before = len(p)
@@ -337,6 +343,7 @@ def remesh_skin(x, f, goal, signature, *, base_target):
         raise ValueError("Adaptation failed: " + "; ".join(rejected))
     n, labels = smooth_patches(p, g)
     return p, g, dict(method="skin_isotropic", reduction=mode, rejected_passes=rejected,
+                      retained_decimation_vertices=retain_vertices,
                       thin_base_contractions=merged,
                       target_faces=goal, final_budget=budget, half_model=True, face_component_id=labels,
                       n_components=n, declared_te_polylines=None, half_stats=stats, watertight=True, n_faces_half=len(g),

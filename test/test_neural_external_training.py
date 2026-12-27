@@ -122,6 +122,21 @@ def test_all_failed_worker_reports_denominator_and_can_merge(tmp_path, monkeypat
     assert merged["total_available"] == len(merged["failures"]) == 2
     assert merged["completed"] == 0 and not merged["shards"]
 
+    calls = 0
+
+    def self_intersecting_skin():
+        nonlocal calls
+        calls += 1
+        raise ValueError("Self-intersection in adapted half-wall")
+
+    # Parallel prefetch must still attempt the geometry only once, while
+    # recording every lost operating point.
+    specs = [pre.AeroCaseSpec("probe", "invalid", f"case{i}", "g", float(i), .2, 1e6, self_intersecting_skin)
+             for i in range(6)]
+    rejected = pre.precompute_cases(specs, tmp_path, "invalid", dataset_config={}, device="cpu", prefetch_workers=4)
+    assert calls == 1
+    assert {row["case_name"] for row in rejected["failures"]} == {s.case_name for s in specs}
+
 
 def test_double_delta_fold_hashes_only_selected_wall_but_preserves_geometry_source(tmp_path, monkeypatch):
     import json

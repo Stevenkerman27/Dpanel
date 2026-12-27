@@ -510,6 +510,7 @@ def precompute_cases(
         OrderedDict()
     )
     mesh_sha_cache: dict[str, tuple] = {}
+    mesh_rejections: dict[str, str] = {}
     op_cache_by_geom: OrderedDict[str, OrderedDict[tuple, object]] = OrderedDict()
 
     def _geom_key(spec: AeroCaseSpec) -> str:
@@ -554,7 +555,17 @@ def precompute_cases(
                 if key in geom_cache:
                     geom_cache.move_to_end(key)
                     return geom_cache[key]
-            xyz, faces, metadata = _load_compact_case_mesh(spec)
+                if key in mesh_rejections:
+                    raise ValueError(mesh_rejections[key])
+            try:
+                xyz, faces, metadata = _load_compact_case_mesh(spec)
+            except ValueError as exc:
+                # A geometry rejected by validation is the same at every
+                # operating point. Keep every case in the denominator without
+                # retrying the same mesher inside this run. I/O errors still retry.
+                with geom_lock:
+                    mesh_rejections[key] = str(exc)
+                raise
             m_sha, provenance = _mesh_identity(xyz, faces, metadata)
             nbr, nmask = face_neighbors_k3(faces, xyz)
             components = metadata[0].get("face_component_id") if metadata else None
