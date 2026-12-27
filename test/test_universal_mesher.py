@@ -292,10 +292,10 @@ def test_half_model_neural_bridge_invariance_and_random_freeass_sampling():
     assert torch.allclose(loads_h["CD"], loads_f["CD"], atol=1e-10)
     assert torch.allclose(loads_h["CM_y"], loads_f["CM_y"], atol=1e-10)
 
-    gf_h, gc_h, _, _ = build_geometry_features(geom_h, alpha_deg=5.0, mach=0.25, reynolds=2.0e6, feature_version="v3")
-    gf_f, gc_f, _, _ = build_geometry_features(geom_f, alpha_deg=5.0, mach=0.25, reynolds=2.0e6, feature_version="v3")
-    df_h = build_derived_features(geom_h, out_h, alpha_deg=5.0, mach=0.25, reynolds=2.0e6, feature_version="v3")
-    df_f = build_derived_features(geom_f, out_f, alpha_deg=5.0, mach=0.25, reynolds=2.0e6, feature_version="v3")
+    gf_h, gc_h, _, _ = build_geometry_features(geom_h, alpha_deg=5.0, mach=0.25, reynolds=2.0e6, feature_version="v5")
+    gf_f, gc_f, _, _ = build_geometry_features(geom_f, alpha_deg=5.0, mach=0.25, reynolds=2.0e6, feature_version="v5")
+    df_h = build_derived_features(geom_h, out_h, alpha_deg=5.0, mach=0.25, reynolds=2.0e6, feature_version="v5")
+    df_f = build_derived_features(geom_f, out_f, alpha_deg=5.0, mach=0.25, reynolds=2.0e6, feature_version="v5")
     assert torch.allclose(gc_h, gc_f, atol=1e-12)
     assert torch.allclose(gf_h, gf_f[:, : len(fh_m)], atol=1e-6)
     assert torch.allclose(df_h.phys_features, df_f.phys_features[:, : len(fh_m)], atol=1e-6)
@@ -493,7 +493,7 @@ def test_step2_seam_comp_id_budget_and_stub_filtering():
             component_id=cid,
         )
         _, _, geom, _ = solve_exact_panel_outlet(pm, alpha_deg=2.0, wake_mode="fixed")
-        gf, _, _, _ = build_geometry_features(geom, alpha_deg=2.0, mach=0.0, reynolds=2.0e6, feature_version="v3")
+        gf, _, _, _ = build_geometry_features(geom, alpha_deg=2.0, mach=0.0, reynolds=2.0e6, feature_version="v5")
         assert np.all(np.isfinite(gf.detach().cpu().numpy()))
 
     # 2. box_joined_wing across target_faces in (500, 800, 1350): zero <=4-node stub groups

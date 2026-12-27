@@ -58,10 +58,11 @@ def _tandem_mesh(dx: float = 2.0, dz: float = 0.08):
     )
 
 
-def test_feature_dims_v4():
-    assert feature_dims("v4") == (12, 13, 3)
-    assert feature_dims("v3") == (12, 9, 3)
-    assert feature_dims("v2") == (10, 15, 5)
+def test_feature_dims_v5_only():
+    assert feature_dims("v5") == (16, 13, 3)
+    for bad in ("v2", "v3", "v4"):
+        with pytest.raises(ValueError, match="only 'v5'"):
+            feature_dims(bad)
 
 
 def test_fixed_teacher_checks_raw_pressure_separately_from_convergence():
@@ -230,8 +231,8 @@ def test_single_wing_cross_wake_identically_zero_and_multiwing_active():
     m_single = _single_half_wing_mesh()
     s_single = solve_multi(m_single, 8.0, kutta="pressure")
     g_s, o_s = extract_panel_outlet_from_state(m_single, s_single, alpha_deg=8.0, dtype=torch.float32)
-    d_s = build_derived_features(g_s, o_s, 8.0, 0.0, 3e6, feature_version="v4")
-    assert d_s.geom_features.shape[-1] == 12
+    d_s = build_derived_features(g_s, o_s, 8.0, 0.0, 3e6, feature_version="v5")
+    assert d_s.geom_features.shape[-1] == 16
     assert d_s.phys_features.shape[-1] == 13
     assert torch.isfinite(d_s.geom_features).all()
     assert torch.isfinite(d_s.phys_features).all()
@@ -255,7 +256,7 @@ def test_single_wing_cross_wake_identically_zero_and_multiwing_active():
     m_tan = _tandem_mesh(dx=2.0, dz=0.05)
     s_tan = solve_multi(m_tan, 8.0, kutta="pressure")
     g_t, o_t = extract_panel_outlet_from_state(m_tan, s_tan, alpha_deg=8.0, dtype=torch.float32)
-    d_t = build_derived_features(g_t, o_t, 8.0, 0.0, 3e6, feature_version="v4")
+    d_t = build_derived_features(g_t, o_t, 8.0, 0.0, 3e6, feature_version="v5")
     cid = g_t.component_id[0]
     rear_m = cid == int(cid[m_tan.groups[1].face_ids[0]])
     assert float(d_t.phys_features[0, rear_m, 10].abs().max()) > 1e-3
@@ -272,9 +273,9 @@ def test_fast_and_exact_v4_parity_and_vjp_differentiable():
     s_s = solve_multi(m_single, 5.0, kutta="pressure")
     g_s, o_s = extract_panel_outlet_from_state(m_single, s_s, alpha_deg=5.0, dtype=torch.float32)
 
-    surr = PanelSurrogateNet(width=32, heads=4, layers=2, slices=(8, 4), feature_version="v4")
+    surr = PanelSurrogateNet(width=32, heads=4, layers=2, slices=(8, 4), feature_version="v5")
     assert surr.out_channels == 5
-    corr = AphynityCorrectionNet(backbone="hybrid_k3", width=32, heads=4, layers=2, slices=(8, 4), feature_version="v4")
+    corr = AphynityCorrectionNet(backbone="hybrid_k3", width=32, heads=4, layers=2, slices=(8, 4), feature_version="v5")
     hybrid = HybridAeroModel(corr, panel_surrogate=surr)
 
     # Shared single-GEMM SurfaceOperatorTrunk contract check
@@ -367,14 +368,14 @@ def test_panel_surrogate_gothert_wrapper_scheme_a():
     torch.testing.assert_close(o_phys.cp, cp_g / (beta * beta), atol=1e-12, rtol=1e-12)
     assert float(((o_phys.phi * g_phys.areas).sum() / g_phys.areas.sum()).abs()) < 1e-12
 
-    # Surrogate with gothert_wrapper=True has zero Mach input channel (13 = 12 geom + 1 sin_alpha_g)
+    # Surrogate with gothert_wrapper=True has zero Mach input channel (17 = 16 geom + 1 sin_alpha_g)
     surr = PanelSurrogateNet(
         width=24, heads=4, layers=2, slices=(6, 4),
-        use_local_k3=True, edge_width=8, feature_version="v4", gothert_wrapper=True,
+        use_local_k3=True, edge_width=8, feature_version="v5", gothert_wrapper=True,
     ).double()
     assert surr.gothert_wrapper is True
     assert surr.inviscid_cond_dim == 1
-    assert tuple(surr.in_mean.shape) == (13,)
+    assert tuple(surr.in_mean.shape) == (17,)
 
     # At M=0, wrapper forward is identical to raw incompressible trunk forward
     out_m0 = surr(g_phys, alpha_deg, 0.0)

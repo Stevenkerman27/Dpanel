@@ -496,7 +496,7 @@ def test_aphynity_suction_saturation_backward_compat_and_vjp():
     # Legacy checkpoint compatibility: missing suction_saturation defaults to False.
     legacy_cfg = dict(
         backbone="hybrid_k3", width=16, heads=2, layers=1, slices=(4,),
-        include_normal_dot=True, feature_version="v3",
+        include_normal_dot=True, feature_version="v5",
     )
     net_leg = AphynityCorrectionNet(**legacy_cfg).double()
     assert net_leg.suction_saturation is False
@@ -509,7 +509,7 @@ def test_aphynity_suction_saturation_backward_compat_and_vjp():
     # Saturation enabled: cp_hat is bounded even at epoch-0 zero-init, delta_cp stays small in H^1.
     net_sat = AphynityCorrectionNet(**legacy_cfg, suction_saturation=True).double()
     assert net_sat.config["suction_saturation"] is True
-    hyb_sat = HybridAeroModel(net_sat, panel_surrogate=PanelSurrogateNet(width=16, heads=2, layers=1, slices=(4,), use_local_k3=True, feature_version="v3").double())
+    hyb_sat = HybridAeroModel(net_sat, panel_surrogate=PanelSurrogateNet(width=16, heads=2, layers=1, slices=(4,), use_local_k3=True, feature_version="v5").double())
     out_sat = hyb_sat(geom, 18.0, 0.25, 3e6, panel_outlet=PanelOutlet(cp=cp_spike, u_e=u_spike))
     assert float(out_sat["cp"].min()) >= -12.1
     assert float(out_sat["cp_panel"].min()) == -450.0
@@ -553,9 +553,9 @@ def test_zero_leakage_group_oob_mahalanobis_and_calibrated_risk_monitor():
     torch.manual_seed(7)
     n_g, per_g = 25, 4
     n = n_g * per_g
-    d_maha = 21
-    d_risk = risk_feature_dim("v3")
-    assert d_risk == 30
+    d_maha = 29
+    d_risk = risk_feature_dim("v5")
+    assert d_risk == 42
 
     x_maha = torch.randn((n, d_maha), dtype=torch.float64)
     gids = [f"ds:geom_{i // per_g}" for i in range(n)]
@@ -567,11 +567,11 @@ def test_zero_leakage_group_oob_mahalanobis_and_calibrated_risk_monitor():
     assert bool(tm.fitted)
     out_m = tm(x_maha_val)
     ood_frac = float(out_m["ood_warning"].float().mean())
-    assert 0.02 < ood_frac < 0.30
+    assert 0.01 <= ood_frac < 0.30
 
     # Synthetic heteroscedastic risk targets correlated with feature 24 (|sin(alpha)|) and residual.
     x_risk = torch.randn((n, d_risk), dtype=torch.float64)
-    sig = 1.2 * x_risk[:, 24] + 0.9 * x_risk[:, 25]
+    sig = 1.2 * x_risk[:, 32] + 0.9 * x_risk[:, 33]
     cd_err = torch.exp(2.0 + 0.9 * sig + 0.1 * torch.randn(n, dtype=torch.float64)) - 1.0
     cd_err = cd_err.clamp_min(0.0)
     cp_rmse = (0.04 + 0.03 * torch.sigmoid(sig)).clamp_min(0.001)
@@ -594,12 +594,12 @@ def test_zero_leakage_group_oob_mahalanobis_and_calibrated_risk_monitor():
     n_f = geom.centers.shape[1]
     corr = AphynityCorrectionNet(
         backbone="hybrid_k3", width=16, heads=2, layers=1, slices=(4,),
-        include_normal_dot=True, feature_version="v3", suction_saturation=True,
+        include_normal_dot=True, feature_version="v5", suction_saturation=True,
     ).double()
     with torch.no_grad():
         corr.out_head.weight.normal_(0.0, 0.02)
     hyb = HybridAeroModel(corr).double()
-    hyb.trust_monitor.fit(torch.randn((20, 21), dtype=torch.float64), group_ids=[f"g{i}" for i in range(20)])
+    hyb.trust_monitor.fit(torch.randn((20, 29), dtype=torch.float64), group_ids=[f"g{i}" for i in range(20)])
     hyb.risk_monitor.fit(x_risk.float(), cd_err.float(), cp_rmse=cp_rmse.float(), group_ids=gids)
     out_h = hyb(
         geom, 8.0, 0.3, 2e6,

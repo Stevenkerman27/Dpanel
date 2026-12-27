@@ -224,7 +224,7 @@ def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
     torch.manual_seed(0)
     corr = AphynityCorrectionNet(
         backbone="hybrid_k3", width=16, edge_width=8, heads=2, layers=1, slices=(4,),
-        feature_version="v3", suction_saturation=True,
+        feature_version="v5", suction_saturation=True,
     )
     hyb = HybridAeroModel(corr).eval()
     hyb.trust_monitor.fit(torch.randn(16, hyb.trust_monitor.feature_dim))
@@ -401,7 +401,7 @@ def test_sample_dataset_case_stage_c_quad_fields_and_taps(tmp_path: Path):
     surr_root = tmp_path / "models" / "panel_surrogate"
     surr_dir = surr_root / "20261224_track1_v3_fold0_overfit"
     surr_dir.mkdir(parents=True)
-    surr = PanelSurrogateNet(width=16, edge_width=8, heads=2, layers=1, slices=(4,), feature_version="v3")
+    surr = PanelSurrogateNet(width=16, edge_width=8, heads=2, layers=1, slices=(4,), feature_version="v5")
     hyb_s = HybridAeroModel(corr, panel_surrogate=surr).eval()
     hyb_s.fast_trust_monitor.fit(torch.randn(16, hyb_s.fast_trust_monitor.feature_dim))
     torch.save(

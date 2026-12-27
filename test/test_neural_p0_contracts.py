@@ -852,10 +852,10 @@ def test_multicomponent_features_v3_isolation_vertical_fin_and_section_stats_reu
         g = b["geom"]
         assert int(g.component_id.unique().numel()) == 2
         gf_a, gc_a, _, _, sec_stats = build_geometry_features(
-            g, 5.0, 0.25, 2e6, feature_version="v3", return_section_stats=True
+            g, 5.0, 0.25, 2e6, feature_version="v5", return_section_stats=True
         )
-        d_reuse = build_derived_features(g, b["outlet"], 5.0, 0.25, 2e6, feature_version="v3", section_stats=sec_stats)
-        d_fresh = build_derived_features(g, b["outlet"], 5.0, 0.25, 2e6, feature_version="v3")
+        d_reuse = build_derived_features(g, b["outlet"], 5.0, 0.25, 2e6, feature_version="v5", section_stats=sec_stats)
+        d_fresh = build_derived_features(g, b["outlet"], 5.0, 0.25, 2e6, feature_version="v5")
         assert torch.allclose(d_reuse.phys_features, d_fresh.phys_features, atol=1e-7)
         assert torch.allclose(d_reuse.re_x, d_fresh.re_x, atol=1e-6)
         results.append(d_reuse)
@@ -888,7 +888,7 @@ def test_multicomponent_features_v3_isolation_vertical_fin_and_section_stats_reu
     }
     bv = _collate_cases([PrecomputedAeroDataset([rec_v])[0]])
     gv = bv["geom"]
-    gf_v, _, _, _, st_v = build_geometry_features(gv, 5.0, 0.25, 2e6, feature_version="v3", return_section_stats=True)
-    dv = build_derived_features(gv, bv["outlet"], 5.0, 0.25, 2e6, feature_version="v3", section_stats=st_v)
+    gf_v, _, _, _, st_v = build_geometry_features(gv, 5.0, 0.25, 2e6, feature_version="v5", return_section_stats=True)
+    dv = build_derived_features(gv, bv["outlet"], 5.0, 0.25, 2e6, feature_version="v5", section_stats=st_v)
     assert bool(st_v["is_vert"].all())
     assert torch.isfinite(gf_v).all() and torch.isfinite(dv.phys_features).all()

@@ -201,7 +201,7 @@ def _eval_shock_guard_on_records(
             rk = torch.zeros_like(sh)
             cb = g["combined_guard_warning"].to(torch.bool).cpu() if "combined_guard_warning" in g else (sh | oo)
             sh_leg = shock_onset_guard(
-                build_derived_features(b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version=str(getattr(mod, "feature_version", "v2"))).m_loc,
+                build_derived_features(b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version=str(getattr(mod, "feature_version", "v5"))).m_loc,
                 b["geom"].valid, threshold=0.95,
             )["shock_onset_warning"].to(torch.bool).cpu()
         n_tot += int(sh.numel())

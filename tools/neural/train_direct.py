@@ -68,7 +68,7 @@ def _fit_direct_normalizers_and_trust(
     in_count = out_count = 0
     train_trust = []
     group_ids: list[str] = []
-    fv = str(getattr(model, "feature_version", "v2"))
+    fv = str(getattr(model, "feature_version", "v5"))
     for raw in train_loader:
         b = _to_device(raw, device)
         bsz = int(b["alpha_deg"].shape[0])
@@ -175,7 +175,7 @@ def main() -> None:
     parser.add_argument("--width", type=int, default=92)
     parser.add_argument("--edge-width", type=int, default=24)
     parser.add_argument("--no-k3", action="store_true", help="Disable K=3 local geometric edge residual")
-    parser.add_argument("--feature-version", choices=("v2", "v3", "v4", "v5"), default="v3")
+    parser.add_argument("--feature-version", choices=("v5",), default="v5")
     parser.add_argument("--no-normal-dot", action="store_true", help="Disable n_i·n_j crease feature on K=3 edges")
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--layers", type=int, default=2)

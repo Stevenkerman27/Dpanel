@@ -43,9 +43,6 @@ from .exact_bridge import (
     solve_exact_panel_outlet,
 )
 from .features import (
-    FEATURE_SCHEMA_V2,
-    FEATURE_SCHEMA_V3,
-    FEATURE_SCHEMA_V4,
     FEATURE_SCHEMA_V5,
     DerivedPanelFeatures,
     PanelOutlet,
@@ -107,9 +104,6 @@ __all__ = [
     "DPanelSolverConfig",
     "DerivedPanelFeatures",
     "DirectAeroNet",
-    "FEATURE_SCHEMA_V2",
-    "FEATURE_SCHEMA_V3",
-    "FEATURE_SCHEMA_V4",
     "FEATURE_SCHEMA_V5",
     "extract_mesh_wake_seam_meta",
     "FreeWakeSolverConfig",

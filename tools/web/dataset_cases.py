@@ -3,8 +3,7 @@
 Supports classified random sampling across the Unified 5-Fold RANS Database
 (blendednet, double_delta, optiwing3d, mf_vortexnet) plus the zero-shot PROWIM
 wind-tunnel benchmark. When datasets reside on the configured remote SSH server
-(e.g. 192.168.3.58), invokes ``tools.neural.sample_dataset_case`` strictly on CPU
-so active GPU training jobs are never disturbed.
+the isolated preview worker selects an idle GPU at startup or runs on CPU.
 """
 from __future__ import annotations
 
@@ -20,22 +19,23 @@ import threading
 from tools.web import compute_devices
 
 ROOT = Path(__file__).resolve().parents[2]
-_LOCAL_TRACK1_MANIFEST = ROOT / "data" / "unified_track1_v4" / "unified_cv5_manifest.json"
-LOCAL_MANIFEST = _LOCAL_TRACK1_MANIFEST if _LOCAL_TRACK1_MANIFEST.is_file() else (ROOT / "data" / "unified_rans_v1" / "unified_cv5_manifest.json")
+LOCAL_MANIFEST = ROOT / "data" / "unified_rans_v1" / "unified_cv5_manifest.json"
 REMOTE_REPO_DEFAULT = "/mnt/sda/zyx/Dpanel"
 
-DATASET_GROUP = "数据集随机对照（DPanel + 最新 RANS 头）"
+DATASET_GROUP = "数据集随机对照（固定尾迹 · 四视图）"
 DATASET_CATALOG: tuple[dict[str, str], ...] = (
     dict(id="dataset:blendednet", key="blendednet", label="BlendedNet · BWB 翼身融合（8,543 · 随机）"),
     dict(id="dataset:double_delta", key="double_delta", label="Double-Delta · 双三角翼（2,335 · 随机）"),
     dict(id="dataset:optiwing3d", key="optiwing3d", label="OptiWing3D · 三维优化翼（804 · 随机）"),
     dict(id="dataset:mf_vortexnet", key="mf_vortexnet", label="MF-VortexNet · 多保真涡流（608 · 随机）"),
+    dict(id="dataset:cocoanet", key="cocoanet", label="COCOANet · 整机（压力场与载荷）"),
+    dict(id="dataset:uav_aid", key="uav_aid", label="UAV-AID · 无人机翼（重建外形与载荷）"),
     dict(id="dataset:prowim", key="prowim", label="PROWIM 风洞 · 零样本外推（随机）"),
     dict(id="dataset:all", key="all", label="全部 RANS 数据集（随机抽样）"),
 )
 DATASET_LABELS = {d["key"]: d["label"].split("（", 1)[0] for d in DATASET_CATALOG}
 
-FREEASS_GROUP = "freeAss 多变构型半模随机实验（统一纯几何 + 自由尾迹）"
+FREEASS_GROUP = "freeAss 多变构型半模随机实验（固定 / 自由尾迹）"
 FREEASS_CACHE_DIR = ROOT / "runs" / "web" / "freeass_showcase_cache"
 FREEASS_FIXTURE_DIR = ROOT / "cases" / "freeass_showcase"
 FREEASS_CATALOG: tuple[dict[str, str], ...] = (
@@ -67,7 +67,8 @@ def list_dataset_benchmarks() -> list[dict[str, str]]:
     cfg_ver, _ = _current_mesh_versions()
     freeass_group = f"freeAss 多变构型半模随机实验（{cfg_ver} 统一纯几何 · Track 1 / Track 2）"
     return (
-        [dict(id=d["id"], group=DATASET_GROUP, label=d["label"]) for d in DATASET_CATALOG]
+        [dict(id=d["id"], group=DATASET_GROUP,
+              label=d["label"]) for d in DATASET_CATALOG]
         + [dict(id=d["id"], group=freeass_group, label=d["label"]) for d in FREEASS_CATALOG]
     )
 
@@ -272,7 +273,7 @@ def _load_freeass_case_record(
 ) -> tuple[dict, dict, dict, dict, list[str]]:
     import random
 
-    eff_track = "track2" if track in (None, "") else str(track).lower()
+    eff_track = "track1" if track in (None, "") else str(track).lower()
     if eff_track not in ("track1", "track2"):
         raise ValueError(f"未知的求解路径 track={track!r}")
     key = str(bench_id).split(":", 1)[1].strip().lower()
@@ -498,7 +499,7 @@ _RPC_PREFIX = "__RPC__:"
 
 
 class _PersistentSamplerWorker:
-    """Thread-safe persistent JSON-lines RPC worker (local or SSH CPU-only)."""
+    """Thread-safe persistent JSON-lines RPC worker (local or SSH)."""
 
     def __init__(self, cmd: list[str], *, cwd: str | None, label: str) -> None:
         self.cmd = cmd
@@ -557,7 +558,7 @@ class _PersistentSamplerWorker:
             try:
                 line = self._lines.get(timeout=timeout)
             except queue.Empty:
-                raise RuntimeError(f"常驻采样进程响应超时 ({self.label}, >{timeout:.0f}s)") from None
+                raise TimeoutError(f"常驻采样进程响应超时 ({self.label}, >{timeout:.0f}s)") from None
             if line is None:
                 tail = "\n".join(self._stderr_tail[-10:])
                 raise RuntimeError(f"常驻采样进程已退出 ({self.label}){(': ' + tail) if tail else ''}")
@@ -604,7 +605,7 @@ class _PersistentSamplerWorker:
                 except Exception as exc:
                     last_exc = exc
                     self._close_locked()
-                    if attempt == 0:
+                    if attempt == 0 and not isinstance(exc, TimeoutError):
                         continue
                     raise RuntimeError(f"数据集采样失败 ({self.label})：{exc}") from None
                 if not resp.get("ok"):
@@ -640,12 +641,13 @@ atexit.register(_shutdown_sampler_workers)
 def _invoke_sampler(
     dataset_key: str,
     *,
+    mode: str = "full",
     seed: int | None = None,
     case_name: str | None = None,
     geom_name: str | None = None,
     fold: int | None = None,
 ) -> tuple[dict, str]:
-    req: dict[str, object] = {"cmd": "sample", "dataset": dataset_key}
+    req: dict[str, object] = {"cmd": "sample", "dataset": dataset_key, "mode": str(mode)}
     if seed is not None:
         req["seed"] = int(seed)
     if geom_name:
@@ -655,10 +657,15 @@ def _invoke_sampler(
     if fold is not None:
         req["fold"] = int(fold)
 
-    if LOCAL_MANIFEST.is_file():
+    local = ROOT / "data"
+    if dataset_key == "all":
+        local_data = any((local / d["key"]).is_dir() for d in DATASET_CATALOG)
+    else:
+        local_data = (local / ("wind_tunnel" if dataset_key == "prowim" else dataset_key)).is_dir()
+    if local_data:
         cmd = [sys.executable, "-B", "-u", "-m", "tools.neural.sample_dataset_case", "--serve"]
         worker = _get_sampler_worker(("local", str(ROOT)), cmd, cwd=str(ROOT), label="local")
-        return worker.request(req, timeout=90.0), "local"
+        return worker.request(req, timeout=240.0), "local"
 
     hosts = compute_devices._load_remote_hosts()
     if not hosts:
@@ -666,11 +673,21 @@ def _invoke_sampler(
     host = hosts[0]
     ssh_target = str(host["ssh"])
     remote_py = str(host.get("python") or "python3")
-    remote_repo = str(host.get("dataset_repo") or REMOTE_REPO_DEFAULT)
+    remote_repo = str(host.get("repo") or host.get("dataset_repo") or REMOTE_REPO_DEFAULT)
+    if mode in ("live_fixed", "preview_v4", "preview_v5"):
+        req["data_root"] = remote_repo + "/data"
+        req["models_root"] = remote_repo + "/models/rans_head"
+        req["surrogate_models_root"] = remote_repo + "/models/panel_surrogate"
+    # Choose the GPU with the most free VRAM matching util < 95% and free > 8 GB, else fall back to CPU.
     cmd_str = (
-        f"cd {shlex.quote(remote_repo)} && "
+        f"cd {shlex.quote(remote_repo)} || exit 1; "
+        "gpu=$(nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.free "
+        "--format=csv,noheader,nounits 2>/dev/null | awk -F, "
+        "'$2+0<95 && $4+0>8192 {if (!found || $4+0>best_free) {found=1; best_free=$4+0; best=$1+0}} "
+        "END {if (found) print best}'); "
         f"PYTHONPATH={shlex.quote(remote_repo)} "
-        f"CUDA_VISIBLE_DEVICES='' "
+        'CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$gpu" DPANEL_WEB_GPU=1 '
+        'OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 '
         f"{shlex.quote(remote_py)} -B -u -m tools.neural.sample_dataset_case --serve"
     )
     cmd = [
@@ -681,8 +698,9 @@ def _invoke_sampler(
         ssh_target,
         cmd_str,
     ]
-    worker = _get_sampler_worker(("ssh", ssh_target, remote_py, remote_repo), cmd, cwd=None, label=f"{ssh_target} (CPU)")
-    return worker.request(req, timeout=90.0), f"{ssh_target} (CPU)"
+    worker = _get_sampler_worker(("ssh", ssh_target, remote_py, remote_repo), cmd, cwd=None, label=ssh_target)
+    payload = worker.request(req, timeout=240.0)
+    return payload, ssh_target
 
 
 def load_dataset_case_record(
@@ -693,6 +711,7 @@ def load_dataset_case_record(
     geom_name: str | None = None,
     fold: int | None = None,
     track: str | None = None,
+    mode: str | None = None,
 ) -> tuple[dict, dict, dict, dict, list[str]]:
     """Return ``(mesh_dict, meta, surface_dict, result_dict, logs)`` compatible with ``pipeline.load_benchmark``."""
     if str(bench_id).startswith("freeass:"):
@@ -702,11 +721,20 @@ def load_dataset_case_record(
     if ds_key not in valid_keys:
         raise ValueError(f"未知的数据集标识：{bench_id}")
 
+    sampler_mode = str(mode or "live_fixed").strip().lower()
+    if sampler_mode == "full":
+        sampler_mode = "live_fixed"
+    if sampler_mode not in ("live_fixed", "preview_v4", "preview_v5"):
+        raise ValueError(f"未知的数据集视图模式：{sampler_mode!r}")
+
     payload, source_host = _invoke_sampler(
-        ds_key, seed=seed, case_name=case_name, geom_name=geom_name, fold=fold
+        ds_key, mode=sampler_mode, seed=seed, case_name=case_name, geom_name=geom_name, fold=fold
     )
     ci = payload["case_info"]
     mi = payload["model_info"]
+    surr_info = payload.get("surrogate_info")
+    mode_outputs = payload.get("mode_outputs") or {}
+    avail_head_inputs = list(payload.get("available_head_inputs") or (["exact", "fast"] if mode_outputs.get("fast") else ["exact"]))
     geom_cases = list(payload.get("geom_cases") or [])
     mesh_raw = payload["mesh"]
     flds = payload["fields"]
@@ -770,6 +798,9 @@ def load_dataset_case_record(
 
     ds_label = DATASET_LABELS.get(ci["dataset"], ci["dataset"])
     preview_only = bool(ci.get("preview_only"))
+    live = bool(ci.get("live_fixed"))
+    if live or preview_only:
+        avail_head_inputs = payload.get("available_head_inputs", [])
     cfg_ver_default, _ = _current_mesh_versions()
     mesh_ver = str(ci.get("mesh_version") or cfg_ver_default)
     oof_tag = f"{mesh_ver} 统一纯几何半模+Dual-P1 预览" if preview_only else ("严格未见 OOF 半模" if mi.get("is_oof") else "外推半模")
@@ -779,7 +810,10 @@ def load_dataset_case_record(
     inv_loads = lds["panel_inviscid"]
     mq = ci.get("mesh_quality") or {}
 
-    if preview_only:
+    if live:
+        oof_tag = "固定尾迹 · " + ("缓存" if ci["cache_hit"] else "实时")
+        note_text = ci.get("solve_error") or f"{oof_tag} · {ci['n_faces']} 三角面元"
+    elif preview_only:
         note_text = (
             f"{mesh_ver} (universal_mesher + Dual-P1) 网格预览 · {ci['n_faces']} 三角面元 · "
             f"AR 中位={mq.get('median_ar', 0.0):.2f} / P95={mq.get('p95_ar', 0.0):.2f} / "
@@ -798,6 +832,7 @@ def load_dataset_case_record(
             + "。"
         )
 
+    primary = (inv_loads or {}) if live else (true_loads if preview_only else head_loads)
     result_dict = dict(
         mode="preview" if preview_only else str(ci.get("wake_mode") or "unknown"),
         benchmark_id=bench_id,
@@ -805,19 +840,20 @@ def load_dataset_case_record(
         readonly=True,
         alpha=round(float(ci["alpha_deg"]), 3),
         mach=round(float(ci["mach"]), 3),
-        CL=head_loads["CL"],
-        CD=head_loads["CD"],
-        CM=head_loads["CM_y"],
+        CL=primary.get("CL"), CD=primary.get("CD"), CM=primary.get("CM_y"), CDi=ci.get("CDi"),
         panels=int(ci["n_faces"]),
         wake_panels=0,
         reference_area=ref_area,
-        seconds=float(payload.get("inference_ms", 0.0)) / 1000.0,
+        seconds=payload["elapsed_seconds"] if live else float(payload.get("inference_ms", 0.0)) / 1000.0,
         device_label=source_host,
         size_label=f"{ci['n_faces']} 三角面元 · {oof_tag}",
         field=field_dict,
         dataset_case=dict(
             case_info=ci,
             model_info=mi,
+            surrogate_info=surr_info,
+            available_head_inputs=avail_head_inputs,
+            mode_outputs=mode_outputs,
             geom_cases=geom_cases,
             loads=lds,
             metrics=mts,
@@ -849,7 +885,12 @@ def load_dataset_case_record(
         f"[数据集抽样] {ci['dataset']} / {ci['geom_name']} / {ci['case_name']} ({ci['split_label']}, 来源 {source_host})",
         f"[工况] α={ci['alpha_deg']:.2f}°, M={ci['mach']:.3f}, Re={ci['reynolds']:.2e}, 面元={ci['n_faces']}",
     ]
-    if preview_only:
+    if live:
+        logs.append("[固定尾迹] " + note_text)
+        for label, info in (("代理", surr_info), ("修正头", mi)):
+            if info and info.get("error"):
+                logs.append(f"[{label}] {info['error']}")
+    elif preview_only:
         logs.append(
             f"[{mesh_ver} 网格质量] median_AR={mq.get('median_ar', 0.0):.2f}, p95_AR={mq.get('p95_ar', 0.0):.2f}, "
             f"max_AR={mq.get('max_ar', 0.0):.2f}, AR>15={mq.get('pct_ar_gt_15', 0.0):.2f}%, "
@@ -860,7 +901,7 @@ def load_dataset_case_record(
                 f"[RANS/风洞真值] CL={true_loads['CL']}, CD={None if true_loads['CD'] is None else round(true_loads['CD']*1e4, 1)} cts, CMy={true_loads['CM_y']}"
             )
         if not ci.get("has_surface_cp"):
-            logs.append(f"[表面场] 风洞纯测力数据无壁面 Cp，仅展示 {mesh_ver} 网格。")
+            logs.append(f"[表面场] 数据源未提供壁面 Cp，仅展示 {mesh_ver} 网格。")
     else:
         if geom_cases:
             a_min = min(float(c["alpha_deg"]) for c in geom_cases)
@@ -870,8 +911,21 @@ def load_dataset_case_record(
             f"[最新 RANS 头] {mi['ckpt_rel']} (feature={mi['feature_version']}, fold={mi['cv_fold']}, best_ep={mi['best_epoch']}, {oof_tag}, 推理 {payload.get('inference_ms'):.1f} ms)",
             f"[无粘 DPanel] CL={inv_loads['CL']:.4f}, CDp={inv_loads['CD']*1e4:.1f} cts, CMy={inv_loads['CM_y']:.4f}",
             f"[DPanel+平板Cf基线] CL={base_loads['CL']:.4f}, CD={base_loads['CD']*1e4:.1f} cts, CMy={base_loads['CM_y']:.4f}",
-            f"[RANS 头预测] CL={head_loads['CL']:.4f}, CD={head_loads['CD']*1e4:.1f} cts (p={head_loads['CD_pressure']*1e4:.1f}/f={head_loads['CD_friction']*1e4:.1f}), CMy={head_loads['CM_y']:.4f}",
+            f"[DPanel + RANS头] CL={head_loads['CL']:.4f}, CD={head_loads['CD']*1e4:.1f} cts (p={head_loads['CD_pressure']*1e4:.1f}/f={head_loads['CD_friction']*1e4:.1f}), CMy={head_loads['CM_y']:.4f}",
         ])
+        if surr_info and mode_outputs.get("fast"):
+            fb = mode_outputs["fast"]
+            vp = surr_info.get("vs_panel") or {}
+            fl_s = fb["loads"]["panel_inviscid"]
+            fl_h = fb["loads"]["rans_head"]
+            surr_oof = "严格未见 OOF" if surr_info.get("is_oof") else (surr_info.get("cv_mode") or "非 OOF")
+            logs.extend([
+                f"[DPanel 代理] {surr_info.get('ckpt_rel')} ({surr_oof}, ep={surr_info.get('best_epoch')}, 推理 {surr_info.get('inference_ms', 0):.1f} ms, vs DPanel Cp RMSE={vp.get('cp_rmse_vs_panel')})",
+                f"[代理输出] CL={fl_s['CL']:.4f}, CDp={fl_s['CD']*1e4:.1f} cts, CMy={fl_s['CM_y']:.4f}",
+                f"[DPanel代理 + RANS头] CL={fl_h['CL']:.4f}, CD={fl_h['CD']*1e4:.1f} cts (swap ΔCD={vp.get('swap_CD_counts_delta')} cts)",
+            ])
+        elif surr_info and surr_info.get("error"):
+            logs.append(f"[DPanel 代理不可用] {surr_info['error']}")
         if true_loads.get("CL") is not None or true_loads.get("CD") is not None:
             logs.append(
                 f"[RANS/风洞真值] CL={true_loads['CL']}, CD={None if true_loads['CD'] is None else round(true_loads['CD']*1e4, 1)} cts, CMy={true_loads['CM_y']}"

@@ -54,6 +54,26 @@ main { flex: 1; display: flex; min-height: 0; }
 }
 .track-btn:hover:not(:disabled) { background: #1d2735; color: #e2ecf8; }
 .track-btn.active { border-color: #4198d4; background: #1b3247; color: #eef6ff; font-weight: 600; }
+.segmented-switch {
+  flex: none; display: inline-flex; align-items: center; gap: 3px;
+  margin-left: 8px; padding: 2px 4px; border-radius: 6px;
+  border: 1px solid #2a3544; background: #131a23;
+}
+.segmented-switch .seg-label {
+  color: #8ea3bd; font-size: 12px; padding: 0 5px 0 3px; white-space: nowrap;
+}
+.segmented-switch .seg-btn {
+  flex: none; padding: 3px 9px; font-size: 12px; border-radius: 4px;
+  border: 1px solid transparent; background: transparent; color: #9eb0c6;
+  cursor: pointer; white-space: nowrap;
+}
+.segmented-switch .seg-btn:hover:not(:disabled) { background: #1d2735; color: #e2ecf8; }
+.segmented-switch .seg-btn.active[data-head-input="exact"] {
+  border-color: #3da873; background: #173326; color: #d8f8e7; font-weight: 600;
+}
+.segmented-switch .seg-btn.active[data-head-input="fast"] {
+  border-color: #38bdf8; background: #152e42; color: #e0f5ff; font-weight: 600;
+}
 .result-view-mode { display: none; flex: none; white-space: nowrap; max-width: 220px; margin-left: 8px; font-size: 14px; padding: 4px 8px; background: #192533; color: #d7e6f7; border: 1px solid #416888; border-radius: 4px; }
 .result-view-mode.visible { display: block; }
 

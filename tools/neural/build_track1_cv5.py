@@ -992,6 +992,10 @@ def main() -> None:
 
     t0 = time.monotonic()
     args.out.mkdir(parents=True, exist_ok=True)
+    if args.cocoanet_audit is None:
+        default_ca = args.data_root / "cocoanet" / "cocoanet_full.jsonl"
+        if default_ca.is_file():
+            args.cocoanet_audit = default_ca
     if args.max_geometries_per_fold < 0 or (args.datasets and "cocoanet" in args.datasets and not args.cocoanet_audit):
         parser.error("Require a nonnegative geometry limit and a wall audit when selecting COCOANet")
     if args.overwrite_plan and (args.out / "shards").exists():

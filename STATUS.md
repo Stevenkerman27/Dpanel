@@ -10,6 +10,8 @@
 
 **多翼 RANS**：本机少量结果只保留历史资料，不进入两模型共享五折、评价或统计。独立 freeAss 几何采样不受影响。
 
+**项目清理与单一版本收拢（2026-12-27）**：已完成全盘清理与 `GRASS-plane` 式 Git 远端管理（`sync_code_to_server.ps1` → bare `/mnt/sda/zyx/dpanel.git` → 唯一工作树 `/mnt/sda/zyx/Dpanel`，废弃 `~/dpanel_worker` 与 `runs/web/dataset_preview/src`）。已清理本机与 `.58` 全部旧缓存/旧分片/旧权重（`.58` 释放 ~29 GB 含 `BlendedNet_Released.zip`，保留全部原始 CFD 数据、`data/cocoanet/cocoanet_full.jsonl` 与 `data/unified_rans_v1/quarantine_manifest.json`；本机释放 3.2 GB 含中间 `.sim` 快照）。神经网络特征契约锁定唯一 **`feature_version = "v5"`（`16, 13, 3`）**，退役 11 个旧阶段脚本，网格配置锁定 `rans_smoothing_v17` / `gmsh5_exposed_skin_v17`。
+
 **纯外形建网（v17）**：Gmsh 5 保留，DPanel 网格只读外皮三角面和统一分辨率配置。UAV-AID 预览重构与短弦翼网格修复已独立提交（`abe4913`，`876/876` 机翼通过）。COCOANet 拓扑确认 `364/401 (90.8%)` 为贯通进气—排气涵道（仅 `37/401` 封闭/夹捏）。`v17` 新增：① 基于 72 向球面光线可见性的纯几何内腔剔除（`enclosed_cavity_face_mask`），将涵道内壁与环形喷口唇边排除出钝后缘收缩、Kutta 锐边识别与机身桥接顶点集合，并采用连续背/腹代价值（`arc + 1.8·max|Δx|`）消除中单翼根桥翻转；② 将易自交的 PyMeshLab 分区重划网替换为拓扑不变的纯 NumPy 共形 Rivara 前缘二分加密（`skin_conformal_le`）及 `y=0` 微耳预清理。60 架分层 COCOANet 审计 `60/60` 有效且 `max_ar ≤ 30`（**`56/60` `skin_conformal_le`**，中位 `3206` 面、`p95_ar = 3.15`）；`cocoa_1571`/`2265` 最小 `Cp` 由 `-24.5` 收敛至 `-4.51 / -4.38`，主翼与尾翼均恢复全展向连续尾迹；4 种 `freeAss` 多翼布局 `4/4` 通过且无误剔除。新网格配置 `rans_smoothing_v17` / `gmsh5_exposed_skin_v17` 自动隔离旧分片与旧网格缓存。
 
 **白盒自由尾迹**：五构型 −5°/4°/20° 复验仍为 11/15。新增主动避障候选偏移和已接受后备修正的记录。双尾撑 20° 的候选推移近一个求解弦长；局部流线可绕行，接回整片后仍碰壁，鸭翼两个根部释放对照同样未救回。减弱推移对 T 尾 20° 的载荷影响小，但使已经收敛的双尾撑 4° 再次碰壁，因此维持当前默认。后续优先检查哪一段既需要更自然的推进、又会影响载荷与力矩。见[对照与复现](verification/panel_physics/README.md#freewake-transport-comparison)。

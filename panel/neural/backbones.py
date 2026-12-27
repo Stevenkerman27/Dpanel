@@ -454,7 +454,7 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
         use_local_k3: bool = False,
         edge_width: int | None = None,
         include_normal_dot: bool = False,
-        feature_version: str = "v2",
+        feature_version: str = "v5",
         gothert_wrapper: bool = False,
         incompressible_prior: bool = False,
     ) -> None:
@@ -466,12 +466,8 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
         ip = bool(incompressible_prior)
         if gw and ip:
             raise ValueError("gothert_wrapper and incompressible_prior are mutually exclusive")
-        if gw and fv not in ("v3", "v4", "v5"):
-            raise ValueError(f"gothert_wrapper=True requires feature_version in ('v3', 'v4', 'v5'), got {fv!r}")
-        if ip and fv not in ("v3", "v4", "v5"):
-            raise ValueError(f"incompressible_prior=True requires feature_version in ('v3', 'v4', 'v5'), got {fv!r}")
         geom_dim, _, _ = feature_dims(fv)
-        inviscid_cond_dim = 1 if (gw or ip) else (2 if fv in ("v3", "v4", "v5") else 4)
+        inviscid_cond_dim = 1 if (gw or ip) else 2
         in_dim = geom_dim + inviscid_cond_dim
         super().__init__(
             in_dim=in_dim,
@@ -484,7 +480,7 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
             edge_width=edge_width,
             include_normal_dot=bool(include_normal_dot),
             phys_skip_dim=0,
-            cond_dim=(inviscid_cond_dim if fv in ("v3", "v4", "v5") else 0),
+            cond_dim=inviscid_cond_dim,
         )
         self.use_local_k3 = bool(use_local_k3)
         self.include_normal_dot = bool(include_normal_dot)
@@ -492,8 +488,8 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
         self.gothert_wrapper = gw
         self.incompressible_prior = ip
         self.inviscid_cond_dim = inviscid_cond_dim
-        self.predict_phi = self.feature_version in ("v4", "v5")
-        self.out_channels = 5 if self.predict_phi else 4
+        self.predict_phi = True
+        self.out_channels = 5
         cfg: dict[str, object] = dict(
             width=int(width), heads=int(heads), layers=int(layers),
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), dropout=float(dropout),
@@ -614,7 +610,7 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
         cf_output_scale: float = 0.01,
         head_mode: str = "kirchhoff",
         correct_mode: str = "both",
-        feature_version: str = "v2",
+        feature_version: str = "v5",
         suction_saturation: bool = False,
     ) -> None:
         if backbone not in ("no_token", "hybrid_k3"):
@@ -640,7 +636,7 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
             edge_width=edge_width,
             include_normal_dot=bool(include_normal_dot),
             phys_skip_dim=phys_dim,
-            cond_dim=(cond_dim if fv in ("v3", "v4", "v5") else 0),
+            cond_dim=cond_dim,
         )
         self.backbone = backbone
         self.include_normal_dot = bool(include_normal_dot)
@@ -649,7 +645,7 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
         self.correct_mode = str(correct_mode)
         self.feature_version = fv
         self.suction_saturation = bool(suction_saturation)
-        self.intrinsic_cf = self.feature_version in ("v3", "v4", "v5")
+        self.intrinsic_cf = True
         self.config = dict(
             backbone=backbone, width=int(width), heads=int(heads), layers=int(layers),
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), edge_width=edge_width,
@@ -782,7 +778,7 @@ class DirectAeroNet(SurfaceOperatorTrunk):
         edge_width: int | None = 24,
         include_normal_dot: bool = True,
         shock_threshold: float = 0.95,
-        feature_version: str = "v2",
+        feature_version: str = "v5",
     ) -> None:
         slice_list = [slices] * layers if isinstance(slices, int) else list(slices)
         if len(slice_list) != layers:
@@ -801,7 +797,7 @@ class DirectAeroNet(SurfaceOperatorTrunk):
             edge_width=edge_width,
             include_normal_dot=bool(include_normal_dot),
             phys_skip_dim=0,
-            cond_dim=(cond_dim if fv in ("v3", "v4", "v5") else 0),
+            cond_dim=cond_dim,
         )
         self.use_local_k3 = bool(use_local_k3)
         self.include_normal_dot = bool(include_normal_dot)

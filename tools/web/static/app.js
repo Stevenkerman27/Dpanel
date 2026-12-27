@@ -6,7 +6,7 @@ const state = {
   devices: [], deviceMap: {}, benchmarks: [],
   parts: [], selected: 0, disks: [],
   build: null, rawResult: null, result: null, mesh: null, meshLoading: false, jobId: null,
-  tab: 'geom', resultViewMode: 'cp', cpFullRange: false, showFullModel: false, busy: false, dirty: true, poll: null,
+  tab: 'geom', resultViewMode: 'cp', headInput: 'exact', cpFullRange: false, showFullModel: false, busy: false, dirty: true, poll: null,
   readOnly: false, sections: null, sectionIndex: 0, densityIndex: 0,
   polarHidden: new Set(),
 };
@@ -520,27 +520,11 @@ function updateHint() {
              state.mesh.alpha !== angles()[0]) hint.textContent = '网格参数已变化，请重新生成';
     else hint.textContent = '壁面 ' + state.mesh.faces.length + ' 面板 · 尾迹 ' + state.mesh.wake_panels + ' 面板';
   } else if (state.tab === 'result') {
-    const modeLabels = {
-      quad_cp: '左上: DPanel · 右上: RANS头 · 左下: 实际RANS · 右下: 误差（壁面 Cp）',
-      quad_cf: '左上: DPanel基线 · 右上: RANS头 · 左下: 实际RANS · 右下: 误差（|Cf|）',
-      quad_cf_stream: '左上: DPanel基线 · 右上: RANS头 · 左下: 实际RANS · 右下: 误差（蓝=分离回流 Cf_s<0）',
-      quad_mach: '左上: DPanel · 右上: RANS头 · 左下: 实际RANS · 右下: 误差（局部马赫数 M_loc）',
-      quad_cd_density: '左上: DPanel · 右上: RANS头 · 左下: 实际RANS · 右下: 误差（局部阻力密度 dCD/dA）',
-      quad_delta_cp: '左上: 吸力饱和修正 · 右上: RANS头ΔCp · 左下: 真实ΔCp · 右下: 误差',
-      cp: state.result?.dataset_case?.case_info?.dataset === 'freeass_showcase'
-        ? (state.result?.field?.wake_faces?.length ? '壁面 Cp · 3D 尾迹（左键旋转 · 右键平移 · 滚轮缩放）' : '壁面 Cp')
-        : (state.result?.dataset_case ? 'DPanel 壁面 Cp_panel' : '壁面 Cp'),
-      cp_rans_head: '最新 RANS 头预测 Cp',
-      cp_delta: 'RANS 头修正 ΔCp（预测 − DPanel）',
-      cp_rans_true: isMeshPreview() ? ('RANS 投影 Cp + ' + (state.result?.dataset_case?.case_info?.mesh_version || '当前网格配置') + ' 网格（左键旋转 · 右键平移 · 滚轮缩放）') : 'RANS 真值 Cp（去锯齿投影）',
-      cp_err_head: 'RANS 头误差（预测 − 真值）',
-      cf_head: '最新 RANS 头壁面 |Cf|',
-      cf_true: 'RANS 真值壁面 |Cf|',
-    };
+    const quadHint = window.DPanelQuad?.viewHintText(state.result, state.resultViewMode, state.headInput, isMeshPreview());
     hint.textContent = state.result && state.result.field
       ? (state.resultViewMode.startsWith('dC')
           ? '沿外法向 · 对称位移' + (state.result.mode === 'free' ? ' · 冻结尾迹' : '')
-          : (modeLabels[state.resultViewMode] || '压力积分 · 半展向'))
+          : (quadHint || '压力积分 · 半展向'))
       : '切换「收敛/对照」视图或点击求解生成 3D Cp';
   }
 }
@@ -1278,110 +1262,7 @@ function drawActuatorDisksOverlay(target, project, toScreen, mirror) {
   target.restore();
 }
 
-const QUAD_VIEW_SPECS = {
-  quad_cp: {
-    label: 'Cp',
-    unit: '壁面 Cp',
-    panelKey: 'cp',
-    trueKey: 'cp_rans_true',
-    headKey: 'cp_rans_head',
-    errKey: 'cp_err_head',
-    tapPanel: 'cp_panel',
-    tapTrue: 'cp_true',
-    tapHead: 'cp_head',
-    tapErr: 'cp_err',
-    tlTitle: '左上 · DPanel 预测 Cp',
-    blTitle: '左下 · 实际 RANS Cp',
-    trTitle: '右上 · 纯 RANS 头预测 Cp',
-    brTitle: '右下 · 误差 Cp (预测 − 真值)',
-    physicalSigned: false,
-    note: '共享色阶 Cp（左=吸力峰）',
-    digits: 4,
-  },
-  quad_cf: {
-    label: '|Cf|',
-    unit: '壁面 |Cf|',
-    panelKey: 'cf_panel',
-    trueKey: 'cf_true',
-    headKey: 'cf_head',
-    errKey: 'cf_err_head',
-    tlTitle: '左上 · DPanel 平板基线 |Cf|',
-    blTitle: '左下 · 实际 RANS |Cf|',
-    trTitle: '右上 · 纯 RANS 头预测 |Cf|',
-    brTitle: '右下 · 误差 |Cf| (预测 − 真值)',
-    physicalSigned: false,
-    note: '共享色阶 |Cf|（红=高摩阻）',
-    digits: 5,
-  },
-  quad_cf_stream: {
-    label: 'Cf_s',
-    unit: '流向摩阻 Cf_s',
-    panelKey: 'cf_stream_panel',
-    trueKey: 'cf_stream_true',
-    headKey: 'cf_stream_head',
-    errKey: 'cf_stream_err',
-    tlTitle: '左上 · DPanel 平板基线 Cf_s',
-    blTitle: '左下 · 实际 RANS Cf_s',
-    trTitle: '右上 · 纯 RANS 头预测 Cf_s',
-    brTitle: '右下 · 误差 Cf_s (预测 − 真值)',
-    physicalSigned: true,
-    note: '蓝=分离回流 (Cf_s<0) · 白=0 · 红=附着',
-    digits: 5,
-  },
-  quad_mach: {
-    label: 'M_loc',
-    unit: '局部马赫数 M_loc',
-    panelKey: 'mach_panel',
-    trueKey: 'mach_true',
-    headKey: 'mach_head',
-    errKey: 'mach_err',
-    tapPanel: 'mach_panel',
-    tapTrue: 'mach_true',
-    tapHead: 'mach_head',
-    tapErr: 'mach_err',
-    tlTitle: '左上 · DPanel 预测 M_loc',
-    blTitle: '左下 · 实际 RANS M_loc',
-    trTitle: '右上 · 纯 RANS 头预测 M_loc',
-    brTitle: '右下 · 误差 M_loc (预测 − 真值)',
-    physicalSigned: false,
-    note: '共享色阶 M_loc（红=跨音速加速区）',
-    digits: 3,
-  },
-  quad_cd_density: {
-    label: 'f_D',
-    unit: '局部阻力密度 dCD/dA',
-    panelKey: 'cd_dens_panel',
-    trueKey: 'cd_dens_true',
-    headKey: 'cd_dens_head',
-    errKey: 'cd_dens_err',
-    tlTitle: '左上 · DPanel 阻力密度 f_D',
-    blTitle: '左下 · 实际 RANS 阻力密度 f_D',
-    trTitle: '右上 · 纯 RANS 头阻力密度 f_D',
-    brTitle: '右下 · 误差 f_D (预测 − 真值)',
-    physicalSigned: true,
-    note: '蓝=前缘推力 (f_D<0) · 红=阻力 (f_D>0)',
-    digits: 4,
-  },
-  quad_delta_cp: {
-    label: 'ΔCp',
-    unit: '黏性压力修正 ΔCp',
-    panelKey: 'cp_delta_panel',
-    trueKey: 'cp_delta_true',
-    headKey: 'cp_delta',
-    errKey: 'cp_delta_err',
-    tapPanel: 'delta_panel',
-    tapTrue: 'delta_true',
-    tapHead: 'delta_head',
-    tapErr: 'delta_err',
-    tlTitle: '左上 · 基线吸力饱和修正 ΔCp_sat',
-    blTitle: '左下 · 实际 RANS 残差 ΔCp_true',
-    trTitle: '右上 · 纯 RANS 头输出 ΔCp_hat',
-    brTitle: '右下 · 误差 (ΔCp_hat − ΔCp_true)',
-    physicalSigned: true,
-    note: '蓝=增吸力修正 (<0) · 红=降吸力修正 (>0)',
-    digits: 4,
-  },
-};
+// QUAD_VIEW_SPECS moved into tools/web/static/quad_compare.js (window.DPanelQuad).
 
 function signedDivergingColor(scalar, hiAbs, alpha) {
   const safeHi = Math.max(hiAbs, 1e-12);
@@ -1432,7 +1313,7 @@ function isMeshPreview() {
 
 function sceneField() {
   const field = state.result && state.result.field;
-  if (!field || !field.cp || !field.cp.length) return null;
+  if (!field || (!field.cp?.length && !state.result?.dataset_case?.case_info?.live_fixed)) return null;
   if (isMeshPreview()) {
     if (!field.cp_rans_true || state.resultViewMode === 'mesh_only') {
       return toHalfModelScene({ vertices: field.vertices, faces: field.faces, mode: 'mesh', mirror: false, fitFacesOnly: true, crispMeshEdges: true });
@@ -1452,33 +1333,16 @@ function sceneField() {
     });
   }
   const key = state.resultViewMode;
-  if (Object.prototype.hasOwnProperty.call(QUAD_VIEW_SPECS, key)) {
-    const spec = QUAD_VIEW_SPECS[key];
-    if (!field[spec.headKey]) return null;
-    const panelArr = field[spec.panelKey] || null;
-    const trueArr = field[spec.trueKey] || null;
-    const headArr = field[spec.headKey];
-    const errArr = field[spec.errKey] || null;
-    return toHalfModelScene({
-      vertices: field.vertices,
-      faces: field.faces,
-      wake: field.wake_faces || [],
-      mode: 'quad_compare',
-      quadKey: key,
-      spec,
-      panelArr,
-      trueArr,
-      headArr,
-      errArr,
-      taps3d: (spec.tapTrue && field.taps_3d && field.taps_3d[spec.tapTrue]) ? field.taps_3d : null,
-      mirror: false,
-      fitFacesOnly: true,
-    });
+  if (window.DPanelQuad?.isQuadView(key)) {
+    return window.DPanelQuad.buildQuadScene(state.result, key, state.headInput, toHalfModelScene);
   }
-  if (!field[key]) return null;
+  const resolvedArr = window.DPanelQuad
+    ? window.DPanelQuad.resolveSingleFieldArray(state.result, key, state.headInput)
+    : field[key];
+  if (!resolvedArr) return null;
   const isSigned = key === 'dCL_dn' || key === 'dCD_dn' || key === 'cp_delta' || key === 'cp_err_head';
   const isCf = key === 'cf_head' || key === 'cf_true';
-  return toHalfModelScene({ vertices: field.vertices, faces: field.faces, cp: field[key], sensitivity: isSigned,
+  return toHalfModelScene({ vertices: field.vertices, faces: field.faces, cp: resolvedArr, sensitivity: isSigned,
            isCf, fieldKey: key,
            refined: key === 'cp' && field.refined, refinedWake: key === 'cp' && field.refined_wake,
            wake: field.wake_faces || [], mode: 'cp', mirror: false, fitFacesOnly: true });
@@ -1556,8 +1420,12 @@ function drawSpanwisePressure(kind, width, height, result, targetContext) {
   const alpha = Number(result.alpha ?? result.options?.alpha ?? 0) * Math.PI / 180;
   const referenceArea = Number(field.reference_area || result.reference_area || (result.mesh_info && result.mesh_info.reference_area) || 1);
 
+  const bundle = window.DPanelQuad?.resolveDatasetBundle(result, state.headInput);
   const seriesSpecs = [{ label: 'DPanel', color: '#60a5fa', dashed: true, cpArr: field.cp }];
-  if (field.cp_rans_head) seriesSpecs.push({ label: 'RANS头预测', color: '#58c98a', dashed: false, cpArr: field.cp_rans_head });
+  if (bundle?.fast?.fields?.cp) seriesSpecs.push({ label: 'DPanel代理', color: '#38bdf8', dashed: true, cpArr: bundle.fast.fields.cp });
+  if (bundle?.fields?.cp_rans_head || field.cp_rans_head) {
+    seriesSpecs.push({ label: bundle?.headLabel || 'RANS头预测', color: '#58c98a', dashed: false, cpArr: bundle?.fields?.cp_rans_head || field.cp_rans_head });
+  }
   if (field.cp_rans_true) seriesSpecs.push({ label: '实际RANS', color: '#f59e0b', dashed: false, cpArr: field.cp_rans_true });
 
   const distributions = seriesSpecs.map((s) => ({
@@ -2717,169 +2585,15 @@ function drawIntegralCard(target, x, y, w, h, title, lines, accent) {
 }
 
 function drawQuadCompare(scene, width, height) {
-  const halfW = width / 2;
-  const halfH = height / 2;
-  const spec = scene.spec;
-  const dc = state.result?.dataset_case || {};
-  const ci = dc.case_info || {};
-  const mi = dc.model_info || {};
-  const mts = dc.metrics || {};
-  const lds = dc.loads || {};
-  const gds = dc.guards || {};
-  const isTapOnly = !scene.trueArr && Boolean(scene.taps3d);
-  const isIntegralOnly = !scene.trueArr && !scene.taps3d;
-
-  const physRefs = isTapOnly
-    ? [scene.headArr, scene.taps3d[spec.tapTrue]]
-    : [scene.trueArr || scene.headArr, scene.headArr];
-  const sharedBounds = computeArrayBounds(physRefs, Boolean(spec.physicalSigned), !!state.cpFullRange, 0.99);
-
-  const errSource = scene.errArr || (isTapOnly ? scene.taps3d[spec.tapErr] : null);
-  const errBounds = errSource ? computeArrayBounds([errSource], true, !!state.cpFullRange, 0.99) : null;
-
-  const renderQuad = (qx, qy, arr, opts) => {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(qx, qy, halfW, halfH);
-    ctx.clip();
-    ctx.translate(qx, qy);
-    const sc = arr
-      ? { vertices: scene.vertices, faces: scene.faces, cp: arr, mode: 'cp', mirror: !!scene.mirror, sensitivity: Boolean(opts.signed) }
-      : { vertices: scene.vertices, faces: scene.faces, mode: 'plain', mirror: !!scene.mirror, sensitivity: false };
-    renderScene(sc, halfW, halfH, { boundsOverride: opts.bounds, skipLegend: true, overlays: false, panScale: 0.5 });
-    if (opts.tapVals) {
-      drawTapsOverlay(ctx, scene.taps3d.xyz, opts.tapVals, halfW, halfH, opts.bounds, Boolean(opts.signed), { mirror: !!scene.mirror, panScale: 0.5 });
-    }
-    ctx.restore();
-  };
-
-  // Top-Left: DPanel prediction
-  renderQuad(0, 0, scene.panelArr, { bounds: sharedBounds, signed: spec.physicalSigned });
-  // Top-Right: Pure RANS head prediction
-  renderQuad(halfW, 0, scene.headArr, { bounds: sharedBounds, signed: spec.physicalSigned });
-  // Bottom-Left: Actual RANS (dense / 3D taps / integral-only wind tunnel)
-  renderQuad(0, halfH, scene.trueArr, {
-    bounds: sharedBounds,
-    signed: spec.physicalSigned,
-    tapVals: isTapOnly ? scene.taps3d[spec.tapTrue] : null,
-  });
-  // Bottom-Right: Error (Head - Actual RANS)
-  renderQuad(halfW, halfH, scene.errArr, {
-    bounds: errBounds || sharedBounds,
-    signed: true,
-    tapVals: isTapOnly ? scene.taps3d[spec.tapErr] : null,
-  });
-
-  // Translucent wind-tunnel integral cards when no spatial ground truth exists (e.g. PROWIM)
-  if (isIntegralOnly) {
-    const lt = lds.rans_true || {};
-    const lh = lds.rans_head || {};
-    const fmt = (v, d) => (v == null || !Number.isFinite(Number(v)) ? '-' : Number(v).toFixed(d));
-    drawIntegralCard(ctx, 14, halfH + 54, Math.min(280, halfW - 28), 88, '风洞/积分真值（无壁面场）', [
-      'CL  = ' + fmt(lt.CL, 4),
-      'CD  = ' + (lt.CD == null ? '-' : (Number(lt.CD) * 1e4).toFixed(1) + ' cts'),
-      'CMy = ' + fmt(lt.CM_y, 4),
-    ], '#f59e0b');
-    const dcl = (lt.CL != null && lh.CL != null) ? (lh.CL - lt.CL) : null;
-    const dcd = (lt.CD != null && lh.CD != null) ? ((lh.CD - lt.CD) * 1e4) : null;
-    drawIntegralCard(ctx, halfW + 14, halfH + 54, Math.min(290, halfW - 28), 88, '积分载荷误差 (RANS头 − 真值)', [
-      'ΔCL = ' + (dcl == null ? '-' : (dcl >= 0 ? '+' : '') + dcl.toFixed(4)),
-      'ΔCD = ' + (dcd == null ? '-' : (dcd >= 0 ? '+' : '') + dcd.toFixed(1) + ' cts'),
-      '模型 = ' + (mi.is_oof ? '未见 OOF' : '零样本外推'),
-    ], '#ef4444');
-  }
-
-  // Grid dividers
-  ctx.save();
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.moveTo(halfW, 0); ctx.lineTo(halfW, height);
-  ctx.moveTo(0, halfH); ctx.lineTo(width, halfH);
-  ctx.stroke();
-
-  const fmtNum = (v, d) => (v == null || !Number.isFinite(Number(v)) ? '-' : Number(v).toFixed(d));
-  const subTL = [];
-  const subTR = [];
-  const subBL = [];
-  const subBR = [];
-  const qk = scene.quadKey;
-  if (qk === 'quad_cp') {
-    if (mts.cp_rmse_panel != null) subTL.push('RMSE vs 真值 ' + fmtNum(mts.cp_rmse_panel, 4));
-    else if (mts.tap_rmse_panel != null) subTL.push('测点RMSE ' + fmtNum(mts.tap_rmse_panel, 4));
-    if (lds.panel_inviscid?.CL != null) subTL.push('CL ' + fmtNum(lds.panel_inviscid.CL, 4));
-    if (mts.cp_rmse_head != null) subTR.push('RMSE vs 真值 ' + fmtNum(mts.cp_rmse_head, 4));
-    else if (mts.tap_rmse_head != null) subTR.push('测点RMSE ' + fmtNum(mts.tap_rmse_head, 4));
-    if (lds.rans_head?.CL != null) subTR.push('CL ' + fmtNum(lds.rans_head.CL, 4));
-    if (lds.rans_true?.CL != null) subBL.push('CL ' + fmtNum(lds.rans_true.CL, 4));
-    if (isTapOnly) subBL.push('3D 稀疏测压点 (' + (ci.n_taps || 0) + ' 个)');
-    if (mts.cp_p95_err != null) subBR.push('P95|err| ' + fmtNum(mts.cp_p95_err, 4));
-    if (gds.pred_cd_err_counts != null) subBR.push('风险预测 ' + fmtNum(gds.pred_cd_err_counts, 1) + ' cts');
-  } else if (qk === 'quad_cf') {
-    if (mts.cf_rmse_base != null) subTL.push('Cf RMSE ' + fmtNum(mts.cf_rmse_base, 5));
-    if (mts.cf_rmse_head != null) subTR.push('Cf RMSE ' + fmtNum(mts.cf_rmse_head, 5));
-    if (lds.rans_head?.CD_friction != null) subTR.push('CDf ' + (lds.rans_head.CD_friction * 1e4).toFixed(1) + ' cts');
-  } else if (qk === 'quad_cf_stream') {
-    if (mts.sep_area_frac_head != null) subTR.push('分离区 ' + (mts.sep_area_frac_head * 100).toFixed(2) + '%');
-    if (mts.sep_area_frac_true != null) subBL.push('分离区 ' + (mts.sep_area_frac_true * 100).toFixed(2) + '%');
-    if (mts.cf_stream_rmse_head != null) subBR.push('RMSE ' + fmtNum(mts.cf_stream_rmse_head, 5));
-  } else if (qk === 'quad_mach') {
-    if (mts.mach_rmse_panel != null) subTL.push('M_loc RMSE ' + fmtNum(mts.mach_rmse_panel, 4));
-    if (mts.mach_rmse_head != null) subTR.push('M_loc RMSE ' + fmtNum(mts.mach_rmse_head, 4));
-    if (gds.max_local_mach != null) subTR.push('max M_loc ' + fmtNum(gds.max_local_mach, 3));
-    if (gds.shock_onset_warning != null) subBR.push(gds.shock_onset_warning ? '激波护栏告警' : '无激波');
-  } else if (qk === 'quad_cd_density') {
-    if (mts.cd_dens_rmse_panel != null) subTL.push('RMSE ' + fmtNum(mts.cd_dens_rmse_panel, 4));
-    if (mts.cd_dens_rmse_head != null) subTR.push('RMSE ' + fmtNum(mts.cd_dens_rmse_head, 4));
-    if (lds.rans_head?.CD != null) subTR.push('CD ' + (lds.rans_head.CD * 1e4).toFixed(1) + ' cts');
-    if (lds.rans_true?.CD != null) subBL.push('CD ' + (lds.rans_true.CD * 1e4).toFixed(1) + ' cts');
-  } else if (qk === 'quad_delta_cp') {
-    if (gds.suction_saturation) subTL.push('Kirchhoff 吸力饱和已启用');
-    if (mts.cp_rmse_head != null) subBR.push('RMSE ' + fmtNum(mts.cp_rmse_head, 4));
-  }
-
-  const trBadge = mi.is_oof ? ' (未见 OOF)' : (mi.ckpt_rel ? ' (外推)' : '');
-  const drawHeader = (hx, hy, title, sub) => {
-    ctx.font = '600 12.5px "Microsoft YaHei", sans-serif';
-    ctx.fillStyle = '#e5edf7';
-    ctx.fillText(title, hx + 12, hy + 22);
-    if (sub) {
-      ctx.font = '11px Consolas, "Microsoft YaHei", sans-serif';
-      ctx.fillStyle = '#92a8c2';
-      ctx.fillText(sub, hx + 12, hy + 39);
-    }
-  };
-  drawHeader(0, 0, spec.tlTitle, subTL.join(' · '));
-  drawHeader(halfW, 0, spec.trTitle + trBadge, subTR.join(' · '));
-  drawHeader(0, halfH, isTapOnly ? (spec.blTitle + ' (测压点)') : spec.blTitle, subBL.join(' · '));
-  drawHeader(halfW, halfH, spec.brTitle, subBR.join(' · '));
-  ctx.restore();
-
-  // Shared primary colorbar (left column, TL/BL/TR)
-  const leg = el('legend');
-  leg.classList.remove('hidden');
-  leg.classList.add('quad-physical');
-  leg.classList.toggle('signed', Boolean(spec.physicalSigned));
-  el('cpMax').textContent = sharedBounds.lo.toPrecision(spec.digits);
-  el('cpMin').textContent = sharedBounds.hi.toPrecision(spec.digits);
-  leg.querySelector('.legend-note').textContent =
-    spec.note + (sharedBounds.clipped ? ' · 截断' : (state.cpFullRange ? ' · 全范围' : ''));
-
-  // Dedicated signed error colorbar (bottom-right quadrant)
-  const errLeg = el('errorLegend');
-  if (errLeg) {
-    if (errBounds) {
-      errLeg.classList.remove('hidden');
-      errLeg.classList.add('signed');
-      el('errMin').textContent = errBounds.lo.toPrecision(spec.digits);
-      el('errMax').textContent = errBounds.hi.toPrecision(spec.digits);
-      errLeg.querySelector('.legend-note').textContent =
-        '右下误差 ' + spec.label + (errBounds.clipped ? ' · P99截断' : ' · 全范围');
-    } else {
-      errLeg.classList.add('hidden');
-    }
-  }
-  drawAxes(width, height);
+  window.DPanelQuad.drawQuadCompare(ctx, {
+    computeArrayBounds,
+    renderScene,
+    drawTapsOverlay,
+    drawIntegralCard,
+    drawAxes,
+    isFullRange: () => Boolean(state.cpFullRange),
+    el,
+  }, scene, width, height);
 }
 
 function draw() {
@@ -2982,12 +2696,14 @@ function renderScene(scene, width, height, targetOptions) {
       el('legend').classList.toggle('signed', !!scene.sensitivity);
       el('cpMax').textContent = cpLo.toPrecision(5);
       el('cpMin').textContent = cpHi.toPrecision(5);
+      const headLabel = window.DPanelQuad?.resolveDatasetBundle(state.result, state.headInput)?.headLabel || 'RANS 头';
       const keyLabelMap = {
-        cp_delta: 'ΔCp (RANS头 − DPanel)',
-        cp_err_head: 'Cp 误差 (预测 − 真值)',
-        cp_rans_head: 'RANS 头预测 Cp',
+        cp_surrogate: 'DPanel 代理 (F̂p) Cp',
+        cp_delta: 'ΔCp (' + headLabel + ')',
+        cp_err_head: 'Cp 误差 (' + headLabel + ' − 真值)',
+        cp_rans_head: headLabel + ' 预测 Cp',
         cp_rans_true: 'RANS 真值 Cp',
-        cf_head: 'RANS 头 |Cf|',
+        cf_head: headLabel + ' |Cf|',
         cf_true: 'RANS 真值 |Cf|',
       };
       el('legend').querySelector('.legend-note').textContent = scene.sensitivity
@@ -3189,7 +2905,7 @@ function openResult(result, opts) {
     state.resultViewMode = el('resultViewMode').value = result?.field?.cp_rans_true ? 'cp_rans_true' : 'cp';
   } else if (preserveView && result?.dataset_case && prevMode && el('resultViewMode').querySelector('[value="' + prevMode + '"]')) {
     state.resultViewMode = el('resultViewMode').value = prevMode;
-  } else if (result?.field?.cp_rans_head && result?.dataset_case) {
+  } else if (result?.dataset_case?.case_info?.live_fixed || (result?.field?.cp_rans_head && result?.dataset_case)) {
     state.resultViewMode = el('resultViewMode').value = 'quad_cp';
   } else if (result?.reference_polars) {
     state.resultViewMode = el('resultViewMode').value = 'compare';
@@ -3199,6 +2915,7 @@ function openResult(result, opts) {
     state.resultViewMode = el('resultViewMode').value = 'cp';
   }
   syncTrackSwitch();
+  syncHeadInputSwitch();
 }
 
 function selectDensity(idx) {
@@ -3260,7 +2977,7 @@ async function selectDatasetCase(item) {
   const prevFit = { ...viewFit };
   setBusy(true);
   try {
-    const payload = { id: benchId, case_name: item.case_name };
+    const payload = { id: benchId, case_name: item.case_name, mode: isMeshPreview() ? 'preview_v4' : 'full' };
     if (item.fold !== null && item.fold !== undefined) payload.fold = item.fold;
     if (item.geom_name) payload.geom_name = item.geom_name;
     const data = await api('/api/benchmark', payload);
@@ -3448,13 +3165,22 @@ function renderResult() {
       const opt = modes.querySelector('[value="'+key+'"]');
       if (opt) opt.hidden = opt.disabled = false;
     }
+    const dsBundle = window.DPanelQuad?.resolveDatasetBundle(state.result, state.headInput);
+    const live = dsBundle?.caseInfo?.live_fixed;
+    if (live && !f.cp) {
+      for (const key of ['cp', 'lift', 'drag']) {
+        const opt = modes.querySelector('[value="'+key+'"]');
+        if (opt) opt.hidden = opt.disabled = true;
+      }
+    }
     const dsModeChecks = {
-      quad_cp: Boolean(f.cp && f.cp_rans_head),
+      quad_cp: Boolean(live || (f.cp && f.cp_rans_head)),
       quad_cf: Boolean(f.cf_head),
       quad_cf_stream: Boolean(f.cf_stream_head),
       quad_mach: Boolean(f.mach_head),
       quad_cd_density: Boolean(f.cd_dens_head),
       quad_delta_cp: Boolean(f.cp_delta && f.cp_rans_head),
+      cp_surrogate: Boolean(dsBundle?.hasSurrogate),
       cp_rans_head: Boolean(f.cp_rans_head),
       cp_delta: Boolean(f.cp_delta),
       cp_rans_true: Boolean(f.cp_rans_true),
@@ -3504,7 +3230,7 @@ function renderResult() {
   if (!result.levels && result.CDi != null && result.topologies == null) {
     setResultRow('Trefftz CDi（诱导阻力主口径）', fmt(result.CDi));
   }
-  if (result.mach && Number(result.mach) > 0) {
+  if (!preview && result.mach && Number(result.mach) > 0 && result.beta != null) {
     setResultRow('亚声速压缩性', 'Gothert/PG · M=' + Number(result.mach).toFixed(2) + ' (β=' + Number(result.beta).toFixed(4) + ')');
   }
   if (result.drag_guidance?.detail) {
@@ -3554,7 +3280,7 @@ function renderResult() {
     }
   }
   if (result.wall_formulation) setResultRow('壁面离散', 'P1 弱形式（Galerkin）');
-  setResultRow('CD_pressure', fmt(result.CD));
+  setResultRow(preview ? 'CD（原始总阻力）' : 'CD_pressure', fmt(result.CD));
   if (Array.isArray(result.CM)) setResultRow('CM_y', fmt(result.CM[1]));
   else setResultRow('CM_y', fmt(result.CM));
   if (result.propulsion) {
@@ -3627,25 +3353,10 @@ function renderResult() {
       setResultRow('RANS / 风洞真值载荷', fmtTri(lds.rans_true) + (ci.has_surface_cp ? '' : '（无壁面 Cp，仅展示网格）'));
       return;
     } else {
-      setResultRow('数据集 / 几何 / 算例', (ci.dataset || '-') + ' / ' + (ci.geom_name || '-') + ' / ' + (ci.case_name || '-'));
-      setResultRow('工况 (α / M / Re)', Number(ci.alpha_deg).toFixed(2) + '° / ' + Number(ci.mach).toFixed(3) + ' / ' + Number(ci.reynolds).toExponential(2));
-      setResultRow('最新 RANS 头检查点', (mi.ckpt_rel || '-') + ' (' + (mi.feature_version || '-') + ', ep=' + (mi.best_epoch ?? '-') + (mi.is_oof ? ', 严格未见 OOF' : ', 外推') + ')');
-      setResultRow('无粘 DPanel', fmtTri(lds.panel_inviscid));
-      setResultRow('DPanel + 平板 Cf 基线', fmtTri(lds.panel_baseline));
-      setResultRow('最新 RANS 头预测', fmtTri(lds.rans_head));
-      setResultRow('RANS / 风洞真值', fmtTri(lds.rans_true));
-      if (mts.cp_rmse_head != null) {
-        setResultRow('壁面 Cp RMSE (DPanel → RANS头)', fmt(mts.cp_rmse_panel, 4) + ' → ' + fmt(mts.cp_rmse_head, 4));
-      }
-      if (mts.cf_rmse_head != null) {
-        setResultRow('壁面 Cf RMSE (基线 → RANS头)', fmt(mts.cf_rmse_base, 5) + ' → ' + fmt(mts.cf_rmse_head, 5));
-      }
-      if (mts.tap_rmse_head != null) {
-        setResultRow('真实测压点 Cp RMSE (DPanel → RANS头)', fmt(mts.tap_rmse_panel, 4) + ' → ' + fmt(mts.tap_rmse_head, 4) + ' (' + (ci.n_taps || 0) + ' 点)');
-      }
-      if (gds.ood_warning != null || gds.shock_onset_warning != null) {
-        setResultRow('护栏 (OOD / 激波)', (gds.ood_warning ? 'OOD告警' : '域内') + ' (conf=' + fmt(gds.confidence, 3) + ') / ' + (gds.shock_onset_warning ? '激波告警' : '无激波') + ' (max M_loc=' + fmt(gds.max_local_mach, 3) + ')', Boolean(gds.ood_warning || gds.shock_onset_warning));
-      }
+      const dsRows = window.DPanelQuad
+        ? window.DPanelQuad.buildDatasetResultRows(result, state.headInput, fmt)
+        : [];
+      dsRows.forEach(([k, v, warn]) => setResultRow(k, v, warn));
     }
   }
   if (result.note) setResultRow('对照说明', result.note, false);
@@ -3674,8 +3385,14 @@ function applyReadOnly() {
   const locked = Boolean(state.readOnly);
   if (el('readonlyBadge')) el('readonlyBadge').hidden = !locked || !state.result;
   const isDataset = state.build?.design?.kind === 'dataset';
+  const isRawDs = isDataset && String(state.build?.design?.name || '').startsWith('dataset:');
   if (el('unlockCase')) el('unlockCase').hidden = !locked || isDataset;
   if (el('resampleDataset')) el('resampleDataset').hidden = !isDataset;
+  if (el('toggleDatasetPreview')) {
+    el('toggleDatasetPreview').hidden = !isRawDs;
+    el('toggleDatasetPreview').textContent = isMeshPreview() ? '切至四图推理' : '切至网格预览';
+    el('toggleDatasetPreview').disabled = state.busy;
+  }
   if (el('caseActions')) el('caseActions').hidden = !(state.build?.design);
   if (locked || state.busy) {
     READONLY_LOCK_IDS.forEach((id) => { if (el(id)) el(id).disabled = true; });
@@ -3977,8 +3694,14 @@ function showDesign(design) {
   el('editParts').hidden = !active;
   if (el('unlockCase')) el('unlockCase').hidden = !(active && state.readOnly && !isDataset);
   if (el('resampleDataset')) el('resampleDataset').hidden = !isDataset;
+  if (el('toggleDatasetPreview')) {
+    const isRawDs = isDataset && String(design?.name || '').startsWith('dataset:');
+    el('toggleDatasetPreview').hidden = !isRawDs;
+    el('toggleDatasetPreview').textContent = isMeshPreview() ? '切至四图推理' : '切至网格预览';
+  }
   el('build').hidden = active;
   syncTrackSwitch();
+  syncHeadInputSwitch();
   if (active && el('benchmarkName').querySelector('option[value="' + design.name + '"]')) {
     el('benchmarkName').value = design.name;
   }
@@ -3999,6 +3722,59 @@ el('presetSizes').addEventListener('click', () => {
   solveControls();
   updateHint();
 });
+
+function syncHeadInputSwitch() {
+  const wrap = el('headInputSwitch');
+  if (!wrap) return;
+  const bundle = window.DPanelQuad?.resolveDatasetBundle(state.result, state.headInput);
+  const show = Boolean(
+    state.tab === 'result' &&
+    state.result?.dataset_case &&
+    !isMeshPreview() &&
+    bundle?.hasFast &&
+    !['polar', 'convergence', 'compare', 'lift', 'drag'].includes(state.resultViewMode)
+  );
+  wrap.hidden = !show;
+  const eff = bundle?.activeInput || 'exact';
+  if (state.headInput !== eff) state.headInput = eff;
+  if (el('btnHeadExact')) el('btnHeadExact').classList.toggle('active', eff === 'exact');
+  if (el('btnHeadFast')) el('btnHeadFast').classList.toggle('active', eff === 'fast');
+}
+
+function setHeadInputMode(mode) {
+  const next = mode === 'fast' ? 'fast' : 'exact';
+  const bundle = window.DPanelQuad?.resolveDatasetBundle(state.result, next);
+  if (next === 'fast' && !bundle?.hasFast) return;
+  state.headInput = next;
+  syncHeadInputSwitch();
+  renderResult();
+  updateHint();
+  draw();
+}
+
+if (el('btnHeadExact')) el('btnHeadExact').addEventListener('click', () => setHeadInputMode('exact'));
+if (el('btnHeadFast')) el('btnHeadFast').addEventListener('click', () => setHeadInputMode('fast'));
+
+if (el('toggleDatasetPreview')) {
+  el('toggleDatasetPreview').addEventListener('click', async () => {
+    const benchId = state.build?.design?.name || el('benchmarkName').value;
+    if (!benchId || !benchId.startsWith('dataset:') || state.busy) return;
+    const ci = state.result?.dataset_case?.case_info || {};
+    const targetMode = isMeshPreview() ? 'full' : 'preview_v4';
+    const payload = { id: benchId, mode: targetMode };
+    if (ci.case_name) payload.case_name = ci.case_name;
+    if (ci.geom_name) payload.geom_name = ci.geom_name;
+    if (ci.fold !== null && ci.fold !== undefined) payload.fold = ci.fold;
+    setBusy(true);
+    try {
+      const data = await api('/api/benchmark', payload);
+      applyRunRecord(data);
+      el('runHistory').value = '';
+      logLine('已切换至' + (targetMode === 'full' ? '固定尾迹四图对照' : '网格预览') + '：' + (ci.case_name || benchId));
+    } catch (error) { logLine('[错误] ' + error.message); }
+    finally { setBusy(false); }
+  });
+}
 
 function syncTrackSwitch() {
   const row = el('trackSwitchRow');
@@ -4045,7 +3821,7 @@ el('loadBenchmark').onclick = async () => {
     const data = await api('/api/benchmark', { id: benchId });
     applyRunRecord(data);
     el('runHistory').value = '';
-    logLine((benchId.startsWith('dataset:') ? '已随机加载数据集算例与 DPanel/RANS 头对照：' : '已加载只读对照结果与三维几何：') + benchId);
+    logLine((benchId.startsWith('dataset:') ? '已加载固定尾迹四图对照：' : '已加载只读对照结果与三维几何：') + benchId);
   } catch (error) { logLine('[错误] ' + error.message); }
   finally { setBusy(false); }
 };
@@ -4056,7 +3832,7 @@ if (el('resampleDataset')) {
     if (!benchId || (!benchId.startsWith('dataset:') && !benchId.startsWith('freeass:')) || state.busy) return;
     setBusy(true);
     try {
-      const data = await api('/api/benchmark', { id: benchId });
+      const data = await api('/api/benchmark', isMeshPreview() ? { id: benchId, mode: 'preview_v5' } : { id: benchId });
       applyRunRecord(data);
       el('runHistory').value = '';
       const ci = data.result?.dataset_case?.case_info || {};
@@ -4199,6 +3975,7 @@ el('runHistory').addEventListener('change', async () => {
     state.tab = button.dataset.tab;
     document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === button));
     el('resultViewMode').classList.toggle('visible', state.tab === 'result');
+    syncHeadInputSwitch();
     renderPolarSeriesBar();
     if (state.tab === 'mesh' && !state.mesh) loadMesh();
     updateHint();
@@ -4208,6 +3985,7 @@ el('runHistory').addEventListener('change', async () => {
 
 el('resultViewMode').addEventListener('change', () => {
   state.resultViewMode = el('resultViewMode').value;
+  syncHeadInputSwitch();
   renderPolarSeriesBar();
   updateHint();
   draw();

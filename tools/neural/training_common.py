@@ -1418,7 +1418,7 @@ def fit_calibrated_risk_monitor(
 ) -> dict[str, float]:
     """Fit ``CalibratedRiskMonitor`` via 5-fold group CV strictly inside ``fit_loader``."""
     model.eval()
-    fv = str(getattr(model, "feature_version", "v2"))
+    fv = str(getattr(model, "feature_version", "v5"))
     summaries: list[torch.Tensor] = []
     cd_errs: list[torch.Tensor] = []
     has_cds: list[torch.Tensor] = []
@@ -1525,7 +1525,7 @@ def evaluate_model(
             out = model(b["geom"], b["alpha_deg"], b["mach"], b["reynolds"])
             d_base = build_derived_features(
                 b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"],
-                feature_version=str(getattr(model, "feature_version", "v2")),
+                feature_version=str(getattr(model, "feature_version", "v5")),
             )
             cp_base = d_base.cp_panel
             cf_base = d_base.cf_base

@@ -16,41 +16,24 @@ from torch.nn import functional as F
 
 from ..compressibility import GAMMA_AIR, static_pressure_ratio
 
-FEATURE_SCHEMA_V2 = "dpanel_p3_features_v2"
-FEATURE_SCHEMA_V3 = "dpanel_p3_features_v3"
-FEATURE_SCHEMA_V4 = "dpanel_p3_features_v4"
 FEATURE_SCHEMA_V5 = "dpanel_p3_features_v5"
-GEOM_FEATURE_DIM = 10
-PHYS_FEATURE_DIM = 15
-GLOBAL_COND_DIM = 5
-GEOM_FEATURE_DIM_V3 = 12
-PHYS_FEATURE_DIM_V3 = 9
-GLOBAL_COND_DIM_V3 = 3
-GEOM_FEATURE_DIM_V4 = 12
-PHYS_FEATURE_DIM_V4 = 13
-GLOBAL_COND_DIM_V4 = 3
 GEOM_FEATURE_DIM_V5 = 16
 PHYS_FEATURE_DIM_V5 = 13
 GLOBAL_COND_DIM_V5 = 3
 
 
-def feature_dims(feature_version: str = "v2") -> tuple[int, int, int]:
-    """Return ``(geom_dim, phys_dim, cond_dim)`` for ``feature_version`` in ``{'v2', 'v3', 'v4', 'v5'}``."""
+def feature_dims(feature_version: str = "v5") -> tuple[int, int, int]:
+    """Return ``(geom_dim, phys_dim, cond_dim)`` for the sole active ``feature_version='v5'``."""
     fv = str(feature_version).lower()
     if fv == "v5":
         return GEOM_FEATURE_DIM_V5, PHYS_FEATURE_DIM_V5, GLOBAL_COND_DIM_V5
-    if fv == "v4":
-        return GEOM_FEATURE_DIM_V4, PHYS_FEATURE_DIM_V4, GLOBAL_COND_DIM_V4
-    if fv == "v3":
-        return GEOM_FEATURE_DIM_V3, PHYS_FEATURE_DIM_V3, GLOBAL_COND_DIM_V3
-    if fv == "v2":
-        return GEOM_FEATURE_DIM, PHYS_FEATURE_DIM, GLOBAL_COND_DIM
-    raise ValueError(f"Unsupported feature_version {feature_version!r}; expected 'v2', 'v3', 'v4', or 'v5'")
+    raise ValueError(f"Unsupported feature_version {feature_version!r}; only 'v5' is supported")
 
 
-def feature_mach_index(feature_version: str = "v2") -> int:
-    """Index of freestream Mach inside ``global_cond`` (zero sideslip slot in v3/v4/v5)."""
-    return 1 if str(feature_version).lower() in ("v3", "v4", "v5") else 2
+def feature_mach_index(feature_version: str = "v5") -> int:
+    """Index of freestream Mach inside ``global_cond`` (zero sideslip slot in v5)."""
+    feature_dims(feature_version)
+    return 1
 
 
 @dataclass
@@ -107,7 +90,7 @@ class DerivedPanelFeatures:
     s1_hat: torch.Tensor | None = None  # [B, N, 3] Drela streamwise unit tangent (v3/v4)
     t2_hat: torch.Tensor | None = None  # [B, N, 3] Drela crossflow unit tangent (v3/v4)
     phi_panel: torch.Tensor | None = None  # [B, N] gauge-fixed dimensionless perturbation potential (v4)
-    feature_version: str = "v2"
+    feature_version: str = "v5"
 
 
 def face_neighbors_k3(
@@ -1093,10 +1076,11 @@ def build_geometry_features(
     mach: float | torch.Tensor,
     reynolds: float | torch.Tensor,
     *,
-    feature_version: str = "v2",
+    feature_version: str = "v5",
     return_section_stats: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, torch.Tensor] | None]:
-    """Pure physical geometry features, global condition, ``s_tilde``, and ``re_x``."""
+    """Pure physical geometry features, global condition, ``s_tilde``, and ``re_x`` (v5 only)."""
+    feature_dims(feature_version)
     batch = geom.centers.shape[0]
     dtype, device = geom.centers.dtype, geom.centers.device
     alpha_b = _as_batch_1d(alpha_deg, batch, dtype=dtype, device=device)
@@ -1105,84 +1089,38 @@ def build_geometry_features(
     rad = torch.deg2rad(alpha_b)
     valid_f = geom.valid.to(dtype=dtype)
 
-    fv = str(feature_version).lower()
-    if fv in ("v3", "v4", "v5"):
-        st = _spanwise_section_stats_v3(
-            geom.centers, geom.areas, geom.valid, alpha_b, geom.ref_length,
-            normals=geom.normals,
-            component_id=geom.component_id,
-            symmetry_factor=geom.symmetry_factor,
-            neighbors=geom.neighbors,
-            neighbor_mask=geom.neighbor_mask,
-        )
-        kappa_h, psi_crease, _ = _curvature_v3_k3(
-            geom.centers, geom.normals, geom.neighbors, geom.neighbor_mask, geom.ref_length
-        )
-        feat_parts = [
-            st["dx_mid"].unsqueeze(-1),         # 1 (whole-config mid-chord longitudinal offset)
-            st["y_rel"].unsqueeze(-1),          # 1
-            st["z_mid"].unsqueeze(-1),          # 1 (camber-plane height, orthogonal to n_z)
-            geom.normals,                       # 3
-            st["xi_hat"].unsqueeze(-1),         # 1
-            torch.log(st["c_loc"]).unsqueeze(-1),  # 1
-            st["tc_loc"].unsqueeze(-1),         # 1
-            st["cos_lam_le"].unsqueeze(-1),     # 1
-            kappa_h.unsqueeze(-1),              # 1 (crease-decoupled mean curvature)
-            psi_crease.unsqueeze(-1),           # 1 (mesh-size-invariant dihedral indicator)
-        ]
-        if fv == "v5":
-            feat_parts.append(_derive_conway_disk_features_v5(geom, st, valid_f))  # +4 Conway disk channels
-        geom_feat = torch.cat(feat_parts, dim=-1)
-        geom_feat = geom_feat * valid_f.unsqueeze(-1)
-        # Zero sideslip slot: strictly (sin alpha, Mach, log10(Re) - 6.5).
-        global_cond = torch.stack((torch.sin(rad), mach_b, torch.log10(re_b.clamp_min(1.0)) - 6.5), dim=-1)
-        s_tilde = F.softplus((st["xi"] - st["xi_le"]) / 0.01) * 0.01 + 1e-3
-        s_tilde = s_tilde * valid_f + 1e-3 * (1.0 - valid_f)
-        re_x = re_b[:, None] * s_tilde
-        if return_section_stats:
-            return geom_feat, global_cond, s_tilde, re_x, st
-        return geom_feat, global_cond, s_tilde, re_x
-
-    w_area = geom.areas * valid_f
-    area_sum = w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)
-    centroid = (w_area.unsqueeze(-1) * geom.centers).sum(dim=1, keepdim=True) / area_sum.unsqueeze(-1)
-    if geom.symmetry_factor is not None:
-        is_h = (geom.symmetry_factor > 1.5)[:, None, None]
-        cy = torch.where(is_h[..., 0], torch.zeros_like(centroid[..., 1]), centroid[..., 1])
-        centroid = torch.stack((centroid[..., 0], cy, centroid[..., 2]), dim=-1)
-    x_norm = (geom.centers - centroid) / geom.ref_length.clamp_min(1e-12)[:, None, None]
-
-    k_signed, k_unsigned = _local_curvature_k3(
-        geom.centers, geom.normals, geom.neighbors, geom.neighbor_mask, geom.ref_length
-    )
-    u_inf = torch.stack((torch.cos(rad), torch.zeros_like(rad), torch.sin(rad)), dim=-1)
-    n_dot_u = torch.einsum("bni,bi->bn", geom.normals, u_inf)
-
-    s_tilde, re_x = approximate_streamwise_reynolds(
-        geom.centers, geom.areas, geom.valid, alpha_b, re_b, geom.ref_length,
+    st = _spanwise_section_stats_v3(
+        geom.centers, geom.areas, geom.valid, alpha_b, geom.ref_length,
+        normals=geom.normals,
         component_id=geom.component_id,
         symmetry_factor=geom.symmetry_factor,
         neighbors=geom.neighbors,
         neighbor_mask=geom.neighbor_mask,
     )
-    geom_feat = torch.cat(
-        (
-            x_norm,                    # 3
-            geom.normals,              # 3
-            k_signed.unsqueeze(-1),    # 1
-            k_unsigned.unsqueeze(-1),  # 1
-            n_dot_u.unsqueeze(-1),     # 1
-            torch.log1p(s_tilde).unsqueeze(-1),  # 1
-        ),
-        dim=-1,
+    kappa_h, psi_crease, _ = _curvature_v3_k3(
+        geom.centers, geom.normals, geom.neighbors, geom.neighbor_mask, geom.ref_length
     )
-    geom_feat = geom_feat * valid_f.unsqueeze(-1)
-
-    beta = torch.sqrt((1.0 - mach_b * mach_b).clamp_min(1e-6))
-    log_re = torch.log10(re_b.clamp_min(1.0))
-    global_cond = torch.stack((torch.sin(rad), torch.cos(rad), mach_b, beta, log_re), dim=-1)
+    feat_parts = [
+        st["dx_mid"].unsqueeze(-1),         # 1 (whole-config mid-chord longitudinal offset)
+        st["y_rel"].unsqueeze(-1),          # 1
+        st["z_mid"].unsqueeze(-1),          # 1 (camber-plane height, orthogonal to n_z)
+        geom.normals,                       # 3
+        st["xi_hat"].unsqueeze(-1),         # 1
+        torch.log(st["c_loc"]).unsqueeze(-1),  # 1
+        st["tc_loc"].unsqueeze(-1),         # 1
+        st["cos_lam_le"].unsqueeze(-1),     # 1
+        kappa_h.unsqueeze(-1),              # 1 (crease-decoupled mean curvature)
+        psi_crease.unsqueeze(-1),           # 1 (mesh-size-invariant dihedral indicator)
+        _derive_conway_disk_features_v5(geom, st, valid_f),  # +4 Conway disk channels
+    ]
+    geom_feat = torch.cat(feat_parts, dim=-1) * valid_f.unsqueeze(-1)
+    # Zero sideslip slot: strictly (sin alpha, Mach, log10(Re) - 6.5).
+    global_cond = torch.stack((torch.sin(rad), mach_b, torch.log10(re_b.clamp_min(1.0)) - 6.5), dim=-1)
+    s_tilde = F.softplus((st["xi"] - st["xi_le"]) / 0.01) * 0.01 + 1e-3
+    s_tilde = s_tilde * valid_f + 1e-3 * (1.0 - valid_f)
+    re_x = re_b[:, None] * s_tilde
     if return_section_stats:
-        return geom_feat, global_cond, s_tilde, re_x, None
+        return geom_feat, global_cond, s_tilde, re_x, st
     return geom_feat, global_cond, s_tilde, re_x
 
 
@@ -1195,19 +1133,20 @@ def build_derived_features(
     *,
     precomputed_geom: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     section_stats: dict[str, torch.Tensor] | None = None,
-    feature_version: str = "v2",
+    feature_version: str = "v5",
 ) -> DerivedPanelFeatures:
-    """Derive all dimensionless physics features identically from Exact or Fast 4ch PanelOutlet."""
+    """Derive all dimensionless physics features identically from Exact or Fast 5ch PanelOutlet (v5 only)."""
+    feature_dims(feature_version)
     batch = geom.centers.shape[0]
     dtype, device = geom.centers.dtype, geom.centers.device
     alpha_b = _as_batch_1d(alpha_deg, batch, dtype=dtype, device=device)
     mach_b = _as_batch_1d(mach, batch, dtype=dtype, device=device)
     re_b = _as_batch_1d(reynolds, batch, dtype=dtype, device=device)
-    fv = str(feature_version).lower()
+    fv = "v5"
 
     st_reuse = section_stats
     if precomputed_geom is None:
-        if fv in ("v3", "v4", "v5") and st_reuse is None:
+        if st_reuse is None:
             geom_feat, global_cond, _, re_x, st_reuse = build_geometry_features(
                 geom, alpha_deg, mach, reynolds, feature_version=fv, return_section_stats=True
             )
@@ -1222,20 +1161,19 @@ def build_derived_features(
     # Strictly tangential u_e.
     u_e_tan = outlet.u_e - (outlet.u_e * geom.normals).sum(dim=-1, keepdim=True) * geom.normals
     u_mag = torch.sqrt((u_e_tan * u_e_tan).sum(dim=-1) + 1e-8)
-    u_hat = u_e_tan / u_mag.unsqueeze(-1)
 
     grad_cp = surface_gradient_k3(
         outlet.cp, geom.centers, geom.normals, geom.neighbors, geom.neighbor_mask, geom.ref_length
     )
     cp_for_mach = (
         outlet.cp - geom.disk_dcp0.to(dtype=dtype, device=device)
-        if (fv == "v5" and geom.disk_dcp0 is not None)
+        if geom.disk_dcp0 is not None
         else outlet.cp
     )
     m_loc = local_isentropic_mach(cp_for_mach, mach_b)
     max_local_mach = m_loc.masked_fill(~geom.valid, 0.0).max(dim=1).values
 
-    if fv in ("v3", "v4", "v5"):
+    if True:
         st = (
             st_reuse
             if st_reuse is not None
@@ -1372,20 +1310,18 @@ def build_derived_features(
             dim=-1,
         )
         phys_feat = phys_feat * valid_f.unsqueeze(-1)
-        phi_out: torch.Tensor | None = None
-        if fv in ("v4", "v5"):
-            w_area_g = (geom.areas * valid_f).clamp_min(0.0)
-            a_tot_g = w_area_g.sum(dim=1, keepdim=True).clamp_min(1e-12)
-            if outlet.phi is not None:
-                phi_raw = outlet.phi.to(dtype=dtype, device=device) * valid_f
-                phi_mean = (phi_raw * w_area_g).sum(dim=1, keepdim=True) / a_tot_g
-                phi_out = (phi_raw - phi_mean) * valid_f
-            else:
-                phi_out = torch.zeros_like(outlet.cp)
-            v4_extra = _derive_wake_causal_features_v4(
-                geom, phi_out, s1_hat, st, valid_f
-            )
-            phys_feat = torch.cat((phys_feat, v4_extra), dim=-1) * valid_f.unsqueeze(-1)
+        w_area_g = (geom.areas * valid_f).clamp_min(0.0)
+        a_tot_g = w_area_g.sum(dim=1, keepdim=True).clamp_min(1e-12)
+        if outlet.phi is not None:
+            phi_raw = outlet.phi.to(dtype=dtype, device=device) * valid_f
+            phi_mean = (phi_raw * w_area_g).sum(dim=1, keepdim=True) / a_tot_g
+            phi_out = (phi_raw - phi_mean) * valid_f
+        else:
+            phi_out = torch.zeros_like(outlet.cp)
+        v4_extra = _derive_wake_causal_features_v4(
+            geom, phi_out, s1_hat, st, valid_f
+        )
+        phys_feat = torch.cat((phys_feat, v4_extra), dim=-1) * valid_f.unsqueeze(-1)
         return DerivedPanelFeatures(
             geom_features=geom_feat,
             phys_features=phys_feat,
@@ -1402,41 +1338,6 @@ def build_derived_features(
             phi_panel=phi_out,
             feature_version=fv,
         )
-
-    dcp_ds = (grad_cp * u_hat).sum(dim=-1)
-    cf_base = flat_plate_cf_base(u_e_tan, geom.normals, re_x)
-    cf_base = cf_base * valid_f.unsqueeze(-1)
-    cf_mag = torch.sqrt((cf_base * cf_base).sum(dim=-1) + 1e-12)
-
-    phys_feat = torch.cat(
-        (
-            torch.asinh(outlet.cp).unsqueeze(-1),     # 1 (smoothly compresses LE suction spikes)
-            u_e_tan,                                  # 3
-            u_mag.unsqueeze(-1),                      # 1
-            torch.asinh(grad_cp),                     # 3 (compressed extreme LE spikes)
-            torch.asinh(dcp_ds).unsqueeze(-1),        # 1
-            m_loc.unsqueeze(-1),                      # 1
-            torch.log10(re_x.clamp_min(1.0)).unsqueeze(-1),  # 1
-            cf_base * 100.0,                          # 3 (O(1) scaling for Cf ~ 1e-3..1e-2)
-            (cf_mag * 100.0).unsqueeze(-1),           # 1
-        ),
-        dim=-1,
-    )
-    phys_feat = phys_feat * valid_f.unsqueeze(-1)
-
-    return DerivedPanelFeatures(
-        geom_features=geom_feat,
-        phys_features=phys_feat,
-        global_cond=global_cond,
-        cp_panel=outlet.cp * valid_f,
-        u_e_tan=u_e_tan * valid_f.unsqueeze(-1),
-        grad_cp=grad_cp * valid_f.unsqueeze(-1),
-        m_loc=m_loc * valid_f,
-        re_x=re_x,
-        cf_base=cf_base,
-        max_local_mach=max_local_mach,
-        feature_version="v2",
-    )
 
 
 def _rosenhead_ray_vel(

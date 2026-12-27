@@ -3,8 +3,6 @@
 openvsp，WBCAero已放在项目中供你参考。
 
 git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:7890代理连github，如果代理下线了不需要尝试debug，告诉用户即可
-文献库为D:\Literature-Vault
-
 ## 项目管理规范
 
 - **分支纪律。** `master` 保持可复现、可运行的基线；只有需要长期并行研究时才另开分支，并在 STATUS.md 记一行说明假设、下一步和退出条件。
@@ -37,6 +35,14 @@ git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:78
 
 **按风险决定验证范围。** 在满足明确验收要求的前提下，日常迭代只做足以支持结论的最小验证。关键结果应可追溯，复用前确认依赖仍适用。P3 开发与最终评估隔离，避免数据泄漏。[复审](verification/neural/README.md)中的案例、数值和复现步骤仅供参考，不自动成为必跑项或验收阈值。
 
+## 汇报与沟通规范
+
+向用户汇报结果、审计结论或请求拍板时，优先让用户一眼看懂“发生了什么、影响多大、需要我决定什么”：
+
+1. **先说结论和人话，再给数字。** 开头一两句讲清当前停在哪一步、有没有真问题、是否需要用户决定；出现缩写、指标名或物理/数值术语（如 `SAGE`、`Göthert`、`cp_stag_cap`）时，第一次顺手用半句大白话说明它代表什么。
+2. **数据只留撑起结论的关键项。** 区分“好消息 / 真问题 / 已知合理限制（非 bug）”，避免把脚本输出、哈希、路径和全量指标堆成一堵墙；分母、局限与负面结果仍必须诚实写出。
+3. **请求拍板时用对比格式说清代价。** 每个待决策点直接说明：① **问什么**（选项 A vs B）；② **要不要重跑耗时任务/数据**（如是否需重算 DPanel 分片）；③ **直观建议与权衡**。末尾可以用一句话帮用户直接回复确认。
+
 ## 工程结构规范（目录 / 复现链 / 文档）
 
 > 目录和复现链按**功能**组织。按 issue/PR 组织只适用于 GitHub 上的跟踪，不进入文件系统。
@@ -64,6 +70,12 @@ git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:78
 - **索引时效**：新增目录/文件后 `codegraph status` 可能仍误报 `up to date`，须显式执行 `codegraph sync .`（必要时 `codegraph index .`）并用 `codegraph query` 抽查新模块已入图。
 - **已知解析盲区（必须补 `Select-String` 全文搜索）**：Triton `kernel[grid](...)` 启动、PyTorch `autograd.Function.apply(...)`、Web 前后端 `/api/...` 路由；`monitor/*.mjs` 等跨语言通用短名噪声边直接忽略。
 
+## 远端 Git 同步（参照 `GRASS-plane`）
+
+- 服务器表唯一定义在 `tools/web/compute_targets.json`（默认 `ps58`：`ps@192.168.3.58`、工作树 `/mnt/sda/zyx/Dpanel`、bare 仓库 `/mnt/sda/zyx/dpanel.git`）。
+- 同步命令（沙箱外运行）：`powershell -ExecutionPolicy Bypass -File sync_code_to_server.ps1`（默认要求工作树干净，推 `master` 到 bare 仓库并 `checkout -f master` 刷新唯一远端工作树；`-Ref <sha>` 可切历史提交）。
+- **严禁绕过 Git 用 `scp`/tar 在服务器维护第二份代码副本**（不再使用 `~/dpanel_worker` 或 `runs/web/dataset_preview/src`）；训练、制标、Web 实时预览与远程求解统一跑 `/mnt/sda/zyx/Dpanel`。
+
 ## 推送：沙箱外运行 + 仓库内 token（沙箱内 TLS 后端不可用）
 
 沙箱内 git 连匿名 `git ls-remote` 都失败：schannel 报 `SEC_E_NO_CREDENTIALS`，openssl 后端被报 unavailable；把 `.agents/github_token` 拼进 URL 也不管用（失败发生在 TLS 初始化，不是认证）。可用路径只有一条：
@@ -72,3 +84,10 @@ git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:78
 
 `tools/push_github.sh` 从 `.agents/github_token`（93 字符 PAT）拼 `https://x-access-token:<tok>@github.com/Stevenkerman27/Dpanel.git` 后直接 `git push <url> HEAD:master`（可传分支名作参数），不写进 git config、不进 remote。token 不要打印、不要进 commit 或文档。`runs/` 被 gitignore，所以推送脚本放 `tools/` 而不是 `runs/scratch/`。
 
+<!-- BEGIN LITERATURE-VAULT -->
+## 本地文献库（Literature-Vault）
+
+查阅论文、核对公式/适用边界或寻找算法依据时，优先检索共享文献库 `D:/Literature-Vault`（含四大主题精读笔记与 `Papers/` 原文 PDF）：
+- **检索与切片**：`python D:/Literature-Vault/tools/lit.py search "<关键词>" [--topic 01|02|03|04] [--fulltext]` → `python D:/Literature-Vault/tools/lit.py read <note_id> --sec method,limits`
+- **缺失文献提问**：`python D:/Literature-Vault/tools/lit.py ask --priority P0 --topic 04 --title "..." --body "..."`（严禁在文献库笔记或问题单中出现个人项目名；项目选型决策留在当前仓库内）
+<!-- END LITERATURE-VAULT -->

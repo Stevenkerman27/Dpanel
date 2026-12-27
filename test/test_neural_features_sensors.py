@@ -583,7 +583,7 @@ def test_features_v3_invariance_crease_stability_stagnation_and_double_backward(
     """Stage B verification for features_v3: zero sideslip, invariances, O(1) crease, stagnation, Sobolev VJP."""
     from panel.neural import AphynityCorrectionNet, HybridAeroModel, PanelSurrogateNet, feature_dims
 
-    assert feature_dims("v3") == (12, 9, 3)
+    assert feature_dims("v5") == (16, 13, 3)
 
     # 1. Translation & scale invariance + zero sideslip slot
     wing = _small_wing()
@@ -595,9 +595,9 @@ def test_features_v3_invariance_crease_stability_stagnation_and_double_backward(
     u_e = u_raw - (u_raw * g0.normals).sum(dim=-1, keepdim=True) * g0.normals
     outlet = PanelOutlet(cp=cp, u_e=u_e)
 
-    d0 = build_derived_features(g0, outlet, alpha_deg=6.0, mach=0.45, reynolds=3e6, feature_version="v3")
-    assert d0.geom_features.shape[-1] == 12
-    assert d0.phys_features.shape[-1] == 9
+    d0 = build_derived_features(g0, outlet, alpha_deg=6.0, mach=0.45, reynolds=3e6, feature_version="v5")
+    assert d0.geom_features.shape[-1] == 16
+    assert d0.phys_features.shape[-1] == 13
     assert d0.global_cond.shape[-1] == 3
     assert d0.s1_hat is not None and d0.t2_hat is not None
 
@@ -609,7 +609,7 @@ def test_features_v3_invariance_crease_stability_stagnation_and_double_backward(
         ref_chord=wing.chord * scale,
         ref_point=tuple(v * scale + float(s) for v, s in zip((0.25, 0.0, 0.0), shift)),
     )
-    d1 = build_derived_features(g1, outlet, alpha_deg=6.0, mach=0.45, reynolds=3e6, feature_version="v3")
+    d1 = build_derived_features(g1, outlet, alpha_deg=6.0, mach=0.45, reynolds=3e6, feature_version="v5")
     assert torch.allclose(d0.geom_features, d1.geom_features, atol=1e-10, rtol=1e-10)
     assert torch.allclose(d0.phys_features, d1.phys_features, atol=1e-10, rtol=1e-10)
     assert torch.allclose(d0.cf_base, d1.cf_base, atol=1e-12, rtol=1e-12)
@@ -621,8 +621,8 @@ def test_features_v3_invariance_crease_stability_stagnation_and_double_backward(
     gf = surface_geometry_from_xyz(torch.tensor(w_fine.xyz, dtype=torch.float64), torch.tensor(w_fine.faces, dtype=torch.long), ref_chord=w_fine.chord)
     oc = PanelOutlet(cp=torch.zeros((1, len(w_coarse.faces)), dtype=torch.float64), u_e=torch.zeros((1, len(w_coarse.faces), 3), dtype=torch.float64))
     of = PanelOutlet(cp=torch.zeros((1, len(w_fine.faces)), dtype=torch.float64), u_e=torch.zeros((1, len(w_fine.faces), 3), dtype=torch.float64))
-    dc = build_derived_features(gc, oc, alpha_deg=4.0, mach=0.2, reynolds=2e6, feature_version="v3")
-    df = build_derived_features(gf, of, alpha_deg=4.0, mach=0.2, reynolds=2e6, feature_version="v3")
+    dc = build_derived_features(gc, oc, alpha_deg=4.0, mach=0.2, reynolds=2e6, feature_version="v5")
+    df = build_derived_features(gf, of, alpha_deg=4.0, mach=0.2, reynolds=2e6, feature_version="v5")
     # psi_crease is channel 11 in geom_features; must stay in [0, 2.01].
     assert float(dc.geom_features[..., 11].max()) <= 2.01 and float(df.geom_features[..., 11].max()) <= 2.01
     # Crease-decoupled kappa_H (channel 10) must stay O(1) and mesh-invariant at mid-chord and sharp TE
@@ -638,7 +638,7 @@ def test_features_v3_invariance_crease_stability_stagnation_and_double_backward(
     xyz_req = xyz.clone().requires_grad_(True)
     u_zero = torch.zeros_like(u_e, requires_grad=True)
     g_st = surface_geometry_from_xyz(xyz_req, faces, ref_area=wing.reference_area, ref_chord=wing.chord)
-    d_st = build_derived_features(g_st, PanelOutlet(cp=cp, u_e=u_zero), alpha_deg=5.0, mach=0.3, reynolds=2e6, feature_version="v3")
+    d_st = build_derived_features(g_st, PanelOutlet(cp=cp, u_e=u_zero), alpha_deg=5.0, mach=0.3, reynolds=2e6, feature_version="v5")
     s1_n = torch.linalg.vector_norm(d_st.s1_hat, dim=-1)
     t2_n = torch.linalg.vector_norm(d_st.t2_hat, dim=-1)
     assert torch.allclose(s1_n, torch.ones_like(s1_n), atol=1e-10)
@@ -650,14 +650,14 @@ def test_features_v3_invariance_crease_stability_stagnation_and_double_backward(
 
     # 4. Intrinsic 2-channel Cf tangency + second-order Sobolev VJP double-backward + FD check.
     torch.manual_seed(13)
-    surr = PanelSurrogateNet(width=24, heads=4, layers=2, slices=(6, 4), use_local_k3=True, include_normal_dot=True, feature_version="v3").double()
-    corr = AphynityCorrectionNet(backbone="hybrid_k3", width=24, heads=4, layers=2, slices=(6, 4), include_normal_dot=True, feature_version="v3").double()
+    surr = PanelSurrogateNet(width=24, heads=4, layers=2, slices=(6, 4), use_local_k3=True, include_normal_dot=True, feature_version="v5").double()
+    corr = AphynityCorrectionNet(backbone="hybrid_k3", width=24, heads=4, layers=2, slices=(6, 4), include_normal_dot=True, feature_version="v5").double()
     assert corr.out_head.out_features == 4
     with torch.no_grad():
         corr.out_head.weight.normal_(0.0, 0.04)
         corr.out_head.bias.normal_(0.0, 0.01)
     hybrid = HybridAeroModel(corr, panel_surrogate=surr)
-    assert hybrid.trust_monitor.feature_dim == 21
+    assert hybrid.trust_monitor.feature_dim == 29
 
     # Check FD match of Fast Mode v3 geometry VJP.
     def _eval(x_in: torch.Tensor) -> torch.Tensor:

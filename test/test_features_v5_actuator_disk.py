@@ -39,11 +39,14 @@ def _make_half_wing_tensors():
     return xyz, faces, nbr, nmask, float(wing.reference_area), float(wing.chord)
 
 
-def test_v5_dims_and_zero_disk_reduction_to_v4():
+def test_v5_dims_and_zero_disk_channels():
     assert FEATURE_SCHEMA_V5 == "dpanel_p3_features_v5"
     assert feature_dims("v5") == (16, 13, 3)
     assert feature_mach_index("v5") == 1
-    assert risk_feature_dim("v5") == risk_feature_dim("v4") + 4
+    assert risk_feature_dim("v5") == 2 * 13 + 3 + 13
+    for legacy_fv in ("v2", "v3", "v4"):
+        with pytest.raises(ValueError, match="only 'v5'"):
+            feature_dims(legacy_fv)
 
     xyz, faces, nbr, nmask, s_ref, c_ref = _make_half_wing_tensors()
     geom = surface_geometry_from_xyz(
@@ -57,18 +60,14 @@ def test_v5_dims_and_zero_disk_reduction_to_v4():
         phi=torch.linspace(-0.2, 0.2, nf, dtype=torch.float32).unsqueeze(0),
     )
 
-    g4, c4, _, _ = build_geometry_features(geom, 4.0, 0.30, 3e6, feature_version="v4")
     g5, c5, _, _ = build_geometry_features(geom, 4.0, 0.30, 3e6, feature_version="v5")
     assert g5.shape == (1, nf, 16)
-    assert torch.allclose(g5[..., :12], g4, atol=1e-6)
+    assert c5.shape == (1, 3)
     assert torch.allclose(g5[..., 12:16], torch.zeros_like(g5[..., 12:16]), atol=0.0)
-    assert torch.allclose(c5, c4, atol=1e-6)
 
-    d4 = build_derived_features(geom, outlet, 4.0, 0.30, 3e6, feature_version="v4")
     d5 = build_derived_features(geom, outlet, 4.0, 0.30, 3e6, feature_version="v5")
     assert d5.phys_features.shape == (1, nf, 13)
-    assert torch.allclose(d5.phys_features, d4.phys_features, atol=1e-6)
-    assert torch.allclose(d5.m_loc, d4.m_loc, atol=1e-6)
+    assert d5.phi_panel is not None
 
 
 def test_v5_conway_disk_fields_gothert_and_autograd():

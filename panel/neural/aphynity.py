@@ -223,7 +223,7 @@ class HybridAeroModel(nn.Module):
         super().__init__()
         self.correction_head = correction_head
         self.panel_surrogate = panel_surrogate
-        self.feature_version = str(getattr(correction_head, "feature_version", "v2")).lower()
+        self.feature_version = str(getattr(correction_head, "feature_version", "v5")).lower()
         _, phys_dim, cond_dim = feature_dims(self.feature_version)
         sum_dim = 2 * phys_dim + cond_dim
         r_dim = risk_feature_dim(self.feature_version)
@@ -262,16 +262,10 @@ class HybridAeroModel(nn.Module):
     ) -> dict[str, object]:
         surrogate_balance = None
         fv = self.feature_version
-        st_reuse = None
-        if fv in ("v3", "v4", "v5"):
-            geom_feat, global_cond, s_tilde, re_x, st_reuse = build_geometry_features(
-                geom, alpha_deg, mach, reynolds, feature_version=fv, return_section_stats=True
-            )
-            precomputed_geom = (geom_feat, global_cond, s_tilde, re_x)
-        else:
-            precomputed_geom = build_geometry_features(
-                geom, alpha_deg, mach, reynolds, feature_version=fv
-            )
+        geom_feat, global_cond, s_tilde, re_x, st_reuse = build_geometry_features(
+            geom, alpha_deg, mach, reynolds, feature_version=fv, return_section_stats=True
+        )
+        precomputed_geom = (geom_feat, global_cond, s_tilde, re_x)
         if panel_outlet is None:
             if self.panel_surrogate is None:
                 raise ValueError("Fast Mode requires panel_surrogate, or supply exact panel_outlet")

@@ -23,6 +23,7 @@ docs/
 | [test/README.md](../test/README.md) | pytest 分层测试套件与运行命令 |
 | [monitor/README.md](../monitor/README.md) | GitHub 只读监听工具（按需） |
 | [models/README.md](../models/README.md) | P3 神经模型注册表与实验产物目录约定 |
+| [S-A RANS/README.md](../S-A%20RANS/README.md) | 本地 STAR-CCM+ 多翼 S-A RANS 建库管线、物理门禁与收敛判据规范 |
 
 ## 维护规则
 

@@ -12,13 +12,10 @@ Supports:
 from __future__ import annotations
 
 import gzip
-import hashlib
-import io
 import json
 import os
 import shlex
 import subprocess
-import tarfile
 import threading
 import time
 import uuid
@@ -309,81 +306,45 @@ def parse_device_id(device_id: str) -> dict:
     raise ValueError(f"未知计算设备: {device_id}")
 
 
-def _source_files() -> list[tuple[str, Path]]:
-    """Collect minimal Python source tree (`panel/`, `tools/`) for remote worker sync."""
-    files: list[tuple[str, Path]] = []
-    for top in ("panel", "tools"):
-        base = ROOT / top
-        if not base.is_dir():
-            continue
-        for path in sorted(base.rglob("*")):
-            if not path.is_file():
-                continue
-            parts = path.relative_to(ROOT).parts
-            if "__pycache__" in parts or "static" in parts:
-                continue
-            if path.suffix not in (".py", ".json"):
-                continue
-            rel = "/".join(parts)
-            files.append((rel, path))
-    return files
+def _remote_repo_path(host_cfg: dict) -> str:
+    return str(host_cfg.get("repo") or host_cfg.get("dataset_repo") or "/mnt/sda/zyx/Dpanel")
 
 
-def compute_source_hash(files: list[tuple[str, Path]] | None = None) -> str:
-    h = hashlib.sha256()
-    for rel, path in (files if files is not None else _source_files()):
-        h.update(rel.encode("utf-8"))
-        h.update(b"\0")
-        h.update(path.read_bytes())
-        h.update(b"\0")
-    return h.hexdigest()[:24]
-
-
-def sync_remote_code(host_cfg: dict, *, say=None) -> str:
-    """Ensure `panel/` and `tools/` on the remote host match local working copy."""
-    files = _source_files()
-    local_hash = compute_source_hash(files)
-    remote_dir = host_cfg.get("remote_dir", "~/dpanel_worker")
-    # Check remote hash first (fast ~0.15s no-op when already synced)
-    check_cmd = f"cat {remote_dir}/.sync_hash 2>/dev/null || true"
-    proc = subprocess.run(
-        _ssh_base_cmd(host_cfg["ssh"], timeout=8) + [check_cmd],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    if proc.returncode == 0 and proc.stdout.strip() == local_hash:
-        return local_hash
-
+def sync_remote_code(host_cfg: dict, *, say=None, allow_dirty: bool = False) -> str:
+    """Sync committed HEAD to the remote bare repository + single worktree via ``sync_code_to_server.ps1``."""
+    script = ROOT / "sync_code_to_server.ps1"
+    if not script.is_file():
+        raise FileNotFoundError(f"Missing sync script: {script}")
+    host_id = str(host_cfg.get("id") or "")
+    cmd = ["powershell", "-ExecutionPolicy", "Bypass", "-File", str(script)]
+    if host_id:
+        cmd.extend(["-Server", host_id])
+    if allow_dirty:
+        cmd.append("-AllowDirty")
     if say:
-        say(f"同步求解器代码到 {host_cfg['ssh']} ({len(files)} 个文件)...")
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=5) as tf:
-        for rel, path in files:
-            info = tarfile.TarInfo(name=rel)
-            raw = path.read_bytes()
-            info.size = len(raw)
-            info.mtime = int(path.stat().st_mtime)
-            tf.addfile(info, io.BytesIO(raw))
-    payload = buf.getvalue()
+        say(f"通过 Git bare 仓库同步代码到 {host_cfg['ssh']} ({_remote_repo_path(host_cfg)})...")
+    proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=120, check=False)
+    if proc.returncode != 0:
+        detail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+        raise RuntimeError(f"Git 同步代码到远程服务器失败: {detail}")
+    head_proc = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"],
+        cwd=str(ROOT), capture_output=True, text=True, timeout=10, check=False,
+    )
+    return head_proc.stdout.strip() if head_proc.returncode == 0 else "synced"
 
-    upload_cmd = (
-        f"mkdir -p {remote_dir}/src && "
-        f"tar -xzf - -C {remote_dir}/src && "
-        f"printf '%s\\n' {shlex.quote(local_hash)} > {remote_dir}/.sync_hash"
+
+def _ensure_remote_worktree(host_cfg: dict, *, say=None) -> str:
+    """Ensure the single Git-managed remote worktree exists without creating duplicate src trees."""
+    repo = _remote_repo_path(host_cfg)
+    probe = subprocess.run(
+        _ssh_base_cmd(host_cfg["ssh"], timeout=8) + [f"test -d {shlex.quote(repo + '/panel')} && echo OK"],
+        capture_output=True, text=True, timeout=15, check=False,
     )
-    up = subprocess.run(
-        _ssh_base_cmd(host_cfg["ssh"], timeout=10) + [upload_cmd],
-        input=payload,
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
-    if up.returncode != 0:
-        err = (up.stderr or b"").decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"同步代码到远程服务器失败: {err}")
-    return local_hash
+    if probe.returncode == 0 and probe.stdout.strip() == "OK":
+        return repo
+    sync_remote_code(host_cfg, say=say, allow_dirty=True)
+    return repo
 
 
 def run_remote_solve(
@@ -413,7 +374,6 @@ def run_remote_solve(
     """Execute `tools.web.solve_runner` on a remote SSH GPU server and return result dict."""
     host_cfg = target["host"]
     ssh_target = host_cfg["ssh"]
-    remote_dir = host_cfg.get("remote_dir", "~/dpanel_worker")
     python_bin = host_cfg.get("python", "python3")
     solve_device = target["solve_device"]
     assembly_device = target["assembly_device"]
@@ -439,15 +399,16 @@ def run_remote_solve(
         f"装配={assembly_device.upper()}, 求解={solve_device.upper()}, CPU线程={effective_ncpu})"
     )
 
-    # 2. Ensure remote source code is synced
-    sync_remote_code(host_cfg, say=job.say)
+    # 2. Verify single Git-managed remote worktree (no duplicate tar-sync src tree)
+    remote_repo = _ensure_remote_worktree(host_cfg, say=job.say)
     job.check()
 
-    # 3. Upload gzipped surface.json to a fresh remote job dir
+    # 3. Upload gzipped surface.json to a transient job dir under <remote_repo>/runs/web_jobs
     remote_job_id = f"{job.run_dir.name}_{uuid.uuid4().hex[:6]}"
-    remote_job = f"{remote_dir}/jobs/{remote_job_id}"
+    rel_job = f"runs/web_jobs/{remote_job_id}"
+    remote_job = f"{remote_repo}/{rel_job}"
     surface_gz = gzip.compress(Path(surface).read_bytes(), compresslevel=5)
-    prep_cmd = f"mkdir -p {remote_job}/out && gzip -dc > {remote_job}/surface.json"
+    prep_cmd = f"mkdir -p {shlex.quote(remote_job + '/out')} && gzip -dc > {shlex.quote(remote_job + '/surface.json')}"
     prep = subprocess.run(
         _ssh_base_cmd(ssh_target, timeout=10) + [prep_cmd],
         input=surface_gz,
@@ -460,8 +421,7 @@ def run_remote_solve(
         raise RuntimeError(f"上传网格文件到远程服务器失败: {err}")
     job.check()
 
-    # 4. Build remote solve_runner CLI command (relative to <remote_dir>/src so ~ is never unexpanded)
-    rel_job = f"../jobs/{remote_job_id}"
+    # 4. Build remote solve_runner CLI command in <remote_repo>
     runner_args = [
         python_bin, "-u", "-m", "tools.web.solve_runner",
         "--surface", f"{rel_job}/surface.json",
@@ -503,7 +463,7 @@ def run_remote_solve(
         f"PYTHONPATH=."
     )
     # Record PID so cancellation cleanly terminates the remote GPU worker too.
-    remote_exec = f"cd {remote_dir}/src && echo $$ > {rel_job}/runner.pid && exec env {env_prefix} {quoted_runner}"
+    remote_exec = f"cd {shlex.quote(remote_repo)} && echo $$ > {shlex.quote(rel_job + '/runner.pid')} && exec env {env_prefix} {quoted_runner}"
 
     def _cleanup_remote(*, kill_pid: bool = False):
         kill_part = (

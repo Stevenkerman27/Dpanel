@@ -25,14 +25,15 @@
         <option value="convergence" hidden disabled>网格收敛曲线</option>
         <option value="compare" hidden disabled>极曲线</option>
         <option value="polar" hidden disabled>扫角曲线</option>
-        <option value="quad_cp" hidden disabled>四图对照 · 壁面 Cp（压力系数）</option>
+        <option value="quad_cp" hidden disabled>四图对照 · 壁面 Cp（DPanel / 代理 / RANS / 组合）</option>
         <option value="quad_cf" hidden disabled>四图对照 · 壁面 |Cf|（摩阻幅值）</option>
         <option value="quad_cf_stream" hidden disabled>四图对照 · 流向摩阻 Cf_s（分离回流区）</option>
         <option value="quad_mach" hidden disabled>四图对照 · 局部马赫数 M_loc（跨音速区）</option>
-        <option value="quad_cd_density" hidden disabled>四图对照 · 局部阻力密度 dCD/dA</option>
+        <option value="quad_cd_density" hidden disabled>四图对照 · 局部阻力密度 f_D</option>
         <option value="quad_delta_cp" hidden disabled>四图对照 · 黏性修正 ΔCp</option>
         <option value="cp">壁面 Cp</option>
-        <option value="cp_rans_head" hidden disabled>RANS 头预测 Cp</option>
+        <option value="cp_surrogate" hidden disabled>DPanel 代理 Cp</option>
+        <option value="cp_rans_head" hidden disabled>RANS 头组合 Cp</option>
         <option value="cp_delta" hidden disabled>RANS 头修正 ΔCp</option>
         <option value="cp_rans_true" hidden disabled>RANS 真值 Cp</option>
         <option value="cp_err_head" hidden disabled>RANS 头误差 (预测−真值)</option>
@@ -43,6 +44,11 @@
         <option value="lift">升力展向分布</option>
         <option value="drag">阻力展向分布</option>
       </select>
+      <div id="headInputSwitch" class="segmented-switch" hidden role="group" aria-label="RANS 头输入源">
+        <span class="seg-label">RANS头输入</span>
+        <button type="button" id="btnHeadExact" class="seg-btn active" data-head-input="exact">DPanel</button>
+        <button type="button" id="btnHeadFast" class="seg-btn" data-head-input="fast">DPanel代理</button>
+      </div>
       <label id="densityPicker" hidden>网格 <select id="densityPoint" aria-label="网格密度"></select></label>
       <label id="anglePicker" hidden>迎角 <select id="point" aria-label="结果迎角"></select></label>
       <label id="fullModelToggle" class="full-model-toggle" title="仅切换显示镜像（数据与求解仍严格保持 y ≥ 0 半模）"><input type="checkbox" id="showFullModel">全模显示</label>
@@ -91,6 +97,7 @@
       </div>
       <div class="row" id="caseActions" hidden>
         <button id="resampleDataset" type="button" class="primary" hidden>随机挑几何</button>
+        <button id="toggleDatasetPreview" type="button" hidden>切至网格预览</button>
         <button id="unlockCase" type="button" hidden>基于此几何新建计算</button>
         <button id="editParts" type="button" hidden>返回几何编辑</button>
       </div>
@@ -171,6 +178,7 @@
     </section>
   </aside>
 </main>
+<script src="/static/quad_compare.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

@@ -360,7 +360,7 @@ def fit_fast_trust_monitor(
 ) -> dict[str, float]:
     """Calibrate Fast-Mode Mahalanobis & Risk monitors strictly inside ``train_loader`` (zero val touch)."""
     hybrid.eval()
-    fv = str(getattr(hybrid, "feature_version", "v2"))
+    fv = str(getattr(hybrid, "feature_version", "v5"))
     train_sums = []
     group_ids: list[str] = []
     for raw in train_loader:
@@ -462,7 +462,7 @@ def main() -> None:
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--layers", type=int, default=2)
     parser.add_argument("--use-k3", action="store_true", help="Enable K=3 local geometric edge residual")
-    parser.add_argument("--feature-version", choices=("v2", "v3", "v4", "v5"), default="v3")
+    parser.add_argument("--feature-version", choices=("v5",), default="v5")
     gw_grp = parser.add_mutually_exclusive_group()
     gw_grp.add_argument("--gothert-wrapper", dest="gothert_wrapper", action="store_true", default=None,
                         help="Wrap pure M=0 Laplace trunk with exact 3D Göthert transform (default ON for v4/v5)")
@@ -575,13 +575,9 @@ def main() -> None:
     use_gw = (
         False
         if all_incomp_panel
-        else ((args.feature_version in ("v4", "v5")) if args.gothert_wrapper is None else bool(args.gothert_wrapper))
+        else (True if args.gothert_wrapper is None else bool(args.gothert_wrapper))
     )
-    use_incomp_prior = (
-        (not use_gw)
-        and (args.feature_version in ("v3", "v4", "v5"))
-        and all_incomp_panel
-    )
+    use_incomp_prior = (not use_gw) and all_incomp_panel
     model = PanelSurrogateNet(
         width=args.width,
         heads=args.heads,

@@ -66,6 +66,7 @@ SURROGATE_V4_CHANNELS: tuple[str, ...] = (
     "n_x", "n_y", "n_z",
     "xi_hat", "log_c_loc", "tc_loc", "cos_lam_le",
     "kappa_h", "psi_crease",
+    "disk_vx", "disk_vy", "disk_vz", "disk_dcp0",
     "sin_alpha", "Mach",
 )
 
@@ -74,7 +75,8 @@ SURROGATE_V4_GROUPS: dict[str, tuple[int, ...]] = {
     "surface_normals": (3, 4, 5),
     "section_shape": (6, 7, 8, 9),
     "curvature_crease": (10, 11),
-    "inviscid_flow_cond": (12, 13),
+    "actuator_disk": (12, 13, 14, 15),
+    "inviscid_flow_cond": (16, 17),
 }
 
 CORRECTION_V4_CHANNELS: tuple[str, ...] = (
@@ -82,6 +84,7 @@ CORRECTION_V4_CHANNELS: tuple[str, ...] = (
     "g_n_x", "g_n_y", "g_n_z",
     "g_xi_hat", "g_log_c_loc", "g_tc_loc", "g_cos_lam_le",
     "g_kappa_h", "g_psi_crease",
+    "g_disk_vx", "g_disk_vy", "g_disk_vz", "g_disk_dcp0",
     "p_asinh_cp", "p_ue_out",
     "p_dcp_s1", "p_dcp_t2",
     "p_psi_sonic", "p_xi_stag", "p_cp_rec", "p_stratford", "p_kappa_aniso",
@@ -92,12 +95,13 @@ CORRECTION_V4_CHANNELS: tuple[str, ...] = (
 CORRECTION_V4_GROUPS: dict[str, tuple[int, ...]] = {
     "geom_position_normals": (0, 1, 2, 3, 4, 5),
     "geom_section_curvature": (6, 7, 8, 9, 10, 11),
-    "panel_cp_crossflow": (12, 13),
-    "pressure_gradients": (14, 15),
-    "bl_recovery_separation": (17, 18, 19, 20),
-    "v4_wake_causal": (21, 22, 23, 24),
-    "compressibility_mach": (16, 26),
-    "incidence_reynolds": (25, 27),
+    "actuator_disk": (12, 13, 14, 15),
+    "panel_cp_crossflow": (16, 17),
+    "pressure_gradients": (18, 19),
+    "bl_recovery_separation": (21, 22, 23, 24),
+    "v4_wake_causal": (25, 26, 27, 28),
+    "compressibility_mach": (20, 30),
+    "incidence_reynolds": (29, 31),
 }
 
 
@@ -175,7 +179,7 @@ def eval_surrogate_coalition(
     m_b = mask_1d.to(dtype=torch.bool, device=x_full.device).view(1, 1, -1)
     x_coal = torch.where(m_b, x_full, bg.expand_as(x_full)) * valid_f
     cond_dim = int(getattr(model, "inviscid_cond_dim", 2))
-    inviscid_cond = x_coal[:, 0, 12 : 12 + cond_dim]
+    inviscid_cond = x_coal[:, 0, 16 : 16 + cond_dim]
 
     hidden, _ = model.encode_trunk(
         x_coal,
@@ -236,16 +240,16 @@ def eval_correction_coalition(
         bg = bg.unsqueeze(1)
     m_b = mask_1d.to(dtype=torch.bool, device=x_full.device).view(1, 1, -1)
     x_coal = torch.where(m_b, x_full, bg.expand_as(x_full)) * valid_f
-    phys_coal = x_coal[..., 12:25]
+    phys_coal = x_coal[..., 16:29]
     phys_norm = (
         (phys_coal - corr.phys_mean.to(phys_coal))
         / corr.phys_std.to(phys_coal).clamp_min(1e-6)
     )
-    cond_coal = x_coal[:, 0, 25:28]
-    if bool(mask_1d[12].item()):
+    cond_coal = x_coal[:, 0, 29:32]
+    if bool(mask_1d[16].item()):
         cp_edge_coal = derived.cp_panel
     else:
-        cp_edge_coal = torch.sinh(x_coal[..., 12].clamp(-10.0, 10.0)) * valid_2d
+        cp_edge_coal = torch.sinh(x_coal[..., 16].clamp(-10.0, 10.0)) * valid_2d
 
     hidden, _ = corr.encode_trunk(
         x_coal,
@@ -940,7 +944,7 @@ def _audit_correction(
     with torch.no_grad():
         for b in batches:
             g = b["geom"]
-            der = build_derived_features(g, b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version="v4")
+            der = build_derived_features(g, b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version="v5")
             cond_exp = der.global_cond[:, None, :].expand(-1, der.geom_features.shape[1], -1)
             x_raw = torch.cat((der.geom_features, der.phys_features, cond_exp), dim=-1)
             derived_list.append(der)
@@ -966,7 +970,7 @@ def _audit_correction(
         ref_h = hybrid(batches[0]["geom"], batches[0]["alpha_deg"], batches[0]["mach"], batches[0]["reynolds"], panel_outlet=batches[0]["outlet"])
         chk_h = eval_correction_coalition(
             corr, batches[0]["geom"], derived_list[0], x_full_list[0], x_full_list[0][0, 0],
-            torch.ones((28,), dtype=torch.bool, device=device), batches[0]["alpha_deg"],
+            torch.ones((32,), dtype=torch.bool, device=device), batches[0]["alpha_deg"],
         )
         max_eq_diff = max(
             float((ref_h["cp"] - chk_h["cp"]).abs().max()),
@@ -1016,10 +1020,10 @@ def _audit_correction(
         return {k: torch.cat(v, dim=0) for k, v in acc.items()}
 
     grp_res, grp_eff = compute_exact_grouped_shapley(
-        _eval_grp, CORRECTION_V4_GROUPS, 28, metric_keys, err_keys, device
+        _eval_grp, CORRECTION_V4_GROUPS, 32, metric_keys, err_keys, device
     )
     ch_res, ch_eff = compute_antithetic_channel_shapley(
-        _eval_ch, bg_tensors, 28, metric_keys, err_keys, seed=seed, device=device
+        _eval_ch, bg_tensors, 32, metric_keys, err_keys, seed=seed, device=device
     )
 
     grp_names = list(CORRECTION_V4_GROUPS.keys())
@@ -1062,8 +1066,8 @@ def _audit_correction(
         ds_out[dn] = entry
 
     # Channel diagnostics (check zero/constant channels like w_wake_cross_n on single-body fold_0)
-    w_cross_max_raw = max(float(np.abs(x[:, 22]).max()) for x in x_pool)
-    w_cross_abs_shap = float(ch_res["out_dcp_rms"]["abs"][:, 22].max().item())
+    w_cross_max_raw = max(float(np.abs(x[:, 26]).max()) for x in x_pool)
+    w_cross_abs_shap = float(ch_res["out_dcp_rms"]["abs"][:, 26].max().item())
 
     # Key physics ratios
     m_hi = machs >= 0.35
