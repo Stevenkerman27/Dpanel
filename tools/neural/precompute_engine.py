@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+from uuid import uuid4
 import threading
 import time
 
@@ -39,10 +40,10 @@ from panel.neural import (
     face_neighbors_k3,
     load_dpanel_solver_config,
     load_rans_mesh_smoothing_config,
-    panel_state_acceptance,
     project_surface_rans_to_panel,
     solve_exact_panel_outlet,
 )
+from panel.neural.exact_bridge import FIXED_TEACHER_FIELD_POLICY, panel_teacher_acceptance
 
 # Training uses Track 1. Free-wake solves remain available for independent studies.
 TRAINING_WAKE_MODE = "fixed"
@@ -200,6 +201,17 @@ def _mesh_identity(xyz, faces, metadata):
     return mesh_sha, (metadata[0].get("source_key"), part_sha)
 
 
+def _load_compact_case_mesh(spec: AeroCaseSpec):
+    xyz_raw, faces_raw, *metadata = spec.mesh_loader()
+    xyz, faces, _ = compact_surface_mesh(xyz_raw, faces_raw)
+    return xyz, faces, metadata
+
+
+def _load_mesh_identity(spec: AeroCaseSpec):
+    xyz, faces, metadata = _load_compact_case_mesh(spec)
+    return _mesh_identity(xyz, faces, metadata)
+
+
 def case_content_signature(c: AeroCaseSpec, mesh_sha16: str, provenance=None) -> str:
     """Deterministic per-case content hash binding flow, ref frame, mesh, and label inputs."""
     payload = {
@@ -300,6 +312,7 @@ def precompute_config_fingerprint(
     if eff_wake_mode == TRAINING_WAKE_MODE:
         payload["fixed_wake_mirror_bridge_policy"] = "exclusive_continuations_local_root_v2"
         payload["te_sampling_policy"] = "paired_incident_edges_v1"
+        payload["fixed_teacher_field_policy"] = FIXED_TEACHER_FIELD_POLICY
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     payload["fingerprint"] = digest
     return payload
@@ -541,8 +554,7 @@ def precompute_cases(
                 if key in geom_cache:
                     geom_cache.move_to_end(key)
                     return geom_cache[key]
-            xyz_raw, faces_raw, *metadata = spec.mesh_loader()
-            xyz, faces, _ = compact_surface_mesh(xyz_raw, faces_raw)
+            xyz, faces, metadata = _load_compact_case_mesh(spec)
             m_sha, provenance = _mesh_identity(xyz, faces, metadata)
             nbr, nmask = face_neighbors_k3(faces, xyz)
             components = metadata[0].get("face_component_id") if metadata else None
@@ -587,9 +599,7 @@ def precompute_cases(
             with geom_lock:
                 if key in mesh_sha_cache:
                     return mesh_sha_cache[key]
-            xyz_raw, faces_raw, *metadata = spec.mesh_loader()
-            xyz, faces, _ = compact_surface_mesh(xyz_raw, faces_raw)
-            m_sha, provenance = _mesh_identity(xyz, faces, metadata)
+            m_sha, provenance = _load_mesh_identity(spec)
             with geom_lock:
                 mesh_sha_cache[key] = m_sha, provenance
             return m_sha, provenance
@@ -868,18 +878,10 @@ def precompute_cases(
                     if outlet.phi is not None
                     else None
                 )
-                if (
-                    not bool(torch.isfinite(cp_p).all())
-                    or not bool(torch.isfinite(ue_p).all())
-                    or phi_p is None or not bool(torch.isfinite(phi_p).all())
-                    or not bool(np.isfinite([st["CL"], st["CD_pressure"], st["CM_y"]]).all())
-                    or float(cp_p.abs().max()) > 500.0
-                ):
-                    raise RuntimeError(
-                        f"Non-finite or blown-up outlet (max|cp|={float(cp_p.abs().max()):.1f}, CL={st['CL']})"
-                    )
-
-                panel_valid, fw_status, acc_details = panel_state_acceptance(st, eff_wake_mode)
+                panel_valid, fw_status, acc_details = panel_teacher_acceptance(
+                    st, eff_wake_mode, surface, outlet, mach=c.panel_mach)
+                if not panel_valid and fw_status in ("invalid_teacher_outlet", "fixed_nonfinite", "free_nonfinite"):
+                    cp_p = ue_p = phi_p = None  # never serialize invalid tensor payloads
             except (RuntimeError, ValueError) as exc:
                 if disks or c.projected_surface is None or eff_wake_mode != TRAINING_WAKE_MODE:
                     raise
@@ -1117,11 +1119,55 @@ def precompute_cases(
     return summary
 
 
-def merge_worker_splits(out_dir: Path, split: str, num_workers: int) -> dict[str, object]:
-    """Zero-copy merge of geometry-partitioned ``{split}_w{0..W-1}`` shards into ``{split}``."""
+def published_worker_summary(out_dir: Path, split: str) -> dict | None:
+    """Detect a published parallel split without warming the mesh caches."""
+    summary_file = Path(out_dir) / "shards" / split / "summary.json"
+    if not summary_file.is_file():
+        return None
+    summary = json.loads(summary_file.read_text(encoding="utf-8"))
+    return summary if summary.get("merged_from_workers") else None
+
+
+def read_published_worker_split(
+    out_dir: Path, split: str, *, expected_fp: dict, compute_vjp: bool, cases: list[AeroCaseSpec],
+) -> dict | None:
+    """Verify a published parallel fold before a rerun skips its workers."""
+    summary = published_worker_summary(out_dir, split)
+    if summary is None:
+        return None
+    directory = Path(out_dir) / "shards" / split
+    index = json.loads((directory / "completed_cases.json").read_text(encoding="utf-8"))
+    done = set(index["completed"])
+    failed = {row["case_name"] for row in summary["failures"]}
+    case_names = {s.case_name for s in cases}
+    if (index["config"] != expected_fp
+            or index["fingerprint"] != expected_fp["fingerprint"]
+            or index["compute_vjp"] != compute_vjp or (done | failed) != case_names
+            or summary["fingerprint"] != index["fingerprint"] or summary["shards"] != index["shards"]
+            or summary["total_available"] != len(case_names) or summary["completed"] != len(done)):
+        raise RuntimeError(f"Published parallel fold does not match the current plan or policy: {directory}")
+    _verify_existing_shards(directory, index)
+    identities = {}
+    for spec in cases:
+        if spec.case_name not in done:
+            continue
+        key = id(spec.mesh_loader)
+        if key not in identities:
+            identities[key] = _load_mesh_identity(spec)
+        if index["case_signatures"].get(spec.case_name) != case_content_signature(spec, *identities[key]):
+            raise RuntimeError(f"Content mismatch on resume for {spec.case_name!r} in {directory}")
+    return summary
+
+
+def merge_worker_splits(
+    out_dir: Path, split: str, num_workers: int, *, expected_cases: set[str] | None = None,
+) -> dict[str, object]:
+    """Stage verified hard links, then publish the complete fold by directory rename."""
     n_w = int(num_workers)
     if n_w < 2:
         raise ValueError(f"num_workers must be >= 2 to merge, got {n_w}")
+    if Path(split).name != split or split in ("", ".", ".."):
+        raise ValueError("Split must be a single directory name")
     shards_root = Path(out_dir) / "shards"
     target_dir = shards_root / str(split)
     if target_dir.exists() and any(target_dir.iterdir()):
@@ -1143,6 +1189,8 @@ def merge_worker_splits(out_dir: Path, split: str, num_workers: int) -> dict[str
 
     for rank in range(n_w):
         w_dir = shards_root / f"{split}_w{rank}"
+        if w_dir.is_symlink() or w_dir.resolve().parent != shards_root.resolve():
+            raise ValueError(f"Worker directory outside shard root: {w_dir}")
         idx_path = w_dir / "completed_cases.json"
         if not idx_path.is_file():
             raise FileNotFoundError(f"Missing worker index file: {idx_path}")
@@ -1185,33 +1233,11 @@ def merge_worker_splits(out_dir: Path, split: str, num_workers: int) -> dict[str
         worker_infos.append((w_dir, w_shards, w_sum))
 
     assert expected_fp is not None and expected_fp_hex is not None and expected_vjp is not None
+    attempted = merged_done | {str(row["case_name"]) for row in failures}
+    if len(attempted) != total_available or (expected_cases is not None and attempted != expected_cases):
+        raise RuntimeError(f"Worker results do not cover the planned cases for {split}")
     expected_fp.setdefault("fingerprint", expected_fp_hex)
-    target_dir.mkdir(parents=True, exist_ok=True)
     merged_shards: list[dict] = []
-    next_idx = 0
-    for w_dir, w_shards, _ in worker_infos:
-        for sh in w_shards:
-            src = w_dir / str(sh["file"])
-            dst_name = f"shard_{next_idx:04d}.pt"
-            dst = target_dir / dst_name
-            os.replace(src, dst)
-            new_sh = dict(sh)
-            new_sh["file"] = dst_name
-            merged_shards.append(new_sh)
-            next_idx += 1
-
-    idx_out = target_dir / "completed_cases.json"
-    _write_index_atomic(
-        idx_out,
-        expected_fp=expected_fp,
-        compute_vjp=expected_vjp,
-        done_cases=merged_done,
-        case_signatures=merged_sigs,
-        existing_shards=merged_shards,
-    )
-    # Re-verify final merged directory before deleting worker folders.
-    _verify_existing_shards(target_dir, json.loads(idx_out.read_text(encoding="utf-8")))
-
     summary = {
         "schema": PRECOMPUTE_SCHEMA,
         "fingerprint": expected_fp_hex,
@@ -1228,9 +1254,25 @@ def merge_worker_splits(out_dir: Path, split: str, num_workers: int) -> dict[str
         "failures": failures,
         "shards": merged_shards,
     }
-    tmp_sum = (target_dir / "summary.json").with_suffix(".json.tmp")
-    tmp_sum.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    os.replace(tmp_sum, target_dir / "summary.json")
+    # Keep the worker copies indexed and readable until publication. A crash
+    # while staging cannot invalidate their indexes; hard links duplicate no data.
+    stage = shards_root / f".{split}_publish_{uuid4().hex}"
+    stage.mkdir()
+    try:
+        for w_dir, w_shards, _ in worker_infos:
+            for sh in w_shards:
+                dst = f"shard_{len(merged_shards):04d}.pt"
+                os.link(w_dir / str(sh["file"]), stage / dst)
+                merged_shards.append(dict(sh, file=dst))
+        _write_index_atomic(stage / "completed_cases.json", expected_fp=expected_fp, compute_vjp=expected_vjp,
+                            done_cases=merged_done, case_signatures=merged_sigs, existing_shards=merged_shards)
+        (stage / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        if target_dir.exists():
+            target_dir.rmdir()  # never overwrite a published/nonempty fold
+        os.replace(stage, target_dir)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
 
     for w_dir, _, _ in worker_infos:
         shutil.rmtree(w_dir)

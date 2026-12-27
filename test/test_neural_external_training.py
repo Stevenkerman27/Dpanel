@@ -121,3 +121,34 @@ def test_all_failed_worker_reports_denominator_and_can_merge(tmp_path, monkeypat
     merged = pre.merge_worker_splits(tmp_path, "fold_0", 2)
     assert merged["total_available"] == len(merged["failures"]) == 2
     assert merged["completed"] == 0 and not merged["shards"]
+
+
+def test_double_delta_fold_hashes_only_selected_wall_but_preserves_geometry_source(tmp_path, monkeypatch):
+    import json
+    from tools.neural import external_adapters as ext
+
+    row = dict(geom_name="g0", alpha_deg=11., mach=.3, reynolds=1e6,
+               ref_area=2., ref_chord=1., ref_point=[0., 0., 0.],
+               loads_rans=dict(CL=.5, CD=.05, CMy=-.02))
+    manifest = tmp_path / "dpanel_ready" / "manifest.json"
+    manifest.parent.mkdir()
+    candidates = [dict(row, case_name="representative", surface_vtu="shape/first.vtu"),
+                  dict(row, case_name="target", surface_vtu="11AOA2/wall.vtu"),
+                  dict(row, case_name="target", surface_vtu="11AOA/wall.vtu")]
+    manifest.write_text(json.dumps(dict(splits=dict(train=dict(records=candidates)))))
+
+    hashed = []
+
+    def file_hash(path):
+        hashed.append(path.relative_to(tmp_path).as_posix())
+        return "wall-signature"
+
+    def mesh_source(cache, path, **settings):
+        return path.relative_to(tmp_path).as_posix()
+
+    monkeypatch.setattr(ext, "file_sha256", file_hash)
+    monkeypatch.setattr(ext, "_load_or_extract_dd_mesh", mesh_source)
+    (spec,), _ = ext.build_double_delta_specs(tmp_path, "train", mesh_cache_dir=tmp_path / "cache",
+                                             case_filter={"dd_train_target"})
+    assert [path for path in hashed if path.endswith(".vtu")] == ["extracted/11AOA/wall.vtu"]
+    assert spec.mesh_loader() == "extracted/shape/first.vtu"

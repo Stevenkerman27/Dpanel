@@ -48,11 +48,11 @@ from tools.neural.external_adapters import (
     OPTIWING3D_CAD_HALF_SPAN,
     _build_delta_wing_mesh,
     _build_optiwing3d_mesh,
-    _load_or_extract_dd_mesh,
     build_double_delta_specs,
     build_mf_vortexnet_specs,
     build_optiwing3d_specs,
     double_delta_mesh_fingerprint,
+    double_delta_unique_rows,
 )
 from tools.neural.precompute_engine import (
     PRECOMPUTE_SCHEMA,
@@ -63,6 +63,8 @@ from tools.neural.precompute_engine import (
     _case_status,
     precompute_cases,
     precompute_config_fingerprint,
+    published_worker_summary,
+    read_published_worker_split,
 )
 from tools.neural.unified_db import (
     UNIFIED_SCHEMA,
@@ -212,20 +214,7 @@ def _collect_all_catalog_entries(
             src_sp = "holdout" if sp == "test" else sp
             if src_sp not in doc.get("splits", {}):
                 continue
-            seen_cn: dict[str, int] = {}
-            dedup_rows: list[dict] = []
-            for r in doc["splits"][src_sp]["records"]:
-                cn_key = str(r["case_name"])
-                vtu_parent = Path(str(r["surface_vtu"])).parent.name
-                if cn_key not in seen_cn:
-                    seen_cn[cn_key] = len(dedup_rows)
-                    dedup_rows.append(r)
-                else:
-                    pi = seen_cn[cn_key]
-                    pp = Path(str(dedup_rows[pi]["surface_vtu"])).parent.name
-                    if pp.endswith("AOA2") and not vtu_parent.endswith("AOA2"):
-                        dedup_rows[pi] = r
-            for r in dedup_rows:
+            for r in double_delta_unique_rows(doc["splits"][src_sp]["records"]):
                 spec_cn = f"dd_{sp}_{r['case_name']}"
                 if ("double_delta", f"{sp}:{spec_cn}") in quarantine:
                     excluded_by_ds["double_delta"] += 1
@@ -472,20 +461,10 @@ def build_or_load_fold_plan(
     return plan
 
 
-def _dd_warm_worker(
-    task: tuple[str, str, float, str, int, float, str, str],
-) -> tuple[str, str, str | None]:
-    cache_p, ref_vtu, bw2, mesh_fp, target_faces, min_ht, geom_name, orig_split = task
+def _dd_warm_worker(task) -> tuple[str, str, str | None]:
+    load_mesh, geom_name, orig_split = task
     try:
-        _load_or_extract_dd_mesh(
-            Path(cache_p),
-            Path(ref_vtu),
-            float(bw2),
-            mesh_fp=mesh_fp,
-            target_faces=int(target_faces),
-            min_half_thickness_ratio=float(min_ht),
-            return_meta=False,
-        )
+        load_mesh()
         return geom_name, orig_split, None
     except Exception as exc:
         return geom_name, orig_split, repr(exc)
@@ -657,35 +636,14 @@ def _build_fold_specs(
     dd_manifest = dd_root / "dpanel_ready" / "manifest.json"
     if "double_delta" in wanted_datasets and dd_manifest.is_file():
         dd_cache = mesh_cache_root / "double_delta"
-        mesh_cfg, mesh_fp = double_delta_mesh_fingerprint()
-        dd_doc = json.loads(dd_manifest.read_text(encoding="utf-8"))
-        warm_tasks: list[tuple[str, str, float, str, int, float, str, str]] = []
+        warm_tasks = []
         seen_warm: set[str] = set()
         for sp in DATASET_RAW_SPLITS["double_delta"]:
-            raw_specs, _ = build_double_delta_specs(dd_root, sp, mesh_cache_dir=dd_cache)
-            kept = [s for s in raw_specs if s.case_name in wanted_names]
-            if not kept:
-                continue
-            src_sp = "holdout" if sp == "test" else sp
-            first_vtu: dict[str, tuple[Path, float]] = {}
-            for r in dd_doc["splits"][src_sp]["records"]:
-                gn = f"dd_{r['geom_name']}"
-                if gn not in first_vtu:
-                    first_vtu[gn] = (
-                        dd_root / "extracted" / str(r["surface_vtu"]),
-                        float((r.get("design_vars") or {}).get("BW2", 0.35)),
-                    )
+            kept, _ = build_double_delta_specs(dd_root, sp, mesh_cache_dir=dd_cache, case_filter=wanted_names)
             for s in kept:
                 if prepare_meshes and s.geom_name not in seen_warm:
                     seen_warm.add(s.geom_name)
-                    rv, bw2 = first_vtu[s.geom_name]
-                    raw_gn = s.geom_name[3:] if s.geom_name.startswith("dd_") else s.geom_name
-                    cp = dd_cache / sp / f"{raw_gn}.npz"
-                    warm_tasks.append((
-                        str(cp), str(rv), float(bw2), str(mesh_fp),
-                        int(mesh_cfg["target_faces"]), float(mesh_cfg["min_half_thickness_ratio"]),
-                        s.geom_name, sp,
-                    ))
+                    warm_tasks.append((s.mesh_loader, s.geom_name, sp))
                 em = dict(s.extra_meta or {})
                 em["geom_entity"] = str(case_meta[s.case_name]["geom_entity"])
                 em["orig_split"] = sp
@@ -1048,15 +1006,33 @@ def main() -> None:
     for f_idx in args.folds:
         f_key = f"fold_{f_idx}"
         print(f"\n[track1_cv5] === Building {f_key} (wake_mode={args.wake_mode}, compute_vjp={args.compute_vjp}, workers={args.workers}) ===", flush=True)
+        published = published_worker_summary(args.out, f_key) is not None
         specs, ds_cfg = _build_fold_specs(
             args.data_root, args.out, plan, int(f_idx),
-            mesh_workers=args.mesh_workers, prepare_meshes=True,
+            mesh_workers=args.mesh_workers, prepare_meshes=not published,
         )
+
+        # A previously published parallel fold is a completed attempt, even
+        # when some cases failed. Preserve its denominator and never re-solve it silently.
+        if published and read_published_worker_split(
+            args.out, f_key, expected_fp=precompute_config_fingerprint(ds_cfg, wake_mode=args.wake_mode),
+            compute_vjp=args.compute_vjp, cases=specs,
+        ) is not None:
+            print(f"[track1_cv5:{f_key}] Reusing verified published fold.", flush=True)
+            continue
         if not specs:
             print(f"[track1_cv5:{f_key}] No specs found; skipping.", flush=True)
             continue
 
         workers = min(max(1, int(args.workers)), len({(s.dataset, s.geom_name) for s in specs}))
+        shards = args.out / "shards"
+        # An interrupted serial split remains serial. Parallel shards are already
+        # partitioned by worker count, so changing that count mid-run is unsafe.
+        serial_index = shards / f_key / "completed_cases.json"
+        if serial_index.is_file():
+            workers = 1
+        elif workers == 1 and any(shards.glob(f"{f_key}_w*")):
+            raise RuntimeError(f"Resume {f_key} with the original parallel worker count")
         if workers == 1:
             summary = precompute_cases(
                 specs, args.out, f_key, dataset_config=ds_cfg,
@@ -1087,7 +1063,8 @@ def main() -> None:
             rcs = [p.wait() for p in procs]
             if any(rc != 0 for rc in rcs):
                 raise RuntimeError(f"One or more {f_key} worker subprocesses failed: returncodes={rcs}")
-            summary = merge_worker_splits(args.out, f_key, workers)
+            summary = merge_worker_splits(args.out, f_key, workers,
+                                          expected_cases={s.case_name for s in specs})
 
         idx_path = args.out / "shards" / f_key / "completed_cases.json"
         saved = json.loads(idx_path.read_text(encoding="utf-8"))

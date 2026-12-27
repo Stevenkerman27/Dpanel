@@ -121,6 +121,7 @@ def _load_shards(
                 or cfg.get("half_wall_policy") != expected["half_wall_policy"]
                 or cfg.get("te_sampling_policy") != expected["te_sampling_policy"]
                 or cfg.get("fixed_wake_mirror_bridge_policy") != expected["fixed_wake_mirror_bridge_policy"]
+                or cfg.get("fixed_teacher_field_policy") != expected["fixed_teacher_field_policy"]
                 or cfg.get("projection_version") != expected["projection_version"]
                 or cfg.get("preserve_loads") != expected["preserve_loads"]
                 or manifest_fp != cfg.get("fingerprint") or manifest_fp != config_hash

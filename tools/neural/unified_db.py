@@ -34,6 +34,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 import torch
 
+from panel.compressibility import GAMMA_AIR, static_pressure_ratio
 from panel.neural import (
     compute_surface_loads_np,
     face_neighbors_k3,
@@ -51,7 +52,6 @@ _DEFAULT_SMOOTHING = load_rans_mesh_smoothing_config()
 UNIFIED_SCHEMA = "dpanel_p3_unified_cv5_v1"
 PROJECTION_VERSION_V3 = _DEFAULT_SMOOTHING.projection.projection_version
 RANS_DATASETS = ("blendednet", "double_delta", "optiwing3d", "mf_vortexnet")
-GAMMA_AIR = 1.4
 
 
 def cp_stagnation_isentropic(mach: float) -> float:
@@ -71,7 +71,7 @@ def local_mach_np(cp: np.ndarray, mach: float) -> np.ndarray:
         return np.zeros_like(cp_a)
     m2 = m * m
     gm1 = GAMMA_AIR - 1.0
-    p_ratio = np.maximum(1.0 + 0.5 * GAMMA_AIR * m2 * cp_a, 1e-6)
+    p_ratio = np.maximum(static_pressure_ratio(cp_a, m), 1e-6)
     m_loc2 = (2.0 / gm1) * ((1.0 + 0.5 * gm1 * m2) * (p_ratio ** (-gm1 / GAMMA_AIR)) - 1.0)
     return np.sqrt(np.maximum(m_loc2, 0.0))
 
@@ -273,7 +273,7 @@ def audit_raw_surface_and_reproject(
     # Thermodynamic & Re-scaled friction checks on RAW surface field.
     cp_st = cp_stagnation_isentropic(mach)
     stag_area_frac = float(sa_w[scp_w > (cp_st + 0.10)].sum() / atot)
-    vac_viol = bool(mach > 0.05 and float(np.min(1.0 + 0.5 * GAMMA_AIR * mach * mach * scp_w)) <= 0.0)
+    vac_viol = bool(mach > 0.05 and float(np.min(static_pressure_ratio(scp_w, mach))) <= 0.0)
     m_loc_raw = local_mach_np(scp_w, mach)
     sup_area_frac = float(sa_w[m_loc_raw >= 1.0].sum() / atot)
     q99_m_raw = weighted_quantile_np(m_loc_raw, sa_w, 0.99)
@@ -674,7 +674,7 @@ def _audit_tap_record(rec: dict) -> dict[str, object]:
     finite_ok = bool(np.isfinite(loads_rans).all() and (len(tcp) == 0 or np.isfinite(tcp).all()))
     cp_st = cp_stagnation_isentropic(m)
     stag_frac = float(np.mean(tcp > cp_st + 0.10)) if len(tcp) else 0.0
-    vac_viol = bool(m > 0.05 and len(tcp) and float(np.min(1.0 + 0.5 * GAMMA_AIR * m * m * tcp)) <= 0.0)
+    vac_viol = bool(m > 0.05 and len(tcp) and float(np.min(static_pressure_ratio(tcp, m))) <= 0.0)
     ml = local_mach_np(tcp, m) if len(tcp) else np.zeros(1)
     sup_frac = float(np.mean(ml >= 1.0)) if len(tcp) else 0.0
     q99_m = float(np.quantile(ml, 0.99)) if len(tcp) else 0.0

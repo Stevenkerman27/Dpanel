@@ -38,6 +38,10 @@ def test_root_cut_mirrors_only_available_downstream_facing_wall_edges():
     args = x, edges, normals, 3, partner
     np.testing.assert_array_equal(_root_cut(*args, set(), 1e-10), [5, 0, 2])
     assert _root_cut(*args, {5}, 1e-10) is None
+    straight = _root_cut(x, {(0, 3): [(0, 0, 3)]}, normals, 3, partner, set(), 1e-10)
+    # The shared centerline node alone joins the mirrored ends when both
+    # wall edges go straight to the symmetry plane.
+    np.testing.assert_array_equal(x[straight], x[[0]])
 
 
 def test_automatic_fin_rotation_preserves_pressure_and_free_wake():

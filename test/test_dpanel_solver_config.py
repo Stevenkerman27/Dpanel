@@ -309,7 +309,9 @@ def test_speedups_l2_skip_operator_cache_and_warm_vjp_accuracy():
             assert abs(ad[k] - fd[k]) / abs(fd[k]) < 1e-4
 
 
-def test_merge_worker_splits_zero_copy_and_shard_verification(tmp_path: Path):
+def test_merge_worker_splits_zero_copy_and_shard_verification(tmp_path: Path, monkeypatch):
+    from dataclasses import replace
+    from tools.neural import precompute_engine as pre
     from tools.neural.precompute_engine import AeroCaseSpec, merge_worker_splits, precompute_cases
     from tools.neural.training_common import _load_shards
 
@@ -334,11 +336,35 @@ def test_merge_worker_splits_zero_copy_and_shard_verification(tmp_path: Path):
     precompute_cases(specs_0, out_dir, "train_w0", dataset_config={"k": 1}, device="cpu", wake_mode="fixed", prefetch_workers=0)
     precompute_cases(specs_1, out_dir, "train_w1", dataset_config={"k": 1}, device="cpu", wake_mode="fixed", prefetch_workers=0)
 
+    shards = out_dir / "shards"
+    original = shards / "train_w0" / "shard_0000.pt"
+    inode = original.stat().st_ino
+    with pytest.raises(RuntimeError, match="planned cases"):
+        merge_worker_splits(out_dir, "train", 2, expected_cases={"g0_a4", "different"})
+    assert original.is_file()
+
+    def interrupt(*args, **kwargs):
+        raise OSError("interrupted before publication")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pre, "_write_index_atomic", interrupt)
+        with pytest.raises(OSError, match="interrupted"):
+            merge_worker_splits(out_dir, "train", 2)
+    assert original.stat().st_ino == inode
+    assert not (shards / "train").exists()
+
     summary = merge_worker_splits(out_dir, "train", 2)
     assert summary["merged_from_workers"] == 2
     assert summary["completed"] == 2
     assert not (out_dir / "shards" / "train_w0").exists()
     assert not (out_dir / "shards" / "train_w1").exists()
+    assert (shards / "train" / original.name).stat().st_ino == inode
+    policy = pre.precompute_config_fingerprint({"k": 1}, wake_mode="fixed")
+    assert pre.read_published_worker_split(out_dir, "train", expected_fp=policy, compute_vjp=False,
+                                           cases=specs_0 + specs_1) == summary
+    with pytest.raises(RuntimeError, match="Content mismatch"):
+        pre.read_published_worker_split(out_dir, "train", expected_fp=policy, compute_vjp=False,
+                                        cases=[replace(specs_0[0], alpha_deg=7.), *specs_1])
 
     recs, st = _load_shards(out_dir / "shards" / "train", only_converged=True, require_rans=False, return_stats=True)
     assert len(recs) == 2

@@ -27,6 +27,12 @@ import math
 import numpy as np
 
 MAX_SUBSONIC_MACH = 0.7
+GAMMA_AIR = 1.4
+
+
+def static_pressure_ratio(cp, mach, *, gamma: float = GAMMA_AIR):
+    """Unmodified p/p_inf from Cp. Accepts scalars, NumPy arrays or tensors."""
+    return 1.0 + (0.5 * gamma) * (mach * mach) * cp
 
 
 def validate_mach(mach: float = 0.0, *, max_mach: float = MAX_SUBSONIC_MACH) -> tuple[float, float]:

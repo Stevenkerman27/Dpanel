@@ -16,6 +16,7 @@ Supported datasets:
 """
 from __future__ import annotations
 
+from functools import partial
 import hashlib
 import json
 import math
@@ -851,7 +852,7 @@ def double_delta_mesh_fingerprint(
 def _load_or_extract_dd_mesh(
     cache_path: Path,
     vtu_path: Path,
-    bw2_frac: float,
+    _legacy_bw2_frac: float | None = None,
     *,
     mesh_fp: str,
     target_faces: int | None = None,
@@ -872,7 +873,7 @@ def _load_or_extract_dd_mesh(
                     return *result, {"face_component_id": d["face_component_id"], "source_key": key}
                 return result
     xyz, faces, meta = extract_double_delta_mesh_from_vtu(
-        surf["points"], surf["faces"], bw2_frac=bw2_frac, target_faces=target_faces,
+        surf["points"], surf["faces"], target_faces=target_faces,
         chord=chord, span=span, tip_clip=tip_clip, min_half_thickness_ratio=min_half_thickness_ratio,
         return_meta=True,
     )
@@ -883,6 +884,18 @@ def _load_or_extract_dd_mesh(
                         source_key=key, face_component_id=meta["face_component_id"])
     os.replace(tmp_path, cache_path)
     return (xyz, faces, meta) if return_meta else (xyz, faces)
+
+
+def double_delta_unique_rows(records):
+    """Keep the primary wall result for duplicate upstream AOA reruns."""
+    rows = {}
+    for row in records:
+        name = str(row["case_name"])
+        old = rows.get(name)
+        if old is None or (Path(old["surface_vtu"]).parent.name.endswith("AOA2")
+                           and not Path(row["surface_vtu"]).parent.name.endswith("AOA2")):
+            rows[name] = row
+    return list(rows.values())
 
 
 def build_double_delta_specs(
@@ -899,6 +912,7 @@ def build_double_delta_specs(
     max_count_step: int | None = None,
     max_cases: int = 0,
     max_geoms: int = 0,
+    case_filter: set[str] | None = None,
 ) -> tuple[list[AeroCaseSpec], dict[str, object]]:
     """Build ``AeroCaseSpec`` items for Double-Delta SU2 RANS (full Cp + Cf + integral loads).
 
@@ -928,49 +942,33 @@ def build_double_delta_specs(
         records = records[:max_cases]
 
     # Pick one representative VTU per geometry for deterministic mesh extraction.
-    first_vtu_by_geom: dict[str, tuple[Path, float]] = {}
+    first_vtu_by_geom: dict[str, Path] = {}
     for r in records:
         gn = str(r["geom_name"])
         if gn not in first_vtu_by_geom:
-            first_vtu_by_geom[gn] = (
-                extracted_root / str(r["surface_vtu"]),
-                float(r.get("design_vars", {}).get("BW2", 0.35)),
-            )
+            first_vtu_by_geom[gn] = extracted_root / str(r["surface_vtu"])
 
     # Deduplicate any duplicate upstream rerun folders (e.g. '13.0degAOA2' alongside '13.0degAOA'),
     # keeping the primary non-suffixed folder deterministically so every (geom, alpha) has one label.
-    dedup_records: list[dict] = []
-    seen_case_names: dict[str, int] = {}
-    n_dups = 0
-    for r in records:
-        cn_key = str(r["case_name"])
-        vtu_parent = Path(str(r["surface_vtu"])).parent.name
-        if cn_key not in seen_case_names:
-            seen_case_names[cn_key] = len(dedup_records)
-            dedup_records.append(r)
-        else:
-            n_dups += 1
-            prev_idx = seen_case_names[cn_key]
-            prev_parent = Path(str(dedup_records[prev_idx]["surface_vtu"])).parent.name
-            if prev_parent.endswith("AOA2") and not vtu_parent.endswith("AOA2"):
-                dedup_records[prev_idx] = r
+    dedup_records = double_delta_unique_rows(records)
+    n_dups = len(records) - len(dedup_records)
     records = dedup_records
 
     specs: list[AeroCaseSpec] = []
     loaders = {}
     for r in records:
+        name = f"dd_{split}_{r['case_name']}"
+        if case_filter is not None and name not in case_filter:
+            continue
         raw_gn = str(r["geom_name"])
         gname = f"dd_{raw_gn}"
         vtu_path = extracted_root / str(r["surface_vtu"])
-        ref_vtu, bw2 = first_vtu_by_geom[raw_gn]
-        cache_p = Path(mesh_cache_dir) / split / f"{raw_gn}.npz"
         lr = r["loads_rans"]
 
-        def _make_mesh_loader(cp=cache_p, rv=ref_vtu, bw=bw2):
-            return lambda: _load_or_extract_dd_mesh(
-                cp,
-                rv,
-                bw,
+        if gname not in loaders:
+            loaders[gname] = partial(
+                _load_or_extract_dd_mesh, Path(mesh_cache_dir) / split / f"{raw_gn}.npz",
+                first_vtu_by_geom[raw_gn],
                 mesh_fp=mesh_fp, return_meta=True,
                 target_faces=int(mesh_cfg["target_faces"]),
                 tip_clip=tip_clip,
@@ -984,7 +982,7 @@ def build_double_delta_specs(
             AeroCaseSpec(
                 dataset="double_delta",
                 split=split,
-                case_name=f"dd_{split}_{r['case_name']}",
+                case_name=name,
                 geom_name=gname,
                 alpha_deg=float(r["alpha_deg"]),
                 mach=float(r["mach"]),
@@ -995,7 +993,7 @@ def build_double_delta_specs(
                 symmetry=True,
                 loads_rans=(float(lr["CL"]), float(lr["CD"]), float(lr["CMy"])),
                 integral_mask=(True, True, True),
-                mesh_loader=loaders.setdefault(gname, _make_mesh_loader()),
+                mesh_loader=loaders[gname],
                 surface_loader=_make_surf_loader(),
                 surface_content_hash=file_sha256(vtu_path),
                 extra_meta={

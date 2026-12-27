@@ -64,6 +64,27 @@ def test_feature_dims_v4():
     assert feature_dims("v2") == (10, 15, 5)
 
 
+def test_fixed_teacher_checks_raw_pressure_separately_from_convergence():
+    from dataclasses import replace
+
+    from panel.neural.exact_bridge import panel_state_acceptance, panel_teacher_acceptance
+
+    mesh = _single_half_wing_mesh()
+    state = solve_multi(mesh, 4.0, mach=.25)
+    geom, outlet = extract_panel_outlet_from_state(mesh, state)
+    assert panel_teacher_acceptance(state, "fixed", geom, outlet, mach=.25)[:2] == (True, "fixed_completed")
+    cp = outlet.cp.clone()
+    cp[0, 0] = -100.  # finite and below the old |Cp| <= 500 numerical cutoff
+    altered = replace(outlet, cp=cp)
+    assert panel_state_acceptance(state, "fixed")[0]
+    ok, status, details = panel_teacher_acceptance(state, "fixed", geom, altered, mach=.25)
+    assert (ok, status) == (False, "fixed_nonphysical_pressure")
+    assert details["min_pressure_ratio"] == pytest.approx(-3.375)
+    assert details["nonpositive_pressure_area_fraction"] == pytest.approx(float(geom.areas[0, 0] / geom.areas.sum()))
+    # An explicitly incompressible teacher does not use compressible air pressure limits.
+    assert panel_teacher_acceptance(state, "fixed", geom, altered, mach=0.)[0]
+
+
 def _scale_shift_mesh(mesh, scale: float, shift=(0.0, 0.0, 0.0)):
     from dataclasses import replace
     sh = np.asarray(shift, dtype=np.float64)

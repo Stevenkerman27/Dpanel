@@ -16,7 +16,7 @@ import time
 import numpy as np
 import torch
 
-from panel.neural.exact_bridge import build_panel_mesh, panel_state_acceptance, solve_exact_panel_outlet
+from panel.neural.exact_bridge import build_panel_mesh, panel_state_acceptance, panel_teacher_acceptance, solve_exact_panel_outlet
 from panel.neural.features import build_derived_features, extract_mesh_wake_seam_meta
 from panel.neural.sensors import integrate_surface_loads, project_surface_rans_to_panel
 from panel.universal_mesher import mesh_exposed_skin
@@ -107,8 +107,11 @@ def _run(job):
             entry.update(mach=mach, reynolds=re, status=status)
             if not ok:
                 continue
-            if float(o.cp.abs().max()) > 500.:
-                raise ValueError('Panel pressure exceeds the precompute blow-up limit')
+            teacher_ok, teacher_status, quality = panel_teacher_acceptance(state, 'fixed', g, o, mach=mach)
+            entry.update(teacher_ok=teacher_ok, teacher_status=teacher_status,
+                         minimum_pressure_ratio=quality.get('min_pressure_ratio'))
+            if teacher_status == 'invalid_teacher_outlet':
+                continue  # preserve the case in the denominator; no finite field to compare
             gl = replace(g, **{key: value.to(g.centers.device)[None] for key, value in local.items()})
             old, new = (build_derived_features(geom, o, a, mach, re, feature_version='v5')
                         for geom in (g, gl))

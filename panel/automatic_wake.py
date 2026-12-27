@@ -51,7 +51,9 @@ def _root_cut(x, edges, normals, end, partner, excluded, tol):
     path = [end]
     while path[-1] in prev:
         path.append(prev[path[-1]])
-    return np.r_[partner[path[1:]], path[-2:0:-1]]
+    # For a direct cut, the second half has no interior nodes. An untyped empty
+    # slice promotes every vertex ID to float when concatenated.
+    return np.r_[partner[path[1:]], np.asarray(path[-2:0:-1], dtype=np.intp)]
 
 
 def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructured=False, partner=None):

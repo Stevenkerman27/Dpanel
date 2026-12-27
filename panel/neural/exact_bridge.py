@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 from ..automatic_wake import candidate_mesh
-from ..compressibility import gothert_alpha_deg, gothert_transform_mesh, validate_mach
+from ..compressibility import gothert_alpha_deg, gothert_transform_mesh, static_pressure_ratio, validate_mach
 from ..face_sensitivity import _prepare_operator_mesh, wall_coordinates
 from ..p1_assembly_torch import mesh_kernel
 from ..p1_cst_gradient import fixed_wake_geometry
@@ -152,6 +152,37 @@ def panel_state_acceptance(state: dict, wake_mode: str) -> tuple[bool, str, dict
         return valid, fw_status, details
 
     raise ValueError(f"Unsupported wake_mode {wake_mode!r}; expected 'fixed', 'free_filament', or 'free_sheet'")
+
+
+FIXED_TEACHER_FIELD_POLICY = "positive_absolute_pressure_v1"
+
+
+def panel_teacher_acceptance(
+    state: dict, wake_mode: str, geom: SurfaceGeometry, outlet: PanelOutlet, *, mach: float,
+) -> tuple[bool, str, dict[str, object]]:
+    """Check the field used as a teacher, independently of solver convergence.
+
+    Compressible Cp implies a static absolute pressure. Even an algebraically
+    converged solution cannot provide a physical pressure field at p <= 0.
+    This is not a shock-onset criterion or an incompressible pressure cutoff.
+    """
+    ok, status, details = panel_state_acceptance(state, wake_mode)
+    cp = outlet.cp[geom.valid]
+    if (not cp.numel() or not bool(torch.isfinite(cp).all())
+            or not bool(torch.isfinite(outlet.u_e[geom.valid]).all()) or outlet.phi is None
+            or not bool(torch.isfinite(outlet.phi[geom.valid]).all())):
+        return False, "invalid_teacher_outlet", details
+    if float(cp.abs().max()) > 500.0:  # keep the existing numerical blow-up check
+        return False, "invalid_teacher_outlet", details
+    if ok and wake_mode == "fixed" and mach > 0.0:
+        ratio = static_pressure_ratio(cp, mach)
+        outside = ratio <= 0.0
+        area = geom.areas[geom.valid]
+        details.update(field_policy=FIXED_TEACHER_FIELD_POLICY, min_pressure_ratio=float(ratio.min()),
+                       nonpositive_pressure_area_fraction=float(area[outside].sum() / area.sum()))
+        if bool(outside.any()):
+            return False, "fixed_nonphysical_pressure", details
+    return ok, status, details
 
 
 def build_panel_mesh(

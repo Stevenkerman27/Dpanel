@@ -14,7 +14,8 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-GAMMA_AIR = 1.4
+from ..compressibility import GAMMA_AIR, static_pressure_ratio
+
 FEATURE_SCHEMA_V2 = "dpanel_p3_features_v2"
 FEATURE_SCHEMA_V3 = "dpanel_p3_features_v3"
 FEATURE_SCHEMA_V4 = "dpanel_p3_features_v4"
@@ -531,7 +532,7 @@ def local_isentropic_mach(
     """Isentropic local Mach number ``M_loc(Cp, M_inf)`` with NaN-free smooth autograd."""
     m = mach[:, None] if mach.ndim == 1 else mach
     m2 = m * m
-    p_raw = 1.0 + 0.5 * gamma * m2 * cp
+    p_raw = static_pressure_ratio(cp, m, gamma=gamma)
     # Smooth lower floor prevents negative pressure ratio at extreme suction peaks.
     p_ratio = p_ratio_min + F.softplus((p_raw - p_ratio_min) / p_ratio_min) * p_ratio_min
     gm1 = gamma - 1.0
