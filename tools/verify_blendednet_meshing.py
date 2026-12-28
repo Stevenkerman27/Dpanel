@@ -157,7 +157,7 @@ def main():
     stage.add_argument('--mesh-only', action='store_true', help='Stop after wake initialization')
     stage.add_argument('--surface-only', action='store_true', help='Stop after surface mesh quality checks')
     parser.add_argument('--mmgs', help='Path to an MMGS executable for the offline trial')
-    parser.add_argument('--mmgs-metric', choices=('scalar', 'native-aniso'), default='scalar')
+    parser.add_argument('--mmgs-metric', choices=('directional', 'scalar', 'native-aniso'), default='directional')
     parser.add_argument('--no-root-bridge', action='store_true', help='Disable root bridge inference for this audit')
     parser.add_argument('--track1-features', action='store_true', help='Audit the v5 inputs on accepted fixed solves')
     parser.add_argument('--face-reference', type=Path, help='Use the measured face counts of this comparison report as targets')

@@ -7,19 +7,7 @@ import time
 from pathlib import Path
 
 import numpy as np
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import dijkstra
-
-
-def limit_size_gradient(raw, edges, lengths, slope):
-    """Largest field below `raw` with |h_i-h_j| <= slope*length on each edge."""
-    n = len(raw)
-    a, b = edges.T
-    cost = slope * lengths
-    graph = coo_matrix((np.r_[cost, cost, raw],
-                        (np.r_[a, b, np.full(n, n)], np.r_[b, a, np.arange(n)])),
-                       shape=(n+1, n+1)).tocsr()
-    return dijkstra(graph, indices=n)[:n]
+from panel.metric_skin import limit_size_gradient, read_medit, write_medit
 
 
 def _surface_size(x, f, area, goal):
@@ -39,45 +27,12 @@ def _surface_size(x, f, area, goal):
     return h, hausd, limit_size_gradient(np.clip(size, 0.18*h, 1.35*h), edges, lengths, 0.2)
 
 
-def _write_input(folder, x, f, size):
-    from panel.skin_mesh import _adjacency
-
-    seam = _adjacency(f)[0]
-    with (folder / 'input.mesh').open('w', encoding='ascii') as mesh:
-        mesh.write(f'MeshVersionFormatted 2\nDimension 3\nVertices\n{len(x)}\n')
-        np.savetxt(mesh, np.column_stack((x, np.zeros(len(x)))), fmt='%.17g %.17g %.17g %d')
-        mesh.write(f'Triangles\n{len(f)}\n')
-        np.savetxt(mesh, np.column_stack((f+1, np.ones(len(f), dtype=int))), fmt='%d')
-        if len(seam):
-            mesh.write(f'Edges\n{len(seam)}\n')
-            np.savetxt(mesh, np.column_stack((seam+1, np.ones(len(seam), dtype=int))), fmt='%d')
-            mesh.write(f'Ridges\n{len(seam)}\n')
-            np.savetxt(mesh, np.arange(1, len(seam)+1), fmt='%d')
-        mesh.write('End\n')
-    if size is not None:
-        with (folder / 'size.sol').open('w', encoding='ascii') as sol:
-            sol.write(f'MeshVersionFormatted 2\nDimension 3\nSolAtVertices\n{len(x)}\n1 1\n')
-            np.savetxt(sol, size, fmt='%.17g')
-            sol.write('End\n')
-
-
-def _read_output(path):
-    """Read the two needed blocks of MMGS's ASCII Medit output."""
-    def block(lines, name, dtype):
-        for i, line in enumerate(lines):
-            fields = line.split()
-            if fields and fields[0] == name:
-                remaining = (s for s in lines[i+1:] if s.strip() and not s.lstrip().startswith('#'))
-                count = int(fields[1] if len(fields) == 2 else next(remaining))
-                return np.loadtxt(remaining, dtype=dtype, usecols=(0, 1, 2), max_rows=count, ndmin=2)
-        raise ValueError(f'MMGS output is missing {name}')
-
-    lines = path.read_text(encoding='ascii').splitlines()
-    return block(lines, 'Vertices', float), block(lines, 'Triangles', np.int64) - 1
-
-
 def remesh_skin(x, f, goal, signature, *, executable, scratch, metric='scalar', **_):
     """One native adaptation from the dense reference; no production fallback."""
+    if metric == 'directional':
+        from panel.metric_skin import remesh_skin as directional
+        return directional(x, f, goal, signature, executable=executable, scratch=scratch)
+
     from panel.skin_mesh import _adjacency, _measures, _validate, smooth_patches
 
     area, volume = _measures(x, f)
@@ -94,7 +49,7 @@ def remesh_skin(x, f, goal, signature, *, executable, scratch, metric='scalar', 
     metric_s = time.perf_counter() - start
     with tempfile.TemporaryDirectory(prefix='mmgs-', dir=scratch) as directory:
         folder = Path(directory)
-        _write_input(folder, x, f, size)
+        write_medit(folder, x, f, size)
         start = time.perf_counter()
         proc = subprocess.run([executable, '-in', 'input.mesh', *metric_args,
                                '-out', 'output.mesh', '-hgrad', '1.2', '-hausd', str(hausd),
@@ -103,7 +58,7 @@ def remesh_skin(x, f, goal, signature, *, executable, scratch, metric='scalar', 
         native_s = time.perf_counter() - start
         if proc.returncode or not (folder / 'output.mesh').is_file():
             raise ValueError(f'MMGS exit {proc.returncode}: {proc.stdout[-1100:]} {proc.stderr[-1100:]}')
-        p, g = _read_output(folder / 'output.mesh')
+        p, g = read_medit(folder / 'output.mesh')
     boundary = np.unique(_adjacency(g)[0])
     seam_drift = float(np.max(np.abs(p[boundary, 1]), initial=0.))
     if seam_drift > hausd:
