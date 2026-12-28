@@ -1098,9 +1098,10 @@ def _single_strip_aft_ridge(x, faces, edge_table, positive_chains, chord, tol, m
         xc = (p[:, 0] + (q[:, 0] - p[:, 0]) * (y-p[:, 1])/(q[:, 1]-p[:, 1])).reshape(-1, 2)
         xc.sort(axis=1)
         breaks = np.unique(xc)
-        gaps = np.diff(breaks) > .002 * chord
-        mids = .5 * (breaks[:-1] + breaks[1:])[gaps]
-        if not len(mids) or np.any(((xc[:, :1] < mids) & (mids < xc[:, 1:])).sum(axis=0) != 2):
+        widths = np.diff(breaks)
+        mids = .5 * (breaks[:-1] + breaks[1:])
+        count = ((xc[:, :1] < mids) & (mids < xc[:, 1:])).sum(axis=0)
+        if not len(mids) or widths[count != 2].sum() > .025 * widths.sum():
             return None
 
     def aft_at(y):
@@ -1115,8 +1116,25 @@ def _single_strip_aft_ridge(x, faces, edge_table, positive_chains, chord, tol, m
         return aft
 
     v = np.unique(edges)
+    # Arc distance to the projected rim, rather than a chordwise difference
+    # at equal y: a very steep swept edge would otherwise have an almost
+    # zero-width acceptance corridor in its actual normal direction.
+    y_rim = np.unique(np.r_[x[v, 1], .5*(a[:, 1]+b[:, 1])])
+    rim_xy = np.column_stack((aft_at(y_rim), y_rim))
+    rim_vec = np.diff(rim_xy, axis=0)
+    rim_len2 = np.einsum('ij,ij->i', rim_vec, rim_vec)
+
+    def rim_distance(p):
+        from scipy.spatial import cKDTree
+
+        _, idx = cKDTree(rim_xy).query(p, k=min(8, len(rim_xy)))
+        ie = np.clip(np.concatenate((idx-1, idx), axis=1), 0, len(rim_vec)-1)
+        r = p[:, None, :] - rim_xy[ie]
+        t = np.clip(np.einsum('mki,mki->mk', r, rim_vec[ie])/rim_len2[ie], 0., 1.)
+        return np.linalg.norm(r - t[..., None]*rim_vec[ie], axis=2).min(axis=1)
+
     v_gap = np.full(len(x), np.inf)
-    v_gap[v] = np.maximum(0., aft_at(x[v, 1])-x[v, 0])
+    v_gap[v] = rim_distance(x[v, :2])
     # Only continuations within the actual aft envelope can replace a root
     # bridge. A shortcut across the rounded afterbody is never an aft rim.
     rim_tol = .018 * chord
@@ -1125,7 +1143,7 @@ def _single_strip_aft_ridge(x, faces, edge_table, positive_chains, chord, tol, m
     if not len(e):
         return None
     mid = .5 * (x[e[:, 0]] + x[e[:, 1]])
-    mid_gap = np.maximum(0., aft_at(mid[:, 1])-mid[:, 0])
+    mid_gap = rim_distance(mid[:, :2])
     length = np.linalg.norm(x[e[:, 1]]-x[e[:, 0]], axis=1)
     span_step = np.abs(x[e[:, 1], 1] - x[e[:, 0], 1])
     good = (mid_gap <= rim_tol) & (span_step > tol) & (span_step >= min_downstream * length)
@@ -1140,7 +1158,7 @@ def _single_strip_aft_ridge(x, faces, edge_table, positive_chains, chord, tol, m
     roots = np.unique(e[np.abs(x[e[:, 0], 1]) <= tol, 0])
     if not len(roots):
         return None
-    root = roots[np.argmin(v_gap[roots])]
+    root = roots[np.argmax(x[roots, 0])]
     tip = int(e[supported, 1][np.argmax(x[e[supported, 1], 1])])
     cost = length * (1. + 3. * np.maximum(mid_gap, v_gap[e].max(axis=1))/rim_tol + 2. * ~supported)
     graph = coo_matrix((cost, (e[:, 0], e[:, 1])), shape=(len(x), len(x))).tocsr()

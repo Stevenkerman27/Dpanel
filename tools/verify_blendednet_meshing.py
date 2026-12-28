@@ -66,7 +66,6 @@ def _run(task):
                       p95_area_jump=quality['p95_area_jump'], pass_count=1+len(meta['rejected_passes']),
                       le_error_p95_pct=100*float(np.percentile(le_delta, 95)),
                       le_error_max_pct=100*float(np.max(le_delta)),
-                      chord_error_splits=meta.get('chord_error_splits', 0),
                       thin_base_contractions=meta['thin_base_contractions'], rejected=meta['rejected_passes'])
         stage = 'wake'
         wake._deflect_wake_clear_of_walls = trace_deflect
