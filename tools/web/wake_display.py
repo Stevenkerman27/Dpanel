@@ -31,7 +31,7 @@ def _clip_polyline_pos_y(pts: np.ndarray, *, tol: float = 1e-6) -> list[np.ndarr
                 out.append(np.asarray(cur, dtype=np.float64))
             cur = []
         elif not a_in and b_in:
-            t = float(a[1]) / max(float(a[1] - b[1]), 1e-30)
+            t = -float(a[1]) / max(float(b[1] - a[1]), 1e-30)
             mid = a + t * (b - a)
             mid[1] = 0.0
             cur = [mid, b]
@@ -100,6 +100,9 @@ def extract_wake_display_overlay(
                 segs = _clip_polyline_pos_y(arr) if only_pos_y else [arr]
                 for seg in segs:
                     if len(seg) >= 2:
+                        if only_pos_y:
+                            seg = seg.copy()
+                            seg[(seg[:, 1] >= -1e-5 * c_ref) & (seg[:, 1] < 0.0), 1] = 0.0
                         trailing_edges.append(
                             {
                                 "group": g_name,
@@ -122,8 +125,9 @@ def extract_wake_display_overlay(
                 frac = max_len / np.maximum(dx[over], 1e-12)
                 wxyz[over] = p_att[over] + frac[:, None] * (wxyz[over] - p_att[over])
         if only_pos_y:
-            y_avg = wxyz[wf_raw, 1].mean(axis=1)
-            keep = y_avg >= -1e-6
+            wxyz[(wxyz[:, 1] >= -1e-5 * c_ref) & (wxyz[:, 1] < 0.0), 1] = 0.0
+            y_min = wxyz[wf_raw, 1].min(axis=1)
+            keep = y_min >= -1e-5 * c_ref
             if not np.any(keep):
                 continue
             wf_k = wf_raw[keep]

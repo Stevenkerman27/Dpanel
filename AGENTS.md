@@ -9,6 +9,7 @@ git地址为https://github.com/Stevenkerman27/Dpanel.git，使用192.168.3.43:78
 - **小步提交。** 每完成一个可验证闭环立即 commit 到本地 `master`，不得在工作区跨周累积大量未提交改动。
 - **主动维护状态。** 每轮工作结束时更新 `STATUS.md`（已完成、当前阻塞、下一步）与 `docs/ROADMAP_P1.md` 任务勾选状态，优先完成可验收闭环。
 - **单一环境。** 全项目只维护一个 Python 环境：`C:/Users/zyx20/anaconda3/envs/myml/python.exe`（Python 3.13 + torch 2.13 cu132 + numpy/scipy/meshio/pytest + Gmsh 4.15.2）。OpenVSP 不装包，用 `PYTHONPATH=D:/3D/Projects/OpenVSP-3.57.1-win64/python/openvsp` 指向安装目录（CLI 基准传 `--vsp-root D:/3D/Projects/OpenVSP-3.57.1-win64`）。仓库内不再新建 `.conda_env` 之类的环境副本。
+- **命令超时** 所有命令必须包含合理的超时，禁止死等
 
 ## 工程优先与收敛分级准则（强制执行）
 

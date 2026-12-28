@@ -385,7 +385,7 @@ def _closest_point_on_triangle(p, a, b, c):
     return a + (vb * denom) * ab + (vc * denom) * ac
 
 
-def _gpu_reproject_vertices_guarded(p, g, x0, f0, h, *, mask_v=None):
+def _gpu_reproject_vertices_guarded(p, g, x0, f0, h, *, mask_v=None, outward_only=True):
     """GPU AABB candidate selection + vectorized FP64 Voronoi surface reprojection."""
     import torch
 
@@ -413,6 +413,7 @@ def _gpu_reproject_vertices_guarded(p, g, x0, f0, h, *, mask_v=None):
     with torch.no_grad():
         bmin = torch.as_tensor(t_ref.min(axis=1), dtype=torch.float32, device=dev)
         bmax = torch.as_tensor(t_ref.max(axis=1), dtype=torch.float32, device=dev)
+        cref = torch.as_tensor(t_ref.mean(axis=1), dtype=torch.float32, device=dev)
         nt = torch.as_tensor(n_ref, dtype=torch.float32, device=dev)
         cand_idx = np.empty((len(q_ids), k_top), dtype=np.int64)
         cand_ok = np.empty((len(q_ids), k_top), dtype=bool)
@@ -421,7 +422,11 @@ def _gpu_reproject_vertices_guarded(p, g, x0, f0, h, *, mask_v=None):
             pq = torch.as_tensor(p_out[q_ids[s:e]], dtype=torch.float32, device=dev)
             vq = torch.as_tensor(vn[q_ids[s:e]], dtype=torch.float32, device=dev)
             dl = torch.clamp(bmin[None] - pq[:, None], min=0.0) + torch.clamp(pq[:, None] - bmax[None], min=0.0)
-            d2 = torch.where((vq @ nt.T) > 0.35, (dl * dl).sum(dim=-1), torch.full((e - s, len(t_ref)), 1e10, device=dev))
+            d2 = torch.where(
+                (vq @ nt.T) > 0.20,
+                (dl * dl).sum(dim=-1) + 1e-4 * ((pq[:, None] - cref[None]) ** 2).sum(dim=-1),
+                torch.full((e - s, len(t_ref)), 1e10, device=dev),
+            )
             vals, idx = torch.topk(d2, k=k_top, dim=1, largest=False)
             cand_idx[s:e] = idx.cpu().numpy()
             cand_ok[s:e] = (vals < 1e9).cpu().numpy()
@@ -473,7 +478,12 @@ def _gpu_reproject_vertices_guarded(p, g, x0, f0, h, *, mask_v=None):
     for qi, vid in enumerate(q_ids):
         bp_i = best_pts[qi]
         bd2 = float(best_d2[qi])
-        if bp_i[1] <= 1e-6 * h or bd2 > max_d2 or bd2 < 1e-18:
+        if (
+            bp_i[1] <= 1e-6 * h
+            or bd2 > max_d2
+            or bd2 < 1e-18
+            or (outward_only and float((bp_i - p_out[vid]) @ vn[vid]) < 0.0)
+        ):
             continue
         inc = fans[int(vid)]
         if not inc:
@@ -933,10 +943,37 @@ def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget, *, turn_deg=13.0):
                 hp = torch.zeros(b_sz, dtype=torch.bool, device=dev)
                 if len(ci) > 0:
                     qc, bc, e3c, epc, lc = qb[ci], bv[ci], e3[ci], ep[ci], lb[ci]
-                    k_c = min(128, int(len(c0)))
+                    k_c = min(160, int(len(c0)))
                     d2k, ik = torch.topk(d2[ci], k=k_c, largest=False, dim=1)
                     ck, nk, tk, nsk = c0[ik], n0[ik], t0[ik], ns_t[ik]
                     ab = (nk * bc[:, None, :]).sum(dim=-1)
+                    # Exact GPU transverse-plane intersection of reference triangles with (x - qc) . e3c = 0.
+                    sd_pl = ((tk - qc[:, None, None, :]) * e3c[:, None, None, :]).sum(dim=-1)
+                    best_sc = torch.full((len(ci),), -1e20, device=dev)
+                    best_pt = qc.clone()
+                    found_pl = torch.zeros((len(ci),), dtype=torch.bool, device=dev)
+                    lc_safe = lc[:, None].clamp_min(1e-6)
+                    for e_a, e_b in ((0, 1), (1, 2), (2, 0)):
+                        da_e, db_e = sd_pl[:, :, e_a], sd_pl[:, :, e_b]
+                        cr_m = ((da_e <= 0.0) & (db_e >= 0.0)) | ((da_e >= 0.0) & (db_e <= 0.0))
+                        denom_e = da_e - db_e
+                        t_e = torch.where(
+                            denom_e.abs() > 1e-12,
+                            da_e / torch.where(denom_e.abs() > 1e-12, denom_e, torch.ones_like(denom_e)),
+                            torch.full_like(da_e, 0.5),
+                        ).clamp(0.0, 1.0)
+                        p_int = tk[:, :, e_a, :] + t_e.unsqueeze(-1) * (tk[:, :, e_b, :] - tk[:, :, e_a, :])
+                        rel = p_int - qc[:, None, :]
+                        r2_pl = (rel * rel).sum(dim=-1)
+                        val_m = cr_m & nsk & (ab > 0.22) & (r2_pl < (1.05 * lc[:, None]) ** 2)
+                        sc_p = (rel * bc[:, None, :]).sum(dim=-1) - 0.15 * ((rel * epc[:, None, :]).sum(dim=-1).pow(2)) / lc_safe
+                        sc_p = torch.where(val_m, sc_p, torch.full_like(sc_p, -1e20))
+                        mx_sc, mx_j = sc_p.max(dim=1)
+                        imp = mx_sc > best_sc
+                        best_sc = torch.where(imp, mx_sc, best_sc)
+                        best_pt = torch.where(imp[:, None], p_int[torch.arange(len(ci), device=dev), mx_j], best_pt)
+                        found_pl |= val_m.any(dim=1)
+                    # Fallback to ray-hit only when no transverse-plane crossing edge hits.
                     sl = (
                         nsk
                         & (d2k < (0.85 * lc[:, None]) ** 2)
@@ -973,8 +1010,9 @@ def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget, *, turn_deg=13.0):
                     )
                     ah = ht.any(dim=1)
                     tb = th.gather(1, torch.where(ht, th, torch.full_like(th, -1e20)).argmax(dim=1)[:, None]).squeeze(1)
-                    ap[ci] = torch.where(ah[:, None], sa + tb[:, None] * bc, sa)
-                    hp[ci] = hs | ah
+                    fb_pt = torch.where(ah[:, None], sa + tb[:, None] * bc, sa)
+                    ap[ci] = torch.where(found_pl[:, None], best_pt, fb_pt)
+                    hp[ci] = found_pl | hs | ah
                 rs_o[s:e] = sc.cpu().numpy()
                 sv_o[s:e] = (ns * ep).sum(dim=1).cpu().numpy()
                 bv_o[s:e] = bv.cpu().numpy()
@@ -1153,8 +1191,9 @@ def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget, *, turn_deg=13.0):
                     pn = 0.5 * pn + 0.5 * cla[i]
                 disp = pn - cla[i]
                 dl = float(np.linalg.norm(disp))
-                if dl > 0.45 * el:
-                    pn = cla[i] + (0.45 * el / dl) * disp
+                max_dl = max(0.85 * el, 0.85 * float(clba[i]))
+                if dl > max_dl:
+                    pn = cla[i] + (max_dl / dl) * disp
                 if abs(pc[ek[0], 1]) <= yt and abs(pc[ek[1], 1]) <= yt:
                     pn[1] = 0.0
                 elif pn[1] <= yt:
@@ -1173,7 +1212,11 @@ def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget, *, turn_deg=13.0):
             te = pe[gcut]
             ne = np.cross(te[:, 1] - te[:, 0], te[:, 2] - te[:, 0])
             ae = np.linalg.norm(ne, axis=1)
-            bad_f = (ae <= 0.18 * al) | ((ne * nl).sum(axis=1) <= 0.28 * ae * al)
+            bad_f = (
+                (ae <= 0.18 * al)
+                | ((ne * nl).sum(axis=1) <= 0.28 * ae * al)
+                | (_face_ar(te) > np.maximum(9.0, 1.45 * _face_ar(tl)))
+            )
             if np.any(bad_f):
                 bad_v = np.unique(gcut[bad_f])
                 pe[bad_v] = pl[bad_v]
@@ -1182,7 +1225,7 @@ def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget, *, turn_deg=13.0):
             gc = flip_ridge_diagonals(pc, gcut, on_r, np.concatenate([sv, np.zeros(len(cpj), dtype=np.float64)]))
 
         # Step C: 2-pass stretched ridge-edge midpoint bisection using local edge scale lb.
-        ar_bisect = 4.0 / math.sqrt(3.0)
+        ar_bisect = 5.0 / math.sqrt(3.0)
         for _ in range(2):
             hi = np.flatnonzero(_face_ar(pc[gc]) > ar_bisect)
             if not len(hi):
@@ -1284,9 +1327,9 @@ def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget, *, turn_deg=13.0):
                         fe.add((u_i, v_i) if u_i < v_i else (v_i, u_i))
             return fe, oc, (r_mask | oc)
 
-        for d_pass in range(3):
+        for d_pass in range(4):
             feat_e, on_crease, on_feat = _feature_sets(pc, gc, on_r)
-            if d_pass < 2:
+            if d_pass < 3:
                 la_d = np.zeros(len(pc), dtype=np.float64)
                 lc_d = np.zeros(len(pc), dtype=np.float64)
                 for ue_d, ve_d in ((gc[:, 0], gc[:, 1]), (gc[:, 1], gc[:, 2]), (gc[:, 2], gc[:, 0])):
@@ -1303,7 +1346,7 @@ def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget, *, turn_deg=13.0):
                     fans_d[int(t_i[1])].add(fi)
                     fans_d[int(t_i[2])].add(fi)
                 cand_col = []
-                for fi in np.flatnonzero(ars0 > 2.75):
+                for fi in np.flatnonzero(ars0 > 2.48):
                     a_i, b_i, c_i = int(gc[fi, 0]), int(gc[fi, 1]), int(gc[fi, 2])
                     for u_i, v_i in ((a_i, b_i), (b_i, c_i), (c_i, a_i)):
                         ek = (u_i, v_i) if u_i < v_i else (v_i, u_i)
@@ -1314,7 +1357,7 @@ def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget, *, turn_deg=13.0):
                         ):
                             continue
                         el_d = float(np.linalg.norm(pc[v_i] - pc[u_i]))
-                        if el_d < 0.52 * min(float(lb_d[u_i]), float(lb_d[v_i])):
+                        if el_d < 0.58 * min(float(lb_d[u_i]), float(lb_d[v_i])):
                             cand_col.append((el_d, ek[0], ek[1]))
                 if cand_col:
                     cand_col.sort()
@@ -1355,7 +1398,7 @@ def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget, *, turn_deg=13.0):
                             or np.any((av * n_all[aff]).sum(axis=1) <= 0.45 * nn * n_len[aff])
                         ):
                             continue
-                        if float(_face_ar(z).max()) > max(3.0, float(ars0[aff].max()) * 0.94):
+                        if float(_face_ar(z).max()) > max(2.65, float(ars0[aff].max()) * 0.94):
                             continue
                         parent[v_i] = u_i
                         pw[u_i] = tgt
@@ -1388,7 +1431,7 @@ def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget, *, turn_deg=13.0):
             sm = ~on_crease
             p_prev = pc.copy()
             p_rel = _harmonic_tangential_relax(pc, gc, sm, alpha=0.35, y0_tol=yt)
-            p_rel = _gpu_reproject_vertices_guarded(p_rel, gc, x0, f0, h, mask_v=sm)
+            p_rel = _gpu_reproject_vertices_guarded(p_rel, gc, x0, f0, h, mask_v=sm, outward_only=True)
             ps, ok_m = _rollback_self_intersections(p_rel, p_prev, gc)
             if ok_m:
                 pc = ps
@@ -1410,7 +1453,7 @@ def _align_and_refine_curved_ridges(p, g, x0, f0, h, budget, *, turn_deg=13.0):
                 if not (u1 == v2 and v1 == u2) or w1 == w2:
                     continue
                 om = max(float(ars[f1]), float(ars[f2]))
-                if om <= 2.00 or float(nrc[f1] @ nrc[f2]) < cos_feat:
+                if om <= 1.85 or float(nrc[f1] @ nrc[f2]) < cos_feat:
                     continue
                 nt = np.array([[pc[w1], pc[u1], pc[w2]], [pc[w2], pc[v1], pc[w1]]])
                 t1 = np.cross(nt[0, 1] - nt[0, 0], nt[0, 2] - nt[0, 0])
@@ -1452,11 +1495,11 @@ def _remesh(x, f, goal, h, *, conservative, base_target, retain_vertices=False):
     # At coarse budgets reserve shape fidelity over planar regularity. Scale
     # with the requested relative edge length, not a body name or chord.
     coarse = np.clip(np.sqrt(base_target / goal), 1., 1.3) if conservative else 1.
-    intermediate = round((2.25 if conservative else 1.85) * goal)
+    intermediate = round((2.55 if conservative else 2.25) * goal)
     if len(f) > intermediate:
         ms.meshing_decimation_quadric_edge_collapse(
             targetfacenum=intermediate, preservetopology=True, preservenormal=True,
-            planarquadric=True, planarweight=.003 / coarse**2 if conservative else .005, boundaryweight=30.,
+            planarquadric=True, planarweight=.002 / coarse**2 if conservative else .0025, boundaryweight=50.,
             qualitythr=.3, preserveboundary=False, optimalplacement=not retain_vertices,
             qualityweight=False, autoclean=True, selected=False)
     # Nearest-surface reprojection can jump to the opposite side of a
@@ -1465,8 +1508,8 @@ def _remesh(x, f, goal, h, *, conservative, base_target, retain_vertices=False):
         checksurfdist=True, reprojectflag=False, adaptive=False, selectedonly=False,
         splitflag=True, collapseflag=True, swapflag=True, smoothflag=not conservative,
         iterations=5, targetlen=ml.PureValue((.85 * coarse if conservative else .88) * h),
-        featuredeg=52. if conservative else 50.,
-        maxsurfdist=ml.PureValue((.02 / coarse if conservative else .022) * h))
+        featuredeg=46. if conservative else 44.,
+        maxsurfdist=ml.PureValue((.018 / coarse if conservative else .019) * h))
     out = ms.current_mesh()
     return out.vertex_matrix(), out.face_matrix().astype(np.int64)
 
@@ -1523,11 +1566,13 @@ def _clean_needles(p, g, h, *, refined):
     p, g = _finish_half(p, g, h)
     scale = dict(h_min_collapse=.05 * h, y0_tol=1e-9 * h, h_base=h)
     p, g = _collapse_half_slivers_safe(p, g, **scale, ar_trigger=15.)
-    if compute_mesh_quality_metrics(p, g)["max_ar"] > 30.:
+    q_c1 = compute_mesh_quality_metrics(p, g)
+    if q_c1["max_ar"] > 30. or q_c1["pct_ar_gt_15"] >= 0.20:
         p, g = _eliminate_obtuse_half_slivers(p, g, **scale, smooth_iters=0, ar_thresh=18.)
     # On the final, finer pass only, resolve remaining sub-cell boundary
     # triangles. Reject any resulting change in open loops or volume below.
-    if refined and compute_mesh_quality_metrics(p, g)["max_ar"] > 30.:
+    q_c2 = compute_mesh_quality_metrics(p, g)
+    if refined and (q_c2["max_ar"] > 30. or q_c2["pct_ar_gt_15"] >= 0.20):
         p[p[:, 1] < .02 * h, 1] = 0.
         p, g = _finish_half(p, g, h)
         p, g = _eliminate_obtuse_half_slivers(
@@ -1635,7 +1680,7 @@ def _resolve_thin_bases(p, g, h, *, cavity_faces=None):
     return p, g
 
 
-def remesh_skin(x, f, goal, signature, *, base_target, turn_deg=13.0):
+def remesh_skin(x, f, goal, signature, *, base_target, turn_deg=13.0, flat_coarsen_factor=None):
     """Adapt the actual wall with GPU crest-line leading-edge alignment and safe fallbacks."""
     from .mesh_quality import compute_mesh_quality_metrics
 
@@ -1660,6 +1705,10 @@ def remesh_skin(x, f, goal, signature, *, base_target, turn_deg=13.0):
                 p, g = _remesh(x0, f0, budget, h, conservative=conservative, base_target=base_target,
                                retain_vertices=retain_vertices)
                 p, g = _finish_half(p, g, h)
+                p_up = _gpu_reproject_vertices_guarded(p, g, x0, f0, h, outward_only=True)
+                p_up, ok_up = _rollback_self_intersections(p_up, p, g)
+                if ok_up:
+                    p = p_up
                 if conformal_le:
                     if _has_self_intersections(p, g):
                         raise ValueError("Self-intersection before crest alignment")
@@ -1688,7 +1737,8 @@ def remesh_skin(x, f, goal, signature, *, base_target, turn_deg=13.0):
             merged = n_before - len(p)
             if merged:
                 p, g, stats, ratios = _validate(p, g, h, signature, area, volume)
-            if compute_mesh_quality_metrics(p, g)["max_ar"] > 30.:
+            q_chk = compute_mesh_quality_metrics(p, g)
+            if q_chk["max_ar"] > 30. or q_chk["pct_ar_gt_15"] >= 0.20:
                 p, g = _clean_needles(p, g, h_res, refined=(budget > goal or conformal_le))
                 p, g, stats, ratios = _validate(p, g, h, signature, area, volume)
                 if compute_mesh_quality_metrics(p, g)["max_ar"] > 30.:

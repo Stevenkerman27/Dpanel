@@ -17,14 +17,15 @@ def _local_bridge(x, proposal, chord, *, symmetric_root=False):
     joined, first, length = proposal
     p = x[joined[first:first+length+1]]
     span = max(p[-1, 1] - p[0, 1], 1e-9)
+    base_gap = span if symmetric_root else max(span, float(np.linalg.norm(p[-1] - p[0])))
     lateral = p[:, [0, 2]]
     ends = lateral[[0, -1]]
     detour = max((lateral.max(0) - ends.max(0)).max(), (ends.min(0) - lateral.min(0)).max())
     arc_lim = 2.6 if symmetric_root else 2.2
     detour_lim = 0.90 if symmetric_root else 0.65
     chord_fac = 0.35 if symmetric_root else 0.25
-    return (np.linalg.norm(np.diff(p, axis=0), axis=1).sum() <= arc_lim * span
-            and detour <= detour_lim * max(span, chord_fac * chord))
+    return (np.linalg.norm(np.diff(p, axis=0), axis=1).sum() <= arc_lim * base_gap
+            and detour <= detour_lim * max(base_gap, chord_fac * chord))
 
 
 def _root_cut(x, edges, normals, end, partner, excluded, tol):
@@ -109,8 +110,9 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
                 non_fin_faces = faces[body_f_mask][~is_vert_fin_face]
                 non_fin_v = set(int(v) for v in non_fin_faces.ravel())
                 fin_only_v = {int(v) for v in fin_faces.ravel() if int(v) not in non_fin_v}
-            y_lo_b = -tol if sym_half else float(x[start, 1]) - 0.15 * y_span_loc
-            y_hi_b = float(x[end, 1]) + 0.15 * y_span_loc
+            y_pad_b = 0.15 * y_span_loc if sym_half else max(0.15 * y_span_loc, 0.06 * chord_check)
+            y_lo_b = -tol if sym_half else float(x[start, 1]) - y_pad_b
+            y_hi_b = float(x[end, 1]) + y_pad_b
             corr_mask = (labels == body_lbl) & (x[:, 1] >= y_lo_b) & (x[:, 1] <= y_hi_b)
             corr_non_fin = corr_mask & (np.abs(x[:, 2] - z_mid_t) <= 0.45 * c_est)
             x_body_max = float(np.max(x[corr_non_fin, 0])) if np.any(corr_non_fin) else (
@@ -301,7 +303,8 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
     x_root_max_dp = max(float(x[start, 0]), float(x[end, 0]))
     z_mid_dp = 0.5 * (float(x[start, 2]) + float(x[end, 2]))
     w_dp = max(y_span_dp, 0.45 * float(np.ptp(x[labels == labels[start], 2])) * 0.25)
-    body_corr_dp = (labels == labels[start]) & (x[:, 1] >= x[start, 1] - 0.15 * y_span_dp) & (x[:, 1] <= x[end, 1] + 0.15 * y_span_dp)
+    y_pad_dp = max(0.15 * y_span_dp, 0.06 * (float(chord) if chord is not None else w_dp))
+    body_corr_dp = (labels == labels[start]) & (x[:, 1] >= x[start, 1] - y_pad_dp) & (x[:, 1] <= x[end, 1] + y_pad_dp)
     x_body_max_dp = float(np.max(x[body_corr_dp, 0])) if np.any(body_corr_dp) else x_root_max_dp
     is_through_body_dp = allow_unstructured and (x_body_max_dp > x_root_max_dp + 0.95 * w_dp)
     x_lo_dp = x_root_min_dp - 0.35 * w_dp
@@ -1021,9 +1024,20 @@ def _spanwise_continuations(x, fragments, chord):
             if not (0. < delta[1] < .70 * chord and dx < .85 * chord and dz < .32 * chord):
                 continue
             distance = float(np.linalg.norm(delta))
-            # A path on the skin cannot be shorter than the straight gap.
+            # A path on the skin cannot be shorter than the straight gap; also allow
+            # collinear T-junction continuation across thin vertical pylons/fins (dy -> 0).
             if distance <= 2.2 * dy:
                 candidates.append((distance, ka, kb))
+            elif distance <= 0.22 * chord and dz <= 0.12 * chord:
+                va = x[a[-1]] - x[a[0]]
+                vb = x[b[-1]] - x[b[0]]
+                la = float(np.linalg.norm(va))
+                lb = float(np.linalg.norm(vb))
+                if la > 1e-12 and lb > 1e-12 and float(np.dot(va, vb) / (la * lb)) > 0.70:
+                    slope_a = float(va[0]) / max(float(va[1]), 1e-12) if abs(float(va[1])) > 1e-12 else 0.0
+                    dx_extrap = abs(float(delta[0]) - slope_a * float(delta[1]))
+                    if dx_extrap <= 0.06 * chord:
+                        candidates.append((distance, ka, kb))
     outgoing, incoming = set(), set()
     for _, ka, kb in sorted(candidates):
         if ka not in outgoing and kb not in incoming:
@@ -1085,7 +1099,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     v_half_in: int | None = None
     f_half_in: int | None = None
     if symmetry:
-        sym_tol = max(1e-7 * float(reference_chord), 1e-8 * max(float(np.ptp(x, axis=0).max()), 1.0))
+        sym_tol = max(1e-7 * float(reference_chord), 1e-8 * max(float(np.ptp(x, axis=0).max()), 1e-30))
         if float(x[:, 1].min()) >= -sym_tol and float(x[:, 1].max()) > sym_tol:
             et_init = _edge_table(f)
             open_init = [ek for ek, pr in et_init.items() if len(pr) == 1]
@@ -1133,7 +1147,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     seg_data = _build_declared_te_segments(declared_te_polylines) if declared_te_polylines is not None else None
     auto_mode = bool(seg_data is not None or unstructured_auto_te)
     te_tol = 0.10 * float(reference_chord)
-    y0_te_tol = max(tol, 1e-6 * float(reference_chord), 1e-7 * max(float(np.ptp(x, axis=0).max()), 1.0))
+    y0_te_tol = max(tol, 1e-6 * float(reference_chord), 1e-7 * max(float(np.ptp(x, axis=0).max()), 1e-30))
     edge_tbl = _edge_table(f)
     cand_te_edges = []
     for (a, b), pair in edge_tbl.items():
@@ -1731,26 +1745,37 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     wakes, cuts, rows = [], [], []
     extended = [x]
     offset = len(x)
+    ext_chunks = [x]
+    chain_nodes = []
     for chain in chains:
         downstream = np.arange(offset, offset + wake_panels*len(chain)).reshape(wake_panels, -1)
         offset += downstream.size
         nodes = np.vstack((chain, downstream))
         rows.append(nodes)
+        chain_nodes.append((chain, nodes))
         for s in np.linspace(0., 1., wake_panels+1)[1:]:
-            extended.append(x[chain] + [s*s*wake_chords*reference_chord, 0., 0.])
+            ext_chunks.append(x[chain] + [s*s*wake_chords*reference_chord, 0., 0.])
+    extended = np.concatenate(ext_chunks)
+    for chain, nodes in chain_nodes:
         a, b = nodes[:-1], nodes[1:]
-        faces1 = np.stack((a[:, :-1], b[:, :-1], b[:, 1:]), axis=-1).reshape(-1, 3)
-        faces2 = np.stack((a[:, :-1], b[:, 1:], a[:, 1:]), axis=-1).reshape(-1, 3)
+        qa, qb, qc, qd = a[:, :-1], b[:, :-1], b[:, 1:], a[:, 1:]
+        faces1 = np.stack((qa, qb, qc), axis=-1).reshape(-1, 3)
+        faces2 = np.stack((qa, qc, qd), axis=-1).reshape(-1, 3)
+        d_ac = np.linalg.norm(extended[qa] - extended[qc], axis=-1).reshape(-1)
+        d_bd = np.linalg.norm(extended[qb] - extended[qd], axis=-1).reshape(-1)
         if symmetry:
             # Chains ordered by increasing y reverse direction on reflection.
             # Parallel mirrored fins ordered by increasing z do not.
-            flip = np.tile((x[chain[:-1], 1]+x[chain[1:], 1] < -tol)
-                           & (np.ptp(x[chain, 1]) > tol), wake_panels)
-            faces1[flip] = np.stack((a[:, :-1], b[:, :-1], a[:, 1:]), -1).reshape(-1, 3)[flip]
-            faces2[flip] = np.stack((b[:, :-1], b[:, 1:], a[:, 1:]), -1).reshape(-1, 3)[flip]
+            mirror_flip = np.tile((x[chain[:-1], 1]+x[chain[1:], 1] < -tol)
+                                  & (np.ptp(x[chain, 1]) > tol), wake_panels)
+            use_bd = (d_ac > d_bd + tol) | ((np.abs(d_ac - d_bd) <= tol) & mirror_flip)
+        else:
+            use_bd = d_ac > d_bd + tol
+        if np.any(use_bd):
+            faces1[use_bd] = np.stack((qa, qb, qd), -1).reshape(-1, 3)[use_bd]
+            faces2[use_bd] = np.stack((qb, qc, qd), -1).reshape(-1, 3)[use_bd]
         wakes.append(np.stack((faces1, faces2), axis=1).reshape(-1, 3))
         cuts.append(np.column_stack((chain[:-1], chain[1:])))
-    extended = np.concatenate(extended)
     # Only the jump support on the wall enters the trace split.
     support = np.zeros((len(extended), 1))
     for chain in chains:

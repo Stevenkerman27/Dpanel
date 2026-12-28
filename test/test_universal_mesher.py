@@ -102,26 +102,20 @@ def test_single_body_bwb_paradigms_and_dual_p1_projection():
     ref_face_cp, ref_face_cf = eval_cp_cf(ref_c, ref_n)
     ref_loads = compute_surface_loads_np(ref_c, ref_n, ref_a, ref_face_cp, ref_face_cf, alpha_deg=0.0, ref_area=1.0, ref_chord=1.0)
 
-    meshes = {}
-    for method in ("gmsh5_collar_frontal", "planform_collar_cvt", "planform_collar_quad", "dp_streamline_loft", "adaptive_collar_isotri"):
-        xm, fm = slice_surface_universal(ref_x, ref_f, method=method, chord=22, span=36, remesh_iters=1)
-        assert float(xm[:, 1].min()) >= -1e-6, f"{method} returned negative-y vertices on default half_model=True"
-        stats = _check_manifold_stats(xm, fm, allow_y0_boundary=True)
-        assert stats["watertight"], f"{method} half-model not watertight: {stats}"
-        q = compute_mesh_quality_metrics(xm, fm)
-        if method == "gmsh5_collar_frontal":
-            assert q["p95_ar"] < 4.5, f"Expected gmsh5_collar_frontal p95_ar < 4.5, got {q['p95_ar']}"
-            assert q["p99_area_jump"] < 2.2, f"Expected gmsh5_collar_frontal p99_area_jump < 2.2, got {q['p99_area_jump']}"
-        if method == "planform_collar_cvt":
-            assert q["p95_ar"] < 4.5, f"Expected planform_collar_cvt p95_ar < 4.5, got {q['p95_ar']}"
-            dual_cells = build_dual_hex_cells(xm, fm)
-            assert len(dual_cells) > 40
-        cm = candidate_mesh(xm, fm, reference_area=1.0, reference_chord=1.0, max_wedge_deg=86.0, wake_panels=1, wake_chords=2.0, min_downstream=0.02)
-        assert cm.half_model is True and cm.n_half_faces == len(fm)
-        assert len(cm.groups) >= 1
-        meshes[method] = (xm, fm)
-
-    xm, fm = meshes["gmsh5_collar_frontal"]
+    xm, fm = slice_surface_universal(ref_x, ref_f, target_faces=1350)
+    assert float(xm[:, 1].min()) >= -1e-6, "unified mesher returned negative-y vertices on default half_model=True"
+    stats = _check_manifold_stats(xm, fm, allow_y0_boundary=True)
+    assert stats["watertight"], f"unified half-model not watertight: {stats}"
+    q = compute_mesh_quality_metrics(xm, fm)
+    assert q["p95_ar"] < 4.5, f"Expected unified gmsh5 p95_ar < 4.5, got {q['p95_ar']}"
+    assert q["p99_area_jump"] < 2.2, f"Expected unified gmsh5 p99_area_jump < 2.2, got {q['p99_area_jump']}"
+    dual_cells = build_dual_hex_cells(xm, fm)
+    assert len(dual_cells) > 40
+    cm = candidate_mesh(xm, fm, reference_area=1.0, reference_chord=1.0, max_wedge_deg=86.0, wake_panels=1, wake_chords=2.0, min_downstream=0.02)
+    assert cm.half_model is True and cm.n_half_faces == len(fm)
+    assert len(cm.groups) >= 1
+    with pytest.raises(ValueError, match="Retired meshing method"):
+        slice_surface_universal(ref_x, ref_f, method="planform_collar_cvt")
     tris = xm[fm]
     dc = tris.mean(axis=1)
     cr = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
@@ -845,4 +839,50 @@ def test_trisurface_wingtip_closure_fidelity():
     dists = [float(np.linalg.norm(p - proj_raw(p)[0])) for p in cap_pts]
     rms_dev = float(np.sqrt(np.mean(np.square(dists))))
     assert rms_dev < 2e-3 * 1.0, f"Expected revolved tip RMS deviation < 2e-3, got {rms_dev:.5f}"
+
+
+def test_scale_invariance_and_wake_display_pos_y_clipping():
+    """Verify wake_display -y->+y clipping sign fix and pure scale invariance across 1e-3..1e3."""
+    from panel.universal_mesher import Geometry3D, mesh_geometry_universal
+    from tools.neural.external_adapters import naca4_section
+    from tools.web.wake_display import _clip_polyline_pos_y
+
+    # 1. Both (+y -> -y) and (-y -> +y) symmetry-plane crossings must land cleanly at y = 0.
+    poly_cross = np.array([[1.0, 0.2, 0.0], [2.0, -0.2, 0.4], [3.0, 0.2, 0.8]], dtype=np.float64)
+    segs = _clip_polyline_pos_y(poly_cross)
+    assert len(segs) == 2
+    assert np.all(np.isfinite(segs[0])) and np.all(np.isfinite(segs[1]))
+    np.testing.assert_allclose(segs[0][-1], [1.5, 0.0, 0.2], atol=1e-12)
+    np.testing.assert_allclose(segs[1][0], [2.5, 0.0, 0.6], atol=1e-12)
+
+    # 2. Identical geometry scaled by 1e-3, 1.0, 1e3 yields identical face count and loads.
+    yp = np.linspace(0.0, 1.2, 17)
+    loads_by_scale = {}
+    counts_by_scale = {}
+    for sc in (1e-3, 1.0, 1e3):
+        g = Geometry3D.from_planform(
+            yp * sc,
+            0.2 * yp * sc,
+            (1.0 - 0.1 * yp) * sc,
+            lambda u: naca4_section("0012", u),
+            n_sections=17,
+            n_chord_pts=25,
+        )
+        xh, fh = mesh_geometry_universal(g, target_faces=480, half_model=True)
+        counts_by_scale[sc] = (len(xh), len(fh))
+        cm = candidate_mesh(
+            xh,
+            fh,
+            reference_area=2.256 * sc * sc,
+            reference_chord=0.94 * sc,
+            wake_panels=2,
+            wake_chords=4.0,
+            symmetry=True,
+            unstructured_auto_te=True,
+        )
+        _, st, _ = solve_active_wakes(cm, 4.0)
+        loads_by_scale[sc] = np.array([float(st["CL"]), float(st["CDi"]), float(st["CM_y"])])
+    assert counts_by_scale[1e-3] == counts_by_scale[1.0] == counts_by_scale[1e3]
+    for sc in (1e-3, 1e3):
+        np.testing.assert_allclose(loads_by_scale[sc], loads_by_scale[1.0], rtol=1e-7, atol=1e-8)
 
