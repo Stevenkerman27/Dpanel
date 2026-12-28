@@ -750,10 +750,16 @@ def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_cro
                     dn_root_blk = max(0.0, att_z_r - float(f_bb_min[rz_ids, 2].min())) if len(rz_ids) else 0.0
                     up_root_blk = max(0.0, float(f_bb_max[rz_ids, 2].max()) - att_z_r) if len(rz_ids) else 0.0
                     force_sgn = None
-                    if dn_root_blk > 0.18 * reference_chord and dn_root_blk > 2.5 * max(up_root_blk, 0.02 * reference_chord):
-                        force_sgn = 1.0
-                    elif up_root_blk > 0.18 * reference_chord and up_root_blk > 2.5 * max(dn_root_blk, 0.02 * reference_chord):
-                        force_sgn = -1.0
+                    if x_obs_min <= max_att_x_r + 0.25 * reference_chord:
+                        if dn_imm > 0.10 * reference_chord and dn_imm > 2.0 * max(up_imm, 0.015 * reference_chord):
+                            force_sgn = 1.0
+                        elif up_imm > 0.10 * reference_chord and up_imm > 2.0 * max(dn_imm, 0.015 * reference_chord):
+                            force_sgn = -1.0
+                    if force_sgn is None:
+                        if dn_root_blk > 0.18 * reference_chord and dn_root_blk > 2.5 * max(up_root_blk, 0.02 * reference_chord):
+                            force_sgn = 1.0
+                        elif up_root_blk > 0.18 * reference_chord and up_root_blk > 2.5 * max(dn_root_blk, 0.02 * reference_chord):
+                            force_sgn = -1.0
                     locked_sgns = [
                         col_sgn_lock[(g.name, c_i)]
                         for c_i in range(max(0, run_cols[0] - 2), min(n_cols, run_cols[-1] + 3))
@@ -1714,10 +1720,18 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     if trim_map:
         trimmed_chains = []
         for idx_ch, ch_c in enumerate(chains):
-            if idx_ch in bridges:
-                trimmed_chains.append(ch_c)
-                continue
             tl, tr = trim_map.get(idx_ch, (0, 0))
+            if idx_ch in bridges:
+                ivs = bridges[idx_ch]
+                min_fst = min(fst for fst, _ in ivs)
+                max_end = max(fst + ln for fst, ln in ivs)
+                if (tl > 0 or tr > 0) and tl <= min_fst - 2 and (len(ch_c) - tr) >= max_end + 2 and (len(ch_c) - tl - tr) >= 5:
+                    end_i = len(ch_c) - tr if tr > 0 else len(ch_c)
+                    trimmed_chains.append(ch_c[tl:end_i])
+                    bridges[idx_ch] = [(fst - tl, ln) for fst, ln in ivs]
+                else:
+                    trimmed_chains.append(ch_c)
+                continue
             if (tl > 0 or tr > 0) and len(ch_c) - tl - tr >= 3:
                 end_i = len(ch_c) - tr if tr > 0 else len(ch_c)
                 trimmed_chains.append(ch_c[tl:end_i])
@@ -1978,19 +1992,25 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     _chain_trims=_chain_trims,
                     _check_mirror_bridges=_check_mirror_bridges,
                 )
+    if ((audit["reason"] or audit["detail"]["contacts"]["pre_existing"])
+            and unstructured_auto_te and frozen_groups is None):
+        seeded = _bisector_release(straight, chains, edge_tbl, normals, reference_chord)
+        candidate, checked = _deflect_wake_clear_of_walls(
+            seeded, reference_chord, allow_inter_group_crossing=allow_ig_init)
+        if not checked["reason"] and not checked["detail"]["contacts"]["pre_existing"]:
+            return candidate
+        mesh, audit = candidate, checked
     if (audit["reason"] or audit["detail"]["contacts"]["pre_existing"]) and auto_mode:
-        # Concave junction-pocket TE trim fallback: if an unbridged ridge still has pre-existing/wall
-        # contact localized to its end 1-3 stations (e.g. a diagonal strut tucked under a main wing),
-        # trim 1 end station per pass (up to 3 total while len(chain) >= 4), symmetrically on mirror pairs.
+        # Concave junction-pocket TE trim fallback on unbridged or outer-end-of-bridged ridges.
         c_det = audit["detail"]["contacts"]
         bad_pairs = list(c_det.get("pre_existing_pairs", [])) + list(c_det.get("violations", []))
+        ip_end = c_det.get("intersection_pair") or ()
         new_trims = dict(_chain_trims or {})
         trimmed_any = False
         for ch_idx, g_obj in enumerate(groups):
-            if ch_idx in bridges:
-                continue
             g_bad = [p for p in bad_pairs if p.get("group") == g_obj.name]
-            if not g_bad:
+            g_ip = [int(wf_i) for g_nm_i, wf_i in ip_end if g_nm_i == g_obj.name]
+            if not g_bad and not g_ip:
                 continue
             grid_len = len(g_obj.wake_attachment_nodes)
             if grid_len < 4:
@@ -2003,12 +2023,15 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 for c_t in range(grid_t.shape[1])
                 for r_t in range(grid_t.shape[0])
             }
-            for p in g_bad:
-                wf_i = int(p.get("wake_face", -1))
+            for wf_i in [int(p.get("wake_face", -1)) for p in g_bad] + g_ip:
                 if 0 <= wf_i < len(g_obj.wake_faces):
                     for nid in g_obj.wake_faces[wf_i]:
                         if int(nid) in v2c_t:
                             hit_cols_t.add(v2c_t[int(nid)])
+            if ch_idx in bridges:
+                ivs_c = bridges[ch_idx]
+                if any(fst - 1 <= c <= fst + ln for fst, ln in ivs_c for c in hit_cols_t):
+                    continue
             if not hit_cols_t:
                 continue
             end_band = max(2, min(5, grid_len // 6))
@@ -2057,13 +2080,6 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 _chain_trims=new_trims,
                 _check_mirror_bridges=_check_mirror_bridges,
             )
-    if ((audit["reason"] or audit["detail"]["contacts"]["pre_existing"])
-            and unstructured_auto_te and frozen_groups is None):
-        seeded = _bisector_release(straight, chains, edge_tbl, normals, reference_chord)
-        candidate, checked = _deflect_wake_clear_of_walls(
-            seeded, reference_chord, allow_inter_group_crossing=allow_ig_init)
-        if not checked["reason"] and not checked["detail"]["contacts"]["pre_existing"]:
-            return candidate
     if audit["reason"] or audit["detail"]["contacts"]["pre_existing"]:
         raise ValueError("Automatic extrusion intersects a wall or wake; provide a conforming cut")
     return mesh

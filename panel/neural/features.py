@@ -1462,24 +1462,39 @@ def _derive_wake_causal_features_v4(
             if n_te == 0:
                 continue
 
-            # Regularized vortex core scaled smoothly by local TE strip width and ref_length
-            rc_b = (0.04 + 0.65 * sw_b).clamp(min=0.04, max=0.20)
-            # Assemble trailing rays from every strip endpoint (+gamma at b, -gamma at a)
-            orig_fix = torch.cat((pb_b, pa_b), dim=0)     # [2M, 3]
-            gam_fix = torch.cat((gt_b, -gt_b), dim=0)     # [2M]
-            rc_fix = torch.cat((rc_b, rc_b), dim=0)
-            cid_fix = torch.cat((cid_b, cid_b), dim=0)
-            dir_fix = u_b.unsqueeze(0).expand(2 * n_te, 3)
-
             if bool(sym_half[b].item()):
-                o_all = torch.cat((orig_fix, orig_fix * mir_sgn), dim=0)
-                g_all = torch.cat((gam_fix, -gam_fix), dim=0)
-                r_all = torch.cat((rc_fix, rc_fix), dim=0)
-                df_all = torch.cat((dir_fix, dir_fix * mir_sgn), dim=0)
+                # Restore y=0-straddling strips clamped by extract_mesh_wake_seam_meta into a single
+                # full-span symmetric strip [pb*mir, pb] (avoiding halved rc_b and off-centerline probing),
+                # and mirror off-centerline strips [pa, pb] once as [pb*mir, pa*mir].
+                on_a0 = (pa_b[:, 1].abs() <= 1e-6) & (pb_b[:, 1].abs() > 1e-6)
+                on_b0 = (pb_b[:, 1].abs() <= 1e-6) & (pa_b[:, 1].abs() > 1e-6)
+                pa_pos = torch.where(on_a0.unsqueeze(-1), pb_b * mir_sgn, pa_b)
+                pb_pos = torch.where(on_b0.unsqueeze(-1), pa_b * mir_sgn, pb_b)
+                off = ~(on_a0 | on_b0)
+                if bool(off.any()):
+                    pa_full = torch.cat((pa_pos, pb_b[off] * mir_sgn), dim=0)
+                    pb_full = torch.cat((pb_pos, pa_b[off] * mir_sgn), dim=0)
+                    gt_full = torch.cat((gt_b, gt_b[off]), dim=0)
+                    cid_full = torch.cat((cid_b, cid_b[off]), dim=0)
+                else:
+                    pa_full, pb_full, gt_full, cid_full = pa_pos, pb_pos, gt_b, cid_b
             else:
-                o_all, g_all, r_all, df_all = orig_fix, gam_fix, rc_fix, dir_fix
+                pa_full, pb_full, gt_full, cid_full = pa_b, pb_b, gt_b, cid_b
 
-            probe_pts = pm_b + 0.35 * u_b.unsqueeze(0)
+            pm_full = 0.5 * (pa_full + pb_full)
+            sw_full = torch.sqrt(((pb_full - pa_full) * (pb_full - pa_full)).sum(dim=-1) + 1e-8)
+            n_te_full = pa_full.shape[0]
+
+            # Regularized vortex core scaled smoothly by local TE strip width and ref_length
+            rc_full = (0.04 + 0.65 * sw_full).clamp(min=0.04, max=0.20)
+            # Assemble trailing rays from every strip endpoint (+gamma at b, -gamma at a)
+            o_all = torch.cat((pb_full, pa_full), dim=0)     # [2M, 3]
+            g_all = torch.cat((gt_full, -gt_full), dim=0)    # [2M]
+            r_all = torch.cat((rc_full, rc_full), dim=0)
+            cid_all = torch.cat((cid_full, cid_full), dim=0)
+            df_all = u_b.unsqueeze(0).expand(2 * n_te_full, 3)
+
+            probe_pts = pm_full + 0.35 * u_b.unsqueeze(0)
             v_ind_probe = _rosenhead_ray_vel(
                 probe_pts.unsqueeze(0), o_all.unsqueeze(0), df_all.unsqueeze(0),
                 g_all.unsqueeze(0), (r_all * 1.5).unsqueeze(0),
@@ -1489,11 +1504,7 @@ def _derive_wake_causal_features_v4(
             v_x = F.softplus((v_raw_m[:, 0] - 0.35) / 0.15) * 0.15 + 0.35
             v_def = torch.stack((v_x, v_raw_m[:, 1], v_raw_m[:, 2]), dim=-1)
             d_def_m = v_def / torch.sqrt((v_def * v_def).sum(dim=-1, keepdim=True) + 1e-8)
-            d_def_rays = torch.cat((d_def_m, d_def_m), dim=0)
-            if bool(sym_half[b].item()):
-                dd_all = torch.cat((d_def_rays, d_def_rays * mir_sgn), dim=0)
-            else:
-                dd_all = d_def_rays
+            dd_all = torch.cat((d_def_m, d_def_m), dim=0)
 
             # Self+cross 1-step ballistic free-wake normal-wash increment (active on ALL geometries)
             all_valid_m = geom.valid[b]
@@ -1515,21 +1526,16 @@ def _derive_wake_causal_features_v4(
 
             for t_cid_t in face_cids.tolist():
                 f_mask = geom.valid[b] & (f_cid[b] == t_cid_t)
-                other_r = cid_fix != t_cid_t
+                other_r = cid_all != t_cid_t
                 if not bool(f_mask.any()) or not bool(other_r.any()):
                     continue
                 pts_f = x_norm[b, f_mask].unsqueeze(0)   # [1, Q, 3]
                 nrm_f = geom.normals[b, f_mask]          # [Q, 3]
 
-                o_o = orig_fix[other_r]
-                g_o = gam_fix[other_r]
-                r_o = rc_fix[other_r]
-                df_o = dir_fix[other_r]
-                if bool(sym_half[b].item()):
-                    o_o = torch.cat((o_o, o_o * mir_sgn), dim=0)
-                    g_o = torch.cat((g_o, -g_o), dim=0)
-                    r_o = torch.cat((r_o, r_o), dim=0)
-                    df_o = torch.cat((df_o, df_o * mir_sgn), dim=0)
+                o_o = o_all[other_r]
+                g_o = g_all[other_r]
+                r_o = r_all[other_r]
+                df_o = df_all[other_r]
 
                 v_fix = _rosenhead_ray_vel(pts_f, o_o.unsqueeze(0), df_o.unsqueeze(0), g_o.unsqueeze(0), r_o.unsqueeze(0))[0]
                 w_cross_n[b, f_mask] = torch.asinh(((v_fix * nrm_f).sum(dim=-1)) / 0.10)
