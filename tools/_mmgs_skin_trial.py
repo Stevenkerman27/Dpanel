@@ -96,8 +96,12 @@ def remesh_skin(x, f, goal, signature, *, executable, scratch, **_):
             raise ValueError(f'MMGS exit {proc.returncode}: {proc.stdout[-1100:]} {proc.stderr[-1100:]}')
         p, g = _read_output(folder / 'output.mesh')
     boundary = np.unique(_adjacency(g)[0])
-    if np.any(np.abs(p[boundary, 1]) > 1e-8 * h):
-        raise ValueError('MMGS moved a boundary off the symmetry plane')
+    seam_drift = float(np.max(np.abs(p[boundary, 1]), initial=0.))
+    if seam_drift > hausd:
+        raise ValueError(f'MMGS boundary left the symmetry plane by {seam_drift/h:.4g} target edges')
+    # The input has only one type of open boundary. Restore its exact plane
+    # after curved ridge interpolation, within the adaptation error budget.
+    p[boundary, 1] = 0.
     p, g, stats, ratios = _validate(p, g, h, signature, area, volume)
     n, labels = smooth_patches(p, g)
     return p, g, dict(method='mmgs_scalar_trial', face_component_id=labels,
@@ -106,4 +110,5 @@ def remesh_skin(x, f, goal, signature, *, executable, scratch, **_):
                       area_ratio=float(ratios[0]), volume_ratio=float(ratios[1]),
                       rejected_passes=[], thin_base_contractions=0,
                       trial_metric_s=metric_s, trial_native_s=native_s,
+                      trial_seam_drift_over_h=seam_drift/h,
                       trial_size_percentiles=np.percentile(size / h, (0, 5, 50, 95, 100)).tolist())
