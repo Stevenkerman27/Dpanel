@@ -45,19 +45,74 @@ def _track1_summary(geom, outlet, case):
                     deflection_wash_rms=float((weights * (0.05 * phys[:, 11].sinh()).square()).sum().sqrt()) if finite else None)
 
 
+def _wake_attachment_report(mesh, source):
+    """Measure the proposed banks and bridges before allowing contact repair."""
+    import numpy as np
+
+    tri = mesh.xyz[mesh.faces]
+    normal = np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])
+    normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-30)
+    groups = []
+    for g in mesh.groups:
+        attachments = g.wake_xyz[g.wake_attachment_nodes]
+        pos = attachments[(attachments[:, 1] > 0) & (attachments[:, 1] < source['points'][:, 1].max())]
+        sample = pos[np.linspace(0, len(pos)-1, min(8, len(pos)), dtype=int)] if len(pos) else pos
+        aft = _section_bounds(source['points'], source['faces'], sample[:, 1])
+        keep = g.te_xyz[:, 1] >= 0
+        bank_tilt = np.array([[normal[top, 2].mean(), normal[bot, 2].mean()]
+                              for (top, bot), use in zip(g.te_face_pairs, keep, strict=True)
+                              if use and len(top) and len(bot)]).reshape(-1, 2)
+        groups.append(dict(
+            name=g.name, stations=len(attachments), positive_shedding_stations=int(keep.sum()),
+            y_bounds=[float(attachments[:, 1].min()), float(attachments[:, 1].max())],
+            bridges=len(g.wall_contact_intervals or ()),
+            bridge_y_bounds=[attachments[[first, first+length], 1].tolist()
+                             for first, length in (g.wall_contact_intervals or ())],
+            positive_samples=np.round(sample, 5).tolist(),
+            aft_slack=np.round(aft[:, 1]-sample[:, 0], 5).tolist() if len(sample) else [],
+            bank_normal_z_median=np.median(bank_tilt, axis=0).tolist() if len(bank_tilt) else [],
+            opposed_vertical_banks=int(np.count_nonzero(bank_tilt[:, 0]*bank_tilt[:, 1] < 0)),
+        ))
+    return groups
+
+
 def _run(task):
     import numpy as np
 
     import panel.automatic_wake as wake
+    import panel.p1_geometry_contact as contact
     from panel.neural import build_panel_mesh, panel_state_acceptance, solve_exact_panel_outlet
     from panel.mesh_quality import compute_mesh_quality_metrics
     from panel.universal_mesher import mesh_exposed_skin
     from tools.neural.blendednet_io import read_blendednet_vtk
 
-    case, device, stage_limit, mmgs, mmgs_metric, scratch, face_target, no_bridge, track1 = task
+    case, device, stage_limit, mmgs, mmgs_metric, scratch, face_target, no_bridge, track1, support_pitch = task
     result = dict(geometry=case.geom_name, case=case.case_name, alpha=case.alpha_deg, mach=case.mach)
     repairs = []
     original_deflect = wake._deflect_wake_clear_of_walls
+    original_audit = contact.geometry_audit
+
+    def trace_audit(mesh, *args, **kwargs):
+        audit = original_audit(mesh, *args, **kwargs)
+        if 'before_repair' not in result:
+            counts = audit['detail']['contacts']
+            pairs = counts['pre_existing_pairs'] + counts['violations']
+            groups = {g.name: g for g in mesh.groups}
+            locations = []
+            for name in sorted({p['group'] for p in pairs}):
+                group = groups[name]
+                hits = [p for p in pairs if p['group'] == name]
+                wall = mesh.xyz[mesh.faces[[p['wall_face'] for p in hits]]].mean(axis=1)
+                wake_xyz = group.wake_xyz[group.wake_faces[[p['wake_face'] for p in hits]]]
+                locations.append(dict(group=name, recorded_pairs=len(hits),
+                                      wall_centroid_bounds=[wall.min(axis=0).tolist(), wall.max(axis=0).tolist()],
+                                      wake_x_bounds=[float(wake_xyz[..., 0].min()), float(wake_xyz[..., 0].max())]))
+            result['before_repair'] = dict(groups=_wake_attachment_report(mesh, surf),
+                                           reason=audit['reason'],
+                                           pre_existing=counts['pre_existing'],
+                                           violations=counts['violations_count'],
+                                           hit_locations=locations)
+        return audit
 
     def trace_deflect(mesh, chord, **options):
         start = time.perf_counter()
@@ -80,7 +135,8 @@ def _run(task):
         settings = dict(half_model=True, return_meta=True, target_faces=face_target)
         if mmgs:
             from tools._mmgs_skin_trial import remesh_skin
-            trial = partial(remesh_skin, executable=mmgs, scratch=scratch, metric=mmgs_metric)
+            trial = partial(remesh_skin, executable=mmgs, scratch=scratch, metric=mmgs_metric,
+                            support_pitch=support_pitch)
             with patch('panel.skin_mesh.remesh_skin', trial):
                 x, f, meta = mesh_exposed_skin(surf['points'], surf['faces'], **settings)
         else:
@@ -103,27 +159,15 @@ def _run(task):
         wake._deflect_wake_clear_of_walls = trace_deflect
         start = time.perf_counter()
         options = dict(ref_area=1., ref_chord=1., symmetry=True, component_id=meta['face_component_id'])
-        if no_bridge:
-            no_root_bridge = partial(wake.candidate_mesh, continuous_root=False)
-            with patch('panel.neural.exact_bridge.candidate_mesh', no_root_bridge):
+        with patch.object(contact, 'geometry_audit', trace_audit):
+            if no_bridge:
+                no_root_bridge = partial(wake.candidate_mesh, continuous_root=False)
+                with patch('panel.neural.exact_bridge.candidate_mesh', no_root_bridge):
+                    pm = build_panel_mesh(x, f, **options)
+            else:
                 pm = build_panel_mesh(x, f, **options)
-        else:
-            pm = build_panel_mesh(x, f, **options)
         result['wake_s'] = time.perf_counter() - start
-        result['groups'] = []
-        for g in pm.groups:
-            pts = g.wake_xyz[g.wake_attachment_nodes]
-            pos = pts[pts[:, 1] > 0]
-            sample = pos[np.linspace(0, len(pos)-1, min(8, len(pos)), dtype=int)] if len(pos) else pos
-            valid = sample[:, 1] < surf['points'][:, 1].max()
-            sample = sample[valid]
-            aft = _section_bounds(surf['points'], surf['faces'], sample[:, 1])
-            result['groups'].append(dict(
-                stations=len(pts), y_bounds=pts[:, 1][[int(np.argmin(pts[:, 1])), int(np.argmax(pts[:, 1]))]].tolist(),
-                bridges=len(g.wall_contact_intervals or ()),
-                positive_samples=np.round(sample, 5).tolist(),
-                aft_slack=np.round(aft[:, 1]-sample[:, 0], 5).tolist() if len(sample) else [],
-            ))
+        result['groups'] = _wake_attachment_report(pm, surf)
         if stage_limit == 'fixed':
             stage = 'fixed'
             start = time.perf_counter()
@@ -139,6 +183,9 @@ def _run(task):
                 stage = 'track1'
                 result['track1'] = _track1_summary(geom, outlet, case)
     except Exception as exc:
+        from panel.metric_skin import RemeshRejected
+        if isinstance(exc, RemeshRejected):
+            result.update(exc.diagnostics, mesh_s=time.perf_counter()-start)
         result.update(error_stage=stage, error=f'{type(exc).__name__}: {exc}')
     finally:
         wake._deflect_wake_clear_of_walls = original_deflect
@@ -158,10 +205,15 @@ def main():
     stage.add_argument('--surface-only', action='store_true', help='Stop after surface mesh quality checks')
     parser.add_argument('--mmgs', help='Path to an MMGS executable for the offline trial')
     parser.add_argument('--mmgs-metric', choices=('directional', 'scalar', 'native-aniso'), default='directional')
+    parser.add_argument('--directional-support-pitch', type=float,
+                        help='Audit required front-wall samples spaced in units of the nominal panel length')
     parser.add_argument('--no-root-bridge', action='store_true', help='Disable root bridge inference for this audit')
     parser.add_argument('--track1-features', action='store_true', help='Audit the v5 inputs on accepted fixed solves')
     parser.add_argument('--face-reference', type=Path, help='Use the measured face counts of this comparison report as targets')
     args = parser.parse_args()
+    if args.directional_support_pitch is not None and (
+            not args.mmgs or args.mmgs_metric != 'directional' or args.directional_support_pitch <= 0):
+        parser.error('--directional-support-pitch requires directional MMGS and positive spacing')
 
     from tools.neural.blendednet_io import load_blendednet_cases
 
@@ -180,7 +232,8 @@ def main():
     }
     limit = 'surface' if args.surface_only else ('wake' if args.mesh_only else 'fixed')
     tasks = [(case, args.device, limit, args.mmgs, args.mmgs_metric, args.out.parent.resolve(),
-              ref_faces.get(case.geom_name), args.no_root_bridge, args.track1_features) for case in chosen]
+              ref_faces.get(case.geom_name), args.no_root_bridge, args.track1_features,
+              args.directional_support_pitch) for case in chosen]
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         results = list(pool.map(_run, tasks))
     report = json.dumps(results, indent=2, allow_nan=False)

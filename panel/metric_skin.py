@@ -119,20 +119,23 @@ def _opposing_skin(x, f, nf, nv, h):
     return out
 
 
-def build_metric(x, f, goal, *, growth=1.2, max_direction_ratio=2.35):
+def build_metric(x, f, goal, *, growth=1.2, max_direction_ratio=2.35,
+                 metric_area_fraction=1., hausdorff_fraction=.055):
     """Construct a continuous P1 SPD field with a controlled metric area.
 
     Solve the monotonic complexity equation on the dense input. Bisection
     changes only the field, never remeshes a coarse intermediate surface.
     """
-    if goal < 4 or growth <= 1 or max_direction_ratio < 1:
+    if (goal < 4 or growth <= 1 or max_direction_ratio < 1
+            or not 0 < metric_area_fraction <= 1 or hausdorff_fraction <= 0):
         raise ValueError('Invalid directional metric settings')
     edges, interior, i, j = _hinges(f)
     el = np.linalg.norm(x[edges[:, 0]]-x[edges[:, 1]], axis=1)
     area, dual, nf, nv, curvature, direction = _curvature(x, f, edges, interior, i, j)
     unit_area = np.sqrt(3.)/4
     h = float(np.sqrt(area.sum()/(unit_area*goal)))
-    tolerance = .055*h
+    tolerance = hausdorff_fraction*h
+    metric_goal = metric_area_fraction*goal
     # Curvature weights are squared inverse lengths from the circular sagitta.
     # The capped thickness weight is a density preference, not a constraint
     # that every edge on a thin wing must be smaller than its skin thickness.
@@ -157,16 +160,16 @@ def build_metric(x, f, goal, *, growth=1.2, max_direction_ratio=2.35):
         return lengths, float((dual/(lengths[:, 0]*lengths[:, 1])).sum()/unit_area)
 
     lo, hi = .25, 8.
-    scale = np.sqrt(float((dual/(raw[:, 0]*raw[:, 1])).sum()/unit_area)/goal)
+    scale = np.sqrt(float((dual/(raw[:, 0]*raw[:, 1])).sum()/unit_area)/metric_goal)
     for _ in range(9):
         lengths, size = evaluate(scale)
-        if abs(size/goal-1.) < .01:
+        if abs(size/metric_goal-1.) < .01:
             break
-        if size > goal:
+        if size > metric_goal:
             lo = scale
         else:
             hi = scale
-        scale = np.clip(scale*np.sqrt(size/goal), lo+.15*(hi-lo), hi-.15*(hi-lo))
+        scale = np.clip(scale*np.sqrt(size/metric_goal), lo+.15*(hi-lo), hi-.15*(hi-lo))
 
     a, b = edges.T
     edge_gradient = float(np.max(np.abs(lengths[a]-lengths[b])/el[:, None], initial=0.))
@@ -178,7 +181,7 @@ def build_metric(x, f, goal, *, growth=1.2, max_direction_ratio=2.35):
     return SurfaceMetric(tensor, lengths, h, tolerance, size, edge_gradient)
 
 
-def write_medit(folder, x, f, field):
+def write_medit(folder, x, f, field, *, support=()):
     from .skin_mesh import _adjacency
 
     seam = _adjacency(f)[0]
@@ -192,6 +195,9 @@ def write_medit(folder, x, f, field):
             np.savetxt(mesh, np.column_stack((seam+1, np.ones(len(seam), dtype=int))), fmt='%d')
             mesh.write(f'Ridges\n{len(seam)}\n')
             np.savetxt(mesh, np.arange(1, len(seam)+1), fmt='%d')
+        if len(support):
+            mesh.write(f'RequiredVertices\n{len(support)}\n')
+            np.savetxt(mesh, np.asarray(support)+1, fmt='%d')
         mesh.write('End\n')
     if field is not None:
         with (folder / 'size.sol').open('w', encoding='ascii') as sol:
@@ -218,47 +224,78 @@ def read_medit(path):
     return block(lines, 'Vertices', float), block(lines, 'Triangles', np.int64)-1
 
 
-def remesh_skin(x, f, goal, signature, *, executable, scratch, **_):
+class RemeshRejected(ValueError):
+    """Keep native evidence when a surface is inadmissible."""
+
+    def __init__(self, message, diagnostics):
+        super().__init__(message)
+        self.diagnostics = diagnostics
+
+
+def _upstream_support(x, labels, pitch):
+    """Sample the upstream support curve of each connected wall from the dense skin."""
+    order = np.lexsort((x[:, 0], np.rint(x[:, 1]/pitch), labels))
+    strips = np.rint(x[order, 1]/pitch)
+    keep = np.r_[True, (strips[1:] != strips[:-1]) | (labels[order[1:]] != labels[order[:-1]])]
+    return order[keep]
+
+
+def remesh_skin(x, f, goal, signature, *, executable, scratch, metric_area_fraction=.48,
+                hausdorff_fraction=.035, support_pitch=None, **_):
     """Run the directional metric engine once; reject an invalid native result."""
-    from .skin_mesh import _adjacency, _measures, _validate, smooth_patches
+    from .skin_mesh import _adjacency, _measures, _validate, smooth_patches, topology
 
     exe = shutil.which(executable)
     if exe is None:
         raise ValueError(f'MMGS executable unavailable: {executable}')
     exe = str(Path(exe).resolve())
     start = time.perf_counter()
-    field = build_metric(x, f, goal)
+    field = build_metric(x, f, goal, metric_area_fraction=metric_area_fraction,
+                         hausdorff_fraction=hausdorff_fraction)
     metric_s = time.perf_counter()-start
     h = field.h_reference
+    support = ()
+    if support_pitch is not None:
+        labels = np.empty(len(x), dtype=np.int64)
+        labels[f] = topology(x, f)[1][:, None]
+        support = _upstream_support(x, labels, support_pitch*h)
+    report = dict(trial_metric_s=metric_s, trial_metric_predicted_faces=field.complexity,
+                  trial_metric_edge_gradient=field.edge_gradient, trial_support_vertices=len(support),
+                  trial_target_faces=goal)
     with tempfile.TemporaryDirectory(prefix='mmgs-', dir=scratch) as directory:
         folder = Path(directory)
-        write_medit(folder, x, f, field.tensor)
+        write_medit(folder, x, f, field.tensor, support=support)
         start = time.perf_counter()
         proc = subprocess.run([exe, '-in', 'input.mesh', '-sol', 'size.sol', '-out', 'output.mesh',
-                               '-hgrad', '1.2', '-hausd', str(field.hausdorff),
+                               # The geometry graph has already limited the lengths. Applying
+                               # MMGS's own gradation propagates geometric size floors back
+                               # into the prescribed metric and can double the face count.
+                               '-hgrad', '-1', '-hgradreq', '-1', '-hausd', str(field.hausdorff),
                                '-hmin', str(field.lengths.min()), '-hmax', str(field.lengths.max()),
                                '-ar', '45'], cwd=folder, capture_output=True, text=True, timeout=45)
-        native_s = time.perf_counter()-start
+        report['trial_native_s'] = time.perf_counter()-start
         if proc.returncode or not (folder / 'output.mesh').is_file():
-            raise ValueError(f'MMGS exit {proc.returncode}: {proc.stdout[-800:]} {proc.stderr[-1100:]}')
+            raise RemeshRejected(f'MMGS exit {proc.returncode}: {proc.stdout[-800:]} {proc.stderr[-1100:]}', report)
         p, g = read_medit(folder / 'output.mesh')
+    report['trial_native_faces'] = len(g)
     if len(g) > max(1.45*goal, goal+100):
-        raise ValueError(f'MMGS exceeded wall face budget: {len(g)} for target {goal} '
-                         f'(metric prediction {field.complexity:.0f})')
+        raise RemeshRejected(f'MMGS exceeded wall face budget: {len(g)} for target {goal} '
+                             f'(metric prediction {field.complexity:.0f})', report)
     seam = np.unique(_adjacency(g)[0])
     drift = float(np.max(np.abs(p[seam, 1]), initial=0.))
     if drift > field.hausdorff:
-        raise ValueError(f'MMGS boundary left the symmetry plane by {drift/h:.4g} target edges')
+        raise RemeshRejected(f'MMGS boundary left the symmetry plane by {drift/h:.4g} target edges', report)
+    report['trial_seam_drift_over_h'] = drift/h
     p[seam, 1] = 0.
     area, volume = _measures(x, f)
-    p, g, stats, ratios = _validate(p, g, h, signature, area, volume)
+    try:
+        p, g, stats, ratios = _validate(p, g, h, signature, area, volume)
+    except ValueError as exc:
+        raise RemeshRejected(str(exc), report) from exc
     n, labels = smooth_patches(p, g)
     return p, g, dict(method='mmgs_directional_metric', face_component_id=labels,
                       n_components=n, half_model=True, half_stats=stats, watertight=True,
                       n_faces_half=len(g), n_faces_full=2*len(g), target_faces=goal, h_base=h,
                       area_ratio=float(ratios[0]), volume_ratio=float(ratios[1]),
                       rejected_passes=[], thin_base_contractions=0,
-                      trial_metric_s=metric_s, trial_native_s=native_s,
-                      trial_metric_predicted_faces=field.complexity,
-                      trial_metric_edge_gradient=field.edge_gradient,
-                      trial_seam_drift_over_h=drift/h)
+                      **report)

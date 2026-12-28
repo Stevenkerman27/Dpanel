@@ -27,11 +27,13 @@ def _surface_size(x, f, area, goal):
     return h, hausd, limit_size_gradient(np.clip(size, 0.18*h, 1.35*h), edges, lengths, 0.2)
 
 
-def remesh_skin(x, f, goal, signature, *, executable, scratch, metric='scalar', **_):
+def remesh_skin(x, f, goal, signature, *, executable, scratch, metric='scalar',
+                support_pitch=None, **_):
     """One native adaptation from the dense reference; no production fallback."""
     if metric == 'directional':
         from panel.metric_skin import remesh_skin as directional
-        return directional(x, f, goal, signature, executable=executable, scratch=scratch)
+        return directional(x, f, goal, signature, executable=executable, scratch=scratch,
+                           support_pitch=support_pitch)
 
     from panel.skin_mesh import _adjacency, _measures, _validate, smooth_patches
 
