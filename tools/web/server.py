@@ -10,6 +10,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -24,6 +28,7 @@ from . import pipeline
 
 HERE = Path(__file__).resolve().parent
 STATIC = HERE / "static"
+MESH_STUDY = HERE.parents[1] / "runs" / "studies" / "unified_mesh"
 JOBS = {}
 LOCK = threading.Lock()
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -39,6 +44,37 @@ def _devices(refresh=False):
 def _job(job_id):
     with LOCK:
         return JOBS.get(job_id)
+
+
+def _mesh_samples():
+    return {path.stem: path for folder in ("inspect", "web_inspection")
+            for path in sorted((MESH_STUDY / folder).glob("*.json"))
+            if re.fullmatch(r"[a-zA-Z0-9_-]+", path.stem) and not path.is_symlink()}
+
+
+def _preview_contour_mesh(job, target_faces):
+    steps = sorted(job.run_dir.glob("wing*.step"))
+    if not steps:
+        raise ValueError("请先生成 STEP 几何，或在下拉框选择一个已验证的网格样例。")
+    body = job.run_dir / "body.step"
+    if body.is_file():
+        steps.append(body)
+    with tempfile.TemporaryDirectory(prefix="contour_", dir=job.run_dir) as tmp:
+        out = Path(tmp) / "wall.json"
+        log = Path(tmp) / "worker.log"
+        cmd = [sys.executable, "-B", "-m", "tools.web.contour_preview",
+               "--step", *map(str, steps), "--out", str(out),
+               "--name", job.run_dir.name, "--target-faces", str(target_faces)]
+        with log.open("w", encoding="utf-8") as f:
+            try:
+                worker = subprocess.run(cmd, cwd=pipeline.ROOT, stdout=f, stderr=subprocess.STDOUT,
+                                        env=dict(pipeline.ENV, PYTHONIOENCODING="utf-8"), timeout=90)
+            except subprocess.TimeoutExpired as exc:
+                raise ValueError("网格预览超过 90 秒，请降低面数再试。") from exc
+        if worker.returncode:
+            lines = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+            raise ValueError(lines[-1] if lines else "新网格生成失败")
+        return out.read_bytes()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -97,6 +133,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/benchmarks":
             self._send(200, dict(benchmarks=benchmarks.list_benchmarks()))
+            return
+        if path == "/api/mesh-inspection":
+            name = parse_qs(parsed.query).get("sample", [""])[0]
+            samples = _mesh_samples()
+            if not name:
+                self._send(200, {"samples": sorted(samples)})
+            elif name in samples:
+                self._send(200, samples[name].read_bytes())
+            else:
+                self._send(404, {"error": "没有这个网格样例"})
             return
         if path == "/api/devices":
             refresh = parse_qs(parsed.query).get("refresh", ["0"])[0] in ("1", "true", "yes")
@@ -169,6 +215,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlparse(self.path).path
         try:
+            if path == "/api/mesh-inspection":
+                job = _job(str(body.get("job", "")))
+                if job is None:
+                    raise ValueError("请先生成几何。")
+                target = body.get("target_faces")
+                if type(target) is not int or not 500 <= target <= 10000:
+                    raise ValueError("目标半模面数必须是 500–10000 的整数")
+                self._send(200, _preview_contour_mesh(job, target))
+                return
             if path == "/api/design":
                 job = pipeline.new_job()
                 record = pipeline.load_design(job, body)

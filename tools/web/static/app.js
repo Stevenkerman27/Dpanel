@@ -1,6 +1,7 @@
 'use strict';
 
 const el = (id) => document.getElementById(id);
+const inspectedMeshes = new Map();
 const state = {
   schema: [], bodySchema: [], bodyDefaults: {},
   devices: [], deviceMap: {}, benchmarks: [],
@@ -2666,7 +2667,13 @@ function draw() {
     return;
   }
   let scene = sceneGeometry();
-  if (state.tab === 'mesh') scene = sceneMesh();
+  if (state.tab === 'mesh') {
+    const inspected = inspectedMeshes.get(el('inspectMeshChoice').value);
+    scene = inspected ? {
+      vertices: inspected.coordinates, faces: inspected.faces, mode: 'mesh',
+      mirror: false, half_model: true, fitFacesOnly: true, inspectionGeometry: inspected.geometry,
+    } : sceneMesh();
+  }
   if (state.tab === 'result') scene = sceneField();
   el('viewEmpty').style.display = scene ? 'none' : 'flex';
   if (!scene) {
@@ -2675,7 +2682,8 @@ function draw() {
     drawAxes(width, height);
     return;
   }
-  const key = state.tab + '|' + (state.jobId || state.build?.job || '') + '|' + scene.mode + '|' + scene.vertices.length + '|' + (scene.mirror ? 'full' : 'half');
+  const key = scene.inspectionGeometry ? 'inspection|' + scene.inspectionGeometry :
+    state.tab + '|' + (state.jobId || state.build?.job || '') + '|' + scene.mode + '|' + scene.vertices.length + '|' + (scene.mirror ? 'full' : 'half');
   if (viewFit.key !== key) { fitScene(scene); viewFit.key = key; }
   if (scene.mode === 'quad_compare') {
     drawQuadCompare(scene, width, height);
@@ -2887,7 +2895,7 @@ function renderScene(scene, width, height, targetOptions) {
     }
   }
   if (options.overlays !== false) {
-    drawActuatorDisksOverlay(target, project, toScreen, !!scene.mirror);
+    if (!scene.inspectionGeometry) drawActuatorDisksOverlay(target, project, toScreen, !!scene.mirror);
   }
 }
 
@@ -4198,4 +4206,90 @@ async function boot() {
     el('server').className = 'status bad';
   }
 }
+const inspectChoice = el('inspectMeshChoice');
+const inspectStatus = el('inspectMeshStatus');
+inspectChoice.addEventListener('change', () => {
+  const mesh = inspectedMeshes.get(inspectChoice.value);
+  inspectStatus.textContent = mesh
+    ? `${mesh.geometry} · ${mesh.method} · ${mesh.faces.length} 半模面 · 仅预览`
+    : '当前任务网格';
+  if (mesh && state.tab !== 'mesh') document.querySelector('.tab[data-tab="mesh"]').click();
+  draw();
+});
+function inspectMesh(mesh) {
+  if (mesh.schema !== 'dpanel.mesh_inspection.v1' || mesh.half_model !== true ||
+      typeof mesh.geometry !== 'string' || typeof mesh.method !== 'string' ||
+      !Array.isArray(mesh.coordinates) || !mesh.coordinates.length ||
+      !mesh.coordinates.every(p => Array.isArray(p) && p.length === 3 &&
+        p.every(Number.isFinite) && p[1] >= 0) ||
+      !Array.isArray(mesh.faces) || !mesh.faces.length ||
+      !mesh.faces.every(f => Array.isArray(f) && f.length === 3 &&
+        f.every(i => Number.isInteger(i) && i >= 0 && i < mesh.coordinates.length))) {
+    throw new Error('需要一张有效的正半模检查网格');
+  }
+  const label = `${mesh.geometry} · ${mesh.method} · ${mesh.faces.length} 面`;
+  const key = String(inspectedMeshes.size + 1);
+  inspectedMeshes.set(key, mesh);
+  inspectChoice.add(new Option(label, key));
+  inspectChoice.value = key;
+  inspectChoice.dispatchEvent(new Event('change'));
+}
+
+const inspectSample = el('inspectMeshSample');
+async function loadInspectionSample(name) {
+  if (!name) return;
+  try {
+    inspectMesh(await api('/api/mesh-inspection?sample=' + encodeURIComponent(name)));
+  } catch (error) {
+    inspectStatus.textContent = error.message;
+  } finally {
+    inspectSample.value = '';
+  }
+}
+inspectSample.addEventListener('change', () => loadInspectionSample(inspectSample.value));
+el('inspectCurrentGeometry').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  if (!state.jobId) {
+    inspectStatus.textContent = '请先生成几何。';
+    return;
+  }
+  const targetFaces = el('contourTargetFaces');
+  if (!targetFaces.reportValidity()) return;
+  button.disabled = true;
+  inspectStatus.textContent = '正在生成新网格…';
+  try {
+    inspectMesh(await api('/api/mesh-inspection', {
+      job: state.jobId, target_faces: Number(targetFaces.value),
+    }));
+  } catch (error) {
+    inspectStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+el('inspectMeshFiles').addEventListener('change', async (event) => {
+  const files = Array.from(event.target.files);
+  event.target.value = '';
+  for (const file of files) {
+    try {
+      inspectMesh(JSON.parse(await file.text()));
+    } catch (error) {
+      inspectStatus.textContent = `${file.name}：${error.message}`;
+    }
+  }
+});
+async function loadMeshSamples() {
+  try {
+    const {samples} = await api('/api/mesh-inspection');
+    for (const name of samples) inspectSample.add(new Option(name, name));
+    const sample = new URLSearchParams(window.location.search).get('inspect');
+    if (sample && samples.includes(sample)) {
+      inspectSample.closest('details').open = true;
+      await loadInspectionSample(sample);
+    }
+  } catch (error) {
+    inspectStatus.textContent = error.message;
+  }
+}
 boot();
+loadMeshSamples();

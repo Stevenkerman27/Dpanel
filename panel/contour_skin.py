@@ -11,6 +11,15 @@ from scipy.sparse.csgraph import breadth_first_order, connected_components, maxi
 from .metric_skin import RemeshRejected, _hinges, build_metric, limit_size_gradient
 
 
+def mesh_contour_skin(points, faces, *, target_faces=None, return_meta=False):
+    """Generate an admitted contour mesh from unlabeled exterior triangles."""
+    from .skin_mesh import positive_skin
+    from .universal_mesher import _mesh_canonical_skin
+
+    return _mesh_canonical_skin(*positive_skin(points, faces), target_faces=target_faces,
+                                half_model=True, return_meta=return_meta, _remesh=remesh_contour_skin)
+
+
 def _contour_charts(x, f, h):
     """Partition a positive-y skin by a minimum cut on its face adjacency graph.
 

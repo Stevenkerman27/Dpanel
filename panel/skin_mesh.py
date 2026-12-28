@@ -24,11 +24,19 @@ def _preferred_mesh_device():
 
 def _has_self_intersections(p: np.ndarray, g: np.ndarray) -> bool:
     """Return True if ``(p, g)`` contains any self-intersecting faces (caller holds ``_REMESH_LOCK``)."""
-    import pymeshlab as ml
+    try:
+        import pymeshlab as ml
+    except UnicodeDecodeError:
+        # Windows can fail decoding the diagnostic for optional Qt plugins
+        # after the intersection filter itself has been loaded.
+        import sys
+        ml = sys.modules.get("pymeshlab.pmeshlab")
+        if ml is None or "compute_selection_by_self_intersections_per_face" not in ml.filter_list():
+            raise
 
     ms = ml.MeshSet()
     ms.add_mesh(ml.Mesh(p, g))
-    ms.compute_selection_by_self_intersections_per_face()
+    ms.apply_filter("compute_selection_by_self_intersections_per_face")
     return int(ms.current_mesh().selected_face_number()) > 0
 
 
@@ -2247,7 +2255,6 @@ def _finish_half(p, g, h):
 
 
 def _validate(p, g, h, signature, area, volume):
-    import pymeshlab as ml
     from .universal_mesher import _check_manifold_stats
 
     p, g = _finish_half(p, g, h)
@@ -2256,10 +2263,7 @@ def _validate(p, g, h, signature, area, volume):
     if not stats["watertight"] or output_signature != signature:
         raise ValueError(f"Invalid half-wall or topology change: {stats}")
     with _REMESH_LOCK:
-        check = ml.MeshSet()
-        check.add_mesh(ml.Mesh(p, g))
-        check.compute_selection_by_self_intersections_per_face()
-        if check.current_mesh().selected_face_number():
+        if _has_self_intersections(p, g):
             raise ValueError("Self-intersection in adapted half-wall")
     new_area, new_volume = _measures(p, g)
     if np.any(np.bincount(labels, weights=new_volume) <= 0):

@@ -1960,7 +1960,7 @@ def mesh_exposed_skin(points, faces, **settings):
 def _mesh_canonical_skin(
     x, f, *, mesh_scale=1., target_faces=None, half_model=None,
     flat_coarsen_factor=None, curvature_turn_deg=None, min_half_thickness_ratio=None,
-    return_meta=False,
+    return_meta=False, _remesh=None,
 ):
     """Only the exposed wall and explicit resolution controls enter mesh decisions."""
     from .half_surface_mesh import _orient_open_half_wall
@@ -2012,7 +2012,7 @@ def _mesh_canonical_skin(
     if goal < 4:
         raise ValueError("Invalid half-model panel budget")
 
-    p, g, meta = remesh_skin(
+    p, g, meta = (remesh_skin if _remesh is None else _remesh)(
         x_u,
         f,
         goal,

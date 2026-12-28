@@ -169,6 +169,19 @@
         </div>
       </div>
       <label class="sensitivity"><input type="checkbox" id="sensitivity">面元法向敏感性 · CL / CD</label>
+      <details>
+        <summary>新网格预览与对照</summary>
+        <select id="inspectMeshSample" aria-label="已验证的网格样例">
+          <option value="">选择已验证的样例</option>
+        </select>
+        <div class="row">
+          <label>目标半模面数 <input type="number" id="contourTargetFaces" min="500" max="10000" step="1" value="2400"></label>
+          <button id="inspectCurrentGeometry" type="button">预览当前几何的新网格</button>
+        </div>
+        <label>选择对照网格 JSON <input id="inspectMeshFiles" type="file" accept=".json" multiple></label>
+        <select id="inspectMeshChoice" aria-label="选择预览网格"><option value="">当前任务网格</option></select>
+        <div id="inspectMeshStatus" class="muted" role="status"></div>
+      </details>
       <div class="row">
         <button id="build" class="primary">生成几何</button>
         <button id="mesh" class="primary">生成网格</button>
