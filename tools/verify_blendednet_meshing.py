@@ -34,7 +34,7 @@ def _run(task):
     from panel.universal_mesher import mesh_exposed_skin
     from tools.neural.blendednet_io import read_blendednet_vtk
 
-    case, device, solve, mmgs, scratch, face_target = task
+    case, device, stage_limit, mmgs, mmgs_metric, scratch, face_target = task
     result = dict(geometry=case.geom_name, case=case.case_name, alpha=case.alpha_deg, mach=case.mach)
     repairs = []
     original_deflect = wake._deflect_wake_clear_of_walls
@@ -60,7 +60,7 @@ def _run(task):
         settings = dict(half_model=True, return_meta=True, target_faces=face_target)
         if mmgs:
             from tools._mmgs_skin_trial import remesh_skin
-            trial = partial(remesh_skin, executable=mmgs, scratch=scratch)
+            trial = partial(remesh_skin, executable=mmgs, scratch=scratch, metric=mmgs_metric)
             with patch('panel.skin_mesh.remesh_skin', trial):
                 x, f, meta = mesh_exposed_skin(surf['points'], surf['faces'], **settings)
         else:
@@ -77,6 +77,8 @@ def _run(task):
                       le_error_max_pct=100*float(np.max(le_delta)),
                       thin_base_contractions=meta['thin_base_contractions'], rejected=meta['rejected_passes'])
         result.update({key: value for key, value in meta.items() if key.startswith('trial_')})
+        if stage_limit == 'surface':
+            return result
         stage = 'wake'
         wake._deflect_wake_clear_of_walls = trace_deflect
         start = time.perf_counter()
@@ -97,7 +99,7 @@ def _run(task):
                 positive_samples=np.round(sample, 5).tolist(),
                 aft_slack=np.round(aft[:, 1]-sample[:, 0], 5).tolist() if len(sample) else [],
             ))
-        if solve:
+        if stage_limit == 'fixed':
             stage = 'fixed'
             start = time.perf_counter()
             final, state, _, _ = solve_exact_panel_outlet(
@@ -123,8 +125,11 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--workers', type=int, default=3)
     parser.add_argument('--device', default='cuda')
-    parser.add_argument('--mesh-only', action='store_true')
-    parser.add_argument('--mmgs', help='Path to an MMGS executable for the offline scalar field trial')
+    stage = parser.add_mutually_exclusive_group()
+    stage.add_argument('--mesh-only', action='store_true', help='Stop after wake initialization')
+    stage.add_argument('--surface-only', action='store_true', help='Stop after surface mesh quality checks')
+    parser.add_argument('--mmgs', help='Path to an MMGS executable for the offline trial')
+    parser.add_argument('--mmgs-metric', choices=('scalar', 'native-aniso'), default='scalar')
     parser.add_argument('--face-reference', type=Path, help='Use the measured face counts of this comparison report as targets')
     args = parser.parse_args()
 
@@ -143,7 +148,8 @@ def main():
     ref_faces = {} if not args.face_reference else {
         g['geometry']: g['faces'] for g in json.loads(args.face_reference.read_text(encoding='utf-8'))
     }
-    tasks = [(case, args.device, not args.mesh_only, args.mmgs, args.out.parent.resolve(),
+    limit = 'surface' if args.surface_only else ('wake' if args.mesh_only else 'fixed')
+    tasks = [(case, args.device, limit, args.mmgs, args.mmgs_metric, args.out.parent.resolve(),
               ref_faces.get(case.geom_name)) for case in chosen]
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         results = list(pool.map(_run, tasks))

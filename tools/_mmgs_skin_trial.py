@@ -54,10 +54,11 @@ def _write_input(folder, x, f, size):
             mesh.write(f'Ridges\n{len(seam)}\n')
             np.savetxt(mesh, np.arange(1, len(seam)+1), fmt='%d')
         mesh.write('End\n')
-    with (folder / 'size.sol').open('w', encoding='ascii') as sol:
-        sol.write(f'MeshVersionFormatted 2\nDimension 3\nSolAtVertices\n{len(x)}\n1 1\n')
-        np.savetxt(sol, size, fmt='%.17g')
-        sol.write('End\n')
+    if size is not None:
+        with (folder / 'size.sol').open('w', encoding='ascii') as sol:
+            sol.write(f'MeshVersionFormatted 2\nDimension 3\nSolAtVertices\n{len(x)}\n1 1\n')
+            np.savetxt(sol, size, fmt='%.17g')
+            sol.write('End\n')
 
 
 def _read_output(path):
@@ -75,19 +76,27 @@ def _read_output(path):
     return block(lines, 'Vertices', float), block(lines, 'Triangles', np.int64) - 1
 
 
-def remesh_skin(x, f, goal, signature, *, executable, scratch, **_):
+def remesh_skin(x, f, goal, signature, *, executable, scratch, metric='scalar', **_):
     """One native adaptation from the dense reference; no production fallback."""
     from panel.skin_mesh import _adjacency, _measures, _validate, smooth_patches
 
     area, volume = _measures(x, f)
     start = time.perf_counter()
-    h, hausd, size = _surface_size(x, f, area, goal)
+    if metric == 'scalar':
+        h, hausd, size = _surface_size(x, f, area, goal)
+        metric_args = ['-sol', 'size.sol']
+    elif metric == 'native-aniso':
+        h = float(np.sqrt(area.sum() / (goal * np.sqrt(3.0) / 4.0)))
+        hausd, size = 0.015 * h, None
+        metric_args = ['-A']
+    else:
+        raise ValueError(f'Unknown MMGS metric: {metric}')
     metric_s = time.perf_counter() - start
     with tempfile.TemporaryDirectory(prefix='mmgs-', dir=scratch) as directory:
         folder = Path(directory)
         _write_input(folder, x, f, size)
         start = time.perf_counter()
-        proc = subprocess.run([executable, '-in', 'input.mesh', '-sol', 'size.sol',
+        proc = subprocess.run([executable, '-in', 'input.mesh', *metric_args,
                                '-out', 'output.mesh', '-hgrad', '1.2', '-hausd', str(hausd),
                                '-hmin', str(0.18*h), '-hmax', str(1.35*h), '-ar', '45'],
                               cwd=folder, capture_output=True, text=True, timeout=45)
@@ -104,11 +113,12 @@ def remesh_skin(x, f, goal, signature, *, executable, scratch, **_):
     p[boundary, 1] = 0.
     p, g, stats, ratios = _validate(p, g, h, signature, area, volume)
     n, labels = smooth_patches(p, g)
-    return p, g, dict(method='mmgs_scalar_trial', face_component_id=labels,
+    return p, g, dict(method=f'mmgs_{metric}_trial', face_component_id=labels,
                       n_components=n, half_model=True, half_stats=stats, watertight=True,
                       n_faces_half=len(g), n_faces_full=2*len(g), target_faces=goal, h_base=h,
                       area_ratio=float(ratios[0]), volume_ratio=float(ratios[1]),
                       rejected_passes=[], thin_base_contractions=0,
                       trial_metric_s=metric_s, trial_native_s=native_s,
                       trial_seam_drift_over_h=seam_drift/h,
-                      trial_size_percentiles=np.percentile(size / h, (0, 5, 50, 95, 100)).tolist())
+                      trial_size_percentiles=None if size is None else
+                      np.percentile(size / h, (0, 5, 50, 95, 100)).tolist())
