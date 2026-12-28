@@ -216,12 +216,14 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             if path == "/api/mesh-inspection":
+                from panel.contour_skin import MAX_WALL_FACES
+
                 job = _job(str(body.get("job", "")))
                 if job is None:
                     raise ValueError("请先生成几何。")
                 target = body.get("target_faces")
-                if type(target) is not int or not 500 <= target <= 10000:
-                    raise ValueError("目标半模面数必须是 500–10000 的整数")
+                if type(target) is not int or not 500 <= target <= MAX_WALL_FACES:
+                    raise ValueError(f"目标半模面数必须是 500–{MAX_WALL_FACES} 的整数")
                 self._send(200, _preview_contour_mesh(job, target))
                 return
             if path == "/api/design":

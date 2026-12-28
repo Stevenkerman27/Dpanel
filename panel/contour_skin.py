@@ -10,12 +10,19 @@ from scipy.sparse.csgraph import breadth_first_order, connected_components, maxi
 
 from .metric_skin import RemeshRejected, _hinges, build_contour_sizes
 
+MAX_WALL_FACES = 4000
+# Leave room for the curves and seams that are not counted by the area integral.
+# This is a planning margin; only the native face count decides admission.
+_MAX_FIELD_TARGET = 3700
+
 
 def mesh_contour_skin(points, faces, *, target_faces=None, return_meta=False):
     """Generate an admitted contour mesh from unlabeled exterior triangles."""
     from .skin_mesh import positive_skin
     from .universal_mesher import _mesh_canonical_skin
 
+    if target_faces is not None and target_faces > MAX_WALL_FACES:
+        raise ValueError(f'Target half-wall face count cannot exceed {MAX_WALL_FACES}')
     return _mesh_canonical_skin(*positive_skin(points, faces), target_faces=target_faces,
                                 half_model=True, return_meta=return_meta, _remesh=remesh_contour_skin)
 
@@ -53,7 +60,7 @@ def _contour_charts(x, f, h, hinges, lengths):
     return ne, labels
 
 
-def remesh_contour_skin(x, f, goal, signature, **_):
+def remesh_contour_skin(x, f, goal, signature, *, explicit_target=True, **_):
     """Fit shared contours and generate once on the original piecewise planar skin.
 
     This candidate intentionally rejects invalid charts or output. It neither
@@ -64,14 +71,19 @@ def remesh_contour_skin(x, f, goal, signature, **_):
     from .skin_mesh import _measures, _validate, smooth_patches
     from .universal_mesher import _gmsh_isolated_model
 
+    if explicit_target and goal > MAX_WALL_FACES:
+        raise ValueError(f'Target half-wall face count cannot exceed {MAX_WALL_FACES}')
+    goal = min(goal, MAX_WALL_FACES)
+    field_target = min(goal, _MAX_FIELD_TARGET)
     start = perf_counter()
     hinges = _hinges(f)
     edges = hinges[0]
     lengths = np.linalg.norm(x[edges[:, 1]]-x[edges[:, 0]], axis=1)
-    size, h, complexity = build_contour_sizes(x, f, goal, hinges, lengths)
+    size, h, complexity = build_contour_sizes(x, f, field_target, hinges, lengths)
     n_charts, chart = _contour_charts(x, f, h, hinges, lengths)
     grad = np.max(np.abs(size[edges[:, 0]]-size[edges[:, 1]])/lengths)
-    report = dict(trial_chart_count=n_charts, trial_target_faces=goal, trial_field_faces=complexity,
+    report = dict(trial_chart_count=n_charts, trial_target_faces=goal, trial_field_target=field_target,
+                  trial_face_limit=MAX_WALL_FACES, trial_field_faces=complexity,
                   trial_metric_edge_gradient=float(grad), trial_setup_s=perf_counter()-start)
     start = perf_counter()
     try:
@@ -117,8 +129,8 @@ def remesh_contour_skin(x, f, goal, signature, **_):
             finally:
                 gmsh.view.remove(view)
         report.update(trial_native_faces=len(g), trial_native_s=perf_counter()-start)
-        if not .65*goal <= len(g) <= max(1.45*goal, goal+100):
-            raise ValueError(f'Wall face budget missed: {len(g)} for target {goal}')
+        if not .65*goal <= len(g) <= min(MAX_WALL_FACES, max(1.45*goal, goal+100)):
+            raise ValueError(f'Wall face budget missed: {len(g)} for target {goal} (hard limit {MAX_WALL_FACES})')
         p, g, stats, ratios = _validate(p, g, h, signature, *_measures(x, f))
     except Exception as exc:
         raise RemeshRejected(str(exc), report) from exc
