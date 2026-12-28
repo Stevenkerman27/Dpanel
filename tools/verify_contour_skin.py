@@ -1,0 +1,136 @@
+"""Audit a single Gmsh contour mesh on BlendedNet and analytical controls."""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+import json
+from pathlib import Path
+from time import perf_counter
+from unittest.mock import patch
+
+import numpy as np
+
+from tools.verify_blendednet_meshing import _section_bounds, _track1_summary, _wake_attachment_report
+from tools.verify_metric_skin_controls import _surface
+
+
+CONTROLS = {'swept-thin': 1850, 'rounded': 1850, 'two-wings': 3200}
+
+
+def _run(task):
+    import panel.automatic_wake as wake
+    import panel.p1_geometry_contact as contact
+    from panel.contour_skin import remesh_contour_skin
+    from panel.mesh_quality import compute_mesh_quality_metrics
+    from panel.metric_skin import RemeshRejected
+    from panel.neural import build_panel_mesh, panel_state_acceptance, solve_exact_panel_outlet
+    from panel.universal_mesher import mesh_exposed_skin
+    from tools.neural.blendednet_io import read_blendednet_vtk
+
+    name, case, target, stage_limit, device = task
+    src = dict(zip(('points', 'faces'), _surface(name))) if case is None else read_blendednet_vtk(case.vtk_path)
+    original_audit = contact.geometry_audit
+    original_deflect = wake._deflect_wake_clear_of_walls
+    report = dict(geometry=name, target_faces=target)
+    if case is not None:
+        report.update(case=case.case_name, alpha=case.alpha_deg)
+
+    def trace_audit(mesh, *args, **kwargs):
+        audit = original_audit(mesh, *args, **kwargs)
+        if 'before_repair' not in report:
+            hits = audit['detail']['contacts']
+            report['before_repair'] = dict(groups=_wake_attachment_report(mesh, src),
+                                           reason=audit['reason'], pre_existing=hits['pre_existing'],
+                                           violations=hits['violations_count'])
+        return audit
+
+    def trace_deflect(mesh, chord, **options):
+        start = perf_counter()
+        repaired, audit = original_deflect(mesh, chord, **options)
+        report['deflection'] = dict(seconds=perf_counter()-start, reason=audit['reason'],
+                                    max_shift_over_chord=max((float(np.max(np.linalg.norm(
+                                        a.wake_xyz-b.wake_xyz, axis=1)))/chord
+                                        for a, b in zip(mesh.groups, repaired.groups, strict=True)), default=0.))
+        return repaired, audit
+
+    stage = 'surface'
+    try:
+        start = perf_counter()
+        with patch('panel.skin_mesh.remesh_skin', remesh_contour_skin):
+            x, f, meta = mesh_exposed_skin(src['points'], src['faces'], target_faces=target,
+                                           half_model=True, return_meta=True)
+        report.update(mesh_s=perf_counter()-start, faces=len(f),
+                      **{key: value for key, value in meta.items() if key.startswith('trial_')})
+        ys = x[:, 1].max()*np.linspace(.02, .97, 100)
+        bounds = _section_bounds(src['points'], src['faces'], ys)
+        err = (_section_bounds(x, f, ys)-bounds)/(bounds[:, 1:]-bounds[:, :1])
+        q = compute_mesh_quality_metrics(x, f)
+        report.update(le_error_p95_pct=100*float(np.percentile(abs(err[:, 0]), 95)),
+                      le_roughness_p95_pct=100*float(np.percentile(abs(np.diff(err[:, 0], n=2)), 95)),
+                      aft_error_p95_pct=100*float(np.percentile(abs(err[:, 1]), 95)),
+                      p95_ar=q['p95_ar'], p95_area_jump=q['p95_area_jump'])
+        if stage_limit == 'surface':
+            return report
+
+        stage = 'wake'
+        start = perf_counter()
+        with patch.object(wake, '_deflect_wake_clear_of_walls', trace_deflect), patch.object(contact, 'geometry_audit', trace_audit):
+            pm = build_panel_mesh(x, f, ref_area=1., ref_chord=1., symmetry=True,
+                                  component_id=meta['face_component_id'])
+        report.update(wake_s=perf_counter()-start, groups=_wake_attachment_report(pm, src))
+        if case is None or stage_limit == 'wake':
+            return report
+
+        stage = 'fixed'
+        start = perf_counter()
+        _, state, geom, outlet = solve_exact_panel_outlet(
+            pm, alpha_deg=case.alpha_deg, mach=0., wake_mode='fixed', assembly_device=device,
+            solve_device=device, operator_cache={})
+        accepted, reason, _ = panel_state_acceptance(state, 'fixed')
+        report.update(fixed_s=perf_counter()-start, accepted=accepted, reason=reason,
+                      loads={key: float(state[key]) for key in ('CL', 'CD_pressure', 'CM_y') if key in state})
+        if accepted:
+            stage = 'track1'
+            report['track1'] = _track1_summary(geom, outlet, case)
+    except Exception as exc:
+        if isinstance(exc, RemeshRejected):
+            report.update(exc.diagnostics)
+        report.update(error_stage=stage, error=f'{type(exc).__name__}: {exc}')
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--data-root', type=Path, default=Path('data'))
+    parser.add_argument('--case', nargs='+', default=['geom_000', 'geom_500', 'geom_949'])
+    parser.add_argument('--face-reference', type=Path, help='JSON report with measured face counts')
+    parser.add_argument('--stage', choices=('surface', 'wake', 'fixed'), default='fixed')
+    parser.add_argument('--workers', type=int, default=3)
+    parser.add_argument('--device', default='cuda')
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    refs = {} if args.face_reference is None else {
+        row['geometry']: row['faces'] for row in json.loads(args.face_reference.read_text(encoding='utf-8'))}
+    cases = []
+    if any(name not in CONTROLS for name in args.case):
+        from tools.neural.blendednet_io import load_blendednet_cases
+        cases = load_blendednet_cases(args.data_root/'blendednet'/'extracted', 'train', only_existing_vtk=True)
+    tasks = []
+    for name in args.case:
+        case = None
+        if name not in CONTROLS:
+            candidates = [c for c in cases if name in (c.case_name, c.geom_name)
+                          and abs(c.beta_deg) < 1e-6 and 0 < c.mach < .78]
+            if not candidates:
+                parser.error(f'no supported BlendedNet train data for {name}')
+            case = min(candidates, key=lambda c: (abs(c.alpha_deg-6.), c.case_name))
+        tasks.append((name, case, refs.get(name, CONTROLS.get(name, 3000)), args.stage, args.device))
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        report = json.dumps(list(pool.map(_run, tasks)), allow_nan=False, indent=2)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(report+'\n', encoding='utf-8')
+    print(report, flush=True)
+
+
+if __name__ == '__main__':
+    main()
