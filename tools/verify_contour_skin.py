@@ -27,8 +27,7 @@ def _run(task):
     from panel.universal_mesher import mesh_exposed_skin
     from tools.neural.blendednet_io import read_blendednet_vtk
 
-    name, case, target, stage_limit, device = task
-    src = dict(zip(('points', 'faces'), _surface(name))) if case is None else read_blendednet_vtk(case.vtk_path)
+    name, case, target, stage_limit, device, sampling, inspection_dir = task
     original_audit = contact.geometry_audit
     original_deflect = wake._deflect_wake_clear_of_walls
     report = dict(geometry=name, target_faces=target)
@@ -53,29 +52,54 @@ def _run(task):
                                         for a, b in zip(mesh.groups, repaired.groups, strict=True)), default=0.))
         return repaired, audit
 
-    stage = 'surface'
+    stage = 'source'
     try:
+        spec = None
+        start = perf_counter()
+        if case is not None:
+            src = read_blendednet_vtk(case.vtk_path)
+        elif name in CONTROLS:
+            src = dict(zip(('points', 'faces'), _surface(name)))
+        else:
+            from panel.universal_mesher import exposed_skin
+            from tools.verify_unified_mesh_and_freewake import freeass_spec_to_geometry3d, sample_freeass_aircraft_spec
+            family, seed = name.split(':', 1)
+            spec = sample_freeass_aircraft_spec(family, seed=int(seed))
+            src = dict(zip(('points', 'faces'), exposed_skin(freeass_spec_to_geometry3d(spec), sampling=sampling)))
+        report.update(source_s=perf_counter()-start, source_faces=len(src['faces']))
+
+        stage = 'surface'
         start = perf_counter()
         with patch('panel.skin_mesh.remesh_skin', remesh_contour_skin):
             x, f, meta = mesh_exposed_skin(src['points'], src['faces'], target_faces=target,
                                            half_model=True, return_meta=True)
         report.update(mesh_s=perf_counter()-start, faces=len(f),
                       **{key: value for key, value in meta.items() if key.startswith('trial_')})
-        ys = x[:, 1].max()*np.linspace(.02, .97, 100)
-        bounds = _section_bounds(src['points'], src['faces'], ys)
-        err = (_section_bounds(x, f, ys)-bounds)/(bounds[:, 1:]-bounds[:, :1])
+        if inspection_dir is not None:
+            file_tag = name.replace(':', '_')
+            destination = inspection_dir / f'{file_tag}_gmsh_contour.json'
+            destination.write_text(json.dumps(dict(
+                schema='dpanel.mesh_inspection.v1', geometry=name, method='gmsh_contour_metric',
+                half_model=True, coordinates=x.tolist(), faces=f.tolist()), allow_nan=False), encoding='utf-8')
+            report['inspection_file'] = str(destination)
         q = compute_mesh_quality_metrics(x, f)
-        report.update(le_error_p95_pct=100*float(np.percentile(abs(err[:, 0]), 95)),
-                      le_roughness_p95_pct=100*float(np.percentile(abs(np.diff(err[:, 0], n=2)), 95)),
-                      aft_error_p95_pct=100*float(np.percentile(abs(err[:, 1]), 95)),
-                      p95_ar=q['p95_ar'], p95_area_jump=q['p95_area_jump'])
+        report.update(p95_ar=q['p95_ar'], p95_area_jump=q['p95_area_jump'])
+        if spec is None:
+            ys = x[:, 1].max()*np.linspace(.02, .97, 100)
+            bounds = _section_bounds(src['points'], src['faces'], ys)
+            err = (_section_bounds(x, f, ys)-bounds)/(bounds[:, 1:]-bounds[:, :1])
+            report.update(le_error_p95_pct=100*float(np.percentile(abs(err[:, 0]), 95)),
+                          le_roughness_p95_pct=100*float(np.percentile(abs(np.diff(err[:, 0], n=2)), 95)),
+                          aft_error_p95_pct=100*float(np.percentile(abs(err[:, 1]), 95)))
         if stage_limit == 'surface':
             return report
 
         stage = 'wake'
         start = perf_counter()
+        ref = dict(ref_area=1., ref_chord=1.) if spec is None else dict(
+            ref_area=spec['reference_area'], ref_chord=spec['reference_chord'], ref_point=tuple(spec['reference_point']))
         with patch.object(wake, '_deflect_wake_clear_of_walls', trace_deflect), patch.object(contact, 'geometry_audit', trace_audit):
-            pm = build_panel_mesh(x, f, ref_area=1., ref_chord=1., symmetry=True,
+            pm = build_panel_mesh(x, f, symmetry=True, **ref,
                                   component_id=meta['face_component_id'])
         report.update(wake_s=perf_counter()-start, groups=_wake_attachment_report(pm, src))
         if case is None or stage_limit == 'wake':
@@ -102,29 +126,36 @@ def _run(task):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-root', type=Path, default=Path('data'))
-    parser.add_argument('--case', nargs='+', default=['geom_000', 'geom_500', 'geom_949'])
+    parser.add_argument('--case', nargs='+', default=['geom_000', 'geom_500', 'geom_949'],
+                        help='BlendedNet geometry, analytical control, or freeAss family:seed')
     parser.add_argument('--face-reference', type=Path, help='JSON report with measured face counts')
+    parser.add_argument('--target-faces', type=int, default=2400, help='Default budget for freeAss cases')
+    parser.add_argument('--source-sampling', type=float, default=1., help='Increase CAD tessellation resolution')
     parser.add_argument('--stage', choices=('surface', 'wake', 'fixed'), default='fixed')
     parser.add_argument('--workers', type=int, default=3)
     parser.add_argument('--device', default='cuda')
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--inspection-dir', type=Path, help='Export validated half walls for Web inspection')
     args = parser.parse_args()
+    if args.inspection_dir is not None:
+        args.inspection_dir.mkdir(parents=True, exist_ok=True)
     refs = {} if args.face_reference is None else {
         row['geometry']: row['faces'] for row in json.loads(args.face_reference.read_text(encoding='utf-8'))}
     cases = []
-    if any(name not in CONTROLS for name in args.case):
+    if any(name not in CONTROLS and ':' not in name for name in args.case):
         from tools.neural.blendednet_io import load_blendednet_cases
         cases = load_blendednet_cases(args.data_root/'blendednet'/'extracted', 'train', only_existing_vtk=True)
     tasks = []
     for name in args.case:
         case = None
-        if name not in CONTROLS:
+        if name not in CONTROLS and ':' not in name:
             candidates = [c for c in cases if name in (c.case_name, c.geom_name)
                           and abs(c.beta_deg) < 1e-6 and 0 < c.mach < .78]
             if not candidates:
                 parser.error(f'no supported BlendedNet train data for {name}')
             case = min(candidates, key=lambda c: (abs(c.alpha_deg-6.), c.case_name))
-        tasks.append((name, case, refs.get(name, CONTROLS.get(name, 3000)), args.stage, args.device))
+        target = refs.get(name, CONTROLS.get(name, 3000 if case is not None else args.target_faces))
+        tasks.append((name, case, target, args.stage, args.device, args.source_sampling, args.inspection_dir))
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         report = json.dumps(list(pool.map(_run, tasks)), allow_nan=False, indent=2)
     args.out.parent.mkdir(parents=True, exist_ok=True)

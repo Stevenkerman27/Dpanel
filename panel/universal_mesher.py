@@ -1544,7 +1544,7 @@ def _close_loft_solid_poly(sections: tuple[np.ndarray, ...], n_resamp: int = 16)
     return verts, faces
 
 
-def _occ_exterior(lofted_bodies: tuple[LoftedSolid3D, ...]):
+def _occ_exterior(lofted_bodies: tuple[LoftedSolid3D, ...], *, sampling=1.):
     """Resolve intersections in CAD, then sample ONLY the fused exterior.
 
     This is an input adapter: no panel budget, mesh settings, surface IDs or
@@ -1852,13 +1852,13 @@ def _occ_exterior(lofted_bodies: tuple[LoftedSolid3D, ...]):
             if inf["is_foil"] and len(inf["thk_arr"]) > 0
         ]
         min_foil_t = min(foil_thks) if foil_thks else scale_m
-        h = scale_m / 55.
+        h = scale_m / (55. * sampling)
         # Keep the CAD sampling floor below a thin nose's curvature size.
         # The solver panel budget is set later by the shared skin remesher.
-        h_min = max(min(0.10 * h, 0.30 * min_foil_t), 5e-4 * scale_m)
+        h_min = max(min(0.10 * h, 0.30 * min_foil_t / sampling), 5e-4 * scale_m / sampling)
         gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
-        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 28)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 28 * sampling)
         gmsh.option.setNumber("Mesh.MeshSizeMin", h_min)
         gmsh.option.setNumber("Mesh.MeshSizeMax", h)
         gmsh.option.setNumber("Mesh.Algorithm", 6)
@@ -1901,13 +1901,19 @@ def surface_geometry_key(points, faces):
     return h.hexdigest()
 
 
-def exposed_skin(geometry: Geometry3D) -> tuple[np.ndarray, np.ndarray]:
-    """Convert input formats to exterior triangles, independent of panel settings."""
+def exposed_skin(geometry: Geometry3D, *, sampling=1.) -> tuple[np.ndarray, np.ndarray]:
+    """Convert input formats to exterior triangles, independent of panel settings.
+
+    ``sampling`` controls geometric tessellation of CAD and lofts only. An
+    existing triangle input has no additional surface samples to recover.
+    """
     from .loft_mesh import ring_mesh
     from .skin_mesh import positive_skin
 
     if not isinstance(geometry, Geometry3D):
         raise TypeError(f"Expected Geometry3D, got {type(geometry).__name__}")
+    if not np.isfinite(sampling) or sampling < 1.:
+        raise ValueError('Source sampling must be finite and at least 1')
     solids = [b for b in geometry.bodies if isinstance(b, LoftedSolid3D)]
     parts = [(b.points, b.faces) for b in geometry.bodies if isinstance(b, TriSurface3D)]
     if len(solids) + len(parts) != len(geometry.bodies):
@@ -1921,7 +1927,7 @@ def exposed_skin(geometry: Geometry3D) -> tuple[np.ndarray, np.ndarray]:
             if len({len(r) for r in rings}) == 1:
                 y_vals = [float(r[0, 1]) for r in rings]
                 y_span = y_vals[-1] - y_vals[0]
-                dy_target = max(y_span / 32.0, 1e-30)
+                dy_target = max(y_span / (32.0 * sampling), 1e-30)
                 if any(d > dy_target * 1.001 for d in np.diff(y_vals)):
                     sub_rings = [rings[0]]
                     for k in range(len(rings) - 1):
@@ -1936,7 +1942,7 @@ def exposed_skin(geometry: Geometry3D) -> tuple[np.ndarray, np.ndarray]:
         else:
             # Boolean order must not depend on the order in a source file.
             solids.sort(key=lambda body: body.all_points().tobytes())
-            x, f = _occ_exterior(tuple(solids))
+            x, f = _occ_exterior(tuple(solids), sampling=sampling)
         parts.append((x, f))
     if len(parts) == 1:
         return positive_skin(*parts[0])

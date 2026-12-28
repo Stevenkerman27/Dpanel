@@ -76,6 +76,12 @@ def remesh_contour_skin(x, f, goal, signature, **_):
                 gmsh.model.mesh.addElementsByType(tag, 2, faces+1, (f[faces]+1).ravel())
             gmsh.model.mesh.reclassifyNodes()
             gmsh.model.mesh.createTopology(True, True)
+            # Keep the existing cut curves; add only the seams needed for
+            # parametrization. An angular split at every sharp source hinge
+            # creates tiny charts on resolved trailing edges.
+            gmsh.model.mesh.classifySurfaces(math.pi, True, True, math.pi)
+            surfaces = gmsh.model.getEntities(2)
+            report['trial_chart_count'] = len(surfaces)
             gmsh.model.mesh.createGeometry()
 
             view = gmsh.view.add('contour_size')
@@ -91,6 +97,9 @@ def remesh_contour_skin(x, f, goal, signature, **_):
                 gmsh.option.setNumber('Mesh.MeshSizeMax', size.max())
                 gmsh.option.setNumber('Mesh.Algorithm', 6)
                 gmsh.model.mesh.generate(2)
+                empty = [tag for _, tag in surfaces if not len(gmsh.model.mesh.getElementsByType(2, tag)[0])]
+                if empty:
+                    raise ValueError(f'Gmsh left exterior charts unmeshed: {empty}')
                 node, coords, _ = gmsh.model.mesh.getNodes()
                 order = np.argsort(node)
                 p = coords.reshape(-1, 3)[order]

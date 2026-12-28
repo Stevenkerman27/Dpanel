@@ -75,7 +75,8 @@ def _run(task):
                 phi, grad = straight_strip_influence(xy, at[:-1], at[1:], direction, velocity=True)
                 return torch.einsum('psi,si->p', phi, gam), torch.einsum('psic,si->pc', grad, gam)
 
-            reference = wake_operator(tr, xy, strength[:, None], mode='nodal',
+            tr_t = torch.as_tensor(tr, dtype=xy.dtype, device=xy.device)
+            reference = wake_operator(tr_t, xy, strength[:, None], mode='nodal',
                                       face_dofs=group.wake_faces, ndof=len(strength), device=device)[:, 0].cpu().numpy()
             field = AnalyticSheetField([(group.wake_xyz, group.wake_faces, strength[group.wake_faces])],
                                        freestream=(0., 0., 0.))
