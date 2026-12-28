@@ -1066,6 +1066,29 @@ def _unmatched_mirror_ridges(chains, bridges, partner):
     return [i for i, c in enumerate(chains) if key(partner[c], bridges.get(i, ())) not in direct]
 
 
+def _aft_section_envelope(a, b, y, tol):
+    """Evaluate the same projected edge envelope using only edges in each span block."""
+    aft = np.empty(len(y))
+    dy = b[:, 1] - a[:, 1]
+    moving = np.abs(dy) > tol
+    slope = np.where(moving, dy, 1.)
+    lo, hi = np.minimum(a[:, 1], b[:, 1]), np.maximum(a[:, 1], b[:, 1])
+    xa, dx = a[:, 0], b[:, 0] - a[:, 0]
+    flat_x = np.maximum(a[:, 0], b[:, 0])
+    for start in range(0, len(y), 128):
+        ys = y[start:start+128]
+        active = (lo <= ys.max()+tol) & (ys.min() <= hi+tol)
+        if not np.any(active):
+            aft[start:start+len(ys)] = -np.inf
+            continue
+        yy = ys[:, None]
+        s = np.clip((yy - a[active, 1])/slope[active], 0., 1.)
+        xx = np.where(moving[active], xa[active]+s*dx[active], flat_x[active])
+        valid = (lo[active] <= yy+tol) & (yy <= hi[active]+tol)
+        aft[start:start+len(ys)] = np.max(np.where(valid, xx, -np.inf), axis=1)
+    return aft
+
+
 def _single_strip_aft_ridge(x, faces, edge_table, positive_chains, chord, tol, min_downstream):
     """Join resolved pieces of the aft rim of a single thickness strip.
 
@@ -1085,11 +1108,12 @@ def _single_strip_aft_ridge(x, faces, edge_table, positive_chains, chord, tol, m
         return None
     t = x[faces[np.max(x[faces, 1], axis=1) > tol]]
     ty = t[..., 1]
+    ty_min, ty_max = ty.min(axis=1), ty.max(axis=1)
     # Test both the broad section and the small inboard region where a root
     # bridge could otherwise connect two distinct surfaces.
     for y in span * np.r_[.022, .053, .087, np.linspace(.12, .96, 15)]:
         y += 3.1 * tol
-        cut = t[(ty.min(axis=1) < y) & (ty.max(axis=1) > y)]
+        cut = t[(ty_min < y) & (ty_max > y)]
         if not len(cut):
             return None
         end = np.roll(cut, 1, axis=1)
@@ -1104,23 +1128,12 @@ def _single_strip_aft_ridge(x, faces, edge_table, positive_chains, chord, tol, m
         if not len(mids) or widths[count != 2].sum() > .025 * widths.sum():
             return None
 
-    def aft_at(y):
-        aft = np.empty(len(y))
-        dy = b[:, 1] - a[:, 1]
-        lo, hi = np.minimum(a[:, 1], b[:, 1]), np.maximum(a[:, 1], b[:, 1])
-        for start in range(0, len(y), 128):
-            yy = y[start:start+128, None]
-            s = np.clip((yy - a[:, 1])/np.where(np.abs(dy) > tol, dy, 1.), 0., 1.)
-            xx = np.where(np.abs(dy) > tol, a[:, 0]+s*(b[:, 0]-a[:, 0]), np.maximum(a[:, 0], b[:, 0]))
-            aft[start:start+len(yy)] = np.max(np.where((lo <= yy+tol) & (yy <= hi+tol), xx, -np.inf), axis=1)
-        return aft
-
     v = np.unique(edges)
     # Arc distance to the projected rim, rather than a chordwise difference
     # at equal y: a very steep swept edge would otherwise have an almost
     # zero-width acceptance corridor in its actual normal direction.
     y_rim = np.unique(np.r_[x[v, 1], .5*(a[:, 1]+b[:, 1])])
-    rim_xy = np.column_stack((aft_at(y_rim), y_rim))
+    rim_xy = np.column_stack((_aft_section_envelope(a, b, y_rim, tol), y_rim))
     rim_vec = np.diff(rim_xy, axis=0)
     rim_len2 = np.einsum('ij,ij->i', rim_vec, rim_vec)
 
