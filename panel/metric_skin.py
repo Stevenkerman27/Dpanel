@@ -119,6 +119,55 @@ def _opposing_skin(x, f, nf, nv, h):
     return out
 
 
+def _thickness_weight(x, f, nf, nv, h, edges):
+    distance = _opposing_skin(x, f, nf, nv, h)
+    reach = np.clip(.5*h/np.maximum(distance, 1e-30)-1., 0., 2.)
+    # A closing wedge should not vote for refinement on the basis of one
+    # nearly coincident opposing facet.
+    a, b = edges.T
+    pooled = reach.copy()
+    np.minimum.at(pooled, a, reach[b])
+    np.minimum.at(pooled, b, reach[a])
+    return 1. + 2.*pooled
+
+
+def build_contour_sizes(x, f, goal, hinges, lengths):
+    """Budget a scalar edge field using the strongest resolved normal curvature.
+
+    For a small step h, normal rotation is approximately kappa*h. Allocate
+    density using that rotation in the most curved direction, since a scalar
+    mesher cannot keep the edge short in just that direction. The angle sets
+    the relative weight; the global budget and gradation determine the final
+    sizes. Bounds keep unresolved source hinges from consuming the budget.
+    """
+    if goal < 4:
+        raise ValueError('Expected a positive surface face budget')
+    unit_area = np.sqrt(3.)/4.
+    edges, interior, i, j = hinges
+    area, dual, nf, nv, curvature, _ = _curvature(x, f, edges, interior, i, j)
+    h = np.sqrt(area.sum()/(unit_area*goal))
+    weight = _thickness_weight(x, f, nf, nv, h, edges)
+    raw = h / np.sqrt(weight + (curvature[:, 0]*h/.45)**2)
+    smallest, largest = .19*h, 3.2*h
+
+    # Match the area of the field that the native mesher actually receives,
+    # after limiting its gradient. Reserve the same 5% size margin used for
+    # Frontal-Delaunay before allowing for discrete curves and topology.
+    target = goal/1.05**2
+    lo, hi = np.log(smallest/raw.max()), np.log(largest/raw.min())
+    for _ in range(20):
+        scale = .5*(lo+hi)
+        sizes = limit_size_gradient(np.clip(np.exp(scale)*raw, smallest, largest), edges, lengths, .2)
+        complexity = np.sum(dual/(sizes*sizes))/unit_area
+        if abs(complexity/target-1.) <= .006:
+            break
+        if complexity > target:
+            lo = scale
+        else:
+            hi = scale
+    return sizes, float(h), float(complexity)
+
+
 def build_metric(x, f, goal, *, growth=1.2, max_direction_ratio=2.35,
                  metric_area_fraction=1., hausdorff_fraction=.055):
     """Construct a continuous P1 SPD field with a controlled metric area.
@@ -139,15 +188,8 @@ def build_metric(x, f, goal, *, growth=1.2, max_direction_ratio=2.35,
     # Curvature weights are squared inverse lengths from the circular sagitta.
     # The capped thickness weight is a density preference, not a constraint
     # that every edge on a thin wing must be smaller than its skin thickness.
-    distance = _opposing_skin(x, f, nf, nv, h)
-    reach = np.clip(.5*h/np.maximum(distance, 1e-30)-1., 0., 2.)
-    # Pool over the 1-ring so a closing wedge is not treated as a thin part
-    # based on a single pair of almost coincident opposing facets.
-    a, b = edges.T
-    pooled = reach.copy()
-    np.minimum.at(pooled, a, reach[b])
-    np.minimum.at(pooled, b, reach[a])
-    lam = ((1.+2.*pooled[:, None])/h**2 + curvature/(8*tolerance))
+    weight = _thickness_weight(x, f, nf, nv, h, edges)
+    lam = (weight[:, None]/h**2 + curvature/(8*tolerance))
     raw = 1/np.sqrt(lam)
     raw[:, 1] = np.minimum(raw[:, 1], max_direction_ratio*raw[:, 0])
 

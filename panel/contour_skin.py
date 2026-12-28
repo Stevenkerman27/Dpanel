@@ -8,7 +8,7 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import breadth_first_order, connected_components, maximum_flow
 
-from .metric_skin import RemeshRejected, _hinges, build_metric, limit_size_gradient
+from .metric_skin import RemeshRejected, _hinges, build_contour_sizes
 
 
 def mesh_contour_skin(points, faces, *, target_faces=None, return_meta=False):
@@ -20,7 +20,7 @@ def mesh_contour_skin(points, faces, *, target_faces=None, return_meta=False):
                                 half_model=True, return_meta=return_meta, _remesh=remesh_contour_skin)
 
 
-def _contour_charts(x, f, h):
+def _contour_charts(x, f, h, hinges, lengths):
     """Partition a positive-y skin by a minimum cut on its face adjacency graph.
 
     The sign of the vertical normal votes for a chart. A cut puts a cost on
@@ -32,8 +32,7 @@ def _contour_charts(x, f, h):
     normal = np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])
     area2 = np.linalg.norm(normal, axis=1)
     nz = normal[:, 2]/area2
-    edges, inside, a, b = _hinges(f)
-    lengths = np.linalg.norm(x[edges[:, 1]]-x[edges[:, 0]], axis=1)
+    _, inside, a, b = hinges
     # The scaling below controls only integer quantization for maximum_flow.
     capacity = 1000./h
     w = np.maximum(1, np.rint(capacity*lengths[inside]*(.05+np.minimum(abs(nz[a]), abs(nz[b]))**2))).astype(np.int64)
@@ -51,7 +50,7 @@ def _contour_charts(x, f, h):
     join = upper[a] == upper[b]
     ne, labels = connected_components(
         coo_matrix((np.ones(join.sum()), (a[join], b[join])), shape=(n, n)).tocsr(), directed=False)
-    return ne, labels, edges, lengths
+    return ne, labels
 
 
 def remesh_contour_skin(x, f, goal, signature, **_):
@@ -66,14 +65,13 @@ def remesh_contour_skin(x, f, goal, signature, **_):
     from .universal_mesher import _gmsh_isolated_model
 
     start = perf_counter()
-    field = build_metric(x, f, goal)
-    h = field.h_reference
-    n_charts, chart, edges, lengths = _contour_charts(x, f, h)
-    # Gmsh's Frontal-Delaunay uses scalar sizes. Limit their slope after
-    # converting the directional metric so the interpolation has one field.
-    size = limit_size_gradient(1.05*np.sqrt(field.lengths.prod(axis=1)), edges, lengths, .2)
+    hinges = _hinges(f)
+    edges = hinges[0]
+    lengths = np.linalg.norm(x[edges[:, 1]]-x[edges[:, 0]], axis=1)
+    size, h, complexity = build_contour_sizes(x, f, goal, hinges, lengths)
+    n_charts, chart = _contour_charts(x, f, h, hinges, lengths)
     grad = np.max(np.abs(size[edges[:, 0]]-size[edges[:, 1]])/lengths)
-    report = dict(trial_chart_count=n_charts, trial_target_faces=goal,
+    report = dict(trial_chart_count=n_charts, trial_target_faces=goal, trial_field_faces=complexity,
                   trial_metric_edge_gradient=float(grad), trial_setup_s=perf_counter()-start)
     start = perf_counter()
     try:
