@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 import json
 from pathlib import Path
 from time import perf_counter
@@ -16,6 +17,7 @@ def _run(task):
 
     from panel.contour_skin import remesh_contour_skin
     from panel.neural import build_panel_mesh, panel_state_acceptance, solve_exact_panel_outlet
+    from panel.neural.features import build_derived_features, trailing_edge_jump
     from panel.p1_analytic_sheet_velocity import AnalyticSheetField
     from panel.p1_assembly_torch import wake_operator
     from panel.p1_filament_free_wake import structured_wake
@@ -23,7 +25,7 @@ def _run(task):
     from panel.universal_mesher import mesh_exposed_skin
     from tools.neural.blendednet_io import read_blendednet_vtk
 
-    case, target, device = task
+    case, target, device, compact_solve = task
     report = dict(geometry=case.geom_name, case=case.case_name, target_faces=target)
     try:
         src = read_blendednet_vtk(case.vtk_path)
@@ -32,13 +34,19 @@ def _run(task):
                                            target_faces=target, return_meta=True)
         mesh = build_panel_mesh(x, f, ref_area=1., ref_chord=1., symmetry=True,
                                 component_id=meta['face_component_id'])
-        mesh, state, _, _ = solve_exact_panel_outlet(mesh, alpha_deg=case.alpha_deg, mach=0., wake_mode='fixed',
-                                                     assembly_device=device, solve_device=device, operator_cache={})
+        def solve(model):
+            now = perf_counter()
+            result = solve_exact_panel_outlet(model, alpha_deg=case.alpha_deg, mach=0., wake_mode='fixed',
+                                              assembly_device=device, solve_device=device, operator_cache={})
+            return result, perf_counter()-now
+
+        (mesh, state, geom, outlet), baseline_s = solve(mesh)
         accepted, reason, _ = panel_state_acceptance(state, 'fixed')
         if not accepted or not mesh.groups:
             raise ValueError(f'Need an accepted lifting baseline: {reason}')
         centers = x[f].mean(axis=1)
         reports = []
+        compact_groups = []
         offset = 0
         for group in mesh.groups:
             grid = structured_wake(group)
@@ -93,7 +101,31 @@ def _run(task):
                                 explicit_triangles=len(tr), strips=len(root)-1,
                                 equal_length_phi_l2=rel(finite, reference), equal_length_u_l2=rel(finite_u, reference_u),
                                 infinite_phi_l2=rel(inf, reference), infinite_u_l2=rel(inf_u, reference_u)))
+            if compact_solve:
+                # This is a second fixed solve on the exact same sheet with
+                # only its two end rows. No change to wake geometry or cut.
+                k = np.arange(len(root)-1)
+                n = len(root)
+                faces = np.stack((k, k+1, k+n, k+1, k+n+1, k+n), axis=1).reshape(-1, 3)
+                if sign < 0:
+                    faces = faces[:, ::-1].copy()
+                ids = grid[[0, -1]].ravel()
+                compact_groups.append(replace(group, wake_xyz=group.wake_xyz[ids], wake_faces=faces,
+                                              gamma_hat=group.gamma_hat[ids], wake_attachment_nodes=np.arange(n),
+                                              wake_wall_indices=group.wake_wall_indices[ids],
+                                              material_station=group.material_station[ids]))
         report['groups'] = reports
+        if compact_groups:
+            (_, alt_state, alt_geom, alt_outlet), compact_s = solve(replace(mesh, groups=tuple(compact_groups)))
+            ok, why, _ = panel_state_acceptance(alt_state, 'fixed')
+            def features(g, out):
+                f = build_derived_features(g, out, case.alpha_deg, case.mach, case.reynolds)
+                return f.phys_features[g.valid], trailing_edge_jump(g, f.phi_panel)[g.te_valid]
+            before, after = features(geom, outlet), features(alt_geom, alt_outlet)
+            report['compact_solve'] = dict(accepted=ok, reason=why, baseline_s=baseline_s, compact_s=compact_s,
+                                           v5_max_delta=float((before[0]-after[0]).abs().max()),
+                                           edge_jump_max_delta=float((before[1]-after[1]).abs().max()),
+                                           load_delta={k: float(alt_state[k]-state[k]) for k in ('CL', 'CD_pressure', 'CM_y')})
     except Exception as exc:
         report['error'] = f'{type(exc).__name__}: {exc}'
     return report
@@ -109,6 +141,7 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--workers', type=int, default=3)
     parser.add_argument('--device', default='cuda')
+    parser.add_argument('--compact-solve', action='store_true', help='Compare fixed loads and v5 with two wake rows')
     args = parser.parse_args()
     refs = {row['geometry']: row['faces'] for row in json.loads(args.face_reference.read_text(encoding='utf-8'))}
     cases = load_blendednet_cases(args.data_root/'blendednet'/'extracted', 'train', only_existing_vtk=True)
@@ -118,7 +151,7 @@ def main():
         if not subset or name not in refs:
             parser.error(f'need a supported BlendedNet train case and face reference for {name}')
         case = min(subset, key=lambda c: (abs(c.alpha_deg-6.), c.case_name))
-        tasks.append((case, refs[name], args.device))
+        tasks.append((case, refs[name], args.device, args.compact_solve))
     now = perf_counter()
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         results = list(pool.map(_run, tasks))

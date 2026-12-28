@@ -57,15 +57,17 @@ def _geometry(targets, starts, ends, direction, core, target_block):
     return points, a, edge, d, normal
 
 
-def _log_gap(r, d, radius):
+def _log_gap(r, d, radius, *, velocity):
     """ln(|r| - r·d), with a rationalized downstream branch and gradient."""
     s = (r*d).sum(-1)
     near = s > 0.
     conjugate = radius+torch.where(near, s, -s)
     v = r-s[..., None]*d
     b2 = torch.where(near, v.square().sum(-1), torch.ones_like(s))
-    dr = r/radius[..., None]
     log = torch.where(near, b2.log()-conjugate.log(), conjugate.log())
+    if not velocity:
+        return log, None
+    dr = r/radius[..., None]
     grad = torch.where(near[..., None], 2*v/b2[..., None]-(dr+d)/conjugate[..., None],
                        (dr-d)/conjugate[..., None])
     return log, grad
@@ -85,12 +87,11 @@ def _strip_exact_block(part, a, edge, d, normal, core, velocity):
     radius0, radius1 = r0.norm(dim=-1), r1.norm(dim=-1)
     axial = (edge*d).sum(-1)
     t = (r0*u).sum(-1)/span
+    on_sheet = None
     if not core:
         tolerance = 8.*torch.finfo(part.dtype).eps*torch.maximum(radius0, radius1)
         on_sheet = ((z.abs() <= tolerance) & (t >= 0.) & (t <= 1.)
-                    & ((r0*d).sum(-1)-t*axial >= -tolerance))
-        if bool(on_sheet.any()):
-            raise ValueError('Unregularized field point lies on the wake sheet')
+                    & ((r0*d).sum(-1)-t*axial >= -tolerance)).any()
     v0, v1 = -r0/radius0[..., None], -r1/radius1[..., None]
     t0, t1 = torch.linalg.cross(v1, d.expand_as(v1)), torch.linalg.cross(d.expand_as(v0), v0)
     # The far edge has collapsed to the common direction d on the unit sphere.
@@ -101,23 +102,21 @@ def _strip_exact_block(part, a, edge, d, normal, core, velocity):
     ed = edge/edge.norm(dim=-1, keepdim=True)
     # Spanwise first moment = a boundary integral of 1/R. The two ray
     # logarithms have the same divergent term, which cancels analytically.
-    log0, dg0 = _log_gap(r0, d, radius0)
-    log1, dg1 = _log_gap(r1, d, radius1)
+    log0, dg0 = _log_gap(r0, d, radius0, velocity=velocity)
+    log1, dg1 = _log_gap(r1, d, radius1, velocity=velocity)
     # Integrate 1/R along the finite release edge. Using one signed direction
     # for both endpoints cancels the transverse log on its collinear extension.
     sign = torch.where(((r0+r1)*ed).sum(-1) >= 0., -1., 1.)
     ed_signed = ed*sign[..., None]
-    l0, g0 = _log_gap(r0, ed_signed, radius0)
-    l1, g1 = _log_gap(r1, ed_signed, radius1)
+    l0, g0 = _log_gap(r0, ed_signed, radius0, velocity=velocity)
+    l1, g1 = _log_gap(r1, ed_signed, radius1, velocity=velocity)
     factor = -axial*sign/edge.norm(dim=-1)
     boundary = log0-log1+factor*(l0-l1)
     wl = torch.stack((1.-t, t), dim=-1)
     moment = z_eval*boundary/span
     out = wl*omega[..., None]+torch.stack((moment, -moment), dim=-1)
-    if not bool(torch.isfinite(out).all()):
-        raise ValueError('Unregularized field point lies on the wake boundary')
     if not velocity:
-        return ((z/z_eval)[..., None]*out if core else out)/(4.*math.pi), None
+        return ((z/z_eval)[..., None]*out if core else out)/(4.*math.pi), None, on_sheet
 
     def d_unit(r, v, t):
         return -(t-v*(v*t).sum(-1, keepdim=True))/r[..., None]
@@ -136,7 +135,7 @@ def _strip_exact_block(part, a, edge, d, normal, core, velocity):
         gradient = ratio[..., None, None]*(gradient+(ratio-1.)[..., None, None]*dn*n[:, None])
         gradient = gradient+(out*(core*core/z_eval.pow(3))[..., None])[..., None]*n[:, None]
         out = ratio[..., None]*out
-    return out/(4.*math.pi), gradient/(4.*math.pi)
+    return out/(4.*math.pi), gradient/(4.*math.pi), on_sheet
 
 
 def straight_strip_influence(targets, starts, ends, direction, *, core=0., order=None,
@@ -156,9 +155,15 @@ def straight_strip_influence(targets, starts, ends, direction, *, core=0., order
     """
     points, a, edge, d, normal = _geometry(targets, starts, ends, direction, core, target_block)
     if order is None:
-        phi, grad = zip(*(_strip_exact_block(part, a, edge, d, normal, core, velocity)
-                          for part in points.split(target_block)))
-        return torch.cat(phi), torch.cat(grad) if velocity else None
+        phi, grad, on_sheet = zip(*(_strip_exact_block(part, a, edge, d, normal, core, velocity)
+                                    for part in points.split(target_block)))
+        phi = torch.cat(phi)
+        grad = torch.cat(grad) if velocity else None
+        if not core and bool(torch.stack(on_sheet).any()):
+            raise ValueError('Unregularized field point lies on the wake sheet')
+        if not bool(torch.isfinite(phi).all()) or (velocity and not bool(torch.isfinite(grad).all())):
+            raise ValueError('Non-finite straight wake influence')
+        return phi, grad
     if order < 2:
         raise ValueError('Invalid wake quadrature order')
     t, weights = [torch.as_tensor(v, dtype=points.dtype, device=points.device) for v in _span_rule(order)]

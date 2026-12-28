@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import json
 from pathlib import Path
 from time import perf_counter
@@ -156,11 +156,19 @@ def main():
             case = min(candidates, key=lambda c: (abs(c.alpha_deg-6.), c.case_name))
         target = refs.get(name, CONTROLS.get(name, 3000 if case is not None else args.target_faces))
         tasks.append((name, case, target, args.stage, args.device, args.source_sampling, args.inspection_dir))
-    with ProcessPoolExecutor(max_workers=args.workers) as pool:
-        report = json.dumps(list(pool.map(_run, tasks)), allow_nan=False, indent=2)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(report+'\n', encoding='utf-8')
-    print(report, flush=True)
+    collected = {}
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        futures = {pool.submit(_run, task): i for i, task in enumerate(tasks)}
+        for future in as_completed(futures):
+            row = future.result()
+            collected[futures[future]] = row
+            report = json.dumps([collected[i] for i in sorted(collected)], allow_nan=False, indent=2)
+            tmp = args.out.with_suffix('.tmp')
+            tmp.write_text(report+'\n', encoding='utf-8')
+            tmp.replace(args.out)
+            print(json.dumps(dict(geometry=row['geometry'], faces=row.get('faces'),
+                                  mesh_s=row.get('mesh_s'), error=row.get('error')), allow_nan=False), flush=True)
 
 
 if __name__ == '__main__':
