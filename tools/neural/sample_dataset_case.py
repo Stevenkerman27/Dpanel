@@ -770,14 +770,13 @@ def _build_preview_payload(
     t0: float,
     export_mode: str = "",
     cf_proj: np.ndarray | None = None,
+    include_wake: bool = True,
 ) -> dict:
     mq = compute_mesh_quality_metrics(xyz, faces)
     has_cp = cp_proj is not None
     cp_list = _round_list(cp_proj, 5) if cp_proj is not None else [0.0] * len(faces)
     cp_true_list = cp_list if has_cp else None
     cl_t, cd_t, cmy_t = loads_true
-    elapsed = round(time.perf_counter() - t0, 3)
-
     wake_overlay = {
         "wake_vertices": [],
         "wake_faces": [],
@@ -785,20 +784,22 @@ def _build_preview_payload(
         "wake_groups": 0,
         "wake_panels": 0,
     }
-    try:
-        from panel.neural import build_panel_mesh
-        from tools.web.wake_display import extract_wake_display_overlay
+    if include_wake:
+        try:
+            from panel.neural import build_panel_mesh
+            from tools.web.wake_display import extract_wake_display_overlay
 
-        pm_prev = build_panel_mesh(
-            xyz, faces,
-            ref_area=float(ref_area),
-            ref_chord=float(ref_chord),
-            ref_point=tuple(float(v) for v in ref_point),
-            symmetry=True,
-        )
-        wake_overlay = extract_wake_display_overlay(pm_prev, is_fixed=True)
-    except Exception:
-        pass
+            pm_prev = build_panel_mesh(
+                xyz, faces,
+                ref_area=float(ref_area),
+                ref_chord=float(ref_chord),
+                ref_point=tuple(float(v) for v in ref_point),
+                symmetry=True,
+            )
+            wake_overlay = extract_wake_display_overlay(pm_prev, is_fixed=True)
+        except Exception:
+            pass
+    elapsed = round(time.perf_counter() - t0, 3)
     return {
         "schema": "dpanel_web_dataset_case_v1",
         "_native": (xyz, faces, cp_proj, cf_proj),
@@ -923,6 +924,7 @@ def _preview_blendednet(
     case_name: str | None,
     t0: float,
     state: _SamplerState | None = None,
+    include_wake: bool = True,
 ) -> dict:
     from tools.neural.blendednet_io import load_blendednet_cases, read_blendednet_vtk
 
@@ -999,7 +1001,7 @@ def _preview_blendednet(
             cp_proj=cp_proj,
             loads_true=(float(c_pick.cl), float(c_pick.cd), float(c_pick.cmy)),
             geom_cases=geom_cases,
-            t0=t0,
+            t0=t0, include_wake=include_wake,
             export_mode=export_mode,
         )
 
@@ -1034,6 +1036,7 @@ def _preview_double_delta(
     case_name: str | None,
     t0: float,
     state: _SamplerState | None = None,
+    include_wake: bool = True,
 ) -> dict:
     from tools.neural.external_adapters import read_su2_surface_vtu
 
@@ -1126,7 +1129,7 @@ def _preview_double_delta(
             cp_proj=cp_proj,
             loads_true=(float(lr["CL"]), float(lr["CD"]), float(lr["CMy"])),
             geom_cases=geom_cases,
-            t0=t0,
+            t0=t0, include_wake=include_wake,
             export_mode=f"vtu_{MESHER}",
         )
 
@@ -1153,6 +1156,7 @@ def _preview_optiwing3d(
     case_name: str | None,
     t0: float,
     state: _SamplerState | None = None,
+    include_wake: bool = True,
 ) -> dict:
     from tools.neural.external_adapters import optiwing3d_geometry, _optiwing3d_tap_arrays, _stable_bytes_hash16
 
@@ -1209,7 +1213,7 @@ def _preview_optiwing3d(
     co = d["coords"][idx]
     ys = d["span_stations"][idx]
     cp_raw = d["coef_pressure"][idx]
-    ow_src = _stable_bytes_hash16(np.asarray(co, dtype=np.float32).tobytes(), np.asarray(ys, dtype=np.float32).tobytes())
+    ow_src = _stable_bytes_hash16(np.asarray(co, dtype="<f8").tobytes(), np.asarray(ys, dtype="<f8").tobytes())
     xyz, faces = load_dataset_mesh(
         "optiwing3d", gn, ow_src, lambda: from_geometry(optiwing3d_geometry(co, ys))
     )
@@ -1258,7 +1262,7 @@ def _preview_optiwing3d(
         cp_proj=cp_proj,
         loads_true=(cl_t, cd_t, None),
         geom_cases=geom_cases,
-        t0=t0,
+        t0=t0, include_wake=include_wake,
         export_mode=f"optiwing3d_{MESHER}",
     )
 
@@ -1271,6 +1275,7 @@ def _preview_mf_vortexnet(
     case_name: str | None,
     t0: float,
     state: _SamplerState | None = None,
+    include_wake: bool = True,
 ) -> dict:
     from tools.neural.external_adapters import delta_wing_geometry, _mf_vortexnet_pkl_meta
 
@@ -1407,7 +1412,7 @@ def _preview_mf_vortexnet(
         cp_proj=cp_proj,
         loads_true=(float(loads_cfd[i, 0]), float(loads_cfd[i, 1]), float(loads_cfd[i, 2])),
         geom_cases=geom_cases,
-        t0=t0,
+        t0=t0, include_wake=include_wake,
         export_mode=f"mf_vortexnet_{MESHER}",
     )
 
@@ -1420,6 +1425,7 @@ def _preview_prowim(
     case_name: str | None,
     t0: float,
     state: _SamplerState | None = None,
+    include_wake: bool = True,
 ) -> dict:
     from tools.neural.external_adapters import prowim_wing_geometry
 
@@ -1505,7 +1511,7 @@ def _preview_prowim(
         cp_proj=None,
         loads_true=(item["CL"], item["CD"], None),
         geom_cases=geom_cases,
-        t0=t0,
+        t0=t0, include_wake=include_wake,
         export_mode=f"prowim_{MESHER}",
     )
 
@@ -1517,6 +1523,7 @@ def _run_preview_v4(
     t0: float,
     *,
     state: _SamplerState | None = None,
+    include_wake: bool = True,
 ) -> dict:
     data_root = Path(args.data_root)
     if not data_root.is_absolute():
@@ -1552,17 +1559,17 @@ def _run_preview_v4(
     if ds_low in ("cocoanet", "uav_aid"):
         from tools.neural.raw_dataset_preview import sample
         raw = sample(data_root / ds_low, ds_low, rng, gn, cn, (state or _DEFAULT_STATE).preview_cache)
-        return _build_preview_payload(**raw, t0=t0)
+        return _build_preview_payload(**raw, t0=t0, include_wake=include_wake)
     if ds_low == "blendednet":
-        return _preview_blendednet(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state)
+        return _preview_blendednet(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state, include_wake=include_wake)
     if ds_low == "double_delta":
-        return _preview_double_delta(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state)
+        return _preview_double_delta(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state, include_wake=include_wake)
     if ds_low == "optiwing3d":
-        return _preview_optiwing3d(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state)
+        return _preview_optiwing3d(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state, include_wake=include_wake)
     if ds_low == "mf_vortexnet":
-        return _preview_mf_vortexnet(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state)
+        return _preview_mf_vortexnet(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state, include_wake=include_wake)
     if ds_low == "prowim":
-        return _preview_prowim(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state)
+        return _preview_prowim(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state, include_wake=include_wake)
     raise ValueError(f"Unsupported dataset for preview_v4: {args.dataset!r}")
 
 
@@ -1602,7 +1609,7 @@ def sample_case_payload(
     rng = random.SystemRandom() if args.seed < 0 else random.Random(int(args.seed))
     repo_root = Path(__file__).resolve().parents[2]
     if args.mode in ("preview_v4", "preview_v5", "live_fixed"):
-        payload = _run_preview_v4(args, rng, repo_root, t0, state=st)
+        payload = _run_preview_v4(args, rng, repo_root, t0, state=st, include_wake=args.mode != "live_fixed")
         native = payload.pop("_native")
         if args.mode == "live_fixed":
             from tools.neural.live_fixed_preview import evaluate

@@ -31,7 +31,7 @@ DATASET_CATALOG: tuple[dict[str, str], ...] = (
     dict(id="dataset:cocoanet", key="cocoanet", label="COCOANet · 整机（压力场与载荷）"),
     dict(id="dataset:uav_aid", key="uav_aid", label="UAV-AID · 无人机翼（重建外形与载荷）"),
     dict(id="dataset:prowim", key="prowim", label="PROWIM 风洞 · 零样本外推（随机）"),
-    dict(id="dataset:all", key="all", label="全部 RANS 数据集（随机抽样）"),
+    dict(id="dataset:all", key="all", label="全部数据集（随机抽样）"),
 )
 DATASET_LABELS = {d["key"]: d["label"].split("（", 1)[0] for d in DATASET_CATALOG}
 
@@ -64,8 +64,8 @@ def is_dataset_bench_id(bench_id: str) -> bool:
 
 
 def list_dataset_benchmarks() -> list[dict[str, str]]:
-    cfg_ver, _ = _current_mesh_versions()
-    freeass_group = f"freeAss 多变构型半模随机实验（{cfg_ver} 统一纯几何 · Track 1 / Track 2）"
+    _, mesher = _current_mesh_versions()
+    freeass_group = f"freeAss 多变构型半模随机实验（{mesher} · Track 1 / Track 2）"
     return (
         [dict(id=d["id"], group=DATASET_GROUP,
               label=d["label"]) for d in DATASET_CATALOG]
@@ -93,7 +93,6 @@ def _load_freeass_cache_payload(
 
     if track not in ("track1", "track2"):
         raise ValueError(f"未知的求解路径 track={track!r}（仅支持 'track1' / 'track2'）")
-    cfg_ver, mesher_ver = _current_mesh_versions()
     deterministic = seed is not None
     used_seed = int(seed) if deterministic else random.SystemRandom().randint(1, 2_147_483_646)
     from tools.neural.contour_preview_mesh import fingerprint
@@ -860,7 +859,7 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
 
     if live:
         oof_tag = "固定尾迹 · " + ("缓存" if ci["cache_hit"] else "实时")
-        note_text = ci.get("solve_error") or f"{oof_tag} · {ci['n_faces']} 三角面元"
+        note_text = f"{mesh_ver} · {ci.get('solve_error') or oof_tag} · {ci['n_faces']} 三角面元"
     elif preview_only:
         note_text = (
             f"{mesh_ver} 网格预览 · {ci['n_faces']} 三角面元 · "

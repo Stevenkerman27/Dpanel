@@ -11,7 +11,7 @@ import time
 def _verify(args):
     dataset, seed, data_root, preview_only = args
     from tools.neural.contour_preview_mesh import MESHER
-    from tools.neural.sample_dataset_case import sample_case_payload
+    from tools.neural.sample_dataset_case import _SamplerState, sample_case_payload
     from tools.web.dataset_cases import _format_dataset_case
 
     import numpy as np
@@ -20,7 +20,8 @@ def _verify(args):
     row = dict(dataset=dataset, seed=seed)
     start = time.perf_counter()
     try:
-        preview = sample_case_payload(dataset=dataset, seed=seed, mode="preview_v5", data_root=data_root)
+        state = _SamplerState()
+        preview = sample_case_payload(dataset=dataset, seed=seed, mode="preview_v5", data_root=data_root, state=state)
         ci = preview["case_info"]
         xyz = np.asarray(preview["mesh"]["coordinates"])
         faces = np.asarray(preview["mesh"]["faces"])
@@ -33,7 +34,7 @@ def _verify(args):
         payloads = [preview]
         if not preview_only:
             live = sample_case_payload(dataset=dataset, case_name=ci["case_name"],
-                                       geom_name=ci["geom_name"], mode="live_fixed", data_root=data_root)
+                                       geom_name=ci["geom_name"], mode="live_fixed", data_root=data_root, state=state)
             info = live["case_info"]
             row.update(live_seconds=live["elapsed_seconds"], live_wake_groups=info["wake_groups"],
                        solve_error=info.get("solve_error"), rans_head_error=live["model_info"].get("error"))
@@ -41,6 +42,16 @@ def _verify(args):
                 raise ValueError("Wire mesh changed between preview and fixed solve")
             if live["loads"]["rans_true"] != preview["loads"]["rans_true"]:
                 raise ValueError("Reference loads changed between modes")
+            if not row["solve_error"]:
+                from types import SimpleNamespace
+                from tools.verify_blendednet_meshing import _track1_summary
+
+                geom, outlet, _, _, _ = state.solved[info["alpha_deg"]]
+                track1 = _track1_summary(geom, outlet, SimpleNamespace(**info))
+                row["track1"] = track1
+                if not (track1["finite"] and track1["physics_channels"] == 13 and track1["edge_strips"] > 0
+                        and np.isfinite(track1["edge_jump_rms"])):
+                    raise ValueError("Invalid Track 1 v5 feature or missing trailing edge jump")
             payloads.append(live)
         for payload in payloads:
             _, _, surf, result, _ = _format_dataset_case(f"dataset:{dataset}", payload, "verify")
