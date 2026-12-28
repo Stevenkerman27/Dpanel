@@ -60,6 +60,22 @@ def _contour_charts(x, f, h, hinges, lengths):
     return ne, labels
 
 
+def _cancel_opposed_faces(f):
+    """Cancel coincident triangles with the same nodes and opposite winding.
+
+    Adjacent discrete charts can emit this zero-thickness pair along a seam.
+    Their oriented boundary is zero. A duplicate with the same winding, or
+    an ambiguous pile of three or more triangles, still goes to validation.
+    """
+    tri, ids, count = np.unique(np.sort(f, axis=1), axis=0, return_inverse=True, return_counts=True)
+    if not np.any(count == 2):
+        return f
+    parity = ((f[:, 0] > f[:, 1]).astype(np.int8) + (f[:, 0] > f[:, 2]) + (f[:, 1] > f[:, 2])) % 2
+    reversed_count = np.bincount(ids, weights=parity, minlength=len(tri))
+    cancel = (count == 2) & (reversed_count == 1) & np.all(np.diff(tri, axis=1) > 0, axis=1)
+    return f[~cancel[ids]]
+
+
 def remesh_contour_skin(x, f, goal, signature, *, explicit_target=True, **_):
     """Fit shared contours and generate once on the original piecewise planar skin.
 
@@ -129,6 +145,8 @@ def remesh_contour_skin(x, f, goal, signature, *, explicit_target=True, **_):
             finally:
                 gmsh.view.remove(view)
         report.update(trial_native_faces=len(g), trial_native_s=perf_counter()-start)
+        g = _cancel_opposed_faces(g)
+        report['trial_cancelled_faces'] = report['trial_native_faces'] - len(g)
         if not .65*goal <= len(g) <= min(MAX_WALL_FACES, max(1.45*goal, goal+100)):
             raise ValueError(f'Wall face budget missed: {len(g)} for target {goal} (hard limit {MAX_WALL_FACES})')
         p, g, stats, ratios = _validate(p, g, h, signature, *_measures(x, f))

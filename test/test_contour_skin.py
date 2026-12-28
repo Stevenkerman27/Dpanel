@@ -1,4 +1,5 @@
 """The native contour mesh must meet the actual half-wall budget."""
+import numpy as np
 import pytest
 
 from panel import contour_skin
@@ -26,3 +27,15 @@ def test_rejects_native_overrun_even_within_target_tolerance(monkeypatch):
     with pytest.raises(RemeshRejected, match="hard limit 4000") as err:
         contour_skin.mesh_contour_skin(x, f, target_faces=4000)
     assert 4000 < err.value.diagnostics["trial_native_faces"] <= 5800
+
+
+def test_native_seam_cancels_only_a_zero_thickness_pair():
+    from panel.skin_mesh import _adjacency
+
+    wall = np.array([[3, 1, 0], [1, 4, 0]])
+    a, b = [0, 1, 2], [2, 1, 0]
+    repaired = contour_skin._cancel_opposed_faces(np.vstack([a, wall, b]))
+    np.testing.assert_array_equal(repaired, wall)
+    assert _adjacency(repaired)[-1]
+    with pytest.raises(ValueError, match="Non-manifold"):
+        _adjacency(contour_skin._cancel_opposed_faces(np.vstack([a, wall, [1, 2, 0]])))

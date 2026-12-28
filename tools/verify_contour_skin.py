@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import nullcontext
 import json
 from pathlib import Path
 from time import perf_counter
@@ -78,21 +79,63 @@ def _nose_resolution(source, x, f, ys, bounds):
                 front_surface_error_p95_pct=100*weighted_p95(dist))
 
 
+def _intersection_sites(points, faces):
+    """Report intersecting faces in fractions of the input bounding box."""
+    from panel.skin_mesh import _REMESH_LOCK
+
+    with _REMESH_LOCK:
+        try:
+            import pymeshlab as ml
+        except UnicodeDecodeError:
+            # Match the native validation fallback for localized plugin output.
+            import sys
+            ml = sys.modules.get('pymeshlab.pmeshlab')
+            if ml is None:
+                raise
+        ms = ml.MeshSet()
+        ms.add_mesh(ml.Mesh(points, faces))
+        ms.apply_filter("compute_selection_by_self_intersections_per_face")
+        selected = np.flatnonzero(ms.current_mesh().face_selection_array())
+    if not len(selected):
+        return dict(count=0)
+    lo = points.min(axis=0)
+    centers = (points[faces[selected]].mean(axis=1)-lo)/np.maximum(np.ptp(points, axis=0), 1e-30)
+    return dict(count=len(selected), bbox=np.array([centers.min(axis=0), centers.max(axis=0)]).tolist(),
+                sample=centers[np.linspace(0, len(centers)-1, min(len(centers), 16), dtype=int)].tolist())
+
+
 def _run(task):
     import panel.automatic_wake as wake
     import panel.p1_geometry_contact as contact
+    import panel.skin_mesh as skin
     from panel.contour_skin import mesh_contour_skin
     from panel.mesh_quality import compute_mesh_quality_metrics
     from panel.metric_skin import RemeshRejected
     from panel.neural import build_panel_mesh, panel_state_acceptance, solve_exact_panel_outlet
     from tools.neural.blendednet_io import read_blendednet_vtk
 
-    name, case, target, stage_limit, device, sampling, inspection_dir = task
+    name, case, target, stage_limit, device, sampling, inspection_dir, diagnose_wall = task
     original_audit = contact.geometry_audit
     original_deflect = wake._deflect_wake_clear_of_walls
     report = dict(geometry=name, target_faces=target)
     if case is not None:
         report.update(case=case.case_name, alpha=case.alpha_deg)
+
+    original_validate = skin._validate
+
+    def trace_validate(p, g, h, *args):
+        try:
+            return original_validate(p, g, h, *args)
+        except ValueError as exc:
+            if str(exc).startswith('Self-intersection'):
+                try:
+                    report['wall_intersections'] = dict(
+                        source=_intersection_sites(*skin.positive_skin(src['points'], src['faces'])),
+                        output=_intersection_sites(*skin._finish_half(p, g, h)),
+                    )
+                except Exception as diagnostic_error:
+                    report['wall_intersection_report_error'] = str(diagnostic_error)
+            raise
 
     def trace_audit(mesh, *args, **kwargs):
         audit = original_audit(mesh, *args, **kwargs)
@@ -130,7 +173,8 @@ def _run(task):
 
         stage = 'surface'
         start = perf_counter()
-        x, f, meta = mesh_contour_skin(src['points'], src['faces'], target_faces=target, return_meta=True)
+        with (patch.object(skin, '_validate', trace_validate) if diagnose_wall else nullcontext()):
+            x, f, meta = mesh_contour_skin(src['points'], src['faces'], target_faces=target, return_meta=True)
         report.update(mesh_s=perf_counter()-start, faces=len(f),
                       area_drift_pct=100*(meta['area_ratio']-1), volume_drift_pct=100*(meta['volume_ratio']-1),
                       **{key: value for key, value in meta.items() if key.startswith('trial_')})
@@ -192,6 +236,7 @@ def main():
     parser.add_argument('--target-faces', type=int, help='Requested half-wall count for all selected cases')
     parser.add_argument('--source-sampling', type=float, default=1., help='Increase CAD tessellation resolution')
     parser.add_argument('--stage', choices=('surface', 'wake', 'fixed'), default='fixed')
+    parser.add_argument('--diagnose-wall', action='store_true', help='Localize self-intersecting faces after a wall rejection')
     parser.add_argument('--workers', type=int, default=3)
     parser.add_argument('--device', default='cuda')
     parser.add_argument('--out', type=Path, required=True)
@@ -217,7 +262,8 @@ def main():
             case = min(candidates, key=lambda c: (abs(c.alpha_deg-6.), c.case_name))
         default = CONTROLS.get(name, 3000 if case is not None else 2400)
         target = refs.get(name, default if args.target_faces is None else args.target_faces)
-        tasks.append((name, case, target, args.stage, args.device, args.source_sampling, args.inspection_dir))
+        tasks.append((name, case, target, args.stage, args.device, args.source_sampling, args.inspection_dir,
+                      args.diagnose_wall))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     collected = {}
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
