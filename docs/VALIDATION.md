@@ -33,6 +33,18 @@ python -m tools.calibration --out runs/verification/macro_calibration
 python -m tools.calibration --case C05 --refine --out runs/verification/macro_calibration_refine
 ```
 
+### 2.1 统一表面网格与 Track 1
+
+在 `.58` 的唯一工作树内，用空闲 GPU 和每进程两条 CPU 线程运行：
+
+```bash
+export CUDA_VISIBLE_DEVICES=1 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
+timeout 120 python -B -m tools.verify_blendednet_meshing --workers 3 --track1-features --out runs/studies/unified_mesh/baseline.json
+timeout 90 python -B -m tools.verify_blendednet_meshing --workers 3 --surface-only --mmgs /home/ps/miniconda3/bin/mmgs --face-reference runs/studies/unified_mesh/baseline.json --out runs/studies/unified_mesh/mmgs.json
+```
+
+`--mmgs-metric native-aniso` 测原生方向度量；`--no-root-bridge` 单独检查桥接对尾迹分组与固定解的影响，碰撞门禁仍生效。MMGS 是离线对照；`--face-reference` 只设置目标，必须用实测面数判断是否可比较。网格看半模拓扑、截面前端偏差和相邻面面积跳变；尾迹另看附着线、避碰推移和固定解壁面量。进入生产前，在相近面数下复核前缘法向及轮廓光滑度，并在共同参考面上核对压力、切速、后缘势跳和诱导速度；特征有限或固定解完成不单独算通过。
+
 ## 3 概念设计与自由尾迹基准（P1 验收入口）
 
 `tools.concept_sweep` 是多构型固定尾迹与大迎角自由尾迹的统一复现入口（自动选用 CUDA 装配/探针、CPU 线代）：
