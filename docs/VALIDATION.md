@@ -50,7 +50,7 @@ timeout 90 python -B -m tools.verify_contour_skin --workers 3 --case geom_000 ge
 timeout 90 python -B -m tools.verify_contour_skin --workers 3 --target-faces 4000 --case geom_000 geom_500 geom_949 --out "$d/bwb_sagitta4000.json"
 timeout 90 python -B -m tools.verify_contour_skin --workers 3 --target-faces 3500 --stage wake --diagnose-wall --source-sampling 1.4 --case canard_layout:20261223 twin_boom_bridge:20261223 t_tail_layout:20261223 --out "$d/complex_wall_diagnosis.json"
 timeout 90 python -B -m tools.verify_contour_skin --workers 3 --feature-angle 60 --target-faces 3000 --diagnose-wake --case geom_000 geom_500 geom_949 --out "$d/angle60_bwb.json"
-timeout 120 python -B -m tools.verify_contour_skin --workers 3 --target-faces 3500 --source-sampling 1.4 --diagnose-wake --compare-root-bridge --alpha 6 --case t_tail_layout:20261223 canard_layout:20261223 two-wings --out "$d/bridge_comparison.json"
+timeout 120 python -B -m tools.verify_contour_skin --workers 3 --target-faces 3500 --source-sampling 1.4 --diagnose-wake --compare-root-bridge --compare-finite-extension --alpha 6 --case t_tail_layout:20261223 canard_layout:20261223 two-wings --out "$d/bridge_comparison.json"
 timeout 90 python -B -m tools.verify_contour_skin --workers 3 --stage wake --source-sampling 1.4 --case t_tail_layout:101 twin_boom_bridge:101 canard_layout:101 --out "$d/contour_dense_cad.json"
 timeout 90 python -B -m tools.verify_implicit_wake --workers 3 --compact-solve --face-reference "$d/baseline.json" --out "$d/strip_wake.json"
 timeout 90 python -B -m tools.verify_implicit_wake --workers 3 --inspection-dir "$d/inspect" --case geom_000 geom_500 geom_949 two-wings --out "$d/track1_compact_integrated.json"
@@ -67,6 +67,8 @@ timeout 120 python -B -m tools.verify_web_dataset_meshes --case blendednet --see
 原生网格若在接缝生成一对节点完全相同、朝向相反的面，按有向曲面抵消该零厚度对；其它重复交给拓扑检查。抵消后仍完整校验流形、自交、面积和体积。`--diagnose-wall` 只在壁面自交拒收后记录源与输出的交叉面，位置用各自包围盒的坐标比例表示。
 
 `--feature-angle` 只用于对照 Gmsh 离散面的原生特征角，生产仍为 180°。`--diagnose-wake` 把首次审计的壁面碰撞对映射到流向排、展向条带和桥接区段；能求出交点时按材料路径距离排序，否则用碰撞三角面的起点距离下界。`locations_truncated` 为真时，所列首次接触只针对门禁保留的面片对。`--compare-root-bridge` 在同一已通过壁面上额外关闭根部桥接，其余准入不变；固定载荷对照使用相同迎角、参考量与壁面。零碰撞本身不能证明桥接或载荷正确。
+
+`--compare-finite-extension` 对比已经通过固定求解的尾迹在壁面外如何延拓。仅当所有出口都超过湿壁的最下游坐标时，沿来流把带符号的出口势跳延长同样的长度；一边用显式三角面，另一边用两条半无限解析条带之差，近场都用原面片。分别报告远段和总尾迹的壁面势与诱导速度差。此核对固定了求得的势跳，不是重新求解、远场输运、涡片自交或伴随检验。
 
 Web 数据集预览和实时固定求解以同一个轮廓半模为准。原始 CFD 壁面按正半模保载荷投影，压力测点沿原有测点坐标插值，只有整机载荷的数据集不伪造表面场。门禁分别记录网格或求解失败、以及 RANS 头权重不可用；少量抽样验证接线和逐面对齐，不能代替全库生产验收。旧分片和历史求解只能随其原网格重放。
 

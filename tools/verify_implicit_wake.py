@@ -12,6 +12,81 @@ from unittest.mock import patch
 import numpy as np
 
 
+def compare_finite_extension(mesh, strength, points, alpha, device):
+    """Keep a potentially bent near sheet and replace only its fixed-length far extension."""
+    import torch
+
+    from panel.p1_analytic_sheet_velocity import AnalyticSheetField
+    from panel.p1_assembly_torch import wake_operator
+    from panel.p1_implicit_wake import straight_strip_influence
+    from panel.wake_far_field import EXTENSION, outlet, wall_extension
+
+    theta = np.radians(alpha)
+    direction = np.array([np.cos(theta), 0., np.sin(theta)])
+    if direction[0] <= 0. or not mesh.groups:
+        raise ValueError('Need a downstream direction and at least one wake group')
+    points = np.asarray(points)
+    targets = torch.as_tensor(points, dtype=torch.float64, device=device)
+    chord = float(mesh.numerical_chord)
+    tol = 1e-9*chord
+    far_start = [outlet(g)[0] for g in mesh.groups]
+    if any(not len(e) for e in far_start):
+        raise ValueError('Missing outlet edges')
+    x_clear = min(float(g.wake_xyz[e, 0].min()) for g, e in zip(mesh.groups, far_start, strict=True)) - mesh.xyz[:, 0].max()
+    if x_clear <= tol:
+        raise ValueError('Outlet has not passed the wall envelope; far replacement needs a contact check')
+
+    def explicit(xyz, faces, values):
+        triangles = torch.as_tensor(xyz[faces], dtype=targets.dtype, device=targets.device)
+        phi = wake_operator(triangles, targets, values[:, None], mode='nodal',
+                            face_dofs=faces, ndof=len(values), device=device)[:, 0].cpu().numpy()
+        velocity = AnalyticSheetField([(xyz, faces, values[faces])], freestream=(0., 0., 0.)).evaluate_many(points)
+        return phi, velocity
+
+    def relative(x, y):
+        return float(np.linalg.norm(x-y)/max(np.linalg.norm(y), 1e-30))
+
+    shift = EXTENSION*chord*direction
+    extended = wall_extension(mesh, alpha)
+    results = []
+    fields = [np.zeros(len(points)), np.zeros_like(points)]
+    correction = [np.zeros_like(fields[0]), np.zeros_like(fields[1])]
+    offset = 0
+    for near, long, edges in zip(mesh.groups, extended.groups, far_start, strict=True):
+        n_gamma = near.gamma_hat.shape[1]
+        coeff = np.asarray(strength)[offset:offset+n_gamma]
+        offset += n_gamma
+        gamma = long.gamma_hat @ coeff
+        eft = long.wake_faces[len(near.wake_faces):]
+        far_xyz = near.wake_xyz[edges]
+        tri = long.wake_xyz[eft[::2]]
+        explicit_normal = np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])
+        sign = np.sign(np.einsum('ij,ij->i', explicit_normal, np.cross(far_xyz[:, 1]-far_xyz[:, 0], direction)))
+        if not np.all(sign):
+            raise ValueError(f'{near.name}: degenerate extension orientation')
+        jump = torch.as_tensor(gamma[edges]*sign[:, None], device=targets.device)
+
+        def ray(origin):
+            return straight_strip_influence(targets, origin[:, 0], origin[:, 1], direction, velocity=True)
+
+        start_phi, start_u = ray(far_xyz)
+        end_phi, end_u = ray(far_xyz+shift)
+        exact = (torch.einsum('psi,si->p', start_phi-end_phi, jump).cpu().numpy(),
+                 torch.einsum('psic,si->pc', start_u-end_u, jump).cpu().numpy())
+        far = explicit(long.wake_xyz, eft, gamma)
+        total = explicit(long.wake_xyz, long.wake_faces, gamma)
+        prefix = explicit(near.wake_xyz, near.wake_faces, gamma[:len(near.wake_xyz)])
+        results.append(dict(group=near.name, retained_near_faces=len(near.wake_faces), replaced_far_faces=len(eft),
+                            phi_l2=relative(exact[0], far[0]), velocity_l2=relative(exact[1], far[1])))
+        for j in range(2):
+            fields[j] += total[j]
+            correction[j] += prefix[j]+exact[j]-total[j]
+    return dict(groups=results, wall_targets=len(points), clearance_over_numerical_chord=float(x_clear/chord),
+                matched_length_over_numerical_chord=EXTENSION,
+                total_phi_l2=float(np.linalg.norm(correction[0])/max(np.linalg.norm(fields[0]), 1e-30)),
+                total_velocity_l2=float(np.linalg.norm(correction[1])/max(np.linalg.norm(fields[1]), 1e-30)))
+
+
 def _run_inspected(task):
     """Test the actual Track 1 solve entry point on previously admitted walls."""
     from panel.neural import build_panel_mesh, panel_state_acceptance, preferred_solve_device, solve_exact_panel_outlet

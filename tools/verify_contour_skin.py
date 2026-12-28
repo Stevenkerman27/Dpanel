@@ -174,7 +174,7 @@ def _run(task):
     from tools.neural.blendednet_io import read_blendednet_vtk
 
     name, case, target, stage_limit, device, sampling, inspection_dir, diagnose_wall, *options = task
-    angle, diagnose_wake, compare_bridge, alpha = options or (180., False, False, 6.)
+    angle, diagnose_wake, compare_bridge, alpha, compare_extension = options or (180., False, False, 6., False)
     original_audit = contact.geometry_audit
     original_deflect = wake._deflect_wake_clear_of_walls
     report = dict(geometry=name, target_faces=target, feature_angle_deg=angle)
@@ -298,7 +298,7 @@ def _run(task):
             except ValueError as exc:
                 wake_report['error'] = str(exc)
             wake_report['wake_s'] = perf_counter()-start
-        if stage_limit == 'wake' or (case is None and not compare_bridge):
+        if stage_limit == 'wake' or (case is None and not (compare_bridge or compare_extension)):
             return report
 
         stage = 'fixed'
@@ -306,13 +306,21 @@ def _run(task):
 
         def solve(model, result):
             start = perf_counter()
-            _, state, geom, outlet = solve_exact_panel_outlet(
+            solved_mesh, state, geom, outlet = solve_exact_panel_outlet(
                 model, alpha_deg=solve_alpha, mach=0., wake_mode='fixed', assembly_device=device,
                 solve_device=device, operator_cache={})
             accepted, reason, _ = panel_state_acceptance(state, 'fixed')
             result.update(alpha=solve_alpha, fixed_s=perf_counter()-start, accepted=accepted, reason=reason,
                           loads={key: float(state[key]) for key in ('CL', 'CDi', 'CD_pressure', 'CM_y')
                                  if state.get(key) is not None})
+            if compare_extension and accepted:
+                from tools.verify_implicit_wake import compare_finite_extension
+                sample = np.linspace(0, len(f)-1, min(len(f), 384), dtype=int)
+                try:
+                    result['finite_extension'] = compare_finite_extension(
+                        solved_mesh, state['gamma'], x[f[sample]].mean(axis=1), solve_alpha, device)
+                except ValueError as exc:
+                    result['finite_extension_error'] = str(exc)
             return geom, outlet
 
         geom, outlet = solve(pm, report)
@@ -344,7 +352,8 @@ def main():
     parser.add_argument('--feature-angle', type=float, default=180., help='Experimental Gmsh feature angle in degrees')
     parser.add_argument('--diagnose-wake', action='store_true', help='Locate initial wall contacts against the wake strip and material row')
     parser.add_argument('--compare-root-bridge', action='store_true', help='Build the wake again on the same wall with root bridging disabled')
-    parser.add_argument('--alpha', type=float, default=6., help='Fixed-solve angle for analytical controls and CAD bridge comparisons')
+    parser.add_argument('--compare-finite-extension', action='store_true', help='Compare analytic and explicit far strips beyond the full wall envelope')
+    parser.add_argument('--alpha', type=float, default=6., help='Fixed-solve angle for analytical controls and CAD wake comparisons')
     parser.add_argument('--workers', type=int, default=3)
     parser.add_argument('--device', default='cuda')
     parser.add_argument('--out', type=Path, required=True)
@@ -373,7 +382,8 @@ def main():
         default = CONTROLS.get(name, 3000 if case is not None else 2400)
         target = refs.get(name, default if args.target_faces is None else args.target_faces)
         tasks.append((name, case, target, args.stage, args.device, args.source_sampling, args.inspection_dir,
-                      args.diagnose_wall, args.feature_angle, args.diagnose_wake, args.compare_root_bridge, args.alpha))
+                      args.diagnose_wall, args.feature_angle, args.diagnose_wake, args.compare_root_bridge, args.alpha,
+                      args.compare_finite_extension))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     collected = {}
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
