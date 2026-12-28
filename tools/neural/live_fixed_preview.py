@@ -63,6 +63,7 @@ def _solve(st, xyz, faces, mesh, ci):
     ci["panel_mach"] = panel_mach
     final_model, state, geom, outlet = solve_exact_panel_outlet(
         model, a, mach=panel_mach, wake_mode="fixed", operator_cache=operators,
+        compact_fixed_tail=True,
         solver_config=cfg, dtype=torch.float32, assembly_device=device, solve_device=device)
     ok, status, _ = panel_state_acceptance(state, "fixed")
     if not ok:

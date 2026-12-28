@@ -137,6 +137,7 @@ def _load_freeass_cache_payload(
         "symmetry=True, solver_config=scfg, component_id=meta.get('face_component_id'))\n"
         "final_cm, st_fw, _, out_fw = solve_exact_panel_outlet(\n"
         "    active_cm, 4.0, wake_mode=wake_mode_used, compute_l2_diagnostics=False,\n"
+        "    compact_fixed_tail=(track == 'track1'),\n"
         "    assembly_device=dev, solve_device=solve_dev, solver_config=scfg,\n"
         ")\n"
         "fw_conv, fw_status, _ = panel_state_acceptance(st_fw, wake_mode_used)\n"

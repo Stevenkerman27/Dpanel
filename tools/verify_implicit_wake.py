@@ -12,6 +12,48 @@ from unittest.mock import patch
 import numpy as np
 
 
+def _run_inspected(task):
+    """Test the actual Track 1 solve entry point on previously admitted walls."""
+    from panel.neural import build_panel_mesh, panel_state_acceptance, preferred_solve_device, solve_exact_panel_outlet
+    from panel.neural.features import build_derived_features, trailing_edge_jump
+
+    path, device, alpha = task
+    result = dict(mesh=str(path), alpha_deg=alpha)
+    try:
+        mesh_data = json.loads(path.read_text(encoding="utf-8"))
+        if mesh_data.get("schema") != "dpanel.mesh_inspection.v1" or mesh_data.get("half_model") is not True:
+            raise ValueError("Expected a validated inspection half-wall")
+        x, f = np.asarray(mesh_data["coordinates"]), np.asarray(mesh_data["faces"])
+        if x[:, 1].min() < 0.:
+            raise ValueError("Inspection wall extends below y=0")
+        model = build_panel_mesh(x, f, symmetry=True)
+        if not model.groups:
+            raise ValueError("No lifting groups on this wall")
+        result.update(geometry=mesh_data["geometry"], wall_faces=len(f), groups=len(model.groups))
+
+        def solve(compact):
+            start = perf_counter()
+            _, state, geom, outlet = solve_exact_panel_outlet(
+                model, alpha, wake_mode="fixed", operator_cache={}, compact_fixed_tail=compact,
+                assembly_device=device, solve_device=preferred_solve_device(device))
+            elapsed = perf_counter()-start
+            ok, status, _ = panel_state_acceptance(state, "fixed")
+            if not ok:
+                raise ValueError(status)
+            feat = build_derived_features(geom, outlet, alpha, .2, 3e6)
+            return state, feat.phys_features[geom.valid], trailing_edge_jump(geom, feat.phi_panel)[geom.te_valid], elapsed
+
+        old, v0, j0, t0 = solve(False)
+        new, v1, j1, t1 = solve(True)
+        result.update(baseline_s=t0, compact_s=t1, wake_faces_before=new["fixed_wake_faces_original"],
+                      wake_faces_after=new["fixed_wake_faces_assembled"],
+                      v5_max_delta=float((v0-v1).abs().max()), edge_jump_max_delta=float((j0-j1).abs().max()),
+                      load_delta={k: float(new[k]-old[k]) for k in ("CL", "CD_pressure", "CM_y", "CDi")})
+    except Exception as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"
+    return result
+
+
 def _run(task):
     import torch
 
@@ -137,12 +179,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-root', type=Path, default=Path('data'))
     parser.add_argument('--case', nargs='+', default=['geom_000', 'geom_500', 'geom_949'])
-    parser.add_argument('--face-reference', type=Path, required=True)
+    parser.add_argument('--face-reference', type=Path)
+    parser.add_argument('--inspection-dir', type=Path, help='Validate the integrated Track 1 path on exported half walls')
+    parser.add_argument('--alpha', type=float, default=6., help='Incidence for the inspection-wall comparison')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--workers', type=int, default=3)
     parser.add_argument('--device', default='cuda')
     parser.add_argument('--compact-solve', action='store_true', help='Compare fixed loads and v5 with two wake rows')
     args = parser.parse_args()
+    if args.inspection_dir:
+        tasks = [(args.inspection_dir/f"{name}_gmsh_contour.json", args.device, args.alpha) for name in args.case]
+        now = perf_counter()
+        with ProcessPoolExecutor(max_workers=args.workers) as pool:
+            results = list(pool.map(_run_inspected, tasks))
+        report = dict(seconds=perf_counter()-now, cases=results)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(report, allow_nan=False, indent=2)+'\n', encoding='utf-8')
+        print(json.dumps(report, allow_nan=False), flush=True)
+        if any("error" in r or r["v5_max_delta"] > 1e-7 or r["edge_jump_max_delta"] > 1e-8
+               or max(map(abs, r["load_delta"].values())) > 1e-8 for r in results):
+            raise SystemExit(1)
+        return
+    if args.face_reference is None:
+        parser.error('--face-reference is required unless --inspection-dir is provided')
     refs = {row['geometry']: row['faces'] for row in json.loads(args.face_reference.read_text(encoding='utf-8'))}
     cases = load_blendednet_cases(args.data_root/'blendednet'/'extracted', 'train', only_existing_vtk=True)
     tasks = []

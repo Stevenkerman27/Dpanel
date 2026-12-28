@@ -49,6 +49,7 @@ timeout 100 python -B -m tools.verify_metric_skin_controls --workers 3 --mmgs "$
 timeout 90 python -B -m tools.verify_contour_skin --workers 3 --case geom_000 geom_500 geom_949 swept-thin rounded two-wings --face-reference "$d/baseline.json" --inspection-dir "$d/inspect" --out "$d/contour.json"
 timeout 90 python -B -m tools.verify_contour_skin --workers 3 --stage wake --source-sampling 1.4 --case t_tail_layout:101 twin_boom_bridge:101 canard_layout:101 --out "$d/contour_dense_cad.json"
 timeout 90 python -B -m tools.verify_implicit_wake --workers 3 --compact-solve --face-reference "$d/baseline.json" --out "$d/strip_wake.json"
+timeout 90 python -B -m tools.verify_implicit_wake --workers 3 --inspection-dir "$d/inspect" --case geom_000 geom_500 geom_949 two-wings --out "$d/track1_compact_integrated.json"
 ```
 
 默认 MMGS 试验从原始壁面建立有方向的尺寸场，按物理边长约束 $|h_i-h_j|\le0.2\,\ell_{ij}$。这对应距离为一个较小目标边长时，尺寸比不超过 1.2；尺寸场体量是预测，不能代替原生输出面数。参照 Bawin 等的尺寸梯度限制、Wallwork 等的度量体量，以及 [MMG v5.8.0 的尺寸场实现](https://github.com/MmgTools/mmg/blob/v5.8.0/src/mmgs/anisosiz_s.c)。固定前缘采样点仅用于诊断；连续曲线约束和参考面投影可参考 [CGAL v6.0.1 的原生重网格接口](https://github.com/CGAL/cgal/blob/v6.0.1/Polygon_mesh_processing/include/CGAL/Polygon_mesh_processing/remesh.h)。
@@ -58,6 +59,8 @@ timeout 90 python -B -m tools.verify_implicit_wake --workers 3 --compact-solve -
 轮廓试验用法向的竖直分量和邻接图最小割提取共享曲线。对两侧法向都不明确的狭窄区，割代价按物理边长计，避免零散翻面变成许多曲线。尺寸场在原始三角面上线性插值；先按邻边距离限制标量尺寸斜率，再用 [Gmsh 教程 t13 的离散曲面参数化与背景场](https://gmsh.info/doc/texinfo/gmsh.html) 生成一次表面网格。分区用于数值参数化，不代表零件，也不预声明后缘。任何空分区、拓扑变化、自交或面数失控均拒收。加密源模型只改变 CAD 外壁采样，不会给已是三角面的 BlendedNet 数据添加虚构曲率。
 
 隐式条带验证按相同后缘、带符号势跳和终点先对照势及速度，再单独报告有限截断与半无限延伸的差异。同长度对照用“从后缘起的半无限条带减去从原终点起的半无限条带”。`--compact-solve` 进一步用同一尾迹的首末两排求解，核对载荷、后缘势跳和全部 `v5` 物理通道。这只适用于已经通过接触检查、共享流向、沿流向势跳不变的直尾迹；它不代表自由尾迹已经通过验收。
+
+`--inspection-dir` 则从已验收的半模读取实际三角面，对照 Track 1 接入的有限直尾段压缩，保留原始第一格和弯折段。形状伴随对照要单列：冻结尾迹的导数将后缘节点位移限制在原来第一格，因此不能把这格与下游合并。
 
 ## 3 概念设计与自由尾迹基准（P1 验收入口）
 

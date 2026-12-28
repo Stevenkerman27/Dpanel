@@ -459,13 +459,18 @@ def solve_exact_panel_outlet(
     anderson_m: int | None = None,
     operator_cache: dict | None = None,
     compute_l2_diagnostics: bool = True,
+    compact_fixed_tail: bool = False,
     component_id: np.ndarray | torch.Tensor | None = None,
     disks=(),
     solver_config: DPanelSolverConfig | None = None,
     dtype: torch.dtype = torch.float64,
     out_device: str | torch.device = "cpu",
 ):
-    """Run exact DPanel solver (filament free wake or fixed wake) and return ``(final_mesh, state, geom, outlet)``."""
+    """Solve DPanel and return ``(final_mesh, state, geom, outlet)``.
+
+    ``compact_fixed_tail`` is for fixed wakes that have already passed contact
+    admission; it retains the original first cell and any curved sections.
+    """
     scfg = solver_config if solver_config is not None else load_dpanel_solver_config()
     fw_cfg = scfg.free_wake
     vc_cfg = scfg.vortex_core
@@ -564,22 +569,30 @@ def solve_exact_panel_outlet(
         state["core_mode"] = fw_res.get("core_mode", eff_core_mode)
     elif eff_wake_mode == "fixed":
         from ..p1_lifting_g2 import FixedWakePolarSolver, solve_multi
+        from ..p1_compact_wake import compact_fixed_wake
 
         options = dict(kutta=eff_kutta, max_nfev=eff_max_nfev, assembly_device=assembly_device,
                        device=eff_solve_dev, mach=m_val, galerkin_order=fw_cfg.galerkin_order)
         if operator_cache is None:
-            state = solve_multi(model, alpha_deg, disks=disks, **options)
+            final_mesh = compact_fixed_wake(model) if compact_fixed_tail else model
+            state = solve_multi(final_mesh, alpha_deg, disks=disks, **options)
         else:
             # The solver owns the immutable mesh for the cache lifetime. Reuse the
             # factorization, never the previous incidence's nonlinear initial guess.
             key = ("fixed", id(model), m_val, eff_kutta, eff_max_nfev, str(assembly_device),
-                   str(eff_solve_dev), fw_cfg.galerkin_order)
+                   str(eff_solve_dev), fw_cfg.galerkin_order, bool(compact_fixed_tail))
             polar = operator_cache.get(key)
             if polar is None:
-                polar = FixedWakePolarSolver(model, warm_start=False, **options)
+                fixed_mesh = compact_fixed_wake(model) if compact_fixed_tail else model
+                polar = FixedWakePolarSolver(fixed_mesh, warm_start=False, **options)
+                # Keep the input alive for the lifetime of the id-based key.
+                polar.input_mesh = model
                 operator_cache[key] = polar
             state = polar.solve(alpha_deg, disks=disks)
-        final_mesh = model
+            final_mesh = polar.mesh
+        if compact_fixed_tail:
+            state["fixed_wake_faces_original"] = sum(len(g.wake_faces) for g in model.groups)
+            state["fixed_wake_faces_assembled"] = sum(len(g.wake_faces) for g in final_mesh.groups)
     else:
         raise ValueError(f"Unsupported wake_mode {eff_wake_mode!r}; expected 'free_filament' or 'fixed'")
 
