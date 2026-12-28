@@ -963,7 +963,7 @@ def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_cro
             moved_any = True
 
         if not moved_any:
-            break
+            return cur_mesh, audit
 
     _symmetrize_targets()
     cur_mesh = with_wake_xyz(mesh, targets)
@@ -1064,6 +1064,101 @@ def _unmatched_mirror_ridges(chains, bridges, partner):
 
     direct = {key(c, bridges.get(i, ())) for i, c in enumerate(chains)}
     return [i for i, c in enumerate(chains) if key(partner[c], bridges.get(i, ())) not in direct]
+
+
+def _single_strip_aft_ridge(x, faces, edge_table, positive_chains, chord, tol, min_downstream):
+    """Join resolved pieces of the aft rim of a single thickness strip.
+
+    A section must contain one top/bottom interval in the chordwise interior.
+    This is an eligibility check, not a replacement for local ridge discovery:
+    other geometry (including overlapping lifting surfaces) keeps its own chains.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
+
+    edges = np.asarray([e for e in edge_table if x[list(e), 1].min() >= -tol], dtype=int)
+    if not len(edges):
+        return None
+    a, b = x[edges].transpose(1, 0, 2)
+    span = float(x[:, 1].max())
+    if span <= tol:
+        return None
+    t = x[faces[np.max(x[faces, 1], axis=1) > tol]]
+    ty = t[..., 1]
+    # Test both the broad section and the small inboard region where a root
+    # bridge could otherwise connect two distinct surfaces.
+    for y in span * np.r_[.022, .053, .087, np.linspace(.12, .96, 15)]:
+        y += 3.1 * tol
+        cut = t[(ty.min(axis=1) < y) & (ty.max(axis=1) > y)]
+        if not len(cut):
+            return None
+        end = np.roll(cut, 1, axis=1)
+        crossed = (cut[..., 1] < y) != (end[..., 1] < y)
+        p, q = cut[crossed], end[crossed]
+        xc = (p[:, 0] + (q[:, 0] - p[:, 0]) * (y-p[:, 1])/(q[:, 1]-p[:, 1])).reshape(-1, 2)
+        xc.sort(axis=1)
+        breaks = np.unique(xc)
+        gaps = np.diff(breaks) > .002 * chord
+        mids = .5 * (breaks[:-1] + breaks[1:])[gaps]
+        if not len(mids) or np.any(((xc[:, :1] < mids) & (mids < xc[:, 1:])).sum(axis=0) != 2):
+            return None
+
+    def aft_at(y):
+        aft = np.empty(len(y))
+        dy = b[:, 1] - a[:, 1]
+        lo, hi = np.minimum(a[:, 1], b[:, 1]), np.maximum(a[:, 1], b[:, 1])
+        for start in range(0, len(y), 128):
+            yy = y[start:start+128, None]
+            s = np.clip((yy - a[:, 1])/np.where(np.abs(dy) > tol, dy, 1.), 0., 1.)
+            xx = np.where(np.abs(dy) > tol, a[:, 0]+s*(b[:, 0]-a[:, 0]), np.maximum(a[:, 0], b[:, 0]))
+            aft[start:start+len(yy)] = np.max(np.where((lo <= yy+tol) & (yy <= hi+tol), xx, -np.inf), axis=1)
+        return aft
+
+    v = np.unique(edges)
+    v_gap = np.full(len(x), np.inf)
+    v_gap[v] = np.maximum(0., aft_at(x[v, 1])-x[v, 0])
+    # Only continuations within the actual aft envelope can replace a root
+    # bridge. A shortcut across the rounded afterbody is never an aft rim.
+    rim_tol = .018 * chord
+    ids = np.flatnonzero(np.max(v_gap[edges], axis=1) <= rim_tol)
+    e = edges[ids]
+    if not len(e):
+        return None
+    mid = .5 * (x[e[:, 0]] + x[e[:, 1]])
+    mid_gap = np.maximum(0., aft_at(mid[:, 1])-mid[:, 0])
+    length = np.linalg.norm(x[e[:, 1]]-x[e[:, 0]], axis=1)
+    span_step = np.abs(x[e[:, 1], 1] - x[e[:, 0], 1])
+    good = (mid_gap <= rim_tol) & (span_step > tol) & (span_step >= min_downstream * length)
+    e, length, mid_gap = e[good], length[good], mid_gap[good]
+    if not len(e):
+        return None
+    e[x[e[:, 0], 1] > x[e[:, 1], 1]] = e[x[e[:, 0], 1] > x[e[:, 1], 1], ::-1]
+    known = {tuple(sorted((int(u), int(v)))) for chain in positive_chains for u, v in zip(chain[:-1], chain[1:])}
+    supported = np.array([tuple(sorted((u, v))) in known for u, v in e])
+    if not np.any(supported):
+        return None
+    roots = np.unique(e[np.abs(x[e[:, 0], 1]) <= tol, 0])
+    if not len(roots):
+        return None
+    root = roots[np.argmin(v_gap[roots])]
+    tip = int(e[supported, 1][np.argmax(x[e[supported, 1], 1])])
+    cost = length * (1. + 3. * np.maximum(mid_gap, v_gap[e].max(axis=1))/rim_tol + 2. * ~supported)
+    graph = coo_matrix((cost, (e[:, 0], e[:, 1])), shape=(len(x), len(x))).tocsr()
+    distance, pred = dijkstra(graph, indices=int(root), return_predecessors=True)
+    if not np.isfinite(distance[tip]):
+        return None
+    path = [tip]
+    while path[-1] != root:
+        path.append(int(pred[path[-1]]))
+    path = np.array(path[::-1], dtype=int)
+    if len(path) < 3:
+        return None
+    edge_span = np.diff(x[path, 1])
+    path_support = np.array([tuple(sorted((u, v))) in known for u, v in zip(path[:-1], path[1:])])
+    # Do not release a sheet from a rounded or predominantly inferred rim.
+    if edge_span[path_support].sum() < .65 * edge_span.sum():
+        return None
+    return path
 
 
 def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
@@ -1323,6 +1418,10 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     filtered_pos.append(ch_arr)
                 if filtered_pos:
                     pos_chains = filtered_pos
+            if len(pos_chains) >= 2 and unstructured_auto_te:
+                rim = _single_strip_aft_ridge(x, f, edge_tbl, pos_chains, reference_chord, tol, min_downstream)
+                if rim is not None:
+                    pos_chains = [rim]
         chains = []
         short_chains_seen = 0
         for ch_arr in pos_chains:

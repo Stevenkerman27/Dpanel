@@ -203,8 +203,8 @@ class Geometry3D:
         x_te_probe: np.ndarray,
         section_fn,
         *,
-        n_sections: int = 41,
-        n_chord_pts: int = 81,
+        n_sections: int = 57,
+        n_chord_pts: int = 101,
     ) -> "Geometry3D":
         """Build a pure ``LoftedSolid3D`` from analytical planform curves and section callback."""
         ys_p = np.asarray(y_probe, dtype=np.float64)
@@ -1302,7 +1302,7 @@ def freeass_spec_to_geometry3d(spec: dict[str, Any]) -> Geometry3D:
             fr_arr = np.asarray(g["frame_world"], dtype=np.float64)
             cst_arr = np.asarray(g["cst"], dtype=np.float64)
             is_ctr_fin = _ring_is_symmetric_plane_fin(le_arr)
-            n_xi = 45
+            n_xi = 65
             xi = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, n_xi)))
             rings_w: list[np.ndarray] = []
             for si in range(len(ch_arr)):
@@ -1853,10 +1853,12 @@ def _occ_exterior(lofted_bodies: tuple[LoftedSolid3D, ...]):
         ]
         min_foil_t = min(foil_thks) if foil_thks else scale_m
         h = scale_m / 55.
-        h_min = max(min(0.24 * h, 0.42 * min_foil_t), 2.5e-3 * scale_m)
+        # Keep the CAD sampling floor below a thin nose's curvature size.
+        # The solver panel budget is set later by the shared skin remesher.
+        h_min = max(min(0.10 * h, 0.30 * min_foil_t), 5e-4 * scale_m)
         gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
-        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 18)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 28)
         gmsh.option.setNumber("Mesh.MeshSizeMin", h_min)
         gmsh.option.setNumber("Mesh.MeshSizeMax", h)
         gmsh.option.setNumber("Mesh.Algorithm", 6)

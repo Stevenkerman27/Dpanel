@@ -2290,6 +2290,46 @@ def _clean_needles(p, g, h, *, refined):
     return p, g
 
 
+def _refine_skin_chord_error(p, g, project, h, goal, signature):
+    """Spend a small edge-split budget where a planar chord cuts the smooth input skin."""
+    _, fa, fb, _ = _adjacency(g)
+    if not len(fa):
+        return p, g, 0
+    ga, gb = g[fa], g[fb]
+    shared = (ga[:, :, None] == gb[:, None, :]).any(axis=2)
+    edges = np.sort(ga[shared].reshape(-1, 2), axis=1)
+    tri = p[g]
+    av = np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])
+    n = av / np.maximum(np.linalg.norm(av, axis=1, keepdims=True), 1e-30)
+    edge_vec = p[edges[:, 1]]-p[edges[:, 0]]
+    length = np.linalg.norm(edge_vec, axis=1)
+    # Keep genuine creases and the open symmetry cut out of this smooth-skin pass.
+    smooth = np.einsum('ij,ij->i', n[fa], n[fb]) > 0.25
+    ids = np.flatnonzero(smooth & (length > 0.15*h) & (p[edges, 1].max(axis=1)>1e-9*h))
+    if not len(ids):
+        return p, g, 0
+    e = edges[ids]
+    m = p[e].mean(axis=1)
+    nh = n[fa[ids]] + n[fb[ids]]
+    nh /= np.linalg.norm(nh, axis=1, keepdims=True)
+    on_surface, ref_n = project(m, nh)
+    delta = on_surface - m
+    sagitta = np.einsum('ij,ij->i', delta, nh)
+    ell = length[ids]
+    limit = np.maximum(.035*h, .05*ell)
+    valid = ((sagitta > limit) & (np.linalg.norm(delta, axis=1) < .20*ell)
+             & (np.einsum('ij,ij->i', ref_n, nh) > .75))
+    order = np.flatnonzero(valid)
+    if not len(order):
+        return p, g, 0
+    order = order[np.argsort(-(sagitta[order]/limit[order]), kind='stable')][:max(1, round(.04*goal))]
+    marked = {tuple(edge): -1 for edge in e[order]}
+    p2, g2, kept = _split_and_project_conformal(
+        p, g, marked, m[order], nh[order], project, 1e-7*h, signature, h,
+    )
+    return p2, g2, 0 if kept is None else int(kept.sum())
+
+
 def _resolve_thin_bases(p, g, h, *, cavity_faces=None):
     """Replace sub-panel blunt trailing strips by a common edge for sharp Kutta."""
     from .universal_mesher import _compact_mesh
@@ -2404,6 +2444,7 @@ def remesh_skin(
     sensor_data = _compute_3d_lfs_and_curvature(x0, f0, h_goal)
     _, _, _, d_ball_v, tx0 = sensor_data
     proj_fn = _surface_projector(x0, f0, k_cand=24)
+    source_project = proj_fn if mode != 'precoarsened' else _surface_projector(x, f, k_cand=24)
     eff_flat = float(1.55 if flat_coarsen_factor is None else flat_coarsen_factor)
 
     rejected = []
@@ -2462,6 +2503,17 @@ def remesh_skin(
                         p = p_pr
             p[:, 1] = np.minimum(p[:, 1], y_max_in)
             p, g, stats, ratios = _validate(p, g, h, signature, area, volume)
+            h_res = 0.72 * h if conformal_le else h
+            chord_splits = 0
+            try:
+                p2, g2, n_split = _refine_skin_chord_error(p, g, source_project, h_res, goal, signature)
+                if n_split:
+                    p2[:, 1] = np.minimum(p2[:, 1], y_max_in)
+                    p, g, stats, ratios = _validate(p2, g2, h, signature, area, volume)
+                    chord_splits = n_split
+            except ValueError:
+                # The preceding wall has already passed topology and contact checks.
+                pass
             n_before = len(p)
             cav_mask = None
             if len(g) > 0:
@@ -2475,7 +2527,6 @@ def remesh_skin(
                     b_verts[g[cand_base].ravel()] = True
                     q_fids = np.flatnonzero(np.any(b_verts[g], axis=1))
                     cav_mask = enclosed_cavity_face_mask(p, g, face_ids=q_fids, is_half=True)
-            h_res = 0.72 * h if conformal_le else h
             try:
                 p2, g2 = _resolve_thin_bases(p, g, h_res, cavity_faces=cav_mask)
                 merged = n_before - len(p2)
@@ -2504,6 +2555,7 @@ def remesh_skin(
         reduction=mode,
         rejected_passes=rejected,
         retained_decimation_vertices=retain_vertices,
+        chord_error_splits=chord_splits,
         thin_base_contractions=merged,
         target_faces=goal,
         final_budget=budget,
