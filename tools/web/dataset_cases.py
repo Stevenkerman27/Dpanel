@@ -75,9 +75,10 @@ def list_dataset_benchmarks() -> list[dict[str, str]]:
 
 def _current_mesh_versions() -> tuple[str, str]:
     from panel.neural import load_rans_mesh_smoothing_config
+    from tools.neural.contour_preview_mesh import MESHER
 
     rcfg = load_rans_mesh_smoothing_config()
-    return str(rcfg.config_version), str(rcfg.surface_meshing.mesher_version)
+    return str(rcfg.config_version), MESHER
 
 
 def _load_freeass_cache_payload(
@@ -85,6 +86,7 @@ def _load_freeass_cache_payload(
     *,
     seed: int | None = None,
     track: str = "track2",
+    mesh_only: bool = False,
 ) -> tuple[dict, str]:
     import os
     import random
@@ -94,14 +96,14 @@ def _load_freeass_cache_payload(
     cfg_ver, mesher_ver = _current_mesh_versions()
     deterministic = seed is not None
     used_seed = int(seed) if deterministic else random.SystemRandom().randint(1, 2_147_483_646)
-    from panel.neural import load_dpanel_solver_config, load_rans_mesh_smoothing_config
+    from tools.neural.contour_preview_mesh import fingerprint
     from tools.neural.mesh_cache import current_web_sampler_fingerprint, ensure_latest_cache_dir
     from tools.neural.sample_dataset_case import latest_rans_checkpoint_tag
-    ckpt_tag = latest_rans_checkpoint_tag() if track == "track1" else "na"
-    sampler_fp = current_web_sampler_fingerprint()
+    ckpt_tag = latest_rans_checkpoint_tag() if track == "track1" and not mesh_only else "na"
+    sampler_fp = current_web_sampler_fingerprint() + "_" + fingerprint()
     ensure_latest_cache_dir(FREEASS_CACHE_DIR, sampler_fp)
-    key = sampler_fp + "_" + load_rans_mesh_smoothing_config().meshing_fingerprint() + "_" + load_dpanel_solver_config().fingerprint()
-    cache_path = FREEASS_CACHE_DIR / f"{family}_s{used_seed}_{key}_{track}_{ckpt_tag}.json"
+    mode_tag = "mesh" if mesh_only else track
+    cache_path = FREEASS_CACHE_DIR / f"{family}_s{used_seed}_{sampler_fp}_{mode_tag}_{ckpt_tag}.json"
     if deterministic and cache_path.is_file():
         return json.loads(cache_path.read_text(encoding="utf-8")), "local-seed-cache"
 
@@ -111,7 +113,8 @@ def _load_freeass_cache_payload(
     script = (
         "import sys; sys.dont_write_bytecode = True\n"
         "import json, time, numpy as np, torch\n"
-        "from panel.universal_mesher import freeass_spec_to_geometry3d, mesh_geometry_universal\n"
+        "from panel.universal_mesher import freeass_spec_to_geometry3d\n"
+        "from tools.neural.contour_preview_mesh import MESHER, from_geometry\n"
         "from panel.neural import build_panel_mesh, load_dpanel_solver_config, load_rans_mesh_smoothing_config, panel_state_acceptance, preferred_solve_device, solve_exact_panel_outlet\n"
         "from panel.mesh_quality import compute_mesh_quality_metrics\n"
         "from panel.wake_far_field import EXTENSION\n"
@@ -127,7 +130,19 @@ def _load_freeass_cache_payload(
         "rcfg = load_rans_mesh_smoothing_config()\n"
         "scfg = load_dpanel_solver_config()\n"
         "spec = sample_freeass_aircraft_spec(fam, seed=used_seed)\n"
-        "xyz, faces, meta = mesh_geometry_universal(freeass_spec_to_geometry3d(spec), half_model=True, return_meta=True)\n"
+        "xyz, faces, meta = from_geometry(freeass_spec_to_geometry3d(spec), return_meta=True)\n"
+        f"if {bool(mesh_only)!r}:\n"
+        "    from tools.neural.sample_dataset_case import _build_preview_payload\n"
+        "    geom_id = str(spec.get('geom_id', f'{fam}_s{used_seed}'))\n"
+        "    out = _build_preview_payload(dataset='freeass_showcase', geom_name=geom_id, case_name=geom_id,\n"
+        "        split_label='freeAss', alpha_deg=4.0, mach=0.0, reynolds=3e6, xyz=xyz, faces=faces,\n"
+        "        ref_area=spec['reference_area'], ref_chord=spec['reference_chord'],\n"
+        "        ref_point=spec.get('reference_point', (0., 0., 0.)), cp_proj=None, loads_true=(None, None, None),\n"
+        "        geom_cases=[], export_mode=MESHER, t0=t0)\n"
+        "    out.pop('_native')\n"
+        "    out.update(source_seed=used_seed, family=spec.get('family', fam))\n"
+        "    print('__JSON_START__', json.dumps(out), '__JSON_END__', sep='\\n')\n"
+        "    sys.exit(0)\n"
         "q = compute_mesh_quality_metrics(xyz, faces)\n"
         "dev = 'cuda' if torch.cuda.is_available() else 'cpu'\n"
         "solve_dev = preferred_solve_device(dev)\n"
@@ -183,8 +198,8 @@ def _load_freeass_cache_payload(
         "    counts=spec.get('counts', {}),\n"
         "    half_model=True,\n"
         "    mesh_version=str(rcfg.config_version),\n"
-        "    mesher_version=str(rcfg.surface_meshing.mesher_version),\n"
-        "    coordinates=np.round(xyz_h, 5).tolist(),\n"
+        "    mesher_version=MESHER,\n"
+        "    coordinates=xyz_h.tolist(),\n"
         "    faces=faces_h.tolist(),\n"
         "    wake_vertices=wake_verts,\n"
         "    wake_faces=wake_faces,\n"
@@ -254,7 +269,7 @@ def _load_freeass_cache_payload(
     if deterministic:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(json.dumps(payload), encoding="utf-8")
-    src_label = f"local-{payload.get('device_used', 'gpu')} ({payload.get('sampler_source', 'freeass')})"
+    src_label = f"local-{payload.get('device_used', 'mesh')} ({payload.get('sampler_source', 'freeass')})"
     return payload, src_label
 
 
@@ -263,6 +278,7 @@ def _load_freeass_case_record(
     *,
     seed: int | None = None,
     track: str | None = None,
+    mesh_only: bool = False,
 ) -> tuple[dict, dict, dict, dict, list[str]]:
     import random
 
@@ -278,7 +294,12 @@ def _load_freeass_case_record(
     else:
         raise ValueError(f"未知的 freeAss 构型标识：{bench_id}")
 
-    payload, source_host = _load_freeass_cache_payload(fam, seed=seed, track=eff_track)
+    payload, source_host = _load_freeass_cache_payload(fam, seed=seed, track=eff_track, mesh_only=mesh_only)
+    if mesh_only:
+        mesh, meta, surface, result, logs = _format_dataset_case(bench_id, payload, source_host)
+        for record in (meta, result):
+            record.update(source_seed=payload["source_seed"], actual_family=payload["family"])
+        return mesh, meta, surface, result, logs
     actual_fam = str(payload.get("family") or fam)
     used_seed = int(payload.get("source_seed", seed or 0))
     geom_id = str(payload.get("geom_id") or f"{actual_fam}_s{used_seed}")
@@ -667,7 +688,8 @@ def _invoke_sampler(
 
     local = ROOT / "data"
     if dataset_key == "all":
-        local_data = any((local / d["key"]).is_dir() for d in DATASET_CATALOG)
+        local_data = any((local / d["key"]).is_dir() for d in DATASET_CATALOG) or (
+            local / "wind_tunnel" / "tud_prowim_camb" / "clean_wing_manifest.json").is_file()
     else:
         local_data = (local / ("wind_tunnel" if dataset_key == "prowim" else dataset_key)).is_dir()
     if local_data:
@@ -730,7 +752,7 @@ def load_dataset_case_record(
 ) -> tuple[dict, dict, dict, dict, list[str]]:
     """Return ``(mesh_dict, meta, surface_dict, result_dict, logs)`` compatible with ``pipeline.load_benchmark``."""
     if str(bench_id).startswith("freeass:"):
-        return _load_freeass_case_record(bench_id, seed=seed, track=track)
+        return _load_freeass_case_record(bench_id, seed=seed, track=track, mesh_only=mode in ("preview_v4", "preview_v5"))
     ds_key = str(bench_id).split(":", 1)[1].strip().lower()
     valid_keys = {d["key"] for d in DATASET_CATALOG}
     if ds_key not in valid_keys:
@@ -745,6 +767,10 @@ def load_dataset_case_record(
     payload, source_host = _invoke_sampler(
         ds_key, mode=sampler_mode, seed=seed, case_name=case_name, geom_name=geom_name, fold=fold
     )
+    return _format_dataset_case(bench_id, payload, source_host)
+
+
+def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
     ci = payload["case_info"]
     mi = payload["model_info"]
     surr_info = payload.get("surrogate_info")
@@ -837,7 +863,7 @@ def load_dataset_case_record(
         note_text = ci.get("solve_error") or f"{oof_tag} · {ci['n_faces']} 三角面元"
     elif preview_only:
         note_text = (
-            f"{mesh_ver} (universal_mesher + Dual-P1) 网格预览 · {ci['n_faces']} 三角面元 · "
+            f"{mesh_ver} 网格预览 · {ci['n_faces']} 三角面元 · "
             f"AR 中位={mq.get('median_ar', 0.0):.2f} / P95={mq.get('p95_ar', 0.0):.2f} / "
             f"最大={mq.get('max_ar', 0.0):.2f} / >15占={mq.get('pct_ar_gt_15', 0.0):.2f}%。"
         )

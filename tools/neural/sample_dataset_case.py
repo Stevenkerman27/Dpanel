@@ -29,6 +29,7 @@ from panel.neural import (
     load_rans_mesh_smoothing_config,
     project_surface_rans_to_panel,
 )
+from tools.neural.contour_preview_mesh import MESHER, from_geometry, load_dataset_mesh, mesh_contour_skin
 from tools.neural.dataset_eval_fields import (
     DEFAULT_RANS_ROUTE_PRIORITY,
     build_case_eval_context,
@@ -777,8 +778,6 @@ def _build_preview_payload(
     cl_t, cd_t, cmy_t = loads_true
     elapsed = round(time.perf_counter() - t0, 3)
 
-    rcfg = load_rans_mesh_smoothing_config()
-    sm = rcfg.surface_meshing
     wake_overlay = {
         "wake_vertices": [],
         "wake_faces": [],
@@ -818,11 +817,11 @@ def _build_preview_payload(
             "n_faces": int(len(faces)),
             "n_taps": 0,
             "has_surface_cp": bool(has_cp),
-            "has_surface_cf": False,
-            "free_wake_status": f"preview_{sm.mesher_version}",
+            "has_surface_cf": cf_proj is not None,
+            "free_wake_status": f"preview_{MESHER}",
             "preview_only": True,
-            "half_model": bool(sm.half_model),
-            "mesh_version": rcfg.config_version,
+            "half_model": True,
+            "mesh_version": MESHER,
             "export_mode": str(export_mode),
             "mesh_quality": mq,
             "wake_groups": int(wake_overlay["wake_groups"]),
@@ -830,8 +829,8 @@ def _build_preview_payload(
         },
         "geom_cases": geom_cases,
         "model_info": {
-            "ckpt_rel": f"{rcfg.config_version} / {sm.mesher_version} (统一纯几何半模 + 曲率稀疏 + Dual-P1 投影 Cp)",
-            "feature_version": f"{sm.mesher_version}_preview",
+            "ckpt_rel": f"{MESHER}（几何半模）",
+            "feature_version": f"{MESHER}_preview",
             "backbone": "preview",
             "cv_mode": "preview",
             "cv_fold": None,
@@ -839,7 +838,7 @@ def _build_preview_payload(
             "is_oof": False,
         },
         "mesh": {
-            "coordinates": [[round(float(v), 5) for v in row] for row in xyz],
+            "coordinates": xyz.tolist(),
             "faces": faces.tolist(),
             "wake_vertices": wake_overlay["wake_vertices"],
             "wake_faces": wake_overlay["wake_faces"],
@@ -848,7 +847,7 @@ def _build_preview_payload(
             "reference_chord": float(ref_chord),
             "reference_point": [float(v) for v in ref_point],
             "mirror": False,
-            "half_model": bool(sm.half_model),
+            "half_model": True,
         },
         "fields": {
             "cp": cp_list,
@@ -861,7 +860,7 @@ def _build_preview_payload(
             "cp_err_head": None,
             "cf_panel": None,
             "cf_head": None,
-            "cf_true": None,
+            "cf_true": _round_list(np.linalg.norm(cf_proj, axis=-1), 6) if cf_proj is not None else None,
             "cf_err_head": None,
             "cf_stream_panel": None,
             "cf_stream_head": None,
@@ -925,13 +924,10 @@ def _preview_blendednet(
     t0: float,
     state: _SamplerState | None = None,
 ) -> dict:
-    from panel.neural import load_rans_mesh_smoothing_config
-    from panel.universal_mesher import Geometry3D, mesh_geometry_universal
     from tools.neural.blendednet_io import load_blendednet_cases, read_blendednet_vtk
 
     st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
-    sm = rcfg.surface_meshing
     bn_ext = data_root / "blendednet" / "extracted"
     dat_sig = tuple(
         (sp, _file_sig(bn_ext / sp / "case_data.dat"))
@@ -955,19 +951,16 @@ def _preview_blendednet(
 
     def _finish(sp: str, gn: str, c_pick) -> dict:
         from panel.universal_mesher import surface_geometry_key
-        from tools.neural.mesh_cache import load_or_build_cached_mesh
 
         surf = read_blendednet_vtk(c_pick.vtk_path)
         source_key = surface_geometry_key(surf["points"], surf["faces"])
-        xyz, faces, b_meta = load_or_build_cached_mesh(
-            data_root,
+        xyz, faces = load_dataset_mesh(
             "blendednet",
             f"{sp}_{gn}",
             source_key,
-            lambda: mesh_geometry_universal(Geometry3D.from_surface(surf["points"], surf["faces"]), return_meta=True),
-            return_meta=True,
+            lambda: mesh_contour_skin(surf["points"], surf["faces"]),
         )
-        export_mode = f"{sm.mesher_version}_{'cache' if b_meta.get('cache_hit') else 'live'}"
+        export_mode = MESHER
         cp_proj, cf_proj = project_surface_rans_to_panel(
             surf["face_centers"], surf["face_normals"], surf["face_areas"],
             surf["face_cp"], surf["face_cf"], xyz, faces,
@@ -1042,15 +1035,10 @@ def _preview_double_delta(
     t0: float,
     state: _SamplerState | None = None,
 ) -> dict:
-    from tools.neural.external_adapters import (
-        _load_or_extract_dd_mesh,
-        double_delta_mesh_fingerprint,
-        read_su2_surface_vtu,
-    )
+    from tools.neural.external_adapters import read_su2_surface_vtu
 
     st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
-    sm = rcfg.surface_meshing
     dd_root = data_root / "double_delta"
     dd_ext = dd_root / "extracted"
     manifest_file = dd_root / "dpanel_ready" / "manifest.json"
@@ -1088,21 +1076,17 @@ def _preview_double_delta(
 
     def _finish(sp: str, gn: str, r: dict) -> dict:
         from panel.universal_mesher import surface_geometry_key
-        from tools.neural.external_adapters import extract_double_delta_mesh_from_vtu
-        from tools.neural.mesh_cache import load_or_build_cached_mesh
 
         vtu_path = dd_ext / str(r["surface_vtu"])
         surf = read_su2_surface_vtu(vtu_path)
         source_key = surface_geometry_key(surf["points"], surf["faces"])
-        xyz, faces = load_or_build_cached_mesh(
-            data_root,
+        xyz, faces = load_dataset_mesh(
             "double_delta",
             f"{sp}_{r['_raw_gn']}",
             source_key,
-            lambda: extract_double_delta_mesh_from_vtu(surf["points"], surf["faces"], return_meta=True),
+            lambda: mesh_contour_skin(surf["points"], surf["faces"]),
         )
         ref_pt = tuple(float(v) for v in r["ref_point"])
-        surf = read_su2_surface_vtu(vtu_path)
         cp_proj, cf_proj = project_surface_rans_to_panel(
             surf["face_centers"], surf["face_normals"], surf["face_areas"],
             surf["face_cp"], surf["face_cf"], xyz, faces,
@@ -1143,7 +1127,7 @@ def _preview_double_delta(
             loads_true=(float(lr["CL"]), float(lr["CD"]), float(lr["CMy"])),
             geom_cases=geom_cases,
             t0=t0,
-            export_mode=f"vtu_{sm.mesher_version}",
+            export_mode=f"vtu_{MESHER}",
         )
 
     if case_name:
@@ -1170,11 +1154,10 @@ def _preview_optiwing3d(
     t0: float,
     state: _SamplerState | None = None,
 ) -> dict:
-    from tools.neural.external_adapters import _build_optiwing3d_mesh, _optiwing3d_tap_arrays, _stable_bytes_hash16
+    from tools.neural.external_adapters import optiwing3d_geometry, _optiwing3d_tap_arrays, _stable_bytes_hash16
 
     st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
-    sm = rcfg.surface_meshing
     ow_dir = data_root / "optiwing3d" / "dpanel_ready"
     split_files = (("train", "train_subsonic_m070.npz"), ("val", "validation_subsonic_m070.npz"), ("test", "test_subsonic_m070.npz"))
     ow_sig = tuple((sp, _file_sig(ow_dir / fn)) for sp, fn in split_files if (ow_dir / fn).is_file())
@@ -1226,10 +1209,9 @@ def _preview_optiwing3d(
     co = d["coords"][idx]
     ys = d["span_stations"][idx]
     cp_raw = d["coef_pressure"][idx]
-    from tools.neural.mesh_cache import load_or_build_cached_mesh
     ow_src = _stable_bytes_hash16(np.asarray(co, dtype=np.float32).tobytes(), np.asarray(ys, dtype=np.float32).tobytes())
-    xyz, faces = load_or_build_cached_mesh(
-        data_root, "optiwing3d", gn, ow_src, lambda: _build_optiwing3d_mesh(co, ys)
+    xyz, faces = load_dataset_mesh(
+        "optiwing3d", gn, ow_src, lambda: from_geometry(optiwing3d_geometry(co, ys))
     )
     ns_ow = len(ys)
     xi_u_ow = [np.asarray(co[s, 95::-1, 0], dtype=np.float64) for s in range(ns_ow)]
@@ -1277,7 +1259,7 @@ def _preview_optiwing3d(
         loads_true=(cl_t, cd_t, None),
         geom_cases=geom_cases,
         t0=t0,
-        export_mode=f"optiwing3d_{sm.mesher_version}",
+        export_mode=f"optiwing3d_{MESHER}",
     )
 
 
@@ -1290,11 +1272,10 @@ def _preview_mf_vortexnet(
     t0: float,
     state: _SamplerState | None = None,
 ) -> dict:
-    from tools.neural.external_adapters import _build_delta_wing_mesh, _mf_vortexnet_pkl_meta
+    from tools.neural.external_adapters import delta_wing_geometry, _mf_vortexnet_pkl_meta
 
     st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
-    sm = rcfg.surface_meshing
     mfv_root = data_root / "mf_vortexnet"
     ready_dir = mfv_root / "dpanel_ready"
     manifest_file = ready_dir / "manifest.json"
@@ -1354,12 +1335,11 @@ def _preview_mf_vortexnet(
         chosen_idx = int(rng.randrange(len(alphas)))
     i = max(0, min(int(chosen_idx), len(alphas) - 1))
 
-    from tools.neural.mesh_cache import load_or_build_cached_mesh
     gname = f"mfv_{gid}"
     mv_src = f"{sw}:{naca}:{gm['c_root']}:{gm['b_half']}"
-    xyz, faces = load_or_build_cached_mesh(
-        data_root, "mf_vortexnet", gname, mv_src,
-        lambda: _build_delta_wing_mesh(sw, naca, gm["c_root"], gm["b_half"]),
+    xyz, faces = load_dataset_mesh(
+        "mf_vortexnet", gname, mv_src,
+        lambda: from_geometry(delta_wing_geometry(sw, naca, gm["c_root"], gm["b_half"])),
     )
     import math
     tan_sw = math.tan(math.radians(float(sw)))
@@ -1428,7 +1408,7 @@ def _preview_mf_vortexnet(
         loads_true=(float(loads_cfd[i, 0]), float(loads_cfd[i, 1]), float(loads_cfd[i, 2])),
         geom_cases=geom_cases,
         t0=t0,
-        export_mode=f"mf_vortexnet_{sm.mesher_version}",
+        export_mode=f"mf_vortexnet_{MESHER}",
     )
 
 
@@ -1441,11 +1421,10 @@ def _preview_prowim(
     t0: float,
     state: _SamplerState | None = None,
 ) -> dict:
-    from tools.neural.external_adapters import _build_prowim_wing_mesh
+    from tools.neural.external_adapters import prowim_wing_geometry
 
     st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
-    sm = rcfg.surface_meshing
     manifest_file = data_root / "wind_tunnel" / "tud_prowim_camb" / "clean_wing_manifest.json"
     msig = (_file_sig(manifest_file), rcfg.config_version)
     ck = f"prowim:{manifest_file.resolve()}"
@@ -1493,10 +1472,9 @@ def _preview_prowim(
     gn = item["geom_name"]
     chord = item["chord"]
     semi_span = item["semi_span"]
-    from tools.neural.mesh_cache import load_or_build_cached_mesh
-    xyz, faces = load_or_build_cached_mesh(
-        data_root, "prowim", gn, f"{semi_span}:{chord}",
-        lambda: _build_prowim_wing_mesh(semi_span, chord),
+    xyz, faces = load_dataset_mesh(
+        "prowim", gn, f"{semi_span}:{chord}",
+        lambda: from_geometry(prowim_wing_geometry(semi_span, chord)),
     )
     geom_cases = _sort_geom_cases([
         {
@@ -1528,7 +1506,7 @@ def _preview_prowim(
         loads_true=(item["CL"], item["CD"], None),
         geom_cases=geom_cases,
         t0=t0,
-        export_mode=f"prowim_{sm.mesher_version}",
+        export_mode=f"prowim_{MESHER}",
     )
 
 
@@ -1565,6 +1543,8 @@ def _run_preview_v4(
         else:
             available = [ds for ds in ("blendednet", "double_delta", "optiwing3d", "mf_vortexnet", "cocoanet", "uav_aid")
                          if (data_root / ds).is_dir()]
+            if (data_root / "wind_tunnel" / "tud_prowim_camb").is_dir():
+                available.append("prowim")
             if not available:
                 raise FileNotFoundError("No dataset directories available")
             ds_low = rng.choice(available)

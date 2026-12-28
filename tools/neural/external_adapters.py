@@ -330,7 +330,6 @@ def _build_optiwing3d_mesh(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Mesh watertight symmetric sharp-TE 3D wing via geometry-driven Gmsh 5 ``mesh_sections_universal``."""
     sm = load_rans_mesh_smoothing_config().surface_meshing
-    b_half = OPTIWING3D_CAD_HALF_SPAN if half_span is None else float(half_span)
     eff_c = nc if nc is not None else chord
     eff_s = ns_half if ns_half is not None else span
     if target_faces is not None:
@@ -341,6 +340,15 @@ def _build_optiwing3d_mesh(
         eff_tf = None
     min_ht = sm.min_half_thickness_ratio if min_half_thickness is None else float(min_half_thickness)
 
+    return mesh_geometry_universal(
+        optiwing3d_geometry(coords_9x192x2, span_stations_9, half_span=half_span),
+        target_faces=eff_tf,
+        min_half_thickness_ratio=min_ht,
+    )
+
+
+def optiwing3d_geometry(coords_9x192x2: np.ndarray, span_stations_9: np.ndarray, *, half_span: float | None = None) -> Geometry3D:
+    b_half = OPTIWING3D_CAD_HALF_SPAN if half_span is None else float(half_span)
     co = np.asarray(coords_9x192x2, dtype=np.float64)
     ys = np.asarray(span_stations_9, dtype=np.float64)
     xi = np.linspace(0.0, 1.0, 161)
@@ -366,11 +374,7 @@ def _build_optiwing3d_mesh(
     zu_all = np.asarray([zu_9[0]] + zu_9 + [zu_9[-1]], dtype=np.float64)
     zl_all = np.asarray([zl_9[0]] + zl_9 + [zl_9[-1]], dtype=np.float64)
     x_all = np.broadcast_to(xi[None, :], zu_all.shape).copy()
-    return mesh_geometry_universal(
-        Geometry3D.from_sections(y_grid, x_all, zu_all, x_all, zl_all),
-        target_faces=eff_tf,
-        min_half_thickness_ratio=min_ht,
-    )
+    return Geometry3D.from_sections(y_grid, x_all, zu_all, x_all, zl_all)
 
 
 def _optiwing3d_tap_arrays(
@@ -546,7 +550,6 @@ def _build_delta_wing_mesh(
     **_: object,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Mesh a closed mirror-symmetric sharp-TE NACA 4-digit delta wing via pure-geometry Gmsh 5."""
-    sm = load_rans_mesh_smoothing_config().surface_meshing
     eff_c = nc if nc is not None else chord
     eff_s = ns_half if ns_half is not None else span
     if target_faces is not None:
@@ -556,16 +559,20 @@ def _build_delta_wing_mesh(
     else:
         eff_tf = None
 
+    return mesh_geometry_universal(
+        delta_wing_geometry(sweep_deg, naca, c_root, b_half),
+        target_faces=eff_tf,
+    )
+
+
+def delta_wing_geometry(sweep_deg: float, naca: str, c_root: float, b_half: float) -> Geometry3D:
     tan_sw = math.tan(math.radians(float(sweep_deg)))
     cr = float(c_root)
     y_end = float(b_half)  # tip_clip is a legacy tap-selection option only
     y_probe = np.linspace(0.0, y_end, 201)
     x_le_p = y_probe * tan_sw
     x_te_p = np.full_like(y_probe, cr)
-    return mesh_geometry_universal(
-        Geometry3D.from_planform(y_probe, x_le_p, x_te_p, lambda u: naca4_section(naca, u)),
-        target_faces=eff_tf,
-    )
+    return Geometry3D.from_planform(y_probe, x_le_p, x_te_p, lambda u: naca4_section(naca, u))
 
 
 def _mf_vortexnet_pkl_meta(data_root: Path) -> dict[tuple[str, str], dict[str, float]]:
@@ -1062,6 +1069,14 @@ def _build_prowim_wing_mesh(
         eff_tf = max(120, 4 * int(chord_panels or 18) * int(span_panels or 18))
     else:
         eff_tf = None
+    return mesh_geometry_universal(
+        prowim_wing_geometry(semi_span, chord),
+        target_faces=eff_tf,
+        min_half_thickness_ratio=sm.min_half_thickness_ratio,
+    )
+
+
+def prowim_wing_geometry(semi_span: float, chord: float) -> Geometry3D:
     ch = float(chord)
     y_st = np.array([0.0, float(semi_span)], dtype=np.float64)
     u = np.linspace(0.0, 1.0, 161)
@@ -1072,11 +1087,7 @@ def _build_prowim_wing_mesh(
     x_all = np.vstack([xj, xj])
     zu_all = np.vstack([zu, zu])
     zl_all = np.vstack([zl, zl])
-    return mesh_geometry_universal(
-        Geometry3D.from_sections(y_st, x_all, zu_all, x_all, zl_all),
-        target_faces=eff_tf,
-        min_half_thickness_ratio=sm.min_half_thickness_ratio,
-    )
+    return Geometry3D.from_sections(y_st, x_all, zu_all, x_all, zl_all)
 
 
 def build_prowim_specs(

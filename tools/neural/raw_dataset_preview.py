@@ -6,11 +6,11 @@ from pathlib import Path
 
 import numpy as np
 
-from panel.neural import load_rans_mesh_smoothing_config, project_surface_rans_to_panel
-from panel.universal_mesher import Geometry3D, mesh_geometry_universal, mesh_exposed_skin
+from panel.neural import project_surface_rans_to_panel
+from panel.universal_mesher import Geometry3D
 from tools.neural import cocoanet_io as cocoa
 from tools.neural.audit_cocoanet import _clip_positive, _loads
-from tools.neural.mesh_cache import load_or_build_cached_mesh
+from tools.neural.contour_preview_mesh import from_geometry, load_dataset_mesh, mesh_contour_skin
 from tools.neural.precompute_engine import file_sha256
 
 
@@ -76,7 +76,7 @@ def _catalog(root, dataset, cache=None):
     return out
 
 
-def _uav_mesh(root, r, cache):
+def _uav_geometry(root, r, cache):
     wid = int(r["Wing_ID"])
     foil_map = _uav_airfoil_map(root, cache)
     if wid not in foil_map:
@@ -112,8 +112,7 @@ def _uav_mesh(root, r, cache):
     zz_u = z0[:, None] - dx_u * sin_t + dz_u * cos_t
     xx_l = xc4[:, None] + dx_l * cos_t + dz_l * sin_t
     zz_l = z0[:, None] - dx_l * sin_t + dz_l * cos_t
-    geom = Geometry3D.from_sections(y, xx_u, zz_u, xx_l, zz_l)
-    return mesh_geometry_universal(geom, half_model=True)
+    return Geometry3D.from_sections(y, xx_u, zz_u, xx_l, zz_l)
 
 
 def _cocoa_field(folder, r, xyz, faces, area, chord):
@@ -151,13 +150,10 @@ def sample(root: Path, dataset, rng, geom_name, case_name, cache):
         stl = folder / f"design_{row['case_id']}.stl"
         area, chord = (float((folder / fn).read_text()) for fn in ("reference_area_m2.txt", "mac.txt"))
         stl_sha = file_sha256(stl)
-        xyz, faces, _ = load_or_build_cached_mesh(
-            root.parent,
+        xyz, faces = load_dataset_mesh(
             "cocoanet",
-            stl_sha,
-            stl_sha,
-            lambda: mesh_exposed_skin(*cocoa._half_stl(stl), half_model=True, return_meta=True),
-            return_meta=True,
+            geom, stl_sha,
+            lambda: mesh_contour_skin(*cocoa._half_stl(stl)),
         )
     else:
         area, chord = float(row["FullPlanformSurface"]), float(row["MAC"])
@@ -172,12 +168,11 @@ def sample(root: Path, dataset, rng, geom_name, case_name, cache):
         if wid in foil_map:
             h.update(foil_map[wid].tobytes())
         src_key = h.hexdigest()[:16]
-        xyz, faces = load_or_build_cached_mesh(
-            root.parent,
+        xyz, faces = load_dataset_mesh(
             "uav_aid",
             f"uav_{wid}",
             src_key,
-            lambda: _uav_mesh(root, row, cache),
+            lambda: from_geometry(_uav_geometry(root, row, cache)),
         )
     cases = []
     for g, n, r in rows:
