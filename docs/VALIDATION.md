@@ -39,11 +39,18 @@ python -m tools.calibration --case C05 --refine --out runs/verification/macro_ca
 
 ```bash
 export CUDA_VISIBLE_DEVICES=1 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
-timeout 120 python -B -m tools.verify_blendednet_meshing --workers 3 --track1-features --out runs/studies/unified_mesh/baseline.json
-timeout 90 python -B -m tools.verify_blendednet_meshing --workers 3 --surface-only --mmgs /home/ps/miniconda3/bin/mmgs --face-reference runs/studies/unified_mesh/baseline.json --out runs/studies/unified_mesh/mmgs.json
+d=runs/studies/unified_mesh
+mmgs=/home/ps/miniconda3/bin/mmgs
+timeout 120 python -B -m tools.verify_blendednet_meshing --workers 3 --track1-features --out "$d/baseline.json"
+timeout 90 python -B -m tools.verify_blendednet_meshing --workers 3 --track1-features --mmgs "$mmgs" --face-reference "$d/baseline.json" --out "$d/mmgs.json"
+timeout 90 python -B -m tools.verify_blendednet_meshing --workers 3 --track1-features --mmgs "$mmgs" --no-root-bridge --face-reference "$d/baseline.json" --out "$d/mmgs_no_bridge.json"
+timeout 90 python -B -m tools.verify_blendednet_meshing --workers 3 --track1-features --mmgs "$mmgs" --directional-support-pitch .24 --face-reference "$d/baseline.json" --out "$d/mmgs_support.json"
+timeout 100 python -B -m tools.verify_metric_skin_controls --workers 3 --mmgs "$mmgs" --out "$d/metric_controls.json"
 ```
 
-`--mmgs-metric native-aniso` 测原生方向度量；`--no-root-bridge` 单独检查桥接对尾迹分组与固定解的影响，碰撞门禁仍生效。MMGS 是离线对照；`--face-reference` 只设置目标，必须用实测面数判断是否可比较。网格看半模拓扑、截面前端偏差和相邻面面积跳变；尾迹另看附着线、避碰推移和固定解壁面量。进入生产前，在相近面数下复核前缘法向及轮廓光滑度，并在共同参考面上核对压力、切速、后缘势跳和诱导速度；特征有限或固定解完成不单独算通过。
+默认 MMGS 试验从原始壁面建立有方向的尺寸场，按物理边长约束 $|h_i-h_j|\le0.2\,\ell_{ij}$。这对应距离为一个较小目标边长时，尺寸比不超过 1.2；尺寸场体量是预测，不能代替原生输出面数。参照 Bawin 等的尺寸梯度限制、Wallwork 等的度量体量，以及 [MMG v5.8.0 的尺寸场实现](https://github.com/MmgTools/mmg/blob/v5.8.0/src/mmgs/anisosiz_s.c)。固定前缘采样点仅用于诊断；连续曲线约束和参考面投影可参考 [CGAL v6.0.1 的原生重网格接口](https://github.com/CGAL/cgal/blob/v6.0.1/Polygon_mesh_processing/include/CGAL/Polygon_mesh_processing/remesh.h)。
+
+`--face-reference` 设置目标，必须用实测面数判断是否可比较；`--no-root-bridge` 只关根部桥接，保留碰撞门禁。`before_repair` 保存首次推移前的双侧壁面、桥接区间及碰壁位置；正半模可视化只显示 $y\ge0$，求解内部镜像产生的两侧片段仍计入求解分组。进入生产前，在相近面数下复核半模拓扑、前缘法向及轮廓光滑度，并在共同参考面上核对压力、切速、带符号后缘势跳和诱导速度；通道有限或固定解完成不单独算通过。
 
 ## 3 概念设计与自由尾迹基准（P1 验收入口）
 
