@@ -25,6 +25,26 @@ def _section_bounds(x, f, stations):
     return np.array(bounds)
 
 
+def _track1_summary(geom, outlet, case):
+    import torch
+
+    from panel.neural.features import build_derived_features, trailing_edge_jump
+
+    with torch.no_grad():
+        feat = build_derived_features(geom, outlet, case.alpha_deg, case.mach, case.reynolds)
+        valid = geom.valid
+        phys = feat.phys_features[valid]
+        finite = bool(torch.isfinite(phys).all() and torch.isfinite(feat.geom_features[valid]).all())
+        weights = geom.areas[valid]
+        weights = weights / weights.sum()
+        jump = trailing_edge_jump(geom, feat.phi_panel)[geom.te_valid]
+        return dict(physics_channels=int(phys.shape[-1]), finite=finite,
+                    edge_strips=int(jump.numel()),
+                    edge_jump_rms=float(jump.square().mean().sqrt()) if jump.numel() else None,
+                    cross_wash_rms=float((weights * (0.10 * phys[:, 10].sinh()).square()).sum().sqrt()) if finite else None,
+                    deflection_wash_rms=float((weights * (0.05 * phys[:, 11].sinh()).square()).sum().sqrt()) if finite else None)
+
+
 def _run(task):
     import numpy as np
 
@@ -34,7 +54,7 @@ def _run(task):
     from panel.universal_mesher import mesh_exposed_skin
     from tools.neural.blendednet_io import read_blendednet_vtk
 
-    case, device, stage_limit, mmgs, mmgs_metric, scratch, face_target = task
+    case, device, stage_limit, mmgs, mmgs_metric, scratch, face_target, no_bridge, track1 = task
     result = dict(geometry=case.geom_name, case=case.case_name, alpha=case.alpha_deg, mach=case.mach)
     repairs = []
     original_deflect = wake._deflect_wake_clear_of_walls
@@ -82,8 +102,13 @@ def _run(task):
         stage = 'wake'
         wake._deflect_wake_clear_of_walls = trace_deflect
         start = time.perf_counter()
-        pm = build_panel_mesh(x, f, ref_area=1., ref_chord=1., symmetry=True,
-                              component_id=meta['face_component_id'])
+        options = dict(ref_area=1., ref_chord=1., symmetry=True, component_id=meta['face_component_id'])
+        if no_bridge:
+            no_root_bridge = partial(wake.candidate_mesh, continuous_root=False)
+            with patch('panel.neural.exact_bridge.candidate_mesh', no_root_bridge):
+                pm = build_panel_mesh(x, f, **options)
+        else:
+            pm = build_panel_mesh(x, f, **options)
         result['wake_s'] = time.perf_counter() - start
         result['groups'] = []
         for g in pm.groups:
@@ -102,7 +127,7 @@ def _run(task):
         if stage_limit == 'fixed':
             stage = 'fixed'
             start = time.perf_counter()
-            final, state, _, _ = solve_exact_panel_outlet(
+            final, state, geom, outlet = solve_exact_panel_outlet(
                 pm, alpha_deg=case.alpha_deg, mach=0., wake_mode='fixed',
                 assembly_device=device, solve_device=device, operator_cache={},
             )
@@ -110,6 +135,9 @@ def _run(task):
             result.update(fixed_s=time.perf_counter()-start, accepted=accepted, reason=reason)
             result['loads'] = {key: float(state[key]) for key in ('CL', 'CD_pressure', 'CM_y') if key in state}
             result['fixed_wake_groups'] = len(final.groups)
+            if accepted and track1:
+                stage = 'track1'
+                result['track1'] = _track1_summary(geom, outlet, case)
     except Exception as exc:
         result.update(error_stage=stage, error=f'{type(exc).__name__}: {exc}')
     finally:
@@ -130,6 +158,8 @@ def main():
     stage.add_argument('--surface-only', action='store_true', help='Stop after surface mesh quality checks')
     parser.add_argument('--mmgs', help='Path to an MMGS executable for the offline trial')
     parser.add_argument('--mmgs-metric', choices=('scalar', 'native-aniso'), default='scalar')
+    parser.add_argument('--no-root-bridge', action='store_true', help='Disable root bridge inference for this audit')
+    parser.add_argument('--track1-features', action='store_true', help='Audit the v5 inputs on accepted fixed solves')
     parser.add_argument('--face-reference', type=Path, help='Use the measured face counts of this comparison report as targets')
     args = parser.parse_args()
 
@@ -150,7 +180,7 @@ def main():
     }
     limit = 'surface' if args.surface_only else ('wake' if args.mesh_only else 'fixed')
     tasks = [(case, args.device, limit, args.mmgs, args.mmgs_metric, args.out.parent.resolve(),
-              ref_faces.get(case.geom_name)) for case in chosen]
+              ref_faces.get(case.geom_name), args.no_root_bridge, args.track1_features) for case in chosen]
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         results = list(pool.map(_run, tasks))
     report = json.dumps(results, indent=2, allow_nan=False)
