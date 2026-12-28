@@ -53,6 +53,8 @@ def current_web_sampler_fingerprint() -> str:
     """Fingerprint identifying active meshing, solver, and Web preview sampler code."""
     payload = {
         "meshing_cache_fp": current_meshing_cache_fingerprint(),
+        "contour_skin_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "contour_skin.py"),
+        "metric_skin_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "metric_skin.py"),
         "solver_fp": str(load_dpanel_solver_config().fingerprint()),
         "sample_dataset_case_sha16": _file_sha256_16(_REPO_ROOT / "tools" / "neural" / "sample_dataset_case.py"),
         "raw_dataset_preview_sha16": _file_sha256_16(_REPO_ROOT / "tools" / "neural" / "raw_dataset_preview.py"),

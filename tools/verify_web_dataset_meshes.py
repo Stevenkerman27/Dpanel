@@ -15,6 +15,7 @@ def _verify(args):
     from tools.web.dataset_cases import _format_dataset_case
 
     import numpy as np
+    from panel.contour_skin import MAX_WALL_FACES
     from panel.skin_mesh import topology
 
     row = dict(dataset=dataset, seed=seed)
@@ -25,6 +26,8 @@ def _verify(args):
         ci = preview["case_info"]
         xyz = np.asarray(preview["mesh"]["coordinates"])
         faces = np.asarray(preview["mesh"]["faces"])
+        if not 0 < len(faces) <= MAX_WALL_FACES:
+            raise ValueError(f"Preview has {len(faces)} wall faces; limit is {MAX_WALL_FACES}")
         signature, _, coherent = topology(xyz, faces)
         if not (coherent and ci["mesh_version"] == MESHER and xyz[:, 1].min() == 0
                 and preview["mesh"]["half_model"] and not preview["mesh"]["mirror"]):
