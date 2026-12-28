@@ -60,9 +60,23 @@ def _write_input(folder, x, f, size):
         sol.write('End\n')
 
 
+def _read_output(path):
+    """Read the two needed blocks of MMGS's ASCII Medit output."""
+    def block(lines, name, dtype):
+        for i, line in enumerate(lines):
+            fields = line.split()
+            if fields and fields[0] == name:
+                remaining = (s for s in lines[i+1:] if s.strip() and not s.lstrip().startswith('#'))
+                count = int(fields[1] if len(fields) == 2 else next(remaining))
+                return np.loadtxt(remaining, dtype=dtype, usecols=(0, 1, 2), max_rows=count, ndmin=2)
+        raise ValueError(f'MMGS output is missing {name}')
+
+    lines = path.read_text(encoding='ascii').splitlines()
+    return block(lines, 'Vertices', float), block(lines, 'Triangles', np.int64) - 1
+
+
 def remesh_skin(x, f, goal, signature, *, executable, scratch, **_):
     """One native adaptation from the dense reference; no production fallback."""
-    import meshio
     from panel.skin_mesh import _adjacency, _measures, _validate, smooth_patches
 
     area, volume = _measures(x, f)
@@ -80,8 +94,7 @@ def remesh_skin(x, f, goal, signature, *, executable, scratch, **_):
         native_s = time.perf_counter() - start
         if proc.returncode or not (folder / 'output.mesh').is_file():
             raise ValueError(f'MMGS exit {proc.returncode}: {proc.stdout[-1100:]} {proc.stderr[-1100:]}')
-        out = meshio.read(folder / 'output.mesh')
-    p, g = out.points, out.get_cells_type('triangle').astype(np.int64)
+        p, g = _read_output(folder / 'output.mesh')
     boundary = np.unique(_adjacency(g)[0])
     if np.any(np.abs(p[boundary, 1]) > 1e-8 * h):
         raise ValueError('MMGS moved a boundary off the symmetry plane')
