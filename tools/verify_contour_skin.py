@@ -132,6 +132,7 @@ def _run(task):
         start = perf_counter()
         x, f, meta = mesh_contour_skin(src['points'], src['faces'], target_faces=target, return_meta=True)
         report.update(mesh_s=perf_counter()-start, faces=len(f),
+                      area_drift_pct=100*(meta['area_ratio']-1), volume_drift_pct=100*(meta['volume_ratio']-1),
                       **{key: value for key, value in meta.items() if key.startswith('trial_')})
         if inspection_dir is not None:
             file_tag = name.replace(':', '_')
@@ -188,7 +189,7 @@ def main():
     parser.add_argument('--case', nargs='+', default=['geom_000', 'geom_500', 'geom_949'],
                         help='BlendedNet geometry, analytical control, or freeAss family:seed')
     parser.add_argument('--face-reference', type=Path, help='JSON report with measured face counts')
-    parser.add_argument('--target-faces', type=int, default=2400, help='Default budget for freeAss cases')
+    parser.add_argument('--target-faces', type=int, help='Requested half-wall count for all selected cases')
     parser.add_argument('--source-sampling', type=float, default=1., help='Increase CAD tessellation resolution')
     parser.add_argument('--stage', choices=('surface', 'wake', 'fixed'), default='fixed')
     parser.add_argument('--workers', type=int, default=3)
@@ -214,7 +215,8 @@ def main():
             if not candidates:
                 parser.error(f'no supported BlendedNet train data for {name}')
             case = min(candidates, key=lambda c: (abs(c.alpha_deg-6.), c.case_name))
-        target = refs.get(name, CONTROLS.get(name, 3000 if case is not None else args.target_faces))
+        default = CONTROLS.get(name, 3000 if case is not None else 2400)
+        target = refs.get(name, default if args.target_faces is None else args.target_faces)
         tasks.append((name, case, target, args.stage, args.device, args.source_sampling, args.inspection_dir))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     collected = {}

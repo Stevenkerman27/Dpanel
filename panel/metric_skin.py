@@ -132,13 +132,12 @@ def _thickness_weight(x, f, nf, nv, h, edges):
 
 
 def build_contour_sizes(x, f, goal, hinges, lengths):
-    """Budget a scalar edge field using the strongest resolved normal curvature.
+    """Budget a scalar edge field from the worst directional chord error.
 
-    For a small step h, normal rotation is approximately kappa*h. Allocate
-    density using that rotation in the most curved direction, since a scalar
-    mesher cannot keep the edge short in just that direction. The angle sets
-    the relative weight; the global budget and gradation determine the final
-    sizes. Bounds keep unresolved source hinges from consuming the budget.
+    The sagitta of a short edge of length s is approximately kappa*s**2/8.
+    Add its inverse squared length to the thickness term. The resulting
+    density grows linearly with curvature, so narrow noses get refinement
+    without taking a quadratic share of the budget from the rest of the wall.
     """
     if goal < 4:
         raise ValueError('Expected a positive surface face budget')
@@ -147,7 +146,8 @@ def build_contour_sizes(x, f, goal, hinges, lengths):
     area, dual, nf, nv, curvature, _ = _curvature(x, f, edges, interior, i, j)
     h = np.sqrt(area.sum()/(unit_area*goal))
     weight = _thickness_weight(x, f, nf, nv, h, edges)
-    raw = h / np.sqrt(weight + (curvature[:, 0]*h/.45)**2)
+    sagitta = .055*h
+    raw = 1. / np.sqrt(weight/h**2 + curvature[:, 0]/(8*sagitta))
     smallest, largest = .19*h, 3.2*h
 
     # Match the area of the field that the native mesher actually receives,
