@@ -11,6 +11,9 @@ from scipy.sparse.csgraph import breadth_first_order, connected_components, maxi
 from .metric_skin import RemeshRejected, _hinges, build_contour_sizes
 
 MAX_WALL_FACES = 4000
+# The live preview and solve share an automatic resolution floor. An explicit
+# target can still request a smaller mesh for a controlled comparison.
+_MIN_AUTO_TARGET = 2050
 # Leave room for the curves and seams that are not counted by the area integral.
 # This is a planning margin; only the native face count decides admission.
 _MAX_FIELD_TARGET = 3700
@@ -89,6 +92,8 @@ def remesh_contour_skin(x, f, goal, signature, *, explicit_target=True, **_):
 
     if explicit_target and goal > MAX_WALL_FACES:
         raise ValueError(f'Target half-wall face count cannot exceed {MAX_WALL_FACES}')
+    if not explicit_target:
+        goal = max(goal, _MIN_AUTO_TARGET)
     goal = min(goal, MAX_WALL_FACES)
     field_target = min(goal, _MAX_FIELD_TARGET)
     start = perf_counter()
