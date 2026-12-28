@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 import json
 from pathlib import Path
 import time
+from unittest.mock import patch
 
 
 def _section_bounds(x, f, stations):
@@ -32,7 +34,7 @@ def _run(task):
     from panel.universal_mesher import mesh_exposed_skin
     from tools.neural.blendednet_io import read_blendednet_vtk
 
-    case, device, solve = task
+    case, device, solve, mmgs, scratch, face_target = task
     result = dict(geometry=case.geom_name, case=case.case_name, alpha=case.alpha_deg, mach=case.mach)
     repairs = []
     original_deflect = wake._deflect_wake_clear_of_walls
@@ -55,7 +57,14 @@ def _run(task):
         result['read_s'] = time.perf_counter() - start
         stage = 'mesh'
         start = time.perf_counter()
-        x, f, meta = mesh_exposed_skin(surf['points'], surf['faces'], half_model=True, return_meta=True)
+        settings = dict(half_model=True, return_meta=True, target_faces=face_target)
+        if mmgs:
+            from tools._mmgs_skin_trial import remesh_skin
+            trial = partial(remesh_skin, executable=mmgs, scratch=scratch)
+            with patch('panel.skin_mesh.remesh_skin', trial):
+                x, f, meta = mesh_exposed_skin(surf['points'], surf['faces'], **settings)
+        else:
+            x, f, meta = mesh_exposed_skin(surf['points'], surf['faces'], **settings)
         result['mesh_s'] = time.perf_counter() - start
         quality = compute_mesh_quality_metrics(x, f)
         stations = x[:, 1].max() * np.linspace(.02, .98, 100)
@@ -67,6 +76,7 @@ def _run(task):
                       le_error_p95_pct=100*float(np.percentile(le_delta, 95)),
                       le_error_max_pct=100*float(np.max(le_delta)),
                       thin_base_contractions=meta['thin_base_contractions'], rejected=meta['rejected_passes'])
+        result.update({key: value for key, value in meta.items() if key.startswith('trial_')})
         stage = 'wake'
         wake._deflect_wake_clear_of_walls = trace_deflect
         start = time.perf_counter()
@@ -114,6 +124,8 @@ def main():
     parser.add_argument('--workers', type=int, default=3)
     parser.add_argument('--device', default='cuda')
     parser.add_argument('--mesh-only', action='store_true')
+    parser.add_argument('--mmgs', help='Path to an MMGS executable for the offline scalar field trial')
+    parser.add_argument('--face-reference', type=Path, help='Use the measured face counts of this comparison report as targets')
     args = parser.parse_args()
 
     from tools.neural.blendednet_io import load_blendednet_cases
@@ -127,9 +139,14 @@ def main():
         if not candidates:
             parser.error(f'no supported BlendedNet train data for {name}')
         chosen.append(min(candidates, key=lambda c: (abs(c.alpha_deg-6.), c.case_name)))
-    with ProcessPoolExecutor(max_workers=args.workers) as pool:
-        results = list(pool.map(_run, ((case, args.device, not args.mesh_only) for case in chosen)))
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    ref_faces = {} if not args.face_reference else {
+        g['geometry']: g['faces'] for g in json.loads(args.face_reference.read_text(encoding='utf-8'))
+    }
+    tasks = [(case, args.device, not args.mesh_only, args.mmgs, args.out.parent.resolve(),
+              ref_faces.get(case.geom_name)) for case in chosen]
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        results = list(pool.map(_run, tasks))
     report = json.dumps(results, indent=2, allow_nan=False)
     args.out.write_text(report + '\n', encoding='utf-8')
     print(report, flush=True)
