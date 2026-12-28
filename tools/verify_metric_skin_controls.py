@@ -88,7 +88,7 @@ def _run(task):
         start = perf_counter()
         try:
             mesh = build_panel_mesh(p, g)
-            reply['positive_side_groups'] = sum(np.any(group.te_xyz[:, 1] > 0) for group in mesh.groups)
+            reply['positive_side_groups'] = sum(bool(np.any(group.te_xyz[:, 1] > 0)) for group in mesh.groups)
         except (ValueError, RuntimeError) as exc:
             reply['wake_error'] = str(exc)
         reply['wake_s'] = perf_counter()-start
