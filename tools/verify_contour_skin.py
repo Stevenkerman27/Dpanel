@@ -17,14 +17,74 @@ from tools.verify_metric_skin_controls import _surface
 CONTROLS = {'swept-thin': 1850, 'rounded': 1850, 'two-wings': 3200}
 
 
+def _nose_resolution(source, x, f, ys, bounds):
+    """Measure physical edge pitch and front normals against the same source bank."""
+    from scipy.spatial import cKDTree
+
+    from panel.skin_mesh import positive_skin
+    from panel.universal_mesher import _closest_points_on_triangles
+
+    def coordinates(p):
+        x_le = np.interp(p[:, 1], ys, bounds[:, 0])
+        local_chord = np.interp(p[:, 1], ys, bounds[:, 1]-bounds[:, 0])
+        return (p[:, 0]-x_le)/local_chord, local_chord
+
+    def central_span(p):
+        return (p[:, 1] >= ys[0]) & (p[:, 1] <= ys[-1])
+
+    edges = np.unique(np.sort(np.column_stack((f.ravel(), np.roll(f, -1, axis=1).ravel())), axis=1), axis=0)
+    ep = x[edges]
+    centers = ep.mean(axis=1)
+    u, chord = coordinates(centers)
+    lengths = np.linalg.norm(ep[:, 1]-ep[:, 0], axis=1)/chord
+    front = (u < .08) & central_span(centers)
+    mid = (.25 < u) & (u < .65) & central_span(centers)
+    if not (front.any() and mid.any()):
+        raise ValueError('Missing front or midchord edges in audit')
+
+    src_x, src_f = positive_skin(source['points'], source['faces'])
+    src = src_x[src_f]
+    centers = src.mean(axis=1)
+    u, chord = coordinates(centers)
+    use = (u < .08) & central_span(centers)
+    if not use.any():
+        raise ValueError('No source triangles in front-normal audit')
+    samples = centers[use]
+    cross = np.cross(src[use, 1]-src[use, 0], src[use, 2]-src[use, 0])
+    weights = np.linalg.norm(cross, axis=1)
+    normals = cross/weights[:, None]
+    dst = x[f]
+    dst_normals = np.cross(dst[:, 1]-dst[:, 0], dst[:, 2]-dst[:, 0])
+    dst_normals /= np.linalg.norm(dst_normals, axis=1)[:, None]
+    k = min(len(dst), 20)
+    nearby = cKDTree(dst.mean(axis=1)).query(samples, k=k)[1].reshape(len(samples), k)
+    closest, _ = _closest_points_on_triangles(np.repeat(samples, k, axis=0), dst[nearby.ravel()])
+    distances = np.linalg.norm(closest.reshape(len(samples), k, 3)-samples[:, None, :], axis=2)
+    # Resolve ambiguous nearby banks by preferring a parallel tangent plane; still
+    # report the position and normal differences of the selected actual triangle.
+    cosine = np.abs(np.einsum('ijk,ik->ij', dst_normals[nearby], normals))
+    col = np.argmin(distances + .005*chord[use, None]*(1.-cosine), axis=1)
+    idx = np.arange(len(samples))
+    tilt = np.degrees(np.arccos(np.clip(cosine[idx, col], 0., 1.)))
+    dist = distances[idx, col]/chord[use]
+
+    def weighted_p95(v):
+        order = np.argsort(v)
+        return float(np.interp(.95, np.cumsum(weights[order])/weights.sum(), v[order]))
+
+    return dict(front_pitch_pct=100*float(np.median(lengths[front])),
+                mid_pitch_pct=100*float(np.median(lengths[mid])),
+                front_normal_error_p95_deg=weighted_p95(tilt),
+                front_surface_error_p95_pct=100*weighted_p95(dist))
+
+
 def _run(task):
     import panel.automatic_wake as wake
     import panel.p1_geometry_contact as contact
-    from panel.contour_skin import remesh_contour_skin
+    from panel.contour_skin import mesh_contour_skin
     from panel.mesh_quality import compute_mesh_quality_metrics
     from panel.metric_skin import RemeshRejected
     from panel.neural import build_panel_mesh, panel_state_acceptance, solve_exact_panel_outlet
-    from panel.universal_mesher import mesh_exposed_skin
     from tools.neural.blendednet_io import read_blendednet_vtk
 
     name, case, target, stage_limit, device, sampling, inspection_dir = task
@@ -70,9 +130,7 @@ def _run(task):
 
         stage = 'surface'
         start = perf_counter()
-        with patch('panel.skin_mesh.remesh_skin', remesh_contour_skin):
-            x, f, meta = mesh_exposed_skin(src['points'], src['faces'], target_faces=target,
-                                           half_model=True, return_meta=True)
+        x, f, meta = mesh_contour_skin(src['points'], src['faces'], target_faces=target, return_meta=True)
         report.update(mesh_s=perf_counter()-start, faces=len(f),
                       **{key: value for key, value in meta.items() if key.startswith('trial_')})
         if inspection_dir is not None:
@@ -91,6 +149,7 @@ def _run(task):
             report.update(le_error_p95_pct=100*float(np.percentile(abs(err[:, 0]), 95)),
                           le_roughness_p95_pct=100*float(np.percentile(abs(np.diff(err[:, 0], n=2)), 95)),
                           aft_error_p95_pct=100*float(np.percentile(abs(err[:, 1]), 95)))
+            report.update(_nose_resolution(src, x, f, ys, bounds))
         if stage_limit == 'surface':
             return report
 
@@ -112,7 +171,7 @@ def _run(task):
             solve_device=device, operator_cache={})
         accepted, reason, _ = panel_state_acceptance(state, 'fixed')
         report.update(fixed_s=perf_counter()-start, accepted=accepted, reason=reason,
-                      loads={key: float(state[key]) for key in ('CL', 'CD_pressure', 'CM_y') if key in state})
+                      loads={key: float(state[key]) for key in ('CL', 'CDi', 'CD_pressure', 'CM_y') if state.get(key) is not None})
         if accepted:
             stage = 'track1'
             report['track1'] = _track1_summary(geom, outlet, case)
@@ -140,7 +199,8 @@ def main():
     if args.inspection_dir is not None:
         args.inspection_dir.mkdir(parents=True, exist_ok=True)
     refs = {} if args.face_reference is None else {
-        row['geometry']: row['faces'] for row in json.loads(args.face_reference.read_text(encoding='utf-8'))}
+        row['geometry']: row['faces'] for row in json.loads(args.face_reference.read_text(encoding='utf-8'))
+        if row.get('faces') is not None}
     cases = []
     if any(name not in CONTROLS and ':' not in name for name in args.case):
         from tools.neural.blendednet_io import load_blendednet_cases
