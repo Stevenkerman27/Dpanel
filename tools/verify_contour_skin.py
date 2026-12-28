@@ -5,6 +5,7 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import nullcontext
 import json
+import math
 from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
@@ -104,6 +105,64 @@ def _intersection_sites(points, faces):
                 sample=centers[np.linspace(0, len(centers)-1, min(len(centers), 16), dtype=int)].tolist())
 
 
+def _initial_contact_locations(mesh, hits):
+    """Locate static contacts in wake material coordinates, including bridge support."""
+    from panel.p1_filament_free_wake import structured_wake
+    from panel.p1_geometry_contact import _segment_triangle_t
+
+    result = {}
+    for group in mesh.groups:
+        pairs = [p for p in hits['pre_existing_pairs'] + hits['violations'] if p['group'] == group.name]
+        if not pairs:
+            continue
+        grid = structured_wake(group)
+        # structured_wake validates two successive triangles per strip cell.
+        xyz = group.wake_xyz[grid]
+        s = np.vstack((np.zeros(grid.shape[1]), np.cumsum(np.linalg.norm(np.diff(xyz, axis=0), axis=2), axis=0)))
+        station = np.r_[0., np.cumsum(np.linalg.norm(np.diff(xyz[0], axis=0), axis=1))]
+        material = np.empty((group.wake_xyz.shape[0], 2))
+        material[grid, 0] = s
+        material[grid, 1] = station
+        bridge = np.zeros(grid.shape[1]-1, dtype=bool)
+        for start, count in group.wall_contact_intervals or ():
+            bridge[start:start+count] = True
+        records = []
+        for pair in pairs:
+            row, strip = divmod(pair['wake_face']//2, grid.shape[1]-1)
+            ids = group.wake_faces[pair['wake_face']]
+            wake = group.wake_xyz[ids]
+            wall = mesh.xyz[mesh.faces[pair['wall_face']]]
+            points = []
+            for tri, other in ((wake, wall), (wall, wake)):
+                for i in range(3):
+                    a, b = tri[i], tri[(i+1)%3]
+                    t = _segment_triangle_t(a, b, other, 1e-9)
+                    if t is not None:
+                        points.append(a + t*(b-a))
+            distance = float(material[ids, 0].min())
+            location = None
+            station_at_hit = None
+            if points:
+                uv = np.linalg.lstsq((wake[1:]-wake[0]).T, (np.asarray(points)-wake[0]).T, rcond=None)[0].T
+                coordinates = material[ids[0]] + uv @ (material[ids[1:]]-material[ids[0]])
+                i = int(np.argmin(coordinates[:, 0]))
+                distance, station_at_hit = np.maximum(coordinates[i], 0.) / mesh.numerical_chord
+                location = points[i].tolist()
+            else:
+                distance /= mesh.numerical_chord
+            records.append(dict(**pair, row=row, strip=strip, on_bridge=bool(bridge[strip]),
+                                distance_over_numerical_chord=float(distance),
+                                station_over_numerical_chord=station_at_hit, contact_xyz=location,
+                                root_xyz=xyz[0, strip:strip+2].mean(axis=0).tolist(),
+                                wall_centroid=wall.mean(axis=0).tolist()))
+        result[group.name] = dict(reported_pairs=len(records),
+                                  on_bridge_pairs=sum(r['on_bridge'] for r in records),
+                                  first=min(records, key=lambda r: r['distance_over_numerical_chord']),
+                                  first_off_bridge=min((r for r in records if not r['on_bridge']),
+                                                       key=lambda r: r['distance_over_numerical_chord'], default=None))
+    return result
+
+
 def _run(task):
     import panel.automatic_wake as wake
     import panel.p1_geometry_contact as contact
@@ -114,10 +173,12 @@ def _run(task):
     from panel.neural import build_panel_mesh, panel_state_acceptance, solve_exact_panel_outlet
     from tools.neural.blendednet_io import read_blendednet_vtk
 
-    name, case, target, stage_limit, device, sampling, inspection_dir, diagnose_wall = task
+    name, case, target, stage_limit, device, sampling, inspection_dir, diagnose_wall, *options = task
+    angle, diagnose_wake, compare_bridge, alpha = options or (180., False, False, 6.)
     original_audit = contact.geometry_audit
     original_deflect = wake._deflect_wake_clear_of_walls
-    report = dict(geometry=name, target_faces=target)
+    report = dict(geometry=name, target_faces=target, feature_angle_deg=angle)
+    wake_report = report
     if case is not None:
         report.update(case=case.case_name, alpha=case.alpha_deg)
 
@@ -139,20 +200,25 @@ def _run(task):
 
     def trace_audit(mesh, *args, **kwargs):
         audit = original_audit(mesh, *args, **kwargs)
-        if 'before_repair' not in report:
+        if 'before_repair' not in wake_report:
             hits = audit['detail']['contacts']
-            report['before_repair'] = dict(groups=_wake_attachment_report(mesh, src),
-                                           reason=audit['reason'], pre_existing=hits['pre_existing'],
-                                           violations=hits['violations_count'])
+            wake_report['before_repair'] = dict(groups=_wake_attachment_report(mesh, src),
+                                                reason=audit['reason'], pre_existing=hits['pre_existing'],
+                                                violations=hits['violations_count'])
+            if diagnose_wake:
+                wake_report['before_repair']['locations'] = _initial_contact_locations(mesh, hits)
+                wake_report['before_repair']['locations_truncated'] = (
+                    len(hits['pre_existing_pairs']) + len(hits['violations'])
+                    < hits['pre_existing'] + hits['violations_count'])
         return audit
 
     def trace_deflect(mesh, chord, **options):
         start = perf_counter()
         repaired, audit = original_deflect(mesh, chord, **options)
-        report['deflection'] = dict(seconds=perf_counter()-start, reason=audit['reason'],
-                                    max_shift_over_chord=max((float(np.max(np.linalg.norm(
-                                        a.wake_xyz-b.wake_xyz, axis=1)))/chord
-                                        for a, b in zip(mesh.groups, repaired.groups, strict=True)), default=0.))
+        wake_report['deflection'] = dict(seconds=perf_counter()-start, reason=audit['reason'],
+                                         max_shift_over_chord=max((float(np.max(np.linalg.norm(
+                                             a.wake_xyz-b.wake_xyz, axis=1)))/chord
+                                             for a, b in zip(mesh.groups, repaired.groups, strict=True)), default=0.))
         return repaired, audit
 
     stage = 'source'
@@ -173,7 +239,13 @@ def _run(task):
 
         stage = 'surface'
         start = perf_counter()
-        with (patch.object(skin, '_validate', trace_validate) if diagnose_wall else nullcontext()):
+        feature_angle = nullcontext()
+        if angle != 180.:
+            import gmsh
+            classify = gmsh.model.mesh.classifySurfaces
+            feature_angle = patch.object(gmsh.model.mesh, 'classifySurfaces',
+                                         lambda _angle, *args: classify(math.radians(angle), *args))
+        with feature_angle, (patch.object(skin, '_validate', trace_validate) if diagnose_wall else nullcontext()):
             x, f, meta = mesh_contour_skin(src['points'], src['faces'], target_faces=target, return_meta=True)
         report.update(mesh_s=perf_counter()-start, faces=len(f),
                       area_drift_pct=100*(meta['area_ratio']-1), volume_drift_pct=100*(meta['volume_ratio']-1),
@@ -202,22 +274,54 @@ def _run(task):
         start = perf_counter()
         ref = dict(ref_area=1., ref_chord=1.) if spec is None else dict(
             ref_area=spec['reference_area'], ref_chord=spec['reference_chord'], ref_point=tuple(spec['reference_point']))
+
+        def build():
+            return build_panel_mesh(x, f, symmetry=True, **ref, component_id=meta['face_component_id'])
+
         with patch.object(wake, '_deflect_wake_clear_of_walls', trace_deflect), patch.object(contact, 'geometry_audit', trace_audit):
-            pm = build_panel_mesh(x, f, symmetry=True, **ref,
-                                  component_id=meta['face_component_id'])
+            pm = build()
         report.update(wake_s=perf_counter()-start, groups=_wake_attachment_report(pm, src))
-        if case is None or stage_limit == 'wake':
+
+        alt = None
+        if compare_bridge:
+            from panel.neural import exact_bridge
+            original_candidate = exact_bridge.candidate_mesh
+            wake_report = report['no_root_bridge'] = {}
+            start = perf_counter()
+            try:
+                with (patch.object(wake, '_deflect_wake_clear_of_walls', trace_deflect),
+                      patch.object(contact, 'geometry_audit', trace_audit),
+                      patch.object(exact_bridge, 'candidate_mesh',
+                                   lambda *a, **kw: original_candidate(*a, **kw, continuous_root=False))):
+                    alt = build()
+                wake_report['groups'] = _wake_attachment_report(alt, src)
+            except ValueError as exc:
+                wake_report['error'] = str(exc)
+            wake_report['wake_s'] = perf_counter()-start
+        if stage_limit == 'wake' or (case is None and not compare_bridge):
             return report
 
         stage = 'fixed'
-        start = perf_counter()
-        _, state, geom, outlet = solve_exact_panel_outlet(
-            pm, alpha_deg=case.alpha_deg, mach=0., wake_mode='fixed', assembly_device=device,
-            solve_device=device, operator_cache={})
-        accepted, reason, _ = panel_state_acceptance(state, 'fixed')
-        report.update(fixed_s=perf_counter()-start, accepted=accepted, reason=reason,
-                      loads={key: float(state[key]) for key in ('CL', 'CDi', 'CD_pressure', 'CM_y') if state.get(key) is not None})
-        if accepted:
+        solve_alpha = case.alpha_deg if case is not None else alpha
+
+        def solve(model, result):
+            start = perf_counter()
+            _, state, geom, outlet = solve_exact_panel_outlet(
+                model, alpha_deg=solve_alpha, mach=0., wake_mode='fixed', assembly_device=device,
+                solve_device=device, operator_cache={})
+            accepted, reason, _ = panel_state_acceptance(state, 'fixed')
+            result.update(alpha=solve_alpha, fixed_s=perf_counter()-start, accepted=accepted, reason=reason,
+                          loads={key: float(state[key]) for key in ('CL', 'CDi', 'CD_pressure', 'CM_y')
+                                 if state.get(key) is not None})
+            return geom, outlet
+
+        geom, outlet = solve(pm, report)
+        if alt is not None:
+            try:
+                solve(alt, wake_report)
+            except (RuntimeError, ValueError) as exc:
+                wake_report['fixed_error'] = f'{type(exc).__name__}: {exc}'
+        if case is not None and report['accepted']:
             stage = 'track1'
             report['track1'] = _track1_summary(geom, outlet, case)
     except Exception as exc:
@@ -237,11 +341,17 @@ def main():
     parser.add_argument('--source-sampling', type=float, default=1., help='Increase CAD tessellation resolution')
     parser.add_argument('--stage', choices=('surface', 'wake', 'fixed'), default='fixed')
     parser.add_argument('--diagnose-wall', action='store_true', help='Localize self-intersecting faces after a wall rejection')
+    parser.add_argument('--feature-angle', type=float, default=180., help='Experimental Gmsh feature angle in degrees')
+    parser.add_argument('--diagnose-wake', action='store_true', help='Locate initial wall contacts against the wake strip and material row')
+    parser.add_argument('--compare-root-bridge', action='store_true', help='Build the wake again on the same wall with root bridging disabled')
+    parser.add_argument('--alpha', type=float, default=6., help='Fixed-solve angle for analytical controls and CAD bridge comparisons')
     parser.add_argument('--workers', type=int, default=3)
     parser.add_argument('--device', default='cuda')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--inspection-dir', type=Path, help='Export validated half walls for Web inspection')
     args = parser.parse_args()
+    if not 0 < args.feature_angle <= 180:
+        parser.error('--feature-angle must be in (0, 180]')
     if args.inspection_dir is not None:
         args.inspection_dir.mkdir(parents=True, exist_ok=True)
     refs = {} if args.face_reference is None else {
@@ -263,7 +373,7 @@ def main():
         default = CONTROLS.get(name, 3000 if case is not None else 2400)
         target = refs.get(name, default if args.target_faces is None else args.target_faces)
         tasks.append((name, case, target, args.stage, args.device, args.source_sampling, args.inspection_dir,
-                      args.diagnose_wall))
+                      args.diagnose_wall, args.feature_angle, args.diagnose_wake, args.compare_root_bridge, args.alpha))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     collected = {}
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
