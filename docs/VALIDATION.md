@@ -48,7 +48,7 @@ timeout 90 python -B -m tools.verify_blendednet_meshing --workers 3 --track1-fea
 timeout 100 python -B -m tools.verify_metric_skin_controls --workers 3 --mmgs "$mmgs" --out "$d/metric_controls.json"
 timeout 90 python -B -m tools.verify_contour_skin --workers 3 --case geom_000 geom_500 geom_949 swept-thin rounded two-wings --face-reference "$d/baseline.json" --inspection-dir "$d/inspect" --out "$d/contour.json"
 timeout 90 python -B -m tools.verify_contour_skin --workers 3 --target-faces 4000 --case geom_000 geom_500 geom_949 --out "$d/bwb_sagitta4000.json"
-timeout 90 python -B -m tools.verify_contour_skin --workers 3 --target-faces 3500 --stage surface --source-sampling 1.4 --case canard_layout:20261223 twin_boom_bridge:20261223 t_tail_layout:20261223 --out "$d/complex_sagitta3500.json"
+timeout 90 python -B -m tools.verify_contour_skin --workers 3 --target-faces 3500 --stage wake --diagnose-wall --source-sampling 1.4 --case canard_layout:20261223 twin_boom_bridge:20261223 t_tail_layout:20261223 --out "$d/complex_wall_diagnosis.json"
 timeout 90 python -B -m tools.verify_contour_skin --workers 3 --stage wake --source-sampling 1.4 --case t_tail_layout:101 twin_boom_bridge:101 canard_layout:101 --out "$d/contour_dense_cad.json"
 timeout 90 python -B -m tools.verify_implicit_wake --workers 3 --compact-solve --face-reference "$d/baseline.json" --out "$d/strip_wake.json"
 timeout 90 python -B -m tools.verify_implicit_wake --workers 3 --inspection-dir "$d/inspect" --case geom_000 geom_500 geom_949 two-wings --out "$d/track1_compact_integrated.json"
@@ -60,7 +60,9 @@ timeout 120 python -B -m tools.verify_web_dataset_meshes --case blendednet --see
 
 `--face-reference` 设置目标，必须用实测面数判断是否可比较；`--no-root-bridge` 只关根部桥接，保留碰撞门禁。`before_repair` 保存首次推移前的双侧壁面、桥接区间及碰壁位置；正半模可视化只显示 $y\ge0$，求解内部镜像产生的两侧片段仍计入求解分组。进入生产前，在相近面数下复核半模拓扑、前缘法向及轮廓光滑度，并在共同参考面上核对压力、切速、带符号后缘势跳和诱导速度；通道有限或固定解完成不单独算通过。
 
-轮廓试验用法向的竖直分量和邻接图最小割提取共享曲线。对两侧法向都不明确的狭窄区，割代价按物理边长计，避免零散翻面变成许多曲线。标量尺寸把最大主曲率方向的弦高近似 $\kappa s^2/8$ 与对壁距离转成密度权重，按邻边距离限制斜率，在原始三角面上线性插值，再用 [Gmsh 教程 t13 的离散曲面参数化与背景场](https://gmsh.info/doc/texinfo/gmsh.html) 生成一次表面网格。分区用于数值参数化，不代表零件，也不预声明后缘。目标面数只用于拟合尺寸场，接近上限时预留曲线和接缝的面数；实际 $y\ge0$ 壁面不得超过 4,000 三角形，尾迹单独计数。任何空分区、拓扑变化、自交或面数失控均拒收。加密源模型只改变 CAD 外壁采样，不会给已是三角面的 BlendedNet 数据添加虚构曲率。
+轮廓试验用法向的竖直分量和邻接图最小割提取共享曲线。对两侧法向都不明确的狭窄区，割代价按物理边长计，避免零散翻面变成许多曲线。标量尺寸把最大主曲率方向的弦高近似 $\kappa s^2/8$ 与对壁距离转成密度权重，按邻边距离限制斜率，在原始三角面上线性插值，再用 [Gmsh 教程 t13 的离散曲面参数化与背景场](https://gmsh.info/doc/texinfo/gmsh.html) 生成一次表面网格。分区用于数值参数化，不代表零件，也不预声明后缘。目标面数只用于拟合尺寸场：自动估计的目标至少 2,050，显式目标可以更低，接近上限时预留曲线和接缝的面数。实际 $y\ge0$ 壁面不得超过 4,000 三角形，尾迹单独计数。任何空分区、拓扑变化、自交或面数失控均拒收。加密源模型只改变 CAD 外壁采样，不会给已是三角面的 BlendedNet 数据添加虚构曲率。
+
+原生网格若在接缝生成一对节点完全相同、朝向相反的面，按有向曲面抵消该零厚度对；其它重复交给拓扑检查。抵消后仍完整校验流形、自交、面积和体积。`--diagnose-wall` 只在壁面自交拒收后记录源与输出的交叉面，位置用各自包围盒的坐标比例表示。
 
 Web 数据集预览和实时固定求解以同一个轮廓半模为准。原始 CFD 壁面按正半模保载荷投影，压力测点沿原有测点坐标插值，只有整机载荷的数据集不伪造表面场。门禁分别记录网格或求解失败、以及 RANS 头权重不可用；少量抽样验证接线和逐面对齐，不能代替全库生产验收。旧分片和历史求解只能随其原网格重放。
 
