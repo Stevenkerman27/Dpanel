@@ -349,6 +349,7 @@ test/
 - [x] **固定尾迹快代理 Göthert 包装落地（历史 `v4` 阶段）**：`PanelSurrogateNet` 支持 `gothert_wrapper=True`（纯 $M=0$ 13 维 Laplace 主干 + 精确可微 3D Göthert 拉伸/回拉，不加正驻点 `cp_stag_cap` 补丁，零 `fold_0` 分片重算）；暂按用户指示不启动 `fold_1..4`。
 - [x] **`fold_0` 固定尾迹对照与 1 折过拟合闭环（`tools/neural/build_track1_cv5.py`）**：严格验收 `2,609 / 2,641 (98.79%)`（`blendednet 100%`, `optiwing3d 100%`, `double_delta 96.82%`, `mf_vortexnet 85.09%`, `valid_vjp 100%`；隔离 `dd_182100-5WA` 原始 VTU 缺陷至 `mesh_failures.json`）。`20261224_track1_v4_fold0_overfit`（`is_oof=False`）：`F_a` `CL=0.00565 / CD=13.50 cts (P95 48.76) / Cp=0.0614`，`F̂_p` `cp_main=0.0823 / u_e=0.0329 / vjp_cos=0.930/0.897/0.932 / swapCD=9.32 cts`。
 - [x] 自算多翼 S-A 数据接入统一建库，成对推进特征使用 v5；直接模型允许只用通过物理审计的 S-A 标签。见[复现记录](../models/rans_head/experiment_records.md)。
+- [x] **Option A（`v22 + W1`）跨七库 160 例系统性偏差审计与双模型过拟合验证（`20261229_overfit_optA_v5`）**：完成白化 LM Kutta 阻尼、正支流向 Kutta 与 4000 面原生重缩放（`6fbb187`）；160 例七库样本建网 `160/160 (100%)`、L1 准入 `151/160 (94.38%)`；`F_a` 过拟合达 `CL=0.0134 / CD=14.93 cts / Cp=0.1109`（`COCOANet` 尾迹走廊 `Cp 0.2246 → 0.0976`），3 层 `F̂_p + swap` 无黏 `CDp=14.76–18.37 cts`、切换 `swapCD=23.03 cts`、端到端 Fast Mode `CD=29.96 cts`（尾迹走廊 `Cp=0.1086`）。
 - [ ] 建立固定尾迹五折，按真实教师成功与梯度可用分别记账；按构型隔离评估多翼、开关桨载荷差、效率及覆盖。
 
 #### Phase 3：免费 DPanel 大规模预训练快代理 $\hat{F}_p$ 与速度/双模切换验收（`.58`）

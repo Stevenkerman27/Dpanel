@@ -1,6 +1,25 @@
 # Panel → RANS 修正头（$F_a$）实验记录
 
-更新：2026-12-27。本目录存放 `AphynityCorrectionNet` 与对照基线 `DirectAeroNet` 的所有训练实验权重（`best.pt`）、指标（`metrics.json`）、日志（`train.log`）与可视化图表（`*.png`）。
+更新：2026-12-29。本目录存放 `AphynityCorrectionNet` 与对照基线 `DirectAeroNet` 的所有训练实验权重（`best.pt`）、指标（`metrics.json`）、日志（`train.log`）与可视化图表（`*.png`）。
+
+## 20261229_overfit_optA_v5 · Option 1 三项根因修复 + 160 例跨七库 DPanel vs RANS 系统偏差审计与 $F_a$ 过拟合验证
+
+在 `v22` 纯几何网格器 + `W1` 单排领口与半无限精确/弥散闭合（`18192e2`）基础上，先落地 **Option 1 三项白盒与网格根因修复**（`6fbb187`，零经验补丁）：
+1. **白化 Levenberg–Marquardt 阻尼与驻点门控 `ftol/xtol`**（[p1_pressure_kutta_torch.py](../../panel/p1_pressure_kutta_torch.py)）：复用既奇异值分解 `Y = U diag(s) V^T` 对全牛顿步未过 Armijo 的步长按奇异模态选择性阻尼凹角小特征值，并将 `ftol/xtol` 早停门控在 `gradient_relative <= 1e-6` 之内，消除单层弱源非零壁面残差在浮点舍入底板前 1 步早停（`.58` 七库 14 例端到端复验由 `13/14 → 14/14 (100%)`，`cocoa_2335_r8` 一次收敛）。
+2. **带符号流向动能正支 Kutta**（[p1_pressure_kutta_torch_driver.py](../../panel/p1_pressure_kutta_torch_driver.py)）：`TorchPressureModel(forward_branch=True)` 将流向项写为 $v_x|v_x| + v_y^2 + v_z^2$（正向流 $v_x \ge 0$ 时与 $|\mathbf{v}|^2$ 机器精度一致），全局消除翼下挂架凹角高迎角倒流伪根（`cocoa_1606 8°` 由 `minCp = -105.2` 负支发散恢复为 `nfev=67` 收敛至 `p_rms=8.5e-11, minCp=-5.61, CL=0.3051`）。
+3. **`contour_skin` 4,000 面原生预算按比例重缩放与 2D-UV 折痕回退**（[contour_skin.py](../../panel/contour_skin.py)）：按成品预算 `0.90 * MAX_WALL_FACES` 重算缩放并纳入非流形折痕回退（`.58` 26.7 万面原始 STL `cocoa_2337`、`cocoa_728` 一次性通过建网与求解）。
+
+随后通过 [`tools/neural/study_overfit_optA.py`](../../tools/neural/study_overfit_optA.py) 按固定种子 `seed=42` 零预筛抽取 **160 例跨七库分层过拟合集**（`COCOANet` 25 架整机 × 4 工况 = 100 例 + `BlendedNet`/`Double-Delta`/`OptiWing3D`/`MF-VortexNet`/`UAV-AID`/`PROWIM` 各 10 例），在 `.58` RTX PRO 6000 GPU 1 完成制标、6 项物理偏差审计（`runs/studies/overfit_optA_v5/dpanel_vs_rans_bias_audit.json`）及双组 $F_a$ 训练（`feature_version="v5"`, `backbone="hybrid_k3"`, `width=64`, `82,356` 参数，`--cv-mode one_fold_overfit`）：
+
+1. **建网、求解准入与 DPanel vs RANS 系统性偏差审计（分母完整保留）**：
+   - **建网成功率 `160/160 (100.0%)` 零失败**（57 架独立几何，含随机抽取的 25 架 26.7 万面 `COCOANet` 原始 STL）；**严格 L1 求解准入 `151/160 (94.38%)`**（`Double-Delta`/`OptiWing3D`/`MF-VortexNet`/`UAV-AID`/`PROWIM` 均为 `10/10`，`BlendedNet` `9/10`［仅 `17.45°` 1 例］，`COCOANet` `92/100`［7 例高迎角残差底板未达标 + 1 例 `cocoa_70 9.96°` 夹捏狭缝单面负压拒收］）。
+   - **系统性偏差 100% 符合不可压无黏理论预期**：① `COCOANet` 25 架整机 **65/65（100%）** 迎角步对满足 $\Delta C_L/\Delta\alpha > 0$ 且与 RANS 同号，七库 $C_L$ 相关系数 $r = 0.925\text{–}0.996$；② 高亚声速段（$M \in [0.50, 0.70]$）经 Prandtl–Glauert $1/\sqrt{1-M^2}$ 缩放后，$C_L$ 平均偏差由无压缩欠预测 `+0.0383` 翻回标准黏性减弯量 `-0.0156`（`OptiWing3D` $C_L$ MAE 直降 5 倍 `0.0699 → 0.0139`）；③ **`150/151 (99.34%)`** 满足 $C_{D,\mathrm{RANS}} > C_{D_i,\mathrm{Trefftz}}$（唯一例外 `uav_395 16°` 因 RANS 失速掉升而无黏未失速）；④ `COCOANet` 92 例**后 40% 主翼尾迹冲刷走廊区**（占整机面积 `12.1%`）白盒 `Cp` RMSE 仅 **`0.2246`**、`minCp = -21.44`（零尾迹穿体尖峰；前 60% 局部极端单面 `minCp` 来自夹捏涵道狭缝，99% 面积 `p01_Cp >= -8.88`）。
+2. **$F_a$ 七库过拟合能力与尾迹走廊可学习性（`is_oof=False`）**：
+   - **纯容量组 `20261229_overfit_optA_v5_h1_0`（`h1_weight=0.0, 250 ep`）**：全集 151 例相对无修正基线（`DPanel + Cf_base`），**`CL` MAE `0.1105 → 0.0134`（`8.2×`）**、**`CD` MAE `215.41 → 14.93 cts`（`P95 = 45.36 cts`，`14.4×`；压阻 `17.31 cts` / 摩阻 `6.90 cts`）**、**`CMy` MAE `0.2747 → 0.0245`（`11.2×`）**、`Cp` RMSE `= 0.1109`、`Cf` RMSE `= 0.00058`、`16,080` 测压孔 `taps` RMSE `= 0.1261`（MAE `0.0531`）。
+   - **标准生产正则组 `20261229_overfit_optA_v5_h1_1`（`h1_weight=1.0, 180 ep`）**：在表面残差 $H^1$ 范数压低 `3.7×`（`0.497` vs `1.820`）下仍收敛至 **`CL=0.0193 / CD=27.53 cts (摩阻 5.8 cts) / CMy=0.0353 / Cp=0.1430`**，风险护栏 `oob_r2_log_cd = 0.217`。
+   - **`COCOANet` 三分区尾迹走廊学习增益（92 例整机）**：前 60% 主翼/前体 `Cp` RMSE `0.5229 → 0.1282`（`4.08×`），后 40% 非尾迹区 `0.2824 → 0.0909`（`3.11×`），**后 40% 尾迹冲刷走廊区 `0.2246 → 0.0976`（`2.30×`；配对 3 层快代理 Fast Mode 亦达 `0.1086`）**，实证确认单排领口 + `W1` 闭合 + `v5` 洗流特征向 $F_a$ 提供了充足的跨部件干扰信号。
+   - **逐库 Exact `F_a (h1=0)` 指标**：`BlendedNet` `CL=0.0040 / CD=7.94 cts / Cp=0.0927`；`COCOANet` `CL=0.0153 / CD=15.31 cts / Cp=0.1107`；`Double-Delta`（`11°–19°`）`CL=0.0081 / CD=25.98 cts (基线 987.0) / Cp=0.1293`；`OptiWing3D` `CL=0.0140 / CD=7.07 cts / taps=0.0884`；`MF-VortexNet` `CL=0.0074 / CD=9.13 cts / taps=0.1564`；`UAV-AID`（含 `21°`）`CL=0.0154 / CD=13.70 cts / CMy=0.0257`；`PROWIM` `CL=0.0125 / CD=21.63 cts`。
+   - **新暴露的批产前 VJP 边界**：带 `W1` 弱源耦合时 `compute_exact_panel_load_gradients` 当前走未批处理的 `_FixedWakeImplicit` 分支，且其内部全牛顿抛光在非零壁面残差下会触发步长门限拒收（`status=3`），启动含 VJP 的批量代理采样前需将其对齐至有约束驻点判据与 3-RHS 批处理伴随。
 
 ## 20261227_v17_conformal_le_and_m0_teacher · 纯几何内腔剔除、共形前缘加密与 `panel_mach = 0.0` 教师
 

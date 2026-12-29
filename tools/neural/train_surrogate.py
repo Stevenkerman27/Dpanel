@@ -484,6 +484,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--num-threads", type=int, default=2)
     parser.add_argument("--device", type=str, default="cuda")
+    parser.add_argument("--init-ckpt", type=str, default="", help="Optional pretrained PanelSurrogateNet checkpoint to warm-start from")
     parser.add_argument("--correction-ckpt", type=str, default="", help="Frozen Route C F_a checkpoint for swap consistency / eval")
     args = parser.parse_args()
 
@@ -591,6 +592,16 @@ def main() -> None:
         incompressible_prior=use_incomp_prior,
     ).to(dev)
     _fit_surrogate_normalizers(model, fit_loader, dev)
+    if args.init_ckpt.strip():
+        init_meta = torch.load(Path(args.init_ckpt), map_location=dev, weights_only=False)
+        assert_cv_ckpt_compatible(
+            init_meta,
+            expected_cv_mode=cv_mode_rec,
+            expected_fold=cv_fold_rec,
+            expected_split_hash=split_hash,
+            label="init_ckpt",
+        )
+        model.load_state_dict(init_meta["panel_surrogate"])
 
     parent_ckpt_sha256: str | None = None
     frozen_hybrid = None

@@ -1,6 +1,18 @@
 # DPanel 面板代理（$\hat{F}_p$）实验记录
 
-更新：2026-12-25。本目录存放 `PanelSurrogateNet`（复用 `SurfaceOperatorTrunk` 的 No-Token Transolver 及其 $K=3$/梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
+更新：2026-12-29。本目录存放 `PanelSurrogateNet`（复用 `SurfaceOperatorTrunk` 的 No-Token Transolver 及其 $K=3$/梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
+
+## 20261229_overfit_optA_v5 · 151 例跨七库 3 层面板代理与冻结 $F_a$ 切换一致性过拟合验证（`is_oof=False`）
+
+基于 [`tools/neural/study_overfit_optA.py`](../../tools/neural/study_overfit_optA.py) 生成的 151/160 严格准入七库混合分片（含 25 架 `COCOANet` 翼身尾整机 92 例 + 其余 6 库 59 例，`feature_version="v5"`, `incompressible_prior=True`, 5 通道 `(cp, u_e, phi)` + `gamma_te` 后缘势跃监督），系统检验了 `PanelSurrogateNet` 跨七类异构三维构型的容量门槛与双模切换一致性：
+
+1. **容量与步数消融（证伪几何特征死角）**：
+   - 2 层窄基线 `20261229_overfit_optA_v5_noswap`（`width=96, layers=2, 166,405` 参数，`250 ep = 2,500` 步，`swap=0`）：单翼库（`OptiWing3D`/`PROWIM`/`MF-VortexNet`）已收敛至 `cp_main = 0.099–0.125, CDp = 7.9–28.8 cts`，但 25 架多部件 `COCOANet` 整机与大迎角 `Double-Delta`/`UAV-AID` 停在 `cp_main = 0.272–0.320`，全集 `CDp = 39.57 cts`、无 `swap` 串联 Fast Mode `CD = 123.56 cts`。
+   - **3 层加宽版 `20261229_overfit_optA_v5_w128_l3`（`width=128, layers=3, 412,729` 参数，`500 ep = 9,500` 步，`swap=0`）**：全集无黏载荷误差直降 **`2.7×`** 至 **`CL = 0.0203 | CDp = 14.76 cts | CMy = 0.0318 | cp_main = 0.1712 | u_e = 0.0646`**；其中 92 例 `COCOANet` 整机 **`CDp = 11.90 cts, CL = 0.0201`**，`BlendedNet` `CDp = 11.40 cts`，`OptiWing3D` `cp = 0.0688 / CDp = 7.78 cts`，`PROWIM` `cp_main = 0.0725 / CDp = 4.50 cts`，`MF-VortexNet` `cp_main = 0.0856 / CDp = 11.61 cts`，`Double-Delta`/`UAV-AID` `CDp = 40.19 / 39.08 cts`，证实 `v5` 纯几何特征足以表达复杂翼身尾整机无黏耦合场，多拓扑联合训练宜将代理主干从 2 层扩至 3 层（`width=128`）。
+2. **冻结 $F_a$ 切换一致性精调（`20261229_overfit_optA_v5_w128_l3_swap`，`--init-ckpt` + `45 ep, lr=3e-4, swap_weight=0.50`）**：
+   - 仅 45 轮精调即将 Exact→Fast 切换偏差压至 **`CL = 0.0155 | CD = 23.03 cts (P95 77.2) | CMy = 0.0326 | Cp = 0.1121 | Cf = 0.00032`**；
+   - **端到端 Fast Mode（$\hat{F}_p + F_a$，零运行时 DPanel）vs RANS**：全集 **`CL = 0.0233 | CD = 29.96 cts`（较无 `swap` 2 层 `123.56 cts` 降 `4.1×`、较 3 层无 `swap` `60.44 cts` 砍半，对比无修正基线 `215.41 cts` 降 `7.2×`）`| CMy = 0.0497 | Cp = 0.1523`**；在 `COCOANet` **后 40% 主翼尾迹冲刷走廊区**，Fast Mode vs RANS `Cp` RMSE 达 **`0.1086`**（紧贴 Exact Mode 的 **`0.0976`**）。
+   - 产物：`best.pt`、`metrics.json`、`training_curves.png`（本地与 `.58` 已同步，`tools/neural/train_surrogate.py` 新增 `--init-ckpt` 支持热启动切换精调）。
 
 ## 20261226_shared_fixed · 与 RANS 头共用固定尾迹分片
 
