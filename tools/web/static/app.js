@@ -2715,16 +2715,47 @@ function renderScene(scene, width, height, targetOptions) {
       const n = normalOf(a, b, c);
       if (mirror) n[1] = -n[1];
       const depth = (projected[offset + face[0]].depth + projected[offset + face[1]].depth + projected[offset + face[2]].depth) / 3;
-      faces.push({ face: face, offset: offset, depth: depth, normal: n, index: f });
+      faces.push({ face: face, offset: offset, depth: depth, normal: n, index: f, isWake: false });
+    }
+  };
+  const pushWake = (vertices2, wake2, offset, mirror) => {
+    if (!Array.isArray(wake2) || !wake2.length) return;
+    const norms = wake2.map((wf) => {
+      const n = normalOf(vertices2[wf[0]], vertices2[wf[1]], vertices2[wf[2]]);
+      if (mirror) n[1] = -n[1];
+      return n;
+    });
+    for (let f = 0; f < wake2.length; f += 1) {
+      const wf = wake2[f];
+      let depth = 0;
+      for (let k = 0; k < wf.length; k += 1) depth += projected[offset + wf[k]].depth;
+      depth /= Math.max(wf.length, 1);
+      // Detect shared diagonal edge between consecutive coplanar quad-split triangle pairs.
+      let skipEdge = -1;
+      const mate = f ^ 1;
+      if (wf.length === 3 && mate < wake2.length && wake2[mate].length === 3) {
+        const nm = norms[f], nm2 = norms[mate];
+        const dot = Math.abs(nm[0] * nm2[0] + nm[1] * nm2[1] + nm[2] * nm2[2]);
+        if (dot > 0.992) {
+          const other = wake2[mate];
+          for (let e = 0; e < 3; e += 1) {
+            const u = wf[e], v = wf[(e + 1) % 3];
+            if (other.includes(u) && other.includes(v)) { skipEdge = e; break; }
+          }
+        }
+      }
+      faces.push({ face: wf, offset: offset, depth: depth, normal: norms[f], index: f, isWake: true, skipEdge: skipEdge });
     }
   };
   push(vertices, scene.faces, 0, false);
+  pushWake(vertices, scene.wake, 0, false);
   let mirrored = null;
   if (scene.mirror) {
     mirrored = vertices.map((p) => [p[0], -p[1], p[2]]);
     const offset = count;
     for (let i = 0; i < count; i += 1) projected.push(project(mirrored[i]));
     push(mirrored, scene.faces, offset, true);
+    pushWake(mirrored, scene.wake, offset, true);
   }
   faces.sort((a, b) => b.depth - a.depth);
 
@@ -2768,6 +2799,30 @@ function renderScene(scene, width, height, targetOptions) {
   for (let i = 0; i < faces.length; i += 1) {
     const item = faces[i];
     const pts = item.face.map((index) => toScreen(projected[item.offset + index]));
+    if (item.isWake) {
+      const isRef = Boolean(scene.refinedWake?.[item.index]);
+      target.beginPath();
+      target.moveTo(pts[0][0], pts[0][1]);
+      for (let k = 1; k < pts.length; k += 1) target.lineTo(pts[k][0], pts[k][1]);
+      target.closePath();
+      target.fillStyle = 'rgba(72, 187, 255, 0.17)';
+      target.fill();
+      target.strokeStyle = isRef ? '#ed16a8' : 'rgba(96, 205, 255, 0.52)';
+      target.lineWidth = isRef ? 1 : 0.65;
+      if (isRef || item.skipEdge < 0) {
+        target.stroke();
+      } else {
+        target.beginPath();
+        for (let e = 0; e < pts.length; e += 1) {
+          if (e === item.skipEdge) continue;
+          const pA = pts[e], pB = pts[(e + 1) % pts.length];
+          target.moveTo(pA[0], pA[1]);
+          target.lineTo(pB[0], pB[1]);
+        }
+        target.stroke();
+      }
+      continue;
+    }
     target.beginPath();
     target.moveTo(pts[0][0], pts[0][1]);
     for (let k = 1; k < pts.length; k += 1) target.lineTo(pts[k][0], pts[k][1]);
@@ -2822,29 +2877,6 @@ function renderScene(scene, width, height, targetOptions) {
     target.restore();
   }
 
-  if (scene.wake && scene.wake.length) {
-    target.save();
-    target.fillStyle = 'rgba(72, 187, 255, 0.16)';
-    target.strokeStyle = 'rgba(96, 205, 255, 0.48)';
-    target.lineWidth = 0.65;
-    const wakeOffsets = scene.mirror ? [0, count] : [0];
-    for (const wOff of wakeOffsets) {
-      for (const [i, face] of scene.wake.entries()) {
-        if (scene.refinedWake) {
-          target.strokeStyle = scene.refinedWake[i] ? '#ed16a8' : 'rgba(96, 205, 255, 0.48)';
-          target.lineWidth = scene.refinedWake[i] ? 1 : 0.65;
-        }
-        const pts = face.map((index) => toScreen(projected[wOff + index]));
-        target.beginPath();
-        target.moveTo(pts[0][0], pts[0][1]);
-        for (let k = 1; k < pts.length; k += 1) target.lineTo(pts[k][0], pts[k][1]);
-        target.closePath();
-        target.fill();
-        target.stroke();
-      }
-    }
-    target.restore();
-  }
   if (scene.trailingEdges && scene.trailingEdges.length && options.showTrailingEdges !== false) {
     for (const te of scene.trailingEdges) {
       if (!Array.isArray(te.points) || te.points.length < 2) continue;

@@ -21,21 +21,26 @@ from pathlib import Path
 from tools.web.params import plain as _plain
 
 
-def _automatic_wall(data, reference, *, wake_panels, wake_chords=12.):
+def _automatic_wall(data, reference, *, wake_panels, wake_chords=12., wake_collision_mode="deflect"):
     from panel.automatic_wake import candidate_mesh
 
     return candidate_mesh(data["coordinates"], data["faces"],
                           reference_area=reference.get("area", data["reference_area"]),
                           reference_chord=reference.get("chord", data["reference_chord"]),
                           reference_point=reference.get("point", data.get("moment_reference", [0, 0, 0])),
-                          wake_panels=wake_panels, wake_chords=wake_chords, symmetry=data.get("symmetry", True))
+                          wake_panels=wake_panels, wake_chords=wake_chords, symmetry=data.get("symmetry", True),
+                          wake_collision_mode=wake_collision_mode)
 
 
-def _full_field(model, cp, refinement=None):
+def _full_field(model, cp, refinement=None, *, is_fixed=True):
     from tools.web.wake_display import extract_wake_display_overlay
 
     vertices = model.xyz.tolist()
-    overlay = extract_wake_display_overlay(model, is_fixed=True)
+    overlay = extract_wake_display_overlay(
+        model,
+        is_fixed=is_fixed,
+        preserve_topology=(refinement is not None or not is_fixed),
+    )
     w_offset = len(vertices)
     vertices.extend(overlay["wake_vertices"])
     wakes = [[int(v) + w_offset for v in tri] for tri in overlay["wake_faces"]]
@@ -159,7 +164,9 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
     tier = (data.get("design") or {}).get("config")
     if data.get("schema") == "dpanel.full_wall.v1":
         from panel.automatic_wake import solve_active_wakes
-        model = _automatic_wall(data, reference, wake_panels=1)
+        model = _automatic_wall(
+            data, reference, wake_panels=1, wake_collision_mode=("deflect" if amr else "soft_core_w1")
+        )
         extra = {}
         if amr:
             value = _adaptive(model, alpha, "fixed", assembly_device, amr, solve_device=solve_device)
@@ -462,7 +469,7 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
             live_history.append(_format_history_row(record))
             try:
                 from panel.wake_far_field import EXTENSION
-                snap_field = _full_field(mesh, state["cp"])
+                snap_field = _full_field(mesh, state["cp"], is_fixed=False)
                 if state.get("propulsion"):
                     snap_field["disks"] = state["propulsion"]["disks"]
                 last_rec = live_history[-1]
@@ -542,7 +549,7 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
     history = [_format_history_row(row) for row in value["history"]]
     final = value["state"]
     rows = _format_group_rows(final)
-    field = _full_field(value["mesh"], final["cp"], value.get("refinement"))
+    field = _full_field(value["mesh"], final["cp"], value.get("refinement"), is_fixed=False)
     if final.get("propulsion"):
         field["disks"] = final["propulsion"]["disks"]
     if sensitivity:
@@ -648,7 +655,7 @@ def solve_polar(surface, alphas, reference, kutta=None, assembly_device="cpu", *
     data = json.loads(Path(surface).read_text(encoding="utf-8"))
     tier = (data.get("design") or {}).get("config")
     automatic = data.get("schema") == "dpanel.full_wall.v1"
-    model = (_automatic_wall(data, reference, wake_panels=1) if automatic
+    model = (_automatic_wall(data, reference, wake_panels=1, wake_collision_mode="soft_core_w1") if automatic
              else load_p1_model(surface, data, reference)[0])
     guidance = fixed_wake_drag_guidance(panels=len(model.faces), tier=tier)
     print(f"阻力口径提示: {guidance['summary']}", flush=True)

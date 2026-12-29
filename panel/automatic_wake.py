@@ -17,6 +17,10 @@ def _local_bridge(x, proposal, chord, *, symmetric_root=False):
     joined, first, length = proposal
     p = x[joined[first:first+length+1]]
     span = max(p[-1, 1] - p[0, 1], 1e-9)
+    if symmetric_root:
+        sharp_span = float(np.ptp(x[joined[:first+1], 1])) + float(np.ptp(x[joined[first+length:], 1]))
+        if span > 2.6 * max(sharp_span, 1e-9):
+            return False
     base_gap = span if symmetric_root else max(span, float(np.linalg.norm(p[-1] - p[0])))
     lateral = p[:, [0, 2]]
     ends = lateral[[0, -1]]
@@ -24,8 +28,11 @@ def _local_bridge(x, proposal, chord, *, symmetric_root=False):
     arc_lim = 2.6 if symmetric_root else 2.2
     detour_lim = 0.90 if symmetric_root else 0.65
     chord_fac = 0.35 if symmetric_root else 0.25
+    detour_cap = detour_lim * max(base_gap, chord_fac * chord)
+    if symmetric_root and chord is not None and chord > 0:
+        detour_cap = min(detour_cap, max(1.45 * float(chord), 0.75 * base_gap))
     return (np.linalg.norm(np.diff(p, axis=0), axis=1).sum() <= arc_lim * base_gap
-            and detour <= detour_lim * max(base_gap, chord_fac * chord))
+            and detour <= detour_cap)
 
 
 def _root_cut(x, edges, normals, end, partner, excluded, tol):
@@ -120,29 +127,38 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
             )
             is_through_body = x_body_max > x_root_max + 0.95 * w_b
             min_trans_edge = max(tol, 1e-6 * y_span_loc)
+            ep_all = np.asarray(list(edge_pairs.keys()), dtype=np.int64)
+            if len(ep_all):
+                ea0, eb0 = ep_all[:, 0], ep_all[:, 1]
+                keep_y = (
+                    (labels[ea0] == body_lbl)
+                    & (labels[eb0] == body_lbl)
+                    & (x[ea0, 1] >= y_lo_b)
+                    & (x[eb0, 1] >= y_lo_b)
+                    & (x[ea0, 1] <= y_hi_b)
+                    & (x[eb0, 1] <= y_hi_b)
+                    & (np.hypot(x[eb0, 1] - x[ea0, 1], x[eb0, 2] - x[ea0, 2]) > min_trans_edge)
+                )
+                if sym_half:
+                    keep_y &= ~((partner[ea0] == ea0) & (partner[eb0] == eb0))
+                local_ep = ep_all[keep_y]
+            else:
+                local_ep = np.empty((0, 2), dtype=np.int64)
 
             def _run_window(x_lo_w: float, x_hi_w: float, *, use_transverse_cost: bool | None = None, flip_skin_side: bool = False):
                 use_trans = is_through_body if use_transverse_cost is None else bool(use_transverse_cost)
                 undir = defaultdict(list)
-                for a, b in edge_pairs:
-                    if labels[a] != body_lbl or labels[b] != body_lbl:
+                for a_i, b_i in local_ep.tolist():
+                    if (a_i in excluded and a_i not in (start, end)) or (b_i in excluded and b_i not in (start, end)):
                         continue
-                    if (a in excluded and a not in (start, end)) or (b in excluded and b not in (start, end)):
+                    if (a_i in fin_only_v and a_i not in (start, end)) or (b_i in fin_only_v and b_i not in (start, end)):
                         continue
-                    if (a in fin_only_v and a not in (start, end)) or (b in fin_only_v and b not in (start, end)):
+                    if (x[a_i, 0] < x_lo_w and a_i not in (start, end)) or (x[b_i, 0] < x_lo_w and b_i not in (start, end)):
                         continue
-                    if x[a, 1] < y_lo_b or x[b, 1] < y_lo_b or x[a, 1] > y_hi_b or x[b, 1] > y_hi_b:
+                    if (x[a_i, 0] > x_hi_w and a_i not in (start, end)) or (x[b_i, 0] > x_hi_w and b_i not in (start, end)):
                         continue
-                    if (x[a, 0] < x_lo_w and a not in (start, end)) or (x[b, 0] < x_lo_w and b not in (start, end)):
-                        continue
-                    if (x[a, 0] > x_hi_w and a not in (start, end)) or (x[b, 0] > x_hi_w and b not in (start, end)):
-                        continue
-                    if sym_half and int(partner[a]) == int(a) and int(partner[b]) == int(b):
-                        continue
-                    if float(np.hypot(x[b, 1] - x[a, 1], x[b, 2] - x[a, 2])) <= min_trans_edge:
-                        continue
-                    undir[a].append(b)
-                    undir[b].append(a)
+                    undir[a_i].append(b_i)
+                    undir[b_i].append(a_i)
                 if end not in undir:
                     return None
                 band_m = corr_mask & (x[:, 0] >= x_lo_w) & (x[:, 0] <= x_hi_w)
@@ -1441,14 +1457,14 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     dy_c = float(np.ptp(x[ch_arr, 1]))
                     dz_c = float(np.ptp(x[ch_arr, 2]))
                     arc_c = float(np.sum(np.linalg.norm(np.diff(x[ch_arr], axis=0), axis=1)))
-                    # Prune predominantly vertical tip-strut / endplate chains
-                    if dz_c > 1.6 * max(dy_c, 1e-9):
+                    # Prune predominantly vertical (>70 deg) tip-strut / endplate chains while keeping canted V-tails/wings
+                    if dz_c > 2.8 * max(dy_c, 1e-9):
                         ny_adj = []
                         for ua, ub in zip(ch_arr[:-1], ch_arr[1:]):
                             ek_c = (int(min(ua, ub)), int(max(ua, ub)))
                             for f_i, _, _ in edge_tbl.get(ek_c, ()):
                                 ny_adj.append(abs(float(normals[f_i, 1])))
-                        if ny_adj and float(np.mean(ny_adj)) > 0.65:
+                        if ny_adj and float(np.mean(ny_adj)) > 0.85:
                             continue
                     # Prune corner-fillet and dorsal fin-junction collar micro-stubs
                     if (

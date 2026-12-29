@@ -1778,24 +1778,20 @@ def _solve_benchmark_track_live(
         except Exception:
             pass
 
+    from tools.web.wake_display import extract_wake_display_overlay
+
     w_xyz = np.asarray(final_mesh.xyz, float).tolist()
     w_faces = np.asarray(final_mesh.faces, int).tolist()
-    wake_verts: list[list[float]] = []
-    wake_faces: list[list[int]] = []
+    overlay = extract_wake_display_overlay(final_mesh, is_fixed=(track == "track1"))
+    wake_verts = overlay["wake_vertices"]
     v_base = len(w_xyz)
-    for g in final_mesh.groups:
-        gxyz = np.asarray(g.wake_xyz, float)
-        gf = np.asarray(g.wake_faces, int)
-        if len(gf) == 0:
-            continue
-        wake_verts.extend(np.round(gxyz, 5).tolist())
-        wake_faces.extend((gf + v_base).tolist())
-        v_base += len(gxyz)
+    wake_faces = [[int(v) + v_base for v in tri] for tri in overlay["wake_faces"]]
 
     field_dict: dict[str, Any] = dict(
         vertices=w_xyz + wake_verts,
         faces=w_faces,
         wake_faces=wake_faces,
+        trailing_edges=overlay["trailing_edges"],
         cp=[round(float(v), 5) for v in cp_arr],
         mirror=False,
         chord=float(final_mesh.reference_chord),

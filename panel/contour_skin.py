@@ -445,7 +445,15 @@ def _polish_contour_slivers(
     signature,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Eliminate artificial chart-seam acute/obtuse slivers while preserving topology and convex volume."""
-    from .skin_mesh import _REMESH_LOCK, _finish_half, _gpu_reproject_vertices_guarded, _has_self_intersections, topology
+    from .skin_mesh import (
+        _REMESH_LOCK,
+        _finish_half,
+        _gpu_reproject_vertices_guarded,
+        _has_self_intersections,
+        _resolve_thin_bases,
+        enclosed_cavity_face_mask,
+        topology,
+    )
     from .universal_mesher import _collapse_half_slivers_safe, _eliminate_obtuse_half_slivers
 
     def _clean_half(px: np.ndarray, gx: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
@@ -459,6 +467,30 @@ def _polish_contour_slivers(
             return px2, gx2
         except ValueError:
             return None
+
+    def _collapse_post_gmsh_thin_bases(px: np.ndarray, gx: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if len(gx) == 0:
+            return px, gx
+        tri_b = px[gx]
+        av_b = np.cross(tri_b[:, 1] - tri_b[:, 0], tri_b[:, 2] - tri_b[:, 0])
+        ar2_b = np.linalg.norm(av_b, axis=1)
+        ln_b = np.linalg.norm(tri_b - np.roll(tri_b, -1, axis=1), axis=2)
+        cand_b = (av_b[:, 0] / np.maximum(ar2_b, 1e-30) > 0.65) & (ar2_b < 0.30 * h * ln_b.max(1))
+        if not np.any(cand_b):
+            return px, gx
+        bv = np.zeros(len(px), dtype=bool)
+        bv[gx[cand_b].ravel()] = True
+        qf = np.flatnonzero(np.any(bv[gx], axis=1))
+        cav_m = enclosed_cavity_face_mask(px, gx, face_ids=qf, is_half=True)
+        try:
+            pt, gt = _resolve_thin_bases(px, gx, h, cavity_faces=cav_m)
+            if len(pt) < len(px):
+                cleaned = _clean_half(pt, gt)
+                if cleaned is not None:
+                    return cleaned
+        except ValueError:
+            pass
+        return px, gx
 
     y_max_ref = float(x_ref[:, 1].max())
     tip_ref_pt = x_ref[int(np.argmax(x_ref[:, 1]))].copy()
@@ -482,6 +514,7 @@ def _polish_contour_slivers(
         p0, g0 = _finish_half(p, g, h)
     else:
         p0, g0 = base0
+    p0, g0 = _collapse_post_gmsh_thin_bases(p0, g0)
     yt = 1e-8 * h
 
     p1, g1 = _collapse_half_slivers_safe(
