@@ -270,6 +270,57 @@ def test_w1_implicit_adjoint_matches_central_finite_differences():
     assert rel_loads < 1e-4, f"W1 load gradient mismatch vs central FD: adj={adj_dir_loads.tolist()}, fd={fd_loads.tolist()}, rel={rel_loads:.3e}"
     assert rel_obj < 1e-4, f"W1 outlet VJP mismatch vs central FD: adj={dir_adj_obj:.8e}, fd={fd_obj:.8e}, rel={rel_obj:.3e}"
 
+    # Verify batched 3-RHS compute_exact_panel_load_gradients agrees with unbatched _FixedWakeImplicit.backward to machine precision
+    x_unb = x0.clone().requires_grad_(True)
+    g_unb, o_unb, _ = differentiable_exact_panel_outlet(m_half, x_unb, 4.0, mach=0.35, wake_mode="fixed", forward_state=st_fwd)
+    loads_unb = integrate_surface_loads(o_unb.cp, torch.zeros_like(o_unb.u_e), g_unb, 4.0)["loads"][0]
+    grads_unb = torch.stack([torch.autograd.grad(loads_unb[k], x_unb, retain_graph=(k < 2))[0] for k in range(3)])
+    rel_b_vs_u = float(torch.linalg.vector_norm(grads_adj - grads_unb) / torch.linalg.vector_norm(grads_unb))
+    assert rel_b_vs_u < 1e-11, f"Batched 3-RHS W1 VJP drifted from _FixedWakeImplicit.backward: rel={rel_b_vs_u:.3e}"
+
+
+def test_batched_weak_source_vjp_matches_autograd_to_machine_precision():
+    """Verify tiled multi-RHS batched_weak_source_vjp agrees with autograd through weak_source_matrix_torch."""
+    from panel.p1_galerkin_wall import _duffy_rule
+    from panel.p1_wake_collision_w1 import batched_weak_source_vjp, weak_source_matrix_torch
+
+    rng = np.random.default_rng(77)
+    xyz_full, faces_full = _closed_tandem_full(dz_rear=0.0)
+    hx, hf = _half_from_full(xyz_full, faces_full)
+    tris0 = torch.tensor(hx[hf][:28], dtype=torch.float64)
+    n_f = int(tris0.shape[0])
+    n_g = 7
+    ndof = int(hf[:28].max()) + 1
+    tdofs = torch.tensor(hf[:28], dtype=torch.long)
+    bary_np, wts_np = _duffy_rule(3)
+    bary = torch.tensor(bary_np, dtype=torch.float64)
+    wq = torch.tensor(wts_np, dtype=torch.float64)
+
+    tri_leaf = tris0.clone().requires_grad_(True)
+    sig_leaf = torch.tensor(rng.standard_normal((n_f, n_g)), dtype=torch.float64, requires_grad=True)
+    pts_leaf = torch.einsum("qk,fkd->fqd", bary, tris0).detach().clone().requires_grad_(True)
+    areas = 0.5 * torch.linalg.vector_norm(
+        torch.linalg.cross(tris0[:, 1] - tris0[:, 0], tris0[:, 2] - tris0[:, 0]), dim=-1
+    )
+    tw_leaf = ((2.0 * areas[:, None] * wq[None, :])[:, :, None] * bary[None, :, :]).detach().clone().requires_grad_(True)
+
+    mat = weak_source_matrix_torch(
+        tri_leaf, sig_leaf, pts_leaf, tw_leaf, tdofs, ndof,
+        self_faces=True, target_face_offset=0, face_chunk=9, target_chunk=11,
+        checkpoint_blocks=False,
+    )
+    seeds = torch.tensor(rng.standard_normal((3, ndof, n_g)), dtype=torch.float64)
+    d_tri_b, d_sig_b, d_pts_b, d_wts_b = batched_weak_source_vjp(
+        tris0, sig_leaf.detach(), pts_leaf.detach(), tw_leaf.detach(), tdofs, seeds,
+        self_faces=True, target_face_offset=0, face_chunk=9, target_chunk=11,
+    )
+    for k in range(3):
+        gt, gs, gp, gw = torch.autograd.grad(mat, (tri_leaf, sig_leaf, pts_leaf, tw_leaf), grad_outputs=seeds[k], retain_graph=(k < 2))
+        assert torch.allclose(d_tri_b[k], gt, atol=1e-13, rtol=1e-12)
+        assert torch.allclose(d_sig_b[k], gs, atol=1e-13, rtol=1e-12)
+        assert torch.allclose(d_pts_b[k], gp, atol=1e-13, rtol=1e-12)
+        assert torch.allclose(d_wts_b[k], gw, atol=1e-13, rtol=1e-12)
+
 
 def test_w1_tandem_downwash_and_v5_wake_signal_preserved():
     """Verify colliding 1-row + fuzzy closure retains rear-wing downwash in Cp_panel and v5 wake channels."""

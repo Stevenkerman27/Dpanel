@@ -932,6 +932,143 @@ def soft_wake_wall_velocity_torch(
     return out
 
 
+def batched_weak_source_vjp(
+    triangles: torch.Tensor,     # [N_src, 3, 3]
+    sigma_mat: torch.Tensor,     # [N_src, N_cols]
+    points: torch.Tensor,        # [N_tgt, N_q, 3]
+    test_weights: torch.Tensor,  # [N_tgt, N_q, 3]
+    target_dofs: torch.Tensor,   # [N_tgt, 3]
+    matrix_grads: torch.Tensor,  # [K, ndof, N_cols]
+    *,
+    self_faces: bool = True,
+    target_face_offset: int = 0,
+    face_chunk: int = 128,
+    target_chunk: int = 512,
+    device=None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute weak_source_matrix_torch VJPs for K RHS matrices in a single tile sweep.
+
+    Returns ``(d_tri [K, N_src, 3, 3], d_sigma [K, N_src, N_cols], d_pts [K, N_tgt, N_q, 3], d_wts [K, N_tgt, N_q, 3])``.
+    """
+    dev = triangles.device if device is None else torch.device(device)
+    tri = triangles.detach().to(device=dev, dtype=DTYPE)
+    sig = sigma_mat.detach().to(device=dev, dtype=DTYPE)
+    pts = points.detach().to(device=dev, dtype=DTYPE)
+    wts = test_weights.detach().to(device=dev, dtype=DTYPE)
+    tdofs = target_dofs.to(device=dev, dtype=torch.long)
+    mg = matrix_grads.detach().to(device=dev, dtype=DTYPE)
+
+    k_rhs = int(mg.shape[0])
+    ntarget, nq = int(pts.shape[0]), int(pts.shape[1])
+    nsource, ncols = int(sig.shape[0]), int(sig.shape[1])
+
+    d_tri = torch.zeros((k_rhs, nsource, 3, 3), dtype=DTYPE, device=dev)
+    d_sig = torch.zeros((k_rhs, nsource, ncols), dtype=DTYPE, device=dev)
+    d_pts = torch.zeros((k_rhs, ntarget, nq, 3), dtype=DTYPE, device=dev)
+    d_wts = torch.zeros((k_rhs, ntarget, nq, 3), dtype=DTYPE, device=dev)
+    if k_rhs == 0 or ntarget == 0 or nsource == 0 or ncols == 0:
+        return (
+            d_tri.to(device=triangles.device),
+            d_sig.to(device=sigma_mat.device),
+            d_pts.to(device=points.device),
+            d_wts.to(device=test_weights.device),
+        )
+
+    eff_fc = max(int(face_chunk), 128) if dev.type == "cuda" else max(nsource, 1)
+    eff_tc = max(int(target_chunk), 256) if dev.type == "cuda" else max(ntarget, 1)
+    src_ids = torch.arange(nsource, dtype=torch.long, device=dev)
+
+    with torch.enable_grad():
+        for t0 in range(0, ntarget, eff_tc):
+            t1 = min(ntarget, t0 + eff_tc)
+            nf = t1 - t0
+            pts_flat_det = pts[t0:t1].reshape(-1, 3)
+            wts_sub = wts[t0:t1]
+            td_sub = tdofs[t0:t1]
+            m_td = mg.index_select(1, td_sub.reshape(-1)).reshape(k_rhs, nf, 3, ncols)
+            psi_chunk = torch.einsum("fqc,kfcg->kfqg", wts_sub, m_td).reshape(k_rhs, nf * nq, ncols)
+            if self_faces:
+                t_face_ids = torch.arange(
+                    target_face_offset + t0, target_face_offset + t1,
+                    dtype=torch.long, device=dev,
+                ).repeat_interleave(nq)
+            else:
+                t_face_ids = None
+            phi_flat = torch.zeros((nf * nq, ncols), dtype=DTYPE, device=dev)
+            p_acc = torch.zeros((k_rhs, nf * nq, 3), dtype=DTYPE, device=dev)
+            for s0 in range(0, nsource, eff_fc):
+                s1 = min(nsource, s0 + eff_fc)
+                mask = (t_face_ids[:, None] == src_ids[None, s0:s1]) if self_faces else None
+                block_tri = tri[s0:s1].detach().requires_grad_(True)
+                pts_leaf = pts_flat_det.detach().requires_grad_(True)
+                G_blk = _single_layer_block(block_tri, pts_leaf, mask)
+                G_det = G_blk.detach()
+                sig_sub = sig[s0:s1]
+                phi_flat.addmm_(G_det, sig_sub)
+                d_sig[:, s0:s1, :].add_(torch.einsum("ps,kpg->ksg", G_det, psi_chunk))
+                seeds_G = torch.matmul(psi_chunk, sig_sub.t())
+                for k in range(k_rhs):
+                    dt_k, dx_k = torch.autograd.grad(
+                        G_blk, (block_tri, pts_leaf),
+                        grad_outputs=seeds_G[k],
+                        retain_graph=(k < k_rhs - 1),
+                    )
+                    d_tri[k, s0:s1].add_(dt_k)
+                    p_acc[k].add_(dx_k)
+            d_pts[:, t0:t1] = p_acc.reshape(k_rhs, nf, nq, 3)
+            d_wts[:, t0:t1] = torch.einsum("fqg,kfcg->kfqc", phi_flat.reshape(nf, nq, ncols), m_td)
+
+    return (
+        d_tri.to(device=triangles.device),
+        d_sig.to(device=sigma_mat.device),
+        d_pts.to(device=points.device),
+        d_wts.to(device=test_weights.device),
+    )
+
+
+class _CachedWeakSource(torch.autograd.Function):
+    """Reuse preassembled W_soft in forward and evaluate exact tiled VJP in backward."""
+
+    @staticmethod
+    def forward(
+        ctx,
+        cached_matrix: torch.Tensor,
+        tri: torch.Tensor,
+        sig: torch.Tensor,
+        pts: torch.Tensor,
+        wts: torch.Tensor,
+        tdofs: torch.Tensor,
+        self_faces: bool,
+        target_face_offset: int,
+        face_chunk: int,
+        target_chunk: int,
+    ) -> torch.Tensor:
+        ctx.save_for_backward(tri, sig, pts, wts, tdofs)
+        ctx.self_faces = bool(self_faces)
+        ctx.target_face_offset = int(target_face_offset)
+        ctx.face_chunk = int(face_chunk)
+        ctx.target_chunk = int(target_chunk)
+        return cached_matrix.clone()
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        tri, sig, pts, wts, tdofs = ctx.saved_tensors
+        d_tri, d_sig, d_pts, d_wts = batched_weak_source_vjp(
+            tri,
+            sig,
+            pts,
+            wts,
+            tdofs,
+            grad_out.unsqueeze(0),
+            self_faces=ctx.self_faces,
+            target_face_offset=ctx.target_face_offset,
+            face_chunk=ctx.face_chunk,
+            target_chunk=ctx.target_chunk,
+            device=tri.device,
+        )
+        return (None, d_tri[0], d_sig[0], d_pts[0], d_wts[0], None, None, None, None, None)
+
+
 def weak_source_matrix_torch(
     triangles: torch.Tensor,     # [N_src, 3, 3]
     sigma_mat: torch.Tensor,     # [N_src, N_cols]
@@ -946,6 +1083,7 @@ def weak_source_matrix_torch(
     target_chunk: int = 512,
     device=None,
     checkpoint_blocks: bool = True,
+    cached_matrix: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Multi-column weak P1 single-layer source operator S_weak(sigma_mat) -> [ndof, N_cols]."""
     tri = torch.as_tensor(triangles, dtype=DTYPE, device=device)
@@ -955,6 +1093,20 @@ def weak_source_matrix_torch(
     tdofs = torch.as_tensor(target_dofs, dtype=torch.long, device=tri.device)
     ntarget, nq = pts.shape[:2]
     nsource, ncols = sig.shape
+    if cached_matrix is not None:
+        mat = _CachedWeakSource.apply(
+            cached_matrix.to(device=tri.device, dtype=DTYPE),
+            tri,
+            sig,
+            pts,
+            wts,
+            tdofs,
+            bool(self_faces),
+            int(target_face_offset),
+            int(face_chunk),
+            int(target_chunk),
+        )
+        return mat.to(device=points.device)
     out = torch.zeros((ndof, ncols), dtype=DTYPE, device=tri.device)
     if ntarget == 0 or nsource == 0 or ncols == 0:
         return out

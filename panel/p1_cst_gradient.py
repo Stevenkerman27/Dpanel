@@ -191,7 +191,7 @@ def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None, assemb
                 w_tris_all = torch.cat((w_tris_all, pt_t), dim=0)
                 w_dofs_all = torch.cat((w_dofs_all, pd_t + len(wake_xyz)), dim=0)
                 w_basis_all = torch.cat((w_basis_all, pb_t), dim=0)
-        cached_w = (None if (saved_weak is None or w1_part.n_soft_faces > 0) else saved_weak[1])
+        cached_w = None if saved_weak is None else saved_weak[1]
         W_clean = weak_doublet_matrix(
             w_tris_all, points, test_weights, w_dofs_all, dofs_t,
             len(w_basis_all), wing.ndof_mu,
@@ -210,6 +210,7 @@ def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None, assemb
             ).to(device=work_dev)
             sigma_full = (v_wall_full * mesh["normals"][:, :, None]).sum(dim=1)
             w1_v_tan_full = v_wall_full - mesh["normals"][:, :, None] * sigma_full[:, None, :]
+            cached_s = None if (saved_weak is None or len(saved_weak) < 3) else saved_weak[2]
             W_soft = weak_source_matrix_torch(
                 mesh["triangles"].to(device=asm_dev),
                 sigma_full.to(device=asm_dev),
@@ -223,12 +224,17 @@ def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None, assemb
                 target_chunk=target_chunk,
                 device=asm_dev,
                 checkpoint_blocks=checkpoint_blocks,
+                cached_matrix=cached_s,
             ).to(device=work_dev)
             W = W_clean + W_soft
             mesh["w1_v_tan_full"] = w1_v_tan_full
+            if save_weak is not None:
+                save_weak.extend((A, W_clean, W_soft))
         else:
             W = W_clean
-    if save_weak is not None:
+            if save_weak is not None:
+                save_weak.extend((A, W_clean))
+    if save_weak is not None and w1_part is None:
         save_weak.extend((A, W))
     b = torch.zeros((wing.ndof_mu, 3), dtype=xyz.dtype, device=work_dev)
     for k in range(3):
@@ -648,6 +654,20 @@ class _FixedWakeImplicit(torch.autograd.Function):
                     scaled_step = torch.cholesky_solve(scaled_residual, fac_cur)
                     step_cur = torch.linalg.solve_triangular(R_cur, scaled_step, upper=True)[:, 0]
                     rel_cur = float(step_cur.abs().max()) / max(float(z_cur.abs().max()), 1e-30)
+                elif bool(torch.isfinite(stat_cur).all()) and bool(torch.isfinite(H_cur).all()):
+                    # Shift indefinite intermediate curvature solely to obtain a descent step
+                    # toward the convex basin; rel_cur remains inf so ok_l strictly requires
+                    # unshifted hstat_l == 0 and rel_l <= 1e-8 at stationarity.
+                    min_ev = float(torch.linalg.eigvalsh(H_cur)[0])
+                    shift = max(-min_ev + 1e-2, 1e-2)
+                    H_shift = H_cur + shift * torch.eye(len(z_cur), dtype=z_cur.dtype, device=z_cur.device)
+                    fac_s, hs_s = torch.linalg.cholesky_ex(H_shift)
+                    if int(hs_s) == 0:
+                        scaled_step = torch.cholesky_solve(scaled[:, None], fac_s)
+                        step_cur = torch.linalg.solve_triangular(R_cur, scaled_step, upper=True)[:, 0]
+                    else:
+                        step_cur = None
+                    rel_cur = float("inf")
                 else:
                     step_cur = None
                     rel_cur = float("inf")
@@ -665,31 +685,63 @@ class _FixedWakeImplicit(torch.autograd.Function):
                 packed = _eval_full_newton(z_loc, red_loc, BN_loc)
                 (st_l, stat_l, stat_inf_l, cost_l, Q_l, R_l,
                  ab_l, H_l, fac_l, hstat_l, step_l, rel_l) = packed
-                # When Gauss-Newton stops linearly just above 1e-8 (nonzero residual curvature),
-                # run a few exact full-Newton polish steps with backtracking to achieve true
-                # quadratic stationarity rather than relaxing the implicit-gradient gate.
-                for _ in range(8):
-                    if (hstat_l != 0 or step_l is None or rel_l <= 1e-8
+                # When Gauss-Newton stops linearly above 1e-8 (nonzero residual curvature or
+                # curved Kutta pressure valley), run exact full-Newton polish steps with lazy
+                # 2-step Chord-Newton manifold retraction onto p(red @ z) == p_equil.
+                nw_rows = B.shape[0]
+                for _ in range(24):
+                    if (step_l is None or (hstat_l == 0 and rel_l <= 1e-8)
                             or not bool(torch.isfinite(step_l).all())):
                         break
                     accepted = False
+                    svd_jac = None
+                    peq_l = None
                     for alpha_ls in (1.0, 0.5, 0.25, 0.125, 0.0625):
-                        z_try = z_loc - alpha_ls * step_l
-                        st_try = red_loc @ z_try
-                        wall_try = B @ st_try - rhs
-                        p_try = pressure(st_try)
-                        cost_try = 0.5 * float(wall_try @ wall_try + 25. * (p_try @ p_try))
-                        stat_try = red_loc.t() @ (B.t() @ wall_try + 25. * (pressure.jacobian(st_try).t() @ p_try))
-                        stat_try_inf = float(torch.linalg.vector_norm(stat_try, ord=float("inf")))
-                        if (bool(torch.isfinite(stat_try).all())
-                                and cost_try <= cost_l * (1.0 + 1e-12) + 1e-24
-                                and (stat_try_inf < stat_inf_l or cost_try < cost_l)):
-                            z_loc = z_try
-                            (st_l, stat_l, stat_inf_l, cost_l, Q_l, R_l,
-                             ab_l, H_l, fac_l, hstat_l, step_l, rel_l) = _eval_full_newton(z_loc, red_loc, BN_loc)
-                            accepted = True
+                        for mode_step in ("straight", "retract2"):
+                            z_try = z_loc - alpha_ls * step_l
+                            if mode_step == "retract2":
+                                if svd_jac is None:
+                                    p_cur = pressure(st_l)
+                                    r_cur = torch.cat((B @ st_l - rhs, 5. * p_cur))
+                                    sc_cur = Q_l.T @ r_cur
+                                    peq_l = p_cur - (Q_l[nw_rows:] @ sc_cur) / 5.
+                                    jac_l = pressure.jacobian(st_l) @ red_loc
+                                    if jac_l.numel() == 0:
+                                        svd_jac = False
+                                    else:
+                                        Uj, sj, Vhj = torch.linalg.svd(jac_l, full_matrices=False)
+                                        if not bool(torch.isfinite(sj).all()) or float(sj[0]) <= 0.0:
+                                            svd_jac = False
+                                        else:
+                                            inv_sj = torch.where(
+                                                sj > 1e-6 * sj[0],
+                                                1.0 / sj.clamp_min(1e-30),
+                                                torch.zeros_like(sj),
+                                            )
+                                            svd_jac = (Uj, inv_sj, Vhj)
+                                if not svd_jac:
+                                    continue
+                                Uj, inv_sj, Vhj = svd_jac
+                                for _ in range(2):
+                                    dp_try = pressure(red_loc @ z_try) - peq_l
+                                    z_try = z_try - (Vhj.mT @ (inv_sj * (Uj.mT @ dp_try)))
+                            st_try = red_loc @ z_try
+                            wall_try = B @ st_try - rhs
+                            p_try = pressure(st_try)
+                            cost_try = 0.5 * float(wall_try @ wall_try + 25. * (p_try @ p_try))
+                            stat_try = red_loc.t() @ (B.t() @ wall_try + 25. * (pressure.jacobian(st_try).t() @ p_try))
+                            stat_try_inf = float(torch.linalg.vector_norm(stat_try, ord=float("inf")))
+                            if (bool(torch.isfinite(stat_try).all())
+                                    and cost_try <= cost_l * (1.0 + 1e-12) + 1e-24
+                                    and (stat_try_inf < stat_inf_l or cost_try < cost_l)):
+                                z_loc = z_try
+                                (st_l, stat_l, stat_inf_l, cost_l, Q_l, R_l,
+                                 ab_l, H_l, fac_l, hstat_l, step_l, rel_l) = _eval_full_newton(z_loc, red_loc, BN_loc)
+                                accepted = True
+                                break
+                        if accepted:
                             break
-                    if not accepted or rel_l <= 1e-10:
+                    if not accepted or (hstat_l == 0 and rel_l <= 1e-10):
                         break
                 ok_l = (
                     bool(torch.isfinite(stat_l).all())
@@ -930,9 +982,16 @@ def batched_fixed_wake_state_vjp(adjoint_ctx, state_seeds, *, include_wake_grad=
     """Exact multi-RHS frozen-wake pressure-Kutta adjoint ``state_seeds [K, n_state] -> (d_xyz, d_wake)``.
 
     Shares one whitened assembly, one batched ``torch.cholesky_solve(DZ, factor)``,
-    and one batched ``batched_weak_doublet_vjp`` sweep over A and W across all K RHS.
+    and one batched ``batched_weak_doublet_vjp`` (plus ``batched_weak_source_vjp`` on W1
+    diffused wakes) sweep across all K RHS.
     """
     from .p1_assembly_torch import batched_weak_doublet_vjp
+    from .p1_wake_collision_w1 import (
+        batched_weak_source_vjp,
+        build_w1_virtual_pot_wake_torch,
+        eval_w1_far_velocity_torch,
+        get_w1_partition,
+    )
 
     xyz_w = adjoint_ctx["xyz_w"]
     wake_w = adjoint_ctx["wake_w"]
@@ -947,8 +1006,11 @@ def batched_fixed_wake_state_vjp(adjoint_ctx, state_seeds, *, include_wake_grad=
     asm_dev = work_dev if meta["assembly_device"] is None else torch.device(meta["assembly_device"])
     if meta.get("disks"):
         raise ValueError("batched_fixed_wake_state_vjp currently supports disk-free solves")
-    if len(saved_weak) != 2:
-        raise ValueError("batched_fixed_wake_state_vjp requires saved_weak=(A_raw, W_raw) from forward")
+    if len(saved_weak) not in (2, 3):
+        raise ValueError("batched_fixed_wake_state_vjp requires saved_weak=(A_raw, W_clean_raw[, W_soft_raw])")
+
+    w1_part = get_w1_partition(wing)
+    has_soft_w1 = w1_part is not None and w1_part.n_soft_faces > 0 and len(saved_weak) == 3
 
     seeds_w = state_seeds.detach().to(device=work_dev, dtype=xyz_w.dtype)
     k_rhs = int(seeds_w.shape[0])
@@ -963,12 +1025,19 @@ def batched_fixed_wake_state_vjp(adjoint_ctx, state_seeds, *, include_wake_grad=
     q_lams = -(Q @ LAM)  # [n_res, K]
     n_lams = -(adjoint_basis @ LAM)  # [n_state, K]
 
-    # 2. Single lightweight O(N^2) / O(F) autograd graph with detached A_leaf, W_leaf (zero integral kernels!)
+    # 2. Single lightweight autograd graph with detached A_leaf, W_clean_leaf[, W_soft_leaf]
     with torch.enable_grad():
         xg = xyz_w.detach().clone().requires_grad_(True)
         wg = wake_w.detach().clone().requires_grad_(True) if (include_wake_grad and wake_w.numel()) else wake_w.detach()
         A_leaf = saved_weak[0].detach().to(device=work_dev).requires_grad_(True)
-        W_leaf = saved_weak[1].detach().to(device=work_dev).requires_grad_(True)
+        W_clean_leaf = saved_weak[1].detach().to(device=work_dev).requires_grad_(True)
+        W_soft_leaf = (
+            saved_weak[2].detach().to(device=work_dev).requires_grad_(True)
+            if has_soft_w1
+            else None
+        )
+        W_total = (W_clean_leaf + W_soft_leaf) if W_soft_leaf is not None else W_clean_leaf
+
         faces = torch.as_tensor(wing.faces, dtype=torch.long, device=work_dev)
         dofs = torch.as_tensor(wing.dof_face, dtype=torch.long, device=work_dev)
         mesh = mesh_kernel(xg, faces)
@@ -986,6 +1055,39 @@ def batched_fixed_wake_state_vjp(adjoint_ctx, state_seeds, *, include_wake_grad=
             areas_t = mesh["areas"]
             dofs_t = dofs
         test_weights = (2.0 * areas_t[:, None] * weights[None, :])[:, :, None] * bary[None, :, :]
+
+        has_wake = (not isinstance(wing, MultiLiftingMesh)) or bool(wing.groups)
+        if has_wake and wg.numel():
+            if isinstance(wing, MultiLiftingMesh):
+                offsets = np.cumsum([0] + [len(g.wake_xyz) for g in wing.groups])
+                wake_faces = torch.as_tensor(
+                    np.concatenate([g.wake_faces + off for g, off in zip(wing.groups, offsets)]),
+                    dtype=torch.long, device=work_dev,
+                )
+                basis = torch.block_diag(
+                    *(torch.as_tensor(g.gamma_hat, dtype=xg.dtype, device=work_dev) for g in wing.groups)
+                )
+            else:
+                wake_faces = torch.as_tensor(wing.wake_faces, dtype=torch.long, device=work_dev)
+                basis = torch.as_tensor(wing.gamma_hat, dtype=xg.dtype, device=work_dev)
+        else:
+            wake_faces = None
+            basis = None
+
+        sigma_full = None
+        w1_v_tan_full = None
+        if has_soft_w1 and basis is not None and basis.shape[1] > 0:
+            v_wall_full = eval_w1_far_velocity_torch(
+                w1_part,
+                L_ref,
+                wg.to(device=asm_dev),
+                basis.to(device=asm_dev),
+                mesh["triangles"].to(device=asm_dev),
+                checkpoint_blocks=False,
+            ).to(device=work_dev)
+            sigma_full = (v_wall_full * mesh["normals"][:, :, None]).sum(dim=1)
+            w1_v_tan_full = v_wall_full - mesh["normals"][:, :, None] * sigma_full[:, None, :]
+
         b = torch.zeros((wing.ndof_mu, 3), dtype=xg.dtype, device=work_dev)
         for c_ax in range(3):
             b = b.index_add(0, dofs_t[:, c_ax], -torch.einsum("fq,fqj->fj", test_weights[:, :, c_ax], points))
@@ -998,81 +1100,123 @@ def batched_fixed_wake_state_vjp(adjoint_ctx, state_seeds, *, include_wake_grad=
 
         angle = torch.tensor(float(meta["alpha_deg"]) * np.pi / 180.0, dtype=xg.dtype, device=work_dev)
         U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
-        A_sys, W_sys, b_sys, m_sys = A_leaf, W_leaf, b, mass
+        A_sys, W_sys, b_sys, m_sys = A_leaf, W_total, b, mass
         if half_tests:
             from .p1_symmetry import symmetry_maps
             index, gamma = symmetry_maps(wing)
             ix = torch.as_tensor(index, device=work_dev, dtype=torch.long)
             P = torch.nn.functional.one_hot(ix, int(index.max()) + 1).to(xg.dtype)
-            A_sys, W_sys, b_sys, m_sys = P.T @ A_leaf, P.T @ W_leaf, P.T @ b, P.T @ mass @ P
+            A_sys, W_sys, b_sys, m_sys = P.T @ A_leaf, P.T @ W_total, P.T @ b, P.T @ mass @ P
         L_chol = torch.linalg.cholesky(m_sys)
         B = torch.linalg.solve_triangular(L_chol, torch.cat((A_sys, W_sys), dim=1), upper=False) * inv_L
         rhs = torch.linalg.solve_triangular(L_chol, (b_sys @ U)[:, None], upper=False)[:, 0] * inv_L2
         model = wing if isinstance(wing, MultiLiftingMesh) else combine_wings([wing])
-        pressure = _pressure_model(model, xg, B.shape[1], meta["pressure_recovery"], length_scale=L_ref)
+        pressure = _pressure_model(
+            model, xg, B.shape[1], meta["pressure_recovery"],
+            length_scale=L_ref, w1_v_tan_full=w1_v_tan_full,
+        )
         wall_r = B @ state - rhs
         residual = torch.cat((wall_r, 5.0 * pressure(state)))
         stat_r = residual.detach() - Q @ (Q.T @ residual.detach())
         res_jac_term = B.T @ stat_r[:len(wall_r)] + 5.0 * (pressure.jacobian(state).T @ stat_r[len(wall_r):])
 
-        d_xyz_list, d_A_list, d_W_list = [], [], []
+        want_wg = bool(include_wake_grad and wg.requires_grad)
+        leaf_targets = [xg, A_leaf, W_clean_leaf]
+        if want_wg:
+            leaf_targets.append(wg)
+        if W_soft_leaf is not None:
+            leaf_targets.append(W_soft_leaf)
+
+        d_xyz_list, d_wake_list, d_A_list, d_Wc_list, d_Ws_list = [], [], [], [], []
         for k in range(k_rhs):
-            gx, gA, gW = torch.autograd.grad(
+            g_outs = torch.autograd.grad(
                 (residual, res_jac_term),
-                (xg, A_leaf, W_leaf),
+                tuple(leaf_targets),
                 grad_outputs=(q_lams[:, k], n_lams[:, k]),
                 retain_graph=True,
                 allow_unused=True,
             )
-            d_xyz_list.append(torch.zeros_like(xg) if gx is None else gx)
-            d_A_list.append(torch.zeros_like(A_leaf) if gA is None else gA)
-            d_W_list.append(torch.zeros_like(W_leaf) if gW is None else gW)
+            d_xyz_list.append(torch.zeros_like(xg) if g_outs[0] is None else g_outs[0])
+            d_A_list.append(torch.zeros_like(A_leaf) if g_outs[1] is None else g_outs[1])
+            d_Wc_list.append(torch.zeros_like(W_clean_leaf) if g_outs[2] is None else g_outs[2])
+            idx_g = 3
+            if want_wg:
+                gw_k = g_outs[idx_g]
+                d_wake_list.append(torch.zeros_like(wg) if gw_k is None else gw_k)
+                idx_g += 1
+            if W_soft_leaf is not None:
+                gws_k = g_outs[idx_g]
+                d_Ws_list.append(torch.zeros_like(W_soft_leaf) if gws_k is None else gws_k)
 
         d_A_batch = torch.stack(d_A_list, dim=0)
-        d_W_batch = torch.stack(d_W_list, dim=0)
+        d_Wc_batch = torch.stack(d_Wc_list, dim=0)
         fc, tc = cuda_assembly_chunks(asm_dev, for_grad=True)
         d_tri_A, d_pts_A, d_wts_A = batched_weak_doublet_vjp(
             mesh["triangles"], points, test_weights, dofs, dofs_t, d_A_batch,
             self_faces=True, face_chunk=fc, target_chunk=tc, device=asm_dev, target_face_offset=0,
         )
-        has_wake = (not isinstance(wing, MultiLiftingMesh)) or bool(wing.groups)
-        if has_wake and wg.numel():
-            if isinstance(wing, MultiLiftingMesh):
-                offsets = np.cumsum([0] + [len(g.wake_xyz) for g in wing.groups])
-                wake_faces = torch.as_tensor(
-                    np.concatenate([g.wake_faces + off for g, off in zip(wing.groups, offsets)]),
-                    dtype=torch.long, device=work_dev,
-                )
-                basis = torch.block_diag(*(torch.as_tensor(g.gamma_hat, dtype=xg.dtype, device=work_dev) for g in wing.groups))
+        d_tri_wall_tot = d_tri_A
+        d_pts_tot = d_pts_A
+        d_wts_tot = d_wts_A
+
+        w_tris_clean = None
+        if has_wake and wg.numel() and wake_faces is not None and basis is not None:
+            if w1_part is None:
+                w_tris_clean = wg[wake_faces]
+                w_dofs_clean = wake_faces
+                w_basis_clean = basis
             else:
-                wake_faces = torch.as_tensor(wing.wake_faces, dtype=torch.long, device=work_dev)
-                basis = torch.as_tensor(wing.gamma_hat, dtype=xg.dtype, device=work_dev)
+                clean_m = torch.as_tensor(w1_part.clean_wake_mask, dtype=torch.bool, device=work_dev)
+                wf_clean = wake_faces[clean_m]
+                w_tris_clean = wg[wf_clean]
+                w_dofs_clean = wf_clean
+                w_basis_clean = basis
+                if w1_part.n_pot_strips > 0 and basis.shape[1] > 0:
+                    pot_built = build_w1_virtual_pot_wake_torch(w1_part, wg, basis)
+                    if pot_built is not None:
+                        pt_t, pd_t, pb_t = pot_built
+                        w_tris_clean = torch.cat((w_tris_clean, pt_t), dim=0)
+                        w_dofs_clean = torch.cat((w_dofs_clean, pd_t + len(wg)), dim=0)
+                        w_basis_clean = torch.cat((w_basis_clean, pb_t), dim=0)
             d_tri_W, d_pts_W, d_wts_W = batched_weak_doublet_vjp(
-                wg[wake_faces], points, test_weights, wake_faces, dofs_t, d_W_batch,
-                self_faces=False, face_chunk=fc, target_chunk=tc, device=asm_dev, source_basis=basis,
+                w_tris_clean, points, test_weights, w_dofs_clean, dofs_t, d_Wc_batch,
+                self_faces=False, face_chunk=fc, target_chunk=tc, device=asm_dev, source_basis=w_basis_clean,
             )
-            d_pts_tot = d_pts_A + d_pts_W
-            d_wts_tot = d_wts_A + d_wts_W
+            d_pts_tot = d_pts_tot + d_pts_W
+            d_wts_tot = d_wts_tot + d_wts_W
         else:
             d_tri_W = None
-            d_pts_tot = d_pts_A
-            d_wts_tot = d_wts_A
+
+        if W_soft_leaf is not None and sigma_full is not None:
+            d_Ws_batch = torch.stack(d_Ws_list, dim=0)
+            d_tri_S, d_sig_S, d_pts_S, d_wts_S = batched_weak_source_vjp(
+                mesh["triangles"], sigma_full, points, test_weights, dofs_t, d_Ws_batch,
+                self_faces=True, target_face_offset=0, face_chunk=fc, target_chunk=tc, device=asm_dev,
+            )
+            d_tri_wall_tot = d_tri_wall_tot + d_tri_S
+            d_pts_tot = d_pts_tot + d_pts_S
+            d_wts_tot = d_wts_tot + d_wts_S
+        else:
+            d_sig_S = None
+
         out_xyz, out_wake = [], []
+        inps = (xg, wg) if want_wg else (xg,)
         for k in range(k_rhs):
-            if d_tri_W is not None:
-                outs = (mesh["triangles"], points, test_weights, wg[wake_faces])
-                gouts = (d_tri_A[k], d_pts_tot[k], d_wts_tot[k], d_tri_W[k])
-                inps = (xg, wg) if (include_wake_grad and wg.requires_grad) else (xg,)
-            else:
-                outs = (mesh["triangles"], points, test_weights)
-                gouts = (d_tri_A[k], d_pts_tot[k], d_wts_tot[k])
-                inps = (xg,)
+            outs_k = [mesh["triangles"], points, test_weights]
+            gouts_k = [d_tri_wall_tot[k], d_pts_tot[k], d_wts_tot[k]]
+            if d_tri_W is not None and w_tris_clean is not None:
+                outs_k.append(w_tris_clean)
+                gouts_k.append(d_tri_W[k])
+            if d_sig_S is not None and sigma_full is not None:
+                outs_k.append(sigma_full)
+                gouts_k.append(d_sig_S[k])
             g_pair = torch.autograd.grad(
-                outs, inps, grad_outputs=gouts, retain_graph=(k < k_rhs - 1), allow_unused=True,
+                tuple(outs_k), inps, grad_outputs=tuple(gouts_k), retain_graph=(k < k_rhs - 1), allow_unused=True,
             )
             out_xyz.append(d_xyz_list[k] + (torch.zeros_like(xg) if g_pair[0] is None else g_pair[0]))
-            if include_wake_grad and d_tri_W is not None and wg.requires_grad:
-                out_wake.append(torch.zeros_like(wg) if g_pair[1] is None else g_pair[1])
+            if want_wg:
+                gw_pull = torch.zeros_like(wg) if g_pair[1] is None else g_pair[1]
+                out_wake.append(d_wake_list[k] + gw_pull)
     return torch.stack(out_xyz, dim=0), (torch.stack(out_wake, dim=0) if out_wake else None)
 
 
@@ -1137,8 +1281,7 @@ def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
             None if v is None else torch.as_tensor(v, dtype=xyz.dtype, device=xyz.device)
             for v in disk_inflows
         ]
-    from .p1_wake_collision_w1 import get_w1_partition
-    eff_recompute = True if (recompute is None and get_w1_partition(wing) is not None) else recompute
+    eff_recompute = recompute
     meta = dict(wing=wing, alpha_deg=alpha_deg, include_ideal_drag=include_ideal_drag,
                 include_circulation_lift=include_circulation_lift, ideal_drag=ideal_drag,
                 max_nfev=max_nfev, recompute=eff_recompute, sink=sink,

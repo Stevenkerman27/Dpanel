@@ -866,11 +866,11 @@ def compute_exact_panel_load_gradients(
     sym_fac = 2.0 if is_half_in else 1.0
 
     # 1. Forward solve with detached adjoint context (zero double graph)
-    from ..p1_wake_collision_w1 import get_w1_partition
+    from ..p1_wake_collision_w1 import eval_w1_far_velocity_torch, get_w1_partition
     xyz_in = torch.tensor(model.xyz[:v_in], dtype=torch.float64, device=work_dev)
-    if (forward_state or {}).get("disks") or get_w1_partition(model) is not None:
-        # Powered disks and W1 soft-core wakes carry source/tangential coupling derivatives
-        # handled exactly by _FixedWakeImplicit inside differentiable_exact_panel_outlet.
+    if (forward_state or {}).get("disks"):
+        # Powered disks carry actuator-disk transpiration/slipstream derivatives
+        # handled by _FixedWakeImplicit inside differentiable_exact_panel_outlet.
         with torch.enable_grad():
             xyz_in.requires_grad_(True)
             geom, outlet, info = differentiable_exact_panel_outlet(
@@ -879,14 +879,12 @@ def compute_exact_panel_load_gradients(
                 solve_device=eff_solve_dev, forward_state=forward_state,
                 component_id=component_id, solver_config=scfg)
             loads = integrate_surface_loads(outlet.cp, torch.zeros_like(outlet.u_e), geom, alpha_deg)["loads"][0]
-            if (forward_state or {}).get("disks"):
-                reference = loads.new_tensor([forward_state[k] for k in ("CL", "CD_pressure", "CM_y")])
-                if not torch.allclose(loads.detach(), reference, atol=1e-5, rtol=1e-4):
-                    raise ValueError("Powered gradient solve disagrees with forward airframe loads")
+            reference = loads.new_tensor([forward_state[k] for k in ("CL", "CD_pressure", "CM_y")])
+            if not torch.allclose(loads.detach(), reference, atol=1e-5, rtol=1e-4):
+                raise ValueError("Powered gradient solve disagrees with forward airframe loads")
             gradients = torch.stack([torch.autograd.grad(loads[k], xyz_in, retain_graph=k < 2)[0]
                                      for k in range(3)])
-        extra_meta = {"disk_inflow": "frozen"} if (forward_state or {}).get("disks") else {}
-        return loads.detach().cpu(), gradients.detach().cpu(), dict(info, **extra_meta)
+        return loads.detach().cpu(), gradients.detach().cpu(), dict(info, disk_inflow="frozen")
     with torch.no_grad():
         _, _, info = differentiable_exact_panel_outlet(
             model,
@@ -932,6 +930,36 @@ def compute_exact_panel_load_gradients(
         )
         mk_g = mesh_kernel(xyz_leaf * scale, faces, device=work_dev, dtype=torch.float64)
         u_g = torch.einsum("fkj,fk->fj", mk_g["basis_gradients"], state_leaf[dofs])
+        w1_part_g = get_w1_partition(model_g)
+        if w1_part_g is not None and w1_part_g.n_soft_faces > 0 and model_g.groups:
+            if is_half_in:
+                other_t_exp = torch.as_tensor(
+                    np.flatnonzero(np.abs(model.xyz[:v_in, 1]) > 0.0),
+                    dtype=torch.long,
+                    device=work_dev,
+                )
+                mir_vec_exp = torch.tensor([1.0, -1.0, 1.0], dtype=torch.float64, device=work_dev)
+                xyz_full_exp = torch.cat((xyz_leaf, xyz_leaf[other_t_exp] * mir_vec_exp), dim=0)
+            else:
+                xyz_full_exp = xyz_leaf
+            wake_g_exp = wall_coordinates(model_g, xyz_full_exp * scale)
+            basis_all = torch.block_diag(
+                *(torch.as_tensor(g.gamma_hat, dtype=torch.float64, device=work_dev) for g in model_g.groups)
+            )
+            asm_dev_exp = work_dev if assembly_device is None else torch.device(assembly_device)
+            v_wall_out = eval_w1_far_velocity_torch(
+                w1_part_g,
+                float(model_g.numerical_chord),
+                wake_g_exp.to(device=asm_dev_exp),
+                basis_all.to(device=asm_dev_exp),
+                mk_g["triangles"].to(device=asm_dev_exp),
+                checkpoint_blocks=False,
+            )
+            if v_wall_out is not None:
+                v_wall_out = v_wall_out.to(device=work_dev)
+                gamma_g = state_leaf[model_g.ndof_mu:]
+                v_w1_out = torch.einsum("fig,g->fi", v_wall_out, gamma_g)
+                u_g = u_g + (v_w1_out - (v_w1_out * mk_g["normals"]).sum(-1, keepdim=True) * mk_g["normals"])
         cp_phys = (1.0 - (u_g * u_g).sum(dim=1)) / (beta * beta)
         u_e_phys = _gothert_velocity_to_physical(u_g, geom_l.normals[0], alpha_deg, m_val)
         loads = integrate_surface_loads(cp_phys.unsqueeze(0), torch.zeros_like(u_e_phys).unsqueeze(0), geom_l, alpha_deg)["loads"][0]
