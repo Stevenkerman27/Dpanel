@@ -156,6 +156,7 @@ def build_contour_sizes(
     seam_edges=None,
     flat_coarsen_factor: float = 1.0,
     cavity_vertex_mask=None,
+    thin_aft_vertex_mask=None,
     hausdorff_fraction: float = 0.055,
     volume_curv_weight: float = 1.20,
     grad_slope: float = 0.2,
@@ -174,11 +175,19 @@ def build_contour_sizes(
     area, dual, nf, nv, curvature, _ = _curvature(x, f, edges, interior, i, j)
     h = np.sqrt(area.sum()/(unit_area*goal))
 
-    # Identify sharp wedge vertices (dihedral turn > 95 deg) for Bawin LFS regularization.
+    # Identify sharp wedge vertices (dihedral turn > 95 deg) and sub-panel blunt TE wedges for Bawin LFS regularization.
     sharp_hinge = np.einsum('ij,ij->i', nf[i], nf[j]) < -0.10
     sharp_v = np.zeros(len(x), dtype=bool)
     if np.any(sharp_hinge):
         sharp_v[edges[interior][sharp_hinge].ravel()] = True
+    has_thin_aft = (
+        thin_aft_vertex_mask is not None
+        and len(thin_aft_vertex_mask) == len(x)
+        and bool(np.any(thin_aft_vertex_mask))
+    )
+    if has_thin_aft:
+        sharp_v |= np.asarray(thin_aft_vertex_mask, dtype=bool)
+    if np.any(sharp_v):
         # Dilate 1 ring so adjacent wedge strips do not trigger d_opp -> 0 singularity.
         e_a, e_b = edges.T
         sv1 = sharp_v.copy()
@@ -188,6 +197,9 @@ def build_contour_sizes(
 
     weight = _thickness_weight(x, f, nf, nv, h, edges, sharp_vertex_mask=sharp_v, scale=0.30)
     kh = np.maximum(curvature[:, 0] * h, 0.0)
+    if has_thin_aft:
+        # Sub-panel aft blunt-TE bevels/fillets collapse onto a single 1D TE seam; do not spend LE sagitta budget on them.
+        kh = np.where(np.asarray(thin_aft_vertex_mask, dtype=bool), 0.0, kh)
     curv_inv2 = (kh / (8.0 * float(hausdorff_fraction)) + float(volume_curv_weight) * np.sqrt(kh)) / (h * h)
     lam1 = weight / (h * h) + curv_inv2
     if cavity_vertex_mask is not None and len(cavity_vertex_mask) == len(x) and np.any(cavity_vertex_mask):

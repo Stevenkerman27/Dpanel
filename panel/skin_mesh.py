@@ -2304,19 +2304,19 @@ def _resolve_thin_bases(p, g, h, *, cavity_faces=None):
         cav_mask = np.asarray(cavity_faces, dtype=bool)
         if len(cav_mask) != len(g):
             cav_mask = None
-    for _ in range(8):
+    for _ in range(6):
         tri = p[g]
         a, b, c = tri.transpose(1, 0, 2)
         normal = np.cross(b - a, c - a)
         area2 = np.linalg.norm(normal, axis=1)
         normal /= np.maximum(area2[:, None], 1e-30)
         length = np.linalg.norm(tri - np.roll(tri, -1, axis=1), axis=2)
-        base = (normal[:, 0] > 0.65) & (area2 < 0.24 * h * length.max(1))
+        base = (normal[:, 0] > 0.65) & (area2 < 0.20 * h * length.max(1))
         if cav_mask is not None and len(cav_mask) == len(g):
             base &= ~cav_mask
         banks = np.zeros((len(p), 2), bool)
-        skin_up = (normal[:, 2] > 0.58) & (~cav_mask if cav_mask is not None and len(cav_mask) == len(g) else True)
-        skin_dn = (normal[:, 2] < -0.58) & (~cav_mask if cav_mask is not None and len(cav_mask) == len(g) else True)
+        skin_up = (normal[:, 2] > 0.65) & (~cav_mask if cav_mask is not None and len(cav_mask) == len(g) else True)
+        skin_dn = (normal[:, 2] < -0.65) & (~cav_mask if cav_mask is not None and len(cav_mask) == len(g) else True)
         banks[g[skin_dn], 0] = True
         banks[g[skin_up], 1] = True
         side = banks[:, 1].astype(int) - banks[:, 0].astype(int)
@@ -2331,7 +2331,7 @@ def _resolve_thin_bases(p, g, h, *, cavity_faces=None):
         delta = p[u] - p[v]
         dist = np.linalg.norm(delta, axis=1)
         thickness = 0.5 * np.einsum("ij,ij->i", delta, bank_normal[u] - bank_normal[v])
-        opposing = (side[u] * side[v] == -1) & (bank_normal[u, 0] + bank_normal[v, 0] > 0.02) & (thickness > 0)
+        opposing = (side[u] * side[v] == -1) & (bank_normal[u, 0] + bank_normal[v, 0] > 0.05) & (thickness > 0)
         sharp = banks.all(1)
         isolated = g[base & (sharp[g].sum(1) == 2)]
         extra = np.zeros(len(p), bool)

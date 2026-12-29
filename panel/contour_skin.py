@@ -184,12 +184,73 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
     return xw, fw, cav_faces, cav_verts, reduction, thin_contractions
 
 
-def _contour_charts(x, f, h, hinges, lengths):
+def _thin_sheet_end_faces(
+    ctrs: np.ndarray,
+    nf: np.ndarray,
+    h: float,
+    cav_faces: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Identify streamwise-facing faces sandwiched between opposing thin skins (< 0.48*h).
+
+    Returns ``(thin_end_mask [F], thin_aft_mask [F], nearest_trans_normal [F, 3])``.
+    Thin blunt CAD trailing edges and thin airfoil leading edges lie within ``0.48 * h``
+    of two opposing transverse skins (``dot(n_yz_a, n_yz_b) < -0.42``), whereas broad
+    3D fuselage/nacelle end-caps have diameter ``>= h`` and never span opposing skins
+    inside a single ``0.48 * h`` ball.
+    """
+    from scipy.spatial import cKDTree
+
+    n_f = len(nf)
+    thin_end = np.zeros(n_f, dtype=bool)
+    thin_aft = np.zeros(n_f, dtype=bool)
+    guide_n = np.zeros((n_f, 3), dtype=np.float64)
+    if n_f < 16 or h <= 1e-12:
+        return thin_end, thin_aft, guide_n
+
+    not_cav = ~cav_faces if (cav_faces is not None and len(cav_faces) == n_f) else np.ones(n_f, dtype=bool)
+    nyz = nf[:, 1:3]
+    nyz_len = np.linalg.norm(nyz, axis=1)
+    trans_m = not_cav & (nyz_len > 0.52) & (np.abs(nf[:, 0]) < 0.78)
+    cand_ids = np.flatnonzero(not_cav & (np.abs(nf[:, 0]) > 0.32))
+    if not np.any(trans_m) or len(cand_ids) == 0:
+        return thin_end, thin_aft, guide_n
+
+    tr_ids = np.flatnonzero(trans_m)
+    ctrs_tr = ctrs[tr_ids]
+    nyz_tr = nyz[tr_ids] / np.maximum(nyz_len[tr_ids, None], 1e-30)
+    nf_tr = nf[tr_ids]
+    tree = cKDTree(ctrs_tr)
+    r_ball = 0.48 * float(h)
+    balls = tree.query_ball_point(ctrs[cand_ids], r=r_ball)
+
+    for idx_c, nbrs in zip(cand_ids.tolist(), balls):
+        if len(nbrs) < 2:
+            continue
+        nb = np.asarray(nbrs, dtype=np.int64)
+        u_yz = nyz_tr[nb]
+        dots0 = u_yz @ u_yz[0]
+        i1 = int(np.argmin(dots0))
+        min_dot = float(dots0[i1])
+        if min_dot >= -0.42:
+            min_dot = min(min_dot, float(np.min(u_yz @ u_yz[i1])))
+        if min_dot < -0.42:
+            thin_end[idx_c] = True
+            if float(nf[idx_c, 0]) > 0.32:
+                thin_aft[idx_c] = True
+            d2 = np.sum((ctrs_tr[nb] - ctrs[idx_c]) ** 2, axis=1)
+            q_near = int(nb[int(np.argmin(d2))])
+            guide_n[idx_c] = nf_tr[q_near]
+
+    return thin_end, thin_aft, guide_n
+
+
+def _contour_charts(x, f, h, hinges, lengths, *, cav_faces: np.ndarray | None = None, thin_aft_out: list | None = None):
     """Partition a positive-y skin into bounded-normal-cone macro charts via alpha-expansion.
 
     Uses 4 primary transverse axes (+z, -z, +y, -y) plus bias-penalized (+x, -x) end-cap axes:
       - Horizontal lifting surfaces split cleanly into +z / -z right along the exact LE crest
-        (n_z = 0) and sharp TE;
+        (n_z = 0) and sharp TE (including sub-panel blunt CAD trailing edges, which are barred
+        from forming a separate +x chart and split down their midline into one single 1D TE seam);
       - Vertical tails/fins split cleanly into +y / -y along their exact LE and TE;
       - Cylindrical fuselages and twin booms split into 4 longitudinal 90-deg strips (zero UV
         foldover and bounded chordal curvature);
@@ -198,6 +259,7 @@ def _contour_charts(x, f, h, hinges, lengths):
     Tiny noisy islands are absorbed into adjacent compatible macro charts.
     """
     tri = x[f]
+    ctrs = tri.mean(axis=1)
     normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     area2 = np.linalg.norm(normal, axis=1)
     nf = normal / np.maximum(area2[:, None], 1e-30)
@@ -206,6 +268,12 @@ def _contour_charts(x, f, h, hinges, lengths):
     n_f = len(f)
 
     aff = nf @ _CONE_AXES.T - _CONE_BIAS[None, :]  # [F, 6]
+    thin_end, thin_aft, guide_n = _thin_sheet_end_faces(ctrs, nf, h, cav_faces=cav_faces)
+    if thin_aft_out is not None:
+        thin_aft_out.append(thin_aft)
+    if np.any(thin_end):
+        aff[thin_end, 4:6] = -2.0
+        aff[thin_end, :4] += 0.35 * (guide_n[thin_end] @ _CONE_AXES[:4].T)
     part_top2 = np.partition(aff, -2, axis=1)
     margin = np.maximum(0.0, part_top2[:, -1] - part_top2[:, -2])
 
@@ -445,15 +513,7 @@ def _polish_contour_slivers(
     signature,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Eliminate artificial chart-seam acute/obtuse slivers while preserving topology and convex volume."""
-    from .skin_mesh import (
-        _REMESH_LOCK,
-        _finish_half,
-        _gpu_reproject_vertices_guarded,
-        _has_self_intersections,
-        _resolve_thin_bases,
-        enclosed_cavity_face_mask,
-        topology,
-    )
+    from .skin_mesh import _REMESH_LOCK, _finish_half, _gpu_reproject_vertices_guarded, _has_self_intersections, topology
     from .universal_mesher import _collapse_half_slivers_safe, _eliminate_obtuse_half_slivers
 
     def _clean_half(px: np.ndarray, gx: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
@@ -467,30 +527,6 @@ def _polish_contour_slivers(
             return px2, gx2
         except ValueError:
             return None
-
-    def _collapse_post_gmsh_thin_bases(px: np.ndarray, gx: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        if len(gx) == 0:
-            return px, gx
-        tri_b = px[gx]
-        av_b = np.cross(tri_b[:, 1] - tri_b[:, 0], tri_b[:, 2] - tri_b[:, 0])
-        ar2_b = np.linalg.norm(av_b, axis=1)
-        ln_b = np.linalg.norm(tri_b - np.roll(tri_b, -1, axis=1), axis=2)
-        cand_b = (av_b[:, 0] / np.maximum(ar2_b, 1e-30) > 0.65) & (ar2_b < 0.30 * h * ln_b.max(1))
-        if not np.any(cand_b):
-            return px, gx
-        bv = np.zeros(len(px), dtype=bool)
-        bv[gx[cand_b].ravel()] = True
-        qf = np.flatnonzero(np.any(bv[gx], axis=1))
-        cav_m = enclosed_cavity_face_mask(px, gx, face_ids=qf, is_half=True)
-        try:
-            pt, gt = _resolve_thin_bases(px, gx, h, cavity_faces=cav_m)
-            if len(pt) < len(px):
-                cleaned = _clean_half(pt, gt)
-                if cleaned is not None:
-                    return cleaned
-        except ValueError:
-            pass
-        return px, gx
 
     y_max_ref = float(x_ref[:, 1].max())
     tip_ref_pt = x_ref[int(np.argmax(x_ref[:, 1]))].copy()
@@ -514,7 +550,6 @@ def _polish_contour_slivers(
         p0, g0 = _finish_half(p, g, h)
     else:
         p0, g0 = base0
-    p0, g0 = _collapse_post_gmsh_thin_bases(p0, g0)
     yt = 1e-8 * h
 
     p1, g1 = _collapse_half_slivers_safe(
@@ -566,18 +601,22 @@ def remesh_contour_skin(
     start = perf_counter()
 
     area_ref, vol_ref = _measures(x, f)
-    xw, fw, _cav_f, cav_v, reduction, thin_contractions = _prepare_work_skin(x, f, field_target, signature)
+    xw, fw, cav_f, cav_v, reduction, thin_contractions = _prepare_work_skin(x, f, field_target, signature)
 
     hinges = _hinges(fw)
     edges = hinges[0]
     lengths = np.linalg.norm(xw[edges[:, 1]] - xw[edges[:, 0]], axis=1)
     h_init = math.sqrt(float(area_ref.sum()) / ((math.sqrt(3.0) / 4.0) * field_target))
-    n_charts, chart = _contour_charts(xw, fw, h_init, hinges, lengths)
+    thin_aft_holder: list[np.ndarray] = []
+    n_charts, chart = _contour_charts(xw, fw, h_init, hinges, lengths, cav_faces=cav_f, thin_aft_out=thin_aft_holder)
     seam_edges = _chart_seam_edges(fw, hinges, chart)
+    thin_aft_v = np.zeros(len(xw), dtype=bool)
+    if thin_aft_holder and np.any(thin_aft_holder[0]):
+        thin_aft_v[fw[thin_aft_holder[0]].ravel()] = True
 
     eff_flat = 1.0 if flat_coarsen_factor is None else max(float(flat_coarsen_factor), 1.0)
     # Only pass optional keyword arguments when non-default so monkeypatched 5-arg callables in unit tests stay compatible.
-    if eff_flat > 1.001 or np.any(cav_v) or n_charts > 3:
+    if eff_flat > 1.001 or np.any(cav_v) or np.any(thin_aft_v) or n_charts > 3:
         try:
             size, h, complexity = build_contour_sizes(
                 xw,
@@ -588,6 +627,7 @@ def remesh_contour_skin(
                 seam_edges=seam_edges,
                 flat_coarsen_factor=eff_flat,
                 cavity_vertex_mask=cav_v if np.any(cav_v) else None,
+                thin_aft_vertex_mask=thin_aft_v if np.any(thin_aft_v) else None,
             )
         except TypeError:
             size, h, complexity = build_contour_sizes(xw, fw, field_target, hinges, lengths)

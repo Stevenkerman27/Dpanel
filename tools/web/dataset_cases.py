@@ -183,6 +183,7 @@ def _load_freeass_cache_payload(
         "overlay = extract_wake_display_overlay(final_cm, is_fixed=(wake_mode_used == 'fixed'))\n"
         "wake_verts = overlay['wake_vertices']\n"
         "wake_faces = [[int(v) + int(len(xyz_h)) for v in tri] for tri in overlay['wake_faces']]\n"
+        "soft_wake = overlay.get('soft_wake') or []\n"
         "trailing_edges = overlay['trailing_edges']\n"
         "hist_rows = [_format_history_row(r) for r in (res.get('history') or [])] if wake_mode_used == 'free_filament' else None\n"
         "group_rows = _format_group_rows(res)\n"
@@ -202,6 +203,7 @@ def _load_freeass_cache_payload(
         "    faces=faces_h.tolist(),\n"
         "    wake_vertices=wake_verts,\n"
         "    wake_faces=wake_faces,\n"
+        "    soft_wake=soft_wake,\n"
         "    trailing_edges=trailing_edges,\n"
         "    wake_panels=int(len(wake_faces)),\n"
         "    reference_area=float(spec['reference_area']),\n"
@@ -306,6 +308,7 @@ def _load_freeass_case_record(
     faces = payload["faces"]
     wake_verts = list(payload.get("wake_vertices") or [])
     wake_faces = list(payload.get("wake_faces") or [])
+    soft_wake = list(payload.get("soft_wake") or [])
     te_lines = list(payload.get("trailing_edges") or [])
     combined_coords = coords + wake_verts
     cp_vals = payload["cp"][: len(faces)]
@@ -342,6 +345,7 @@ def _load_freeass_case_record(
         coordinates=combined_coords,
         faces=faces,
         wake_faces=wake_faces,
+        soft_wake=soft_wake,
         trailing_edges=te_lines,
         mirror=False,
         half_model=True,
@@ -353,6 +357,7 @@ def _load_freeass_case_record(
         vertices=combined_coords,
         faces=faces,
         wake_faces=wake_faces,
+        soft_wake=soft_wake,
         trailing_edges=te_lines,
         chord=ref_chord,
         mirror=False,
@@ -786,6 +791,7 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
     faces = mesh_raw["faces"]
     wake_verts = list(mesh_raw.get("wake_vertices") or [])
     raw_wf = list(mesh_raw.get("wake_faces") or [])
+    soft_wf = list(mesh_raw.get("soft_wake") or [])
     offset_wf = [[int(v) + len(coords) for v in tri] for tri in raw_wf]
     combined_coords = coords + wake_verts
     te_lines = list(mesh_raw.get("trailing_edges") or [])
@@ -798,6 +804,7 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
         coordinates=combined_coords,
         faces=faces,
         wake_faces=offset_wf,
+        soft_wake=soft_wf,
         trailing_edges=te_lines,
         mirror=False,
         half_model=True,
@@ -809,6 +816,7 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
         vertices=combined_coords,
         faces=faces,
         wake_faces=offset_wf,
+        soft_wake=soft_wf,
         trailing_edges=te_lines,
         mirror=False,
         half_model=True,

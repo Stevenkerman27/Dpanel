@@ -195,6 +195,7 @@ def evaluate(payload, native, st, heads, proxies, t0):
     else:
         payload["mesh"]["wake_vertices"] = overlay["wake_vertices"]
         payload["mesh"]["wake_faces"] = overlay["wake_faces"]
+        payload["mesh"]["soft_wake"] = overlay.get("soft_wake") or []
         payload["mesh"]["trailing_edges"] = overlay["trailing_edges"]
         ci.update(
             free_wake_status="fixed_completed",

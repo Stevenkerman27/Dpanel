@@ -204,6 +204,7 @@
       vertices: baseField.vertices,
       faces: baseField.faces,
       wake: baseField.wake_faces || [],
+      softWake: baseField.soft_wake || [],
       trailingEdges: baseField.trailing_edges || [],
       mode: 'quad_compare',
       quadKey: viewMode,
@@ -366,6 +367,7 @@
             mirror: Boolean(scene.mirror),
             sensitivity: Boolean(opts.signed),
             wake: opts.showWake ? (scene.wake || []) : [],
+            softWake: opts.showWake ? (scene.softWake || []) : [],
             trailingEdges: opts.showWake ? (scene.trailingEdges || []) : [],
           }
         : {
@@ -375,6 +377,7 @@
             mirror: Boolean(scene.mirror),
             sensitivity: false,
             wake: opts.showWake ? (scene.wake || []) : [],
+            softWake: opts.showWake ? (scene.softWake || []) : [],
             trailingEdges: opts.showWake ? (scene.trailingEdges || []) : [],
           };
       deps.renderScene(sc, halfW, halfH, {

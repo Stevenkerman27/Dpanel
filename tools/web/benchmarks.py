@@ -1791,6 +1791,7 @@ def _solve_benchmark_track_live(
         vertices=w_xyz + wake_verts,
         faces=w_faces,
         wake_faces=wake_faces,
+        soft_wake=overlay.get("soft_wake") or [],
         trailing_edges=overlay["trailing_edges"],
         cp=[round(float(v), 5) for v in cp_arr],
         mirror=False,

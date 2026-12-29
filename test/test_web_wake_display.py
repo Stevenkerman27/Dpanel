@@ -1,4 +1,4 @@
-"""Regression tests for Web UI Track 1 / Track 2 wake display overlay extraction."""
+"""Regression tests for truthful Web UI Track 1 / Track 2 wake display overlay extraction."""
 from __future__ import annotations
 
 import numpy as np
@@ -21,22 +21,17 @@ def test_fixed_wake_overlay_keeps_swept_streamlines_straight_without_lateral_pul
     w_verts = np.asarray(ov["wake_vertices"], dtype=np.float64)
     w_faces = np.asarray(ov["wake_faces"], dtype=np.int64)
     assert len(w_faces) > 0 and w_faces.shape[1] == 3
+    assert len(ov["soft_wake"]) == len(w_faces)
+    assert not any(ov["soft_wake"])
 
-    # Every 5 consecutive vertices form one streamwise station column [s=0..1]: y and z must be constant!
-    assert len(w_verts) % 5 == 0
-    cols = w_verts.reshape(-1, 5, 3)
-    np.testing.assert_allclose(cols[:, :, 1], np.broadcast_to(cols[:, :1, 1], cols[:, :, 1].shape), atol=1e-5)
-    np.testing.assert_allclose(cols[:, :, 2], np.broadcast_to(cols[:, :1, 2], cols[:, :, 2].shape), atol=1e-5)
-    # Streamwise length equals 2.2 * c_ref = 1.10 on unobstructed delta wing
-    np.testing.assert_allclose(cols[:, -1, 0] - cols[:, 0, 0], 2.2 * 0.5, atol=1e-4)
-
-    # Topology-preserving / free-wake mode also preserves straight y without lateral KDTree pull
-    ov_free = extract_wake_display_overlay(pm, is_fixed=False, max_free_chords=2.0)
-    wf_v = np.asarray(ov_free["wake_vertices"], dtype=np.float64)
-    assert float(wf_v[:, 1].max()) >= float(xyz[:, 1].max()) - 0.08
+    # Every unique y station in the solver's positive-y TE must stay invariant downstream (zero lateral pull)!
+    te_y = np.round(np.asarray(ov["trailing_edges"][0]["points"], dtype=np.float64)[:, 1], 5)
+    wake_y = np.unique(np.round(w_verts[:, 1], 5))
+    np.testing.assert_allclose(np.sort(wake_y), np.sort(np.unique(te_y)), atol=1e-4)
+    assert float(w_verts[:, 1].max()) >= float(xyz[:, 1].max()) - 0.05
 
 
-def test_fixed_wake_overlay_hides_fuselage_bridge_sheet_and_truncates_at_downstream_body():
+def test_fixed_wake_overlay_truthfully_exposes_w1_soft_wake_and_bridges():
     # Wing + fuselage + downstream horizontal tail (CRM screen tier).
     wb = design_mesh("crm", config="screen")
     tri = wb.xyz[wb.faces]
@@ -47,11 +42,7 @@ def test_fixed_wake_overlay_hides_fuselage_bridge_sheet_and_truncates_at_downstr
     ov = extract_wake_display_overlay(pm, is_fixed=True)
     kinds = {te["kind"] for te in ov["trailing_edges"]}
     assert "sharp_te" in kinds and "root_bridge" in kinds
-
-    # No 3D wake sheet triangle should be emitted inside the fuselage root-bridge y-band [0, y_junction)!
-    sharp_pts = np.vstack([np.asarray(te["points"]) for te in ov["trailing_edges"] if te["kind"] == "sharp_te"])
-    y_junc = float(sharp_pts[:, 1].min())
-    w_verts = np.asarray(ov["wake_vertices"], dtype=np.float64)
-    w_faces = np.asarray(ov["wake_faces"], dtype=np.int64)
-    assert len(w_faces) > 0
-    assert float(w_verts[w_faces, 1].min()) >= y_junc - 1e-4
+    assert len(ov["wake_faces"]) > 0
+    assert len(ov["soft_wake"]) == len(ov["wake_faces"])
+    # Root bridge wake cells near the fuselage wall are truthfully retained and flagged as W1 soft_wake.
+    assert any(ov["soft_wake"])

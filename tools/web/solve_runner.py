@@ -49,6 +49,7 @@ def _full_field(model, cp, refinement=None, *, is_fixed=True):
         faces=model.faces.tolist(),
         cp=cp.tolist(),
         wake_faces=wakes,
+        soft_wake=overlay.get("soft_wake") or [],
         trailing_edges=overlay["trailing_edges"],
         mirror=False,
         chord=model.reference_chord,

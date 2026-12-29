@@ -783,6 +783,7 @@ function toHalfModelScene(scene) {
   const pick = (arr) => (Array.isArray(arr) && arr.length === faces.length ? keepIdx.map((k) => arr[k]) : arr);
   let halfWake = scene.wake;
   let halfRefinedWake = scene.refinedWake;
+  let halfSoftWake = scene.softWake;
   if (Array.isArray(scene.wake) && scene.wake.length) {
     const wFaces = [];
     const wIdx = [];
@@ -799,6 +800,9 @@ function toHalfModelScene(scene) {
     if (Array.isArray(scene.refinedWake) && scene.refinedWake.length === scene.wake.length) {
       halfRefinedWake = wIdx.map((k) => scene.refinedWake[k]);
     }
+    if (Array.isArray(scene.softWake) && scene.softWake.length === scene.wake.length) {
+      halfSoftWake = wIdx.map((k) => scene.softWake[k]);
+    }
   }
   return {
     ...scene,
@@ -811,6 +815,7 @@ function toHalfModelScene(scene) {
     errArr: pick(scene.errArr),
     wake: halfWake,
     refinedWake: halfRefinedWake,
+    softWake: halfSoftWake,
     trailingEdges: Array.isArray(scene.trailingEdges)
       ? scene.trailingEdges
           .map((te) => ({
@@ -833,6 +838,7 @@ function sceneMesh() {
   if (!state.mesh) return null;
   return toHalfModelScene({ vertices: state.mesh.coordinates, faces: state.mesh.faces,
            wake: state.mesh.wake_faces || [],
+           softWake: state.mesh.soft_wake || [],
            trailingEdges: state.mesh.trailing_edges || [],
            mode: 'mesh', mirror: false, fitFacesOnly: true });
 }
@@ -1330,6 +1336,7 @@ function sceneField() {
         vertices: field.vertices,
         faces: field.faces,
         wake: field.wake_faces || [],
+        softWake: field.soft_wake || [],
         trailingEdges: field.trailing_edges || [],
         mode: 'mesh',
         mirror: false,
@@ -1345,6 +1352,7 @@ function sceneField() {
       isCf: false,
       fieldKey: 'cp_rans_true',
       wake: field.wake_faces || [],
+      softWake: field.soft_wake || [],
       trailingEdges: field.trailing_edges || [],
       mode: 'cp',
       mirror: false,
@@ -1375,6 +1383,7 @@ function sceneField() {
     refined: key === 'cp' && field.refined,
     refinedWake: key === 'cp' && field.refined_wake,
     wake: showWakeOnSingle ? (field.wake_faces || []) : [],
+    softWake: showWakeOnSingle ? (field.soft_wake || []) : [],
     trailingEdges: showWakeOnSingle ? (field.trailing_edges || []) : [],
     mode: 'cp',
     mirror: false,
@@ -2801,14 +2810,15 @@ function renderScene(scene, width, height, targetOptions) {
     const pts = item.face.map((index) => toScreen(projected[item.offset + index]));
     if (item.isWake) {
       const isRef = Boolean(scene.refinedWake?.[item.index]);
+      const isSoft = Boolean(scene.softWake?.[item.index]);
       target.beginPath();
       target.moveTo(pts[0][0], pts[0][1]);
       for (let k = 1; k < pts.length; k += 1) target.lineTo(pts[k][0], pts[k][1]);
       target.closePath();
-      target.fillStyle = 'rgba(72, 187, 255, 0.17)';
+      target.fillStyle = isSoft ? 'rgba(148, 163, 255, 0.06)' : 'rgba(72, 187, 255, 0.17)';
       target.fill();
-      target.strokeStyle = isRef ? '#ed16a8' : 'rgba(96, 205, 255, 0.52)';
-      target.lineWidth = isRef ? 1 : 0.65;
+      target.strokeStyle = isRef ? '#ed16a8' : (isSoft ? 'rgba(148, 163, 255, 0.22)' : 'rgba(96, 205, 255, 0.50)');
+      target.lineWidth = isRef ? 1 : (isSoft ? 0.5 : 0.65);
       if (isRef || item.skipEdge < 0) {
         target.stroke();
       } else {
