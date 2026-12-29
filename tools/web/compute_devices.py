@@ -16,6 +16,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -93,26 +94,52 @@ def short_device_label(device_id: str | None = None, *, gpu_name: str | None = N
     return raw
 
 
+_CUDA_PROBE_SCRIPT = (
+    "import json, torch\n"
+    "info = {'available': False, 'name': None, 'total_mib': 0, 'free_mib': 0}\n"
+    "if torch.cuda.is_available():\n"
+    "    props = torch.cuda.get_device_properties(0)\n"
+    "    free_b, total_b = torch.cuda.mem_get_info(0)\n"
+    "    info = {'available': True, 'name': props.name, "
+    "'total_mib': int(total_b // (1024 * 1024)), 'free_mib': int(free_b // (1024 * 1024))}\n"
+    "print(json.dumps(info))\n"
+)
+
+
 def _probe_local_cuda() -> dict:
+    """Probe local CUDA in a short-lived subprocess so the HTTP server never imports torch."""
     global _LOCAL_GPU_CACHE
-    if _LOCAL_GPU_CACHE is not None:
-        return _LOCAL_GPU_CACHE
+    with _CACHE_LOCK:
+        if _LOCAL_GPU_CACHE is not None:
+            return _LOCAL_GPU_CACHE
     info = dict(available=False, name=None, total_mib=0, free_mib=0)
     try:
-        import torch
-
-        if torch.cuda.is_available():
-            props = torch.cuda.get_device_properties(0)
-            free_b, total_b = torch.cuda.mem_get_info(0)
-            info = dict(
-                available=True,
-                name=props.name,
-                total_mib=int(total_b // (1024 * 1024)),
-                free_mib=int(free_b // (1024 * 1024)),
-            )
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", _CUDA_PROBE_SCRIPT],
+            cwd=str(ROOT),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            check=False,
+        )
+        if proc.returncode == 0:
+            lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+            if lines:
+                parsed = json.loads(lines[-1])
+                if isinstance(parsed, dict):
+                    info = dict(
+                        available=bool(parsed.get("available")),
+                        name=parsed.get("name"),
+                        total_mib=int(parsed.get("total_mib") or 0),
+                        free_mib=int(parsed.get("free_mib") or 0),
+                    )
     except Exception:  # noqa: BLE001
         pass
-    _LOCAL_GPU_CACHE = info
+    with _CACHE_LOCK:
+        _LOCAL_GPU_CACHE = info
     return info
 
 

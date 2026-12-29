@@ -1452,40 +1452,41 @@ def _load_tier_or_amr_result(bench_id: str, store: Any | None, design_doc: dict 
     return result, logs
 
 
-def _load_prop_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: Any | None) -> tuple[dict, list[str]]:
+def _expanded_disk_dicts(raw_list: list[dict], prop_row: dict | None = None) -> list[dict]:
     from panel.actuator_disk import ActuatorDisk, expand_disks
 
+    summary_by_name = {
+        (str(row.get("name", "")), bool(row.get("is_mirror", False))): row
+        for row in ((prop_row or {}).get("disks") or [])
+    }
+    primary_summary = {
+        str(row.get("name", "")): row
+        for row in ((prop_row or {}).get("disks") or [])
+        if not row.get("is_mirror", False)
+    }
+    out = []
+    for d, is_m, _ in expand_disks([ActuatorDisk.from_dict(x) for x in raw_list], symmetry=False):
+        row = d.to_dict()
+        row["is_mirror"] = bool(is_m)
+        # Match archived propulsion telemetry (CT/J_eff/u_axial_in) while preserving full disk geometry.
+        src = summary_by_name.get((d.name, bool(is_m)))
+        if src is None:
+            base_name = d.name[:-7] if (is_m and d.name.endswith("_mirror")) else d.name
+            src = primary_summary.get(base_name) or next(
+                (v for k, v in primary_summary.items() if base_name.startswith(k) or k.startswith(base_name)),
+                None,
+            )
+        if src:
+            for k in ("CT", "CP", "J", "J_eff", "u_axial_in", "w_axial_mean"):
+                if src.get(k) is not None:
+                    row[k] = src[k]
+        out.append(row)
+    return out
+
+
+def _load_prop_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: Any | None) -> tuple[dict, list[str]]:
     wall = dict(vertices=np.asarray(mesh.xyz, float).tolist(), faces=np.asarray(mesh.faces, int).tolist())
     default_disks = meta.get("default_disks") or []
-
-    def _expanded_disk_dicts(raw_list: list[dict], prop_row: dict | None = None) -> list[dict]:
-        summary_by_name = {
-            (str(row.get("name", "")), bool(row.get("is_mirror", False))): row
-            for row in ((prop_row or {}).get("disks") or [])
-        }
-        primary_summary = {
-            str(row.get("name", "")): row
-            for row in ((prop_row or {}).get("disks") or [])
-            if not row.get("is_mirror", False)
-        }
-        out = []
-        for d, is_m, _ in expand_disks([ActuatorDisk.from_dict(x) for x in raw_list], symmetry=False):
-            row = d.to_dict()
-            row["is_mirror"] = bool(is_m)
-            # Match archived propulsion telemetry (CT/J_eff/u_axial_in) while preserving full disk geometry.
-            src = summary_by_name.get((d.name, bool(is_m)))
-            if src is None:
-                base_name = d.name[:-7] if (is_m and d.name.endswith("_mirror")) else d.name
-                src = primary_summary.get(base_name) or next(
-                    (v for k, v in primary_summary.items() if base_name.startswith(k) or k.startswith(base_name)),
-                    None,
-                )
-            if src:
-                for k in ("CT", "CP", "J", "J_eff", "u_axial_in", "w_axial_mean"):
-                    if src.get(k) is not None:
-                        row[k] = src[k]
-            out.append(row)
-        return out
 
     def _enrich_propulsion(prop_row: dict | None, raw_list: list[dict]) -> dict | None:
         if not prop_row:
@@ -1697,6 +1698,58 @@ def _load_prop_result(bench_id: str, mesh: MultiLiftingMesh, meta: dict, store: 
 TRACK_CACHE_DIR = ROOT / "runs" / "web" / "benchmark_track_cache"
 
 
+_RANS_TAG_CACHE: dict[str, tuple[tuple, str]] = {}
+
+
+def _fast_rans_checkpoint_tag(models_root: Path | None = None) -> str:
+    """Resolve latest RANS head tag without importing torch into the HTTP server."""
+    import subprocess
+    import sys
+
+    root = (ROOT / "models" / "rans_head") if models_root is None else Path(models_root)
+    if not root.is_dir():
+        return "none"
+    sig = tuple(
+        sorted(
+            (str(p.relative_to(root)), st.st_mtime_ns, st.st_size)
+            for p in root.rglob("best.pt")
+            if (st := p.stat()) is not None
+        )
+    )
+    if not sig:
+        return "none"
+    cache_key = str(root.resolve())
+    cached = _RANS_TAG_CACHE.get(cache_key)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    script = (
+        "from pathlib import Path; "
+        "from tools.neural.sample_dataset_case import latest_rans_checkpoint_tag; "
+        f"print(latest_rans_checkpoint_tag(Path({str(root)!r})))"
+    )
+    tag = "none"
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", script],
+            cwd=str(ROOT),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode == 0:
+            lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+            if lines:
+                tag = lines[-1]
+    except Exception:  # noqa: BLE001
+        tag = "none"
+    _RANS_TAG_CACHE[cache_key] = (sig, tag)
+    return tag
+
+
 def _solve_benchmark_track_live(
     bench_id: str,
     mesh: MultiLiftingMesh,
@@ -1706,140 +1759,56 @@ def _solve_benchmark_track_live(
     alpha_deg: float,
     mach: float,
 ) -> dict:
-    """Solve (with persistent cache) Track 1 fixed wake (+RANS head) or Track 2 free wake on a benchmark."""
-    import torch
-    from panel.neural import (
-        load_dpanel_solver_config,
-        panel_state_acceptance,
-        preferred_solve_device,
-        solve_exact_panel_outlet,
-    )
-    from tools.neural.sample_dataset_case import latest_rans_checkpoint_tag, predict_rans_head_on_surface
-    from tools.web.solve_runner import _format_group_rows, _format_history_row
+    """Solve (with persistent cache) Track 1/2 in a short-lived subprocess."""
+    import subprocess
+    import sys
+    import tempfile
+    from panel.solver_config import load_dpanel_solver_config
 
     scfg = load_dpanel_solver_config()
     solver_fp = scfg.fingerprint()
     has_disks = bool(meta.get("default_disks"))
-    ckpt_tag = latest_rans_checkpoint_tag() if (track == "track1" and not has_disks) else "none"
+    ckpt_tag = _fast_rans_checkpoint_tag() if (track == "track1" and not has_disks) else "none"
     cache_path = TRACK_CACHE_DIR / f"{bench_id}_{track}_{solver_fp}_{ckpt_tag}.json"
     if cache_path.is_file():
         return json.loads(cache_path.read_text(encoding="utf-8"))
 
-    wake_mode = "fixed" if track == "track1" else "free_filament"
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
-    solve_dev = preferred_solve_device(dev)
-    if has_disks:
-        from panel.actuator_disk import coerce_disks
-        disks = coerce_disks(meta["default_disks"])
-        if track == "track1":
-            from panel.p1_lifting_g2 import solve_multi
-            final_mesh = mesh
-            state = solve_multi(
-                mesh, float(alpha_deg), kutta="pressure", mach=float(mach),
-                disks=disks, assembly_device=dev, device=solve_dev,
-            )
-        else:
-            from panel.p1_filament_free_wake import solve_filament_free_wake
-            fw_res = solve_filament_free_wake(
-                mesh, float(alpha_deg), iterations=scfg.free_wake.iterations, relaxation=0.4,
-                stop_at_engineering=True, intersection_guard=True,
-                assembly_device=dev, solve_device=solve_dev, disks=disks, mach=float(mach),
-            )
-            final_mesh = fw_res["mesh"]
-            state = dict(fw_res["state"])
-            state["converged"] = bool(fw_res["converged"])
-            state["free_wake_iterations"] = int(fw_res["iterations"])
-            state["free_wake_status"] = fw_res["status"]
-            state["history"] = fw_res.get("history")
-            state["balance_diagnostics"] = fw_res.get("balance_diagnostics")
-            state["physical_equilibrium"] = fw_res.get("physical_equilibrium")
-        cp_arr = np.asarray(state["cp"], dtype=np.float64)
-        conv, status, _ = panel_state_acceptance(state, wake_mode)
-    else:
-        final_mesh, state, _, outlet = solve_exact_panel_outlet(
-            mesh,
-            float(alpha_deg),
-            mach=float(mach),
-            wake_mode=wake_mode,
-            compute_l2_diagnostics=False,
-            assembly_device=dev,
-            solve_device=solve_dev,
-            solver_config=scfg,
-        )
-        conv, status, _ = panel_state_acceptance(state, wake_mode)
-        cp_arr = outlet.cp[0].detach().cpu().numpy()
-    state_cp = dict(state, cp=cp_arr)
-
-    cdi_val = float(state.get("CDi", 0.0) or 0.0)
-    if track == "track1" and cdi_val == 0.0 and final_mesh.groups:
-        try:
-            from panel.p1_lifting_g2 import wake_trefftz_drag
-            cdi_val = sum(float(wake_trefftz_drag(final_mesh, state["gamma"], float(alpha_deg), g.name)["CDi"]) for g in final_mesh.groups)
-        except Exception:
-            pass
-
-    from tools.web.wake_display import extract_wake_display_overlay
-
-    w_xyz = np.asarray(final_mesh.xyz, float).tolist()
-    w_faces = np.asarray(final_mesh.faces, int).tolist()
-    overlay = extract_wake_display_overlay(final_mesh, is_fixed=(track == "track1"))
-    wake_verts = overlay["wake_vertices"]
-    v_base = len(w_xyz)
-    wake_faces = [[int(v) + v_base for v in tri] for tri in overlay["wake_faces"]]
-
-    field_dict: dict[str, Any] = dict(
-        vertices=w_xyz + wake_verts,
-        faces=w_faces,
-        wake_faces=wake_faces,
-        soft_wake=overlay.get("soft_wake") or [],
-        trailing_edges=overlay["trailing_edges"],
-        cp=[round(float(v), 5) for v in cp_arr],
-        mirror=False,
-        chord=float(final_mesh.reference_chord),
-    )
-    if has_disks:
-        field_dict["disks"] = _expanded_disk_dicts(meta["default_disks"])
-    rans_pred = None
-    if track == "track1" and not has_disks and conv:
-        rans_pred = predict_rans_head_on_surface(
-            final_mesh, state_cp, float(alpha_deg), mach=float(mach), reynolds=3.0e6
-        )
-        if rans_pred:
-            field_dict["cp_rans_head"] = rans_pred["cp_rans_head"][: len(w_faces)]
-            field_dict["cp_delta"] = rans_pred["cp_delta"][: len(w_faces)]
-            field_dict["cf_head"] = rans_pred["cf_head"][: len(w_faces)]
-
-    payload = dict(
-        active_track=track,
-        wake_mode=wake_mode,
-        solver_fingerprint=solver_fp,
-        solver_version=scfg.solver_code_version,
-        CL=float(state["CL"]),
-        CL_gamma=(None if state.get("CL_gamma") is None else float(state["CL_gamma"])),
-        CD_pressure=float(state.get("CD_pressure", 0.0)),
-        CD_trefftz=cdi_val,
-        CM_y=float(state.get("CM_y", 0.0)),
-        converged=bool(conv),
-        status=str(status),
-        iterations=(int(state.get("free_wake_iterations", 0)) if wake_mode == "free_filament" else None),
-        panels=int(len(w_faces)),
-        wake_panels=int(len(wake_faces)),
-        history=([_format_history_row(r) for r in (state.get("history") or [])] if wake_mode == "free_filament" else None),
-        group_rows=_format_group_rows(state),
-        balance_diagnostics=state.get("balance_diagnostics"),
-        physical_equilibrium=state.get("physical_equilibrium"),
-        propulsion=state.get("propulsion"),
-        field=field_dict,
-        rans_pred=rans_pred,
-    )
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(json.dumps(payload), encoding="utf-8")
-    return payload
+    TRACK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="track_worker_", dir=TRACK_CACHE_DIR) as tmp:
+        out_path = Path(tmp) / "result.json"
+        log_path = Path(tmp) / "worker.log"
+        cmd = [
+            sys.executable, "-B", "-m", "tools.web.benchmark_track_worker",
+            "--bench-id", str(bench_id),
+            "--track", str(track),
+            "--alpha-deg", repr(float(alpha_deg)),
+            "--mach", repr(float(mach)),
+            "--cache-path", str(cache_path),
+            "--out", str(out_path),
+        ]
+        with log_path.open("w", encoding="utf-8", errors="replace") as fh:
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=str(ROOT),
+                    stdin=subprocess.DEVNULL,
+                    stdout=fh,
+                    stderr=subprocess.STDOUT,
+                    timeout=300,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(f"基准实时求解超时 ({bench_id}, {track}, >300s)") from exc
+        if proc.returncode != 0 or not out_path.is_file():
+            tail = log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+            msg = " | ".join(tail[-6:]) if tail else f"exit {proc.returncode}"
+            raise RuntimeError(f"基准实时求解失败 ({bench_id}, {track}): {msg}")
+        return json.loads(out_path.read_text(encoding="utf-8"))
 
 
 def load_benchmark_record(bench_id: str, *, track: str | None = None) -> tuple[MultiLiftingMesh, dict, dict, dict, list[str]]:
     """Return (mesh, meta, surface_dict, result_dict, logs) for a preset benchmark."""
-    from panel.neural import load_dpanel_solver_config
+    from panel.solver_config import load_dpanel_solver_config
 
     if track is not None and track not in ("track1", "track2"):
         raise ValueError(f"未知的求解路径 track={track!r}")
@@ -1876,9 +1845,8 @@ def load_benchmark_record(bench_id: str, *, track: str | None = None) -> tuple[M
     result["solver_fingerprint"] = scfg.fingerprint()
 
     if track is not None:
-        from tools.neural.sample_dataset_case import latest_rans_checkpoint_tag
         need_live = (eff_track != default_track) or (
-            eff_track == "track1" and not meta.get("default_disks") and latest_rans_checkpoint_tag() != "none"
+            eff_track == "track1" and not meta.get("default_disks") and _fast_rans_checkpoint_tag() != "none"
         )
         if need_live:
             alpha_val = float(result.get("alpha", meta.get("default_alpha", 4.0) if not isinstance(meta.get("default_alpha"), str) else 4.0))

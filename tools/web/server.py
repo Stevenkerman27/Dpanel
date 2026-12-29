@@ -7,10 +7,18 @@ The server only shells into the repository's own modules; it never writes outsid
 """
 from __future__ import annotations
 
-import argparse
-import json
 import os
+
+# Prevent OpenBLAS/MKL/OMP from committing gigabytes of per-core thread arenas
+# inside the lightweight HTTP server process; heavy solves run in subprocesses.
+for _blas_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_blas_var, "1")
+
+import argparse
+from collections import OrderedDict
+import json
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,7 +37,8 @@ from . import pipeline
 HERE = Path(__file__).resolve().parent
 STATIC = HERE / "static"
 MESH_STUDY = HERE.parents[1] / "runs" / "studies" / "unified_mesh"
-JOBS = {}
+MAX_CACHED_JOBS = 16
+JOBS: OrderedDict[str, pipeline.Job] = OrderedDict()
 LOCK = threading.Lock()
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
@@ -43,7 +52,52 @@ def _devices(refresh=False):
 
 def _job(job_id):
     with LOCK:
-        return JOBS.get(job_id)
+        job = JOBS.get(job_id)
+        if job is not None:
+            JOBS.move_to_end(job_id)
+        return job
+
+
+def _put_job(job):
+    """Store a job in the bounded LRU cache without evicting running jobs."""
+    job_id = job.run_dir.name
+    with LOCK:
+        JOBS[job_id] = job
+        JOBS.move_to_end(job_id)
+        if len(JOBS) <= MAX_CACHED_JOBS:
+            return
+        for old_id in list(JOBS.keys()):
+            if len(JOBS) <= MAX_CACHED_JOBS:
+                break
+            if old_id == job_id:
+                continue
+            if getattr(JOBS[old_id], "state", None) not in ("meshing", "solving"):
+                JOBS.pop(old_id, None)
+
+
+def _cleanup_runtime(server):
+    """Stop active job subprocesses, persistent sampler workers, and HTTP socket."""
+    with LOCK:
+        jobs = list(JOBS.values())
+    for job in jobs:
+        job.cancel.set()
+        proc = getattr(job, "proc", None)
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+    ds_mod = sys.modules.get("tools.web.dataset_cases")
+    if ds_mod is not None and hasattr(ds_mod, "shutdown_sampler_workers"):
+        try:
+            ds_mod.shutdown_sampler_workers()
+        except Exception:
+            pass
+    server.server_close()
 
 
 def _mesh_samples():
@@ -163,8 +217,7 @@ class Handler(BaseHTTPRequestHandler):
                 job.log = record["log"]
                 job.readonly = bool(record.get("readonly"))
                 job.state = "done" if job.result else ("meshed" if record["mesh"] else "built")
-                with LOCK:
-                    JOBS[run_id] = job
+                _put_job(job)
                 self._send(200, record)
             except ValueError as exc:
                 self._send(400, {"error": str(exc)})
@@ -229,15 +282,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/design":
                 job = pipeline.new_job()
                 record = pipeline.load_design(job, body)
-                with LOCK:
-                    JOBS[job.run_dir.name] = job
+                _put_job(job)
                 self._send(200, record)
                 return
             if path == "/api/benchmark":
                 job = pipeline.new_job()
                 record = pipeline.load_benchmark(job, body)
-                with LOCK:
-                    JOBS[job.run_dir.name] = job
+                _put_job(job)
                 self._send(200, record)
                 return
             if path == "/api/unlock":
@@ -249,15 +300,13 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(409, {"error": "job already running"})
                     return
                 fresh, record = pipeline.unlock_job(source_job)
-                with LOCK:
-                    JOBS[fresh.run_dir.name] = fresh
+                _put_job(fresh)
                 self._send(200, record)
                 return
             if path == "/api/build":
                 job = pipeline.new_job()
                 payload = pipeline.build(job, body)
-                with LOCK:
-                    JOBS[job.run_dir.name] = job
+                _put_job(job)
                 self._send(200, dict(job=job.run_dir.name, **payload))
                 return
             if path == "/api/mesh":
@@ -342,13 +391,28 @@ def main(argv=None):
     args = parser.parse_args(argv)
     pipeline.RUNS.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer((args.host, args.port), Handler)
+    shutdown_started = threading.Event()
+
+    def _request_shutdown(signum, _frame):
+        if shutdown_started.is_set():
+            return
+        shutdown_started.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    for sig_name in ("SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _request_shutdown)
+            except (OSError, ValueError):
+                pass
     print("workbench: http://%s:%d  (runs: %s)" % (args.host, args.port, pipeline.RUNS), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        server.server_close()
+        _cleanup_runtime(server)
 
 
 if __name__ == "__main__":

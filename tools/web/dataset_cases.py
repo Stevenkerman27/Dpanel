@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import os
 from pathlib import Path
 import queue
 import shlex
@@ -74,11 +75,111 @@ def list_dataset_benchmarks() -> list[dict[str, str]]:
 
 
 def _current_mesh_versions() -> tuple[str, str]:
-    from panel.neural import load_rans_mesh_smoothing_config
-    from tools.neural.contour_preview_mesh import MESHER
+    """Read active mesh config version without importing panel.neural (torch)."""
+    cfg_path = ROOT / "panel" / "neural" / "configs" / "rans_mesh_smoothing_latest.json"
+    cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    return str(cfg_data["config_version"]), "gmsh_contour_metric"
 
-    rcfg = load_rans_mesh_smoothing_config()
-    return str(rcfg.config_version), MESHER
+
+_SAMPLER_FP_CACHE: tuple[tuple, dict[str, str]] | None = None
+_SAMPLER_FP_FILES = (
+    "panel/neural/configs/rans_mesh_smoothing_latest.json",
+    "panel/configs/dpanel_solver_latest.json",
+    "panel/contour_skin.py",
+    "panel/metric_skin.py",
+    "panel/skin_mesh.py",
+    "panel/universal_mesher.py",
+    "panel/half_surface_mesh.py",
+    "panel/loft_mesh.py",
+    "panel/automatic_wake.py",
+    "panel/p1_wake_collision_w1.py",
+    "panel/p1_compact_wake.py",
+    "panel/neural/exact_bridge.py",
+    "panel/neural/features.py",
+    "tools/neural/external_adapters.py",
+    "tools/neural/raw_dataset_preview.py",
+    "tools/neural/audit_cocoanet.py",
+    "tools/neural/sample_dataset_case.py",
+    "tools/neural/live_fixed_preview.py",
+    "tools/neural/contour_preview_mesh.py",
+    "tools/web/wake_display.py",
+)
+
+
+def _probe_sampler_fingerprints(*, include_ckpt_tag: bool = False) -> dict[str, str]:
+    """Compute sampler/contour fingerprints via a cached short-lived subprocess (no torch in HTTP server)."""
+    global _SAMPLER_FP_CACHE
+    sig_items: list[tuple[str, int, int]] = []
+    for rel in _SAMPLER_FP_FILES:
+        p = ROOT / rel
+        if p.is_file():
+            st = p.stat()
+            sig_items.append((rel, st.st_mtime_ns, st.st_size))
+        else:
+            sig_items.append((rel, -1, -1))
+    models_root = ROOT / "models" / "rans_head"
+    if include_ckpt_tag and models_root.is_dir():
+        for p in sorted(models_root.rglob("best.pt")):
+            st = p.stat()
+            sig_items.append((str(p.relative_to(ROOT)), st.st_mtime_ns, st.st_size))
+    sig = (bool(include_ckpt_tag), tuple(sig_items))
+    if _SAMPLER_FP_CACHE is not None and _SAMPLER_FP_CACHE[0] == sig:
+        return _SAMPLER_FP_CACHE[1]
+    script = (
+        "import json\n"
+        "from tools.neural.mesh_cache import current_web_sampler_fingerprint\n"
+        "from tools.neural.contour_preview_mesh import fingerprint\n"
+        "out = {'web_fp': current_web_sampler_fingerprint(), 'contour_fp': fingerprint()}\n"
+    )
+    if include_ckpt_tag:
+        script += (
+            "from tools.neural.sample_dataset_case import latest_rans_checkpoint_tag\n"
+            "out['ckpt_tag'] = latest_rans_checkpoint_tag()\n"
+        )
+    else:
+        script += "out['ckpt_tag'] = 'na'\n"
+    script += "print(json.dumps(out))\n"
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=str(ROOT),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"采样指纹探测失败：{proc.stderr.strip()[-400:]}")
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    data = json.loads(lines[-1])
+    _SAMPLER_FP_CACHE = (sig, data)
+    return data
+
+
+def _ensure_latest_cache_dir_pure(cache_dir: Path, expected_fp: str) -> None:
+    """Keep cache directory aligned with expected_fp without importing panel.neural."""
+    import shutil
+    import uuid
+
+    meta_path = cache_dir / "cache_meta.json"
+    if cache_dir.is_dir() and meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta.get("schema") == "dpanel_unified_mesh_cache_v1" and str(meta.get("meshing_fp")) == str(expected_fp):
+                return
+        except Exception:
+            pass
+    if cache_dir.exists():
+        shutil.rmtree(cache_dir, ignore_errors=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tmp = meta_path.with_name(f"{meta_path.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_text(
+        json.dumps({"schema": "dpanel_unified_mesh_cache_v1", "meshing_fp": str(expected_fp)}, indent=2),
+        encoding="utf-8",
+    )
+    os.replace(tmp, meta_path)
 
 
 def _load_freeass_cache_payload(
@@ -88,19 +189,17 @@ def _load_freeass_cache_payload(
     track: str = "track2",
     mesh_only: bool = False,
 ) -> tuple[dict, str]:
-    import os
     import random
 
     if track not in ("track1", "track2"):
         raise ValueError(f"未知的求解路径 track={track!r}（仅支持 'track1' / 'track2'）")
     deterministic = seed is not None
     used_seed = int(seed) if deterministic else random.SystemRandom().randint(1, 2_147_483_646)
-    from tools.neural.contour_preview_mesh import fingerprint
-    from tools.neural.mesh_cache import current_web_sampler_fingerprint, ensure_latest_cache_dir
-    from tools.neural.sample_dataset_case import latest_rans_checkpoint_tag
-    ckpt_tag = latest_rans_checkpoint_tag() if track == "track1" and not mesh_only else "na"
-    sampler_fp = current_web_sampler_fingerprint() + "_" + fingerprint()
-    ensure_latest_cache_dir(FREEASS_CACHE_DIR, sampler_fp)
+    need_ckpt = bool(track == "track1" and not mesh_only)
+    fps = _probe_sampler_fingerprints(include_ckpt_tag=need_ckpt)
+    ckpt_tag = fps["ckpt_tag"] if need_ckpt else "na"
+    sampler_fp = fps["web_fp"] + "_" + fps["contour_fp"]
+    _ensure_latest_cache_dir_pure(FREEASS_CACHE_DIR, sampler_fp)
     mode_tag = "mesh" if mesh_only else track
     cache_path = FREEASS_CACHE_DIR / f"{family}_s{used_seed}_{sampler_fp}_{mode_tag}_{ckpt_tag}.json"
     if deterministic and cache_path.is_file():
@@ -642,9 +741,7 @@ _SAMPLER_WORKERS_LOCK = threading.Lock()
 
 
 def _get_sampler_worker(key: tuple, cmd: list[str], *, cwd: str | None, label: str) -> _PersistentSamplerWorker:
-    from tools.neural.mesh_cache import current_web_sampler_fingerprint
-
-    fp = current_web_sampler_fingerprint()
+    fp = _probe_sampler_fingerprints(include_ckpt_tag=False)["web_fp"]
     full_key = (*key, fp)
     stale: list[_PersistentSamplerWorker] = []
     with _SAMPLER_WORKERS_LOCK:
@@ -666,6 +763,11 @@ def _shutdown_sampler_workers() -> None:
         _SAMPLER_WORKERS.clear()
     for w in workers:
         w.close()
+
+
+def shutdown_sampler_workers() -> None:
+    """Public hook called by the HTTP server on shutdown."""
+    _shutdown_sampler_workers()
 
 
 atexit.register(_shutdown_sampler_workers)
