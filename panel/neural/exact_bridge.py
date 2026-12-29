@@ -766,22 +766,14 @@ def differentiable_exact_panel_outlet(
 
     mk_g = mesh_kernel(xyz_out_g, faces, device=device, dtype=torch.float64)
     u_g = torch.einsum("fkj,fk->fj", mk_g["basis_gradients"], state_phys[dofs])
-    from ..p1_wake_collision_w1 import get_w1_partition, soft_wake_wall_velocity_torch
+    from ..p1_wake_collision_w1 import eval_w1_far_velocity_torch, get_w1_partition
     w1_part_g = get_w1_partition(op_mesh_g)
-    if w1_part_g is not None and op_mesh_g.groups:
-        offsets_w = np.cumsum([0] + [len(g.wake_xyz) for g in op_mesh_g.groups])
-        wf_all = torch.as_tensor(
-            np.concatenate([g.wake_faces + off for g, off in zip(op_mesh_g.groups, offsets_w)]),
-            dtype=torch.long, device=device,
-        )
+    if w1_part_g is not None and w1_part_g.n_soft_faces > 0 and op_mesh_g.groups:
         basis_all = torch.block_diag(
             *(torch.as_tensor(g.gamma_hat, dtype=torch.float64, device=device) for g in op_mesh_g.groups)
         )
-        soft_m_t = torch.as_tensor(w1_part_g.soft_wake_mask, dtype=torch.bool, device=device)
-        wf_soft = wf_all[soft_m_t]
-        r_core_val = float(w1_part_g.core_ratio) * float(op_mesh_g.numerical_chord)
-        v_wall_out = soft_wake_wall_velocity_torch(
-            wake_g[wf_soft], basis_all[wf_soft], mk_g["triangles"], r_core_val,
+        v_wall_out = eval_w1_far_velocity_torch(
+            w1_part_g, float(op_mesh_g.numerical_chord), wake_g, basis_all, mk_g["triangles"],
         )
         gamma_g = state_phys[op_mesh_g.ndof_mu:]
         v_w1_out = torch.einsum("fig,g->fi", v_wall_out, gamma_g)

@@ -113,7 +113,13 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
             )
             fin_faces = faces[body_f_mask][is_vert_fin_face]
             fin_only_v = set()
+            has_dorsal_fin = False
+            has_ventral_fin = False
             if len(fin_faces):
+                fin_ctrs = x[fin_faces].mean(axis=1)
+                aft_fin = fin_ctrs[:, 0] >= x_root_min - 0.25 * c_est
+                has_dorsal_fin = bool(np.any(aft_fin & (fin_ctrs[:, 2] > z_mid_t + 0.15 * c_est)))
+                has_ventral_fin = bool(np.any(aft_fin & (fin_ctrs[:, 2] < z_mid_t - 0.15 * c_est)))
                 non_fin_faces = faces[body_f_mask][~is_vert_fin_face]
                 non_fin_v = set(int(v) for v in non_fin_faces.ravel())
                 fin_only_v = {int(v) for v in fin_faces.ravel() if int(v) not in non_fin_v}
@@ -271,7 +277,12 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
                 pts_b = x[joined[first:first + length + 1]]
                 arc = float(np.linalg.norm(np.diff(pts_b, axis=0), axis=1).sum())
                 x_det = float(np.max(np.abs(pts_b[:, 0] - x_mid_t)))
-                return arc + 1.8 * x_det
+                fin_pen = 0.0
+                if has_dorsal_fin and not has_ventral_fin and float(np.mean(pts_b[:, 2])) > z_mid_t + 0.10 * w_b:
+                    fin_pen = 0.45 * w_b
+                elif has_ventral_fin and not has_dorsal_fin and float(np.mean(pts_b[:, 2])) < z_mid_t - 0.10 * w_b:
+                    fin_pen = 0.45 * w_b
+                return arc + 2.2 * x_det + fin_pen
 
             if is_through_body:
                 first_bad = None
@@ -2039,7 +2050,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
         anchors[columns] = chain
         station = np.empty(len(wake_nodes))
         station[columns] = np.r_[0., np.cumsum(np.linalg.norm(np.diff(x[chain], axis=0), axis=1))]
-        groups.append(LiftingGroup(
+        grp = LiftingGroup(
             name=f"ridge_{k}", face_ids=ids, te_pairs=trace["te_pairs"][stations],
             te_xyz=x[nodes], te_pair_y=x[nodes, 1], wake_xyz=extended[wake_nodes],
             wake_faces=local.reshape(wake.shape), gamma_y=gamma_y, gamma_hat=basis, **contact,
@@ -2048,7 +2059,77 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             wall_contact_intervals=tuple(iv_list),
             chord=reference_chord, reference_area=reference_area,
             te_face_pairs=tuple(trace["te_face_pairs"][s] for s in stations),
-            wake_attachment_nodes=np.searchsorted(wake_nodes, chain)))
+            wake_attachment_nodes=np.searchsorted(wake_nodes, chain))
+        # On 3D unstructured wing-body / pylon T-junctions, never enforce nonlinear pressure-Kutta
+        # right on the body-wall junction corner vertex when the adjoining sharp-TE segment retains
+        # >= 2 clean interior Kutta stations of its own; instead, carry constant circulation strictly
+        # from that segment's own first clean station (never tying across a bridge gap).
+        if unstructured_auto_te and iv_list and len(active_idx) >= 4:
+            # Partition chain into contiguous sharp-TE runs separated by wall_contact_intervals.
+            sorted_ivs = sorted((int(f_i), int(l_i)) for f_i, l_i in iv_list)
+            sharp_runs: list[tuple[int, int]] = []
+            cur_s = 0
+            for f_i, l_i in sorted_ivs:
+                if f_i > cur_s:
+                    sharp_runs.append((cur_s, f_i))
+                cur_s = f_i + l_i
+            if cur_s < len(chain) - 1:
+                sharp_runs.append((cur_s, len(chain) - 1))
+
+            bridge_ends = {int(f_i) for f_i, _ in sorted_ivs} | {int(f_i + l_i) for f_i, l_i in sorted_ivs}
+            act_set = {int(v_p) for v_p in active_idx}
+            drop_to_neighbor: dict[int, int] = {}
+            for r_lo, r_hi in sharp_runs:
+                run_act = [v_p for v_p in range(r_lo, r_hi + 1) if v_p in act_set]
+                cand_lo = r_lo in bridge_ends and r_lo in act_set
+                cand_hi = r_hi in bridge_ends and r_hi in act_set
+                n_drop = int(cand_lo) + int(cand_hi)
+                if n_drop > 0 and len(run_act) - n_drop >= 2:
+                    if cand_lo:
+                        drop_to_neighbor[r_lo] = run_act[1]
+                    if cand_hi:
+                        drop_to_neighbor[r_hi] = run_act[-2]
+
+            if symmetry and partner_sym is not None and drop_to_neighbor:
+                chain_pos_by_v = {int(v_id): c_pos for c_pos, v_id in enumerate(chain)}
+                # Keep only drops whose mirror twin is also dropped so symmetry_maps stays exact.
+                sym_drops: dict[int, int] = {}
+                for dv_pos, nb_pos in drop_to_neighbor.items():
+                    mir_v = int(partner_sym[int(chain[dv_pos])])
+                    mir_pos = chain_pos_by_v.get(mir_v)
+                    if mir_pos is None or mir_pos in drop_to_neighbor:
+                        sym_drops[dv_pos] = nb_pos
+                drop_to_neighbor = sym_drops
+
+            keep_mask = np.array([int(v_pos) not in drop_to_neighbor for v_pos in active_idx], dtype=bool)
+            if int(keep_mask.sum()) >= 2 and not bool(keep_mask.all()):
+                keep_cols = np.flatnonzero(keep_mask)
+                pos_to_kept_col = {int(active_idx[k_i]): c_out for c_out, k_i in enumerate(keep_cols)}
+                T_j = np.zeros((len(active_idx), len(keep_cols)), dtype=float)
+                for c_out, c_in in enumerate(keep_cols):
+                    T_j[c_in, c_out] = 1.0
+                for d_in in np.flatnonzero(~keep_mask):
+                    nb_pos = drop_to_neighbor[int(active_idx[d_in])]
+                    T_j[d_in, pos_to_kept_col[nb_pos]] = 1.0
+                dropped_m = ~keep_mask
+                extra_cp = grp.te_pairs[dropped_m]
+                extra_ch = T_j[dropped_m]
+                new_cp = extra_cp if grp.contact_pairs is None else np.vstack((grp.contact_pairs, extra_cp))
+                new_ch = extra_ch if grp.contact_gamma_hat is None else np.vstack((grp.contact_gamma_hat @ T_j, extra_ch))
+                new_gy = np.r_[grp.gamma_y[0], grp.te_pair_y[keep_mask], grp.gamma_y[-1]]
+                new_tfp = tuple(p_tf for p_tf, km in zip(grp.te_face_pairs, keep_mask) if km)
+                grp = replace(
+                    grp,
+                    te_pairs=grp.te_pairs[keep_mask],
+                    te_xyz=grp.te_xyz[keep_mask],
+                    te_pair_y=grp.te_pair_y[keep_mask],
+                    gamma_y=new_gy,
+                    gamma_hat=grp.gamma_hat @ T_j,
+                    contact_pairs=new_cp,
+                    contact_gamma_hat=new_ch,
+                    te_face_pairs=new_tfp,
+                )
+        groups.append(grp)
     mesh = MultiLiftingMesh(
         x, f, bank, owner, trace["dof_face"], trace["ndof_mu"],
         tuple(groups), reference_area, reporting_chord, point, symmetry,
@@ -2263,6 +2344,9 @@ def freestream_wake(mesh, alpha_deg):
     from .p1_filament_free_wake import bridge_release, line_target, structured_wake
     from .p1_geometry_contact import GeometryGates, geometry_audit, wake_wall_attachments
     from .p1_steady_free_wake import prepare_wake_material, with_wake_xyz
+    from .p1_wake_collision_w1 import restore_multirow_wake_for_free_wake
+    if getattr(mesh, "w1_partition", None) is not None:
+        mesh = restore_multirow_wake_for_free_wake(mesh)
     a = np.radians(alpha_deg)
     direction = np.array([np.cos(a), 0., np.sin(a)])
     cref_fw = float(mesh.numerical_chord)
@@ -2369,35 +2453,17 @@ def solve_active_wakes(mesh, alpha, *, kutta=None, assembly_device="cpu", solve_
                 dofs[g.contact_pairs[:, 1]] = g.contact_pairs[:, 0]
     _, renumber = np.unique(dofs, return_inverse=True)
     kept = []
-    kept_soft_slices = []
-    kept_soft_counts = []
-    w1_part = getattr(mesh, "w1_partition", None)
-    w_off = 0
+    kept_indices = []
     owner = np.full(len(mesh.faces), -1)
-    for g in mesh.groups:
-        n_wf = len(g.wake_faces)
+    for gi, g in enumerate(mesh.groups):
         if g.name not in dropped:
             if not g.shared_wall:
                 owner[g.face_ids] = len(kept)
             kept.append(replace(g, te_pairs=renumber[g.te_pairs],
                                 contact_pairs=None if g.contact_pairs is None else renumber[g.contact_pairs]))
-            if w1_part is not None and getattr(w1_part, "n_soft_faces", 0) > 0:
-                sl_m = np.asarray(w1_part.soft_wake_mask[w_off : w_off + n_wf], dtype=bool)
-                kept_soft_slices.append(sl_m)
-                kept_soft_counts.append(int(sl_m.sum()))
-        w_off += n_wf
-    new_w1 = None
-    if kept_soft_slices and sum(kept_soft_counts) > 0:
-        from .p1_wake_collision_w1 import W1WakePartition
-        comb_soft = np.concatenate(kept_soft_slices)
-        new_w1 = W1WakePartition(
-            soft_wake_mask=comb_soft,
-            clean_wake_mask=~comb_soft,
-            core_ratio=float(w1_part.core_ratio),
-            shield_ratio=float(w1_part.shield_ratio),
-            n_soft_faces=int(comb_soft.sum()),
-            group_soft_counts=tuple(kept_soft_counts),
-        )
+            kept_indices.append(gi)
+    from .p1_wake_collision_w1 import subset_w1_partition
+    new_w1 = subset_w1_partition(mesh, kept_indices)
     trial = replace(mesh, dof_face=renumber[mesh.dof_face], ndof_mu=int(renumber.max()+1),
                     groups=tuple(kept), face_group=owner, w1_partition=new_w1)
     corrected = solve(trial)

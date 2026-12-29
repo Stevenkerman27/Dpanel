@@ -114,14 +114,16 @@ $$(x', y', z') = (x, \beta y, \beta z), \qquad \tan\alpha' = \beta\tan\alpha, \q
 
 > `legacy_gauss` 仅为兼容旧快照重放保留，非公开模型；`lagrangian_filaments` 在 `p1_coupled_material_wake` 中显式拒绝（涡线自由尾迹走独立入口 `solve_filament_free_wake`）。
 
-### Track 1 固定尾迹软核弱穿透耦合（Option W1, `soft_core_w1`）
+### Track 1 固定尾迹单排近后缘领口与半无限精确/弥散闭合（Option W1, `soft_core_w1`）
 
-复杂多翼/多机身构型（鸭翼、串列翼、双尾撑、翼吊短舱）在直挤出固定尾迹下不可避免地发生下游尾迹擦碰或穿越后体。为消除多轮几何推移启发式带来的桥接折叠、尖峰跳变与高耗时，并保持单次矩阵分解跨迎角极曲线复用与隐式伴随可微性，Track 1 默认采用基于第一性原理 Stokes 定理与 Green 第三恒等式的软核弱穿透分解（[panel/p1_wake_collision_w1.py](../panel/p1_wake_collision_w1.py)）：
+复杂多翼/多机身构型（鸭翼、串列翼、双尾撑、翼吊短舱）在多排直挤出固定尾迹下不可避免地发生下游尾迹面片切穿后体。为从几何上根除跨部件穿插尾迹网格、消除启发式推移折叠与翼身交界尖峰，同时保持单次矩阵分解跨迎角极曲线复用与隐式伴随可微性，Track 1 默认采用**单排近后缘解析领口 + 无网格半无限精确/弥散混合闭合**（[panel/p1_wake_collision_w1.py](../panel/p1_wake_collision_w1.py)）：
 
-1. **尾迹单元精确二分**：首排 Kutta 附着排（`row == 0`）及所有与下游实体距离大于安全裕度的外流尾迹单元归入精确解析偶极子集 $\mathcal{T}_{\mathrm{clean}}$；任何邻接或穿越下游实体的 `row >= 1` 单元（及其为保证连续偶极势在切口闭合而连带的下游尾段）归入软核子集 $\mathcal{T}_{\mathrm{soft}}$（满足 $C^0$ 分片线性势跳 $\mu_W$ 在全尾迹连续，无内部伪线涡泄漏）。
-2. **Stokes 等价有限核速度基与 Green 弱源耦合**：对 $\mathcal{T}_{\mathrm{soft}}$ 上的分片线性偶极片，按 Stokes 等价拆为面内常值面涡量 $\boldsymbol{\gamma}_s = \mathbf{n}_W \times \nabla_s \mu_W$（7 点 $S_3$ 对称 5 阶 Dunavant 求积）与边界线性环量涡丝（闭式 Rosenhead–Moore 有限核解析积分，核半径 $r_c = \max(0.035\,c_{\mathrm{ref}}, 0.75\,h_{\mathrm{local}})$），预装配单位环量诱导速度基 $\mathbf{V}_{\mathrm{wall}}$，并按与作动盘完全同源的 Green 内势为零恒等式耦合入壁面方程与表面切速：
-   $$A\boldsymbol{\mu} + \bigl(W_{\mathrm{clean}} + S_{\mathrm{weak}}(\mathbf{V}_{\mathrm{wall}}\cdot\mathbf{n})\bigr)\boldsymbol{\Gamma} = \mathbf{b}_{xyz}\mathbf{U}, \qquad \mathbf{u}_{\mathrm{tan}} = G\boldsymbol{\mu} + \mathbf{V}_{\mathrm{tan}}\boldsymbol{\Gamma}$$
-   当 $\mathcal{T}_{\mathrm{soft}} = \varnothing$ 时严格退化为纯解析偶极 $W_{\mathrm{clean}}$；碰撞尾迹的黏性耗散、涡破碎与分离交由下游 `panel/neural/` 修正头 $F_a$（结合因果跨部件尾迹冲刷特征 `phys_features[..., 10:12]`）修正。Track 2 自由尾迹仍显式使用 `wake_collision_mode="deflect"` 几何避障推进。
+1. **单排近后缘解析领口（`W_near`）**：每个结构化升力组的物理尾迹网格收缩为紧贴真实锐后缘（`sharp_te`）的**单排短解析 P1 偶极领口**（`row == 0`，步长 $\min(s_1, 0.18\,c_{\mathrm{ref}})$；光滑机身等值环量贯通支割线收紧为沿局部外法向微抬的 $0.04\,c_{\mathrm{ref}}$ 外侧微缝，Web 显示层仅渲染 `sharp_te` 真实脱落领口而隐藏零涡量机身支割线）。三维非结构翼身/挂架 T 型交界角点在所属连通 `sharp_te` 段自身保留 $\ge 2$ 个干净站位时豁免非线性压力 Kutta 配点，直接沿同段相邻干净后缘站保持常值环量贯通。
+2. **无网格半无限 $C^2$ 精确势/弥散涡混合闭合（`W_far`）**：在领口下缘 $\mathbf{p}_1$ 下游（$s \in [0, \infty)$ 沿 $+\hat{\mathbf{e}}_x$），按射线距下游实体的最小间隙 $d_{\mathrm{ray}}$ 与内点立体角绕数构造逐条带 $C^2$ 五次障碍权重 $w_{\mathrm{hit}, j} \in [0, 1]$（$d_{\mathrm{ray}} \ge 0.18\,c_{\mathrm{ref}}$ 时 $w_{\mathrm{hit}, j}=0$；$d_{\mathrm{ray}} \le 0.08\,c_{\mathrm{ref}}$ 或穿体时 $w_{\mathrm{hit}, j}=1$），满足逐条带 Helmholtz 涡量守恒（$\nabla\cdot\boldsymbol{\omega}=0$）：
+   - **无遮挡分量 $(1 - w_{\mathrm{hit}, j})$**：直接在算子层装配虚拟解析 P1 远场闭合四边形 $[\mathbf{p}_1, \mathbf{p}_1 + \Delta x_{\mathrm{far}}\hat{\mathbf{e}}_x]$（不存入 `wake_faces`），使无碰壁升力面与原全长解析尾迹在载荷、$C_p$、`v5` 特征与冻结尾迹隐式伴随上保持机器精度（$< 10^{-12}$）等价；
+   - **擦碰/穿体分量 $w_{\mathrm{hit}, j}$**：由自封闭 Stokes 半无限弥散涡片（领口交接边采用紧核 $\sigma_{\mathrm{junc}} = 2\times 10^{-4}c_{\mathrm{ref}}$ 精确抵消 $\mathbf{p}_1$ 人工截断线涡，下游侧边射线与 4 点 Gauss 面内展向斜率涡射线的核半径随障碍平滑膨胀至 $\sigma_{\mathrm{far}} \le 0.16\,c_{\mathrm{ref}}$ 并满足条带宽度重叠下界）预装配单位环量速度基 $\mathbf{V}_{\mathrm{wall}}^{(w)}$，按与作动盘同源的 Green 内势为零恒等式线性耦合入壁面方程与表面切速：
+   $$A\boldsymbol{\mu} + \bigl(W_{\mathrm{near}} + W_{\mathrm{pot,far}}^{(1-w)} + S_{\mathrm{weak}}(\mathbf{V}_{\mathrm{wall}}^{(w)}\cdot\mathbf{n})\bigr)\boldsymbol{\Gamma} = \mathbf{b}_{xyz}\mathbf{U}, \qquad \mathbf{u}_{\mathrm{tan}} = G\boldsymbol{\mu} + \mathbf{V}_{\mathrm{tan}}^{(w)}\boldsymbol{\Gamma}$$
+   碰撞尾迹的黏性耗散、涡破碎与分离交由下游 `panel/neural/` 修正头 $F_a$（结合因果跨部件尾迹冲刷特征 `phys_features[..., 10:12]`）修正。Track 2 自由尾迹（`solve_filament_free_wake` / `solve_steady_free_wake` / `freestream_wake`）在入口自动恢复多排结构化尾迹网格并继续使用 `wake_collision_mode="deflect"` 几何避障推进。
 
 ### 固定尾迹的隐式直条带与自由尾迹交接
 

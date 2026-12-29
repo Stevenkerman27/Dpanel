@@ -823,6 +823,9 @@ def solve_steady_free_wake(mesh: MultiLiftingMesh, alpha_deg=5., *,
             and isinstance(continue_steps, int) and continue_steps >= 0
             and 0<max_step_fold_deg<=90 and 0<min_backtrack_factor<=1):
         raise ValueError('Invalid relaxation/iteration count or convergence tolerances')
+    if getattr(mesh, "w1_partition", None) is not None:
+        from .p1_wake_collision_w1 import restore_multirow_wake_for_free_wake
+        mesh = restore_multirow_wake_for_free_wake(mesh)
     explicit_symmetry = symmetry
     if symmetry is None:
         symmetry = bool(mesh.symmetry)

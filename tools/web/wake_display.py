@@ -74,15 +74,16 @@ def extract_wake_display_overlay(
     max_free_chords: float = 3.5,
     preserve_topology: bool = False,
 ) -> dict:
-    """Truthfully project the solver's actual ``model.groups`` wake geometry for Web UI display.
+    """Truthfully project the solver's physical vortex-shedding trailing edges and wake sheets.
 
-    - Preserves exact correspondence with the solver's ``wake_xyz``, ``wake_faces``,
-      ``wall_contact_intervals`` (``root_bridge`` vs ``sharp_te``), and ``w1_partition.soft_wake_mask``
-      (no synthetic raycast chopping or hidden wake strips).
-    - Clips far-field ``12c/24c`` downstream extent to ``max_fixed_chords`` / ``max_free_chords``
-      strictly along each station's own material polyline (eliminating 3D KDTree lateral distortion),
-      and omits collapsed zero-area far-field triangles beyond the clip line unless ``preserve_topology``
-      is requested (e.g. AMR ``refined_wake`` index alignment).
+    - Physical vortex-shedding trailing edges (``sharp_te``) and their resolved wake sheets
+      (on Track 1 ``soft_core_w1``, the short ``~0.18 c`` near-TE resolved wake collar) are
+      projected 1:1 from ``model.groups``.
+    - Zero-shed-vorticity smooth-wall carryover branch cuts (``wall_contact_intervals`` /
+      ``root_bridge`` across fuselages or pylons, where ``dGamma/dy == 0``) are recorded in
+      ``bridge_cuts`` for diagnostics and omitted from displayed ``trailing_edges`` and
+      ``wake_faces`` (unless ``preserve_topology=True`` is requested for AMR index alignment),
+      so smooth fuselages never display spurious trailing edges or protruding wake sheets.
     """
     from panel.p1_filament_free_wake import structured_wake
     from panel.p1_wake_collision_w1 import get_w1_partition
@@ -96,6 +97,7 @@ def extract_wake_display_overlay(
     wf_offset = 0
 
     trailing_edges: list[dict] = []
+    bridge_cuts: list[dict] = []
     wake_vertices: list[list[float]] = []
     wake_faces: list[list[int]] = []
     soft_wake: list[bool] = []
@@ -108,7 +110,6 @@ def extract_wake_display_overlay(
         wxyz_raw = np.asarray(getattr(g, "wake_xyz", np.empty((0, 3))), dtype=np.float64)
         wf_raw = np.asarray(getattr(g, "wake_faces", np.empty((0, 3))), dtype=np.int64)
         n_wf = int(len(wf_raw))
-        total_wake_panels += n_wf
         g_soft = (
             soft_all[wf_offset : wf_offset + n_wf]
             if (soft_all is not None and wf_offset + n_wf <= len(soft_all))
@@ -146,14 +147,16 @@ def extract_wake_display_overlay(
                         if only_pos_y:
                             seg = seg.copy()
                             seg[(seg[:, 1] >= -1e-5 * c_ref) & (seg[:, 1] < 0.0), 1] = 0.0
-                        trailing_edges.append(
-                            {
-                                "group": g_name,
-                                "kind": kind,
-                                "points": np.round(seg, 5).tolist(),
-                            }
-                        )
-                        group_has_pos = True
+                        entry = {
+                            "group": g_name,
+                            "kind": kind,
+                            "points": np.round(seg, 5).tolist(),
+                        }
+                        if kind == "root_bridge":
+                            bridge_cuts.append(entry)
+                        else:
+                            trailing_edges.append(entry)
+                            group_has_pos = True
 
         if n_wf == 0 or len(wxyz_raw) == 0:
             if group_has_pos:
@@ -182,6 +185,14 @@ def extract_wake_display_overlay(
             wxyz = wxyz_raw.copy()
 
         keep = np.ones(n_wf, dtype=bool)
+        if not preserve_topology and grid is not None and contact_edges:
+            n_rows, n_cols = grid.shape
+            if n_wf == 2 * (n_rows - 1) * (n_cols - 1):
+                col_phys = np.ones(n_cols - 1, dtype=bool)
+                for ce in contact_edges:
+                    if 0 <= ce < n_cols - 1:
+                        col_phys[ce] = False
+                keep &= np.tile(np.repeat(col_phys, 2), n_rows - 1)
         if only_pos_y:
             wxyz[(wxyz[:, 1] >= -1e-5 * c_ref) & (wxyz[:, 1] < 0.0), 1] = 0.0
             keep &= wxyz[wf_raw, 1].min(axis=1) >= -1e-5 * c_ref
@@ -190,10 +201,13 @@ def extract_wake_display_overlay(
             area2_w = np.linalg.norm(np.cross(tri_w[:, 1] - tri_w[:, 0], tri_w[:, 2] - tri_w[:, 0]), axis=1)
             keep &= area2_w > (1e-10 * c_ref * c_ref)
         if not np.any(keep):
+            if group_has_pos:
+                active_display_groups += 1
             continue
 
         wf_k = wf_raw[keep]
         soft_k = g_soft[keep]
+        total_wake_panels += int(len(wf_k))
         active_display_groups += 1
         u_v, inv_v = np.unique(wf_k, return_inverse=True)
         v_base = len(wake_vertices)
@@ -206,6 +220,7 @@ def extract_wake_display_overlay(
         "wake_faces": wake_faces,
         "soft_wake": soft_wake,
         "trailing_edges": trailing_edges,
+        "bridge_cuts": bridge_cuts,
         "wake_groups": int(active_display_groups if only_pos_y else len(groups)),
         "wake_panels": int(total_wake_panels),
     }

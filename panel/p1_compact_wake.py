@@ -71,42 +71,13 @@ def compact_fixed_wake(mesh):
 
     scale = max(float(mesh.numerical_chord), float(np.max(np.abs(mesh.xyz))))
     w1_part = get_w1_partition(mesh)
-    if w1_part is None:
-        groups = tuple(_compact_group(g, max(scale, float(np.max(np.abs(g.wake_xyz)))))
-                       for g in mesh.groups)
-        if all(a is b for a, b in zip(groups, mesh.groups, strict=True)):
-            return mesh
-        result = copy(mesh)
-        object.__setattr__(result, "groups", groups)
-        return result
-
-    new_groups = []
-    new_soft_masks = []
-    off = 0
-    for g in mesh.groups:
-        n_wf = len(g.wake_faces)
-        sl_soft = np.asarray(w1_part.soft_wake_mask[off : off + n_wf], dtype=bool)
-        off += n_wf
-        if bool(sl_soft.any()):
-            new_groups.append(g)
-            new_soft_masks.append(sl_soft)
-        else:
-            cg = _compact_group(g, max(scale, float(np.max(np.abs(g.wake_xyz)))))
-            new_groups.append(cg)
-            new_soft_masks.append(np.zeros(len(cg.wake_faces), dtype=bool))
-    groups = tuple(new_groups)
+    if w1_part is not None:
+        # 1-row near-TE collar + semi-infinite exact/fuzzy closure is already minimal.
+        return mesh
+    groups = tuple(_compact_group(g, max(scale, float(np.max(np.abs(g.wake_xyz)))))
+                   for g in mesh.groups)
     if all(a is b for a, b in zip(groups, mesh.groups, strict=True)):
         return mesh
-    comb_soft = np.concatenate(new_soft_masks)
-    new_part = W1WakePartition(
-        soft_wake_mask=comb_soft,
-        clean_wake_mask=~comb_soft,
-        core_ratio=float(w1_part.core_ratio),
-        shield_ratio=float(w1_part.shield_ratio),
-        n_soft_faces=int(comb_soft.sum()),
-        group_soft_counts=tuple(int(m.sum()) for m in new_soft_masks),
-    )
     result = copy(mesh)
     object.__setattr__(result, "groups", groups)
-    object.__setattr__(result, "w1_partition", new_part)
     return result

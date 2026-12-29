@@ -18,7 +18,11 @@ from panel.neural.exact_bridge import (
 )
 from panel.p1_assembly_torch import _doublet_block
 from panel.p1_lifting_g1 import make_wing
-from panel.p1_wake_collision_w1 import _soft_block_eval, get_w1_partition
+from panel.p1_wake_collision_w1 import (
+    _semi_infinite_fuzzy_block_eval,
+    _soft_block_eval,
+    get_w1_partition,
+)
 
 
 def _closed_tandem_full(*, dz_rear: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
@@ -88,15 +92,64 @@ def test_stokes_soft_block_matches_analytic_doublet_gradient():
     rel_err = float(torch.linalg.vector_norm(v_stokes - v_fd) / torch.linalg.vector_norm(v_fd))
     assert rel_err < 1e-4, f"Stokes P1 doublet velocity mismatch vs analytic doublet FD: rel_err={rel_err:.3e}"
 
+    # 3. Semi-infinite P1 strip (with 3D sweep + dihedral upstream edge) must match 800c analytic doublet gradient:
+    #    - Constant jump (h_a == h_b): closed-form upstream + side rays agree to < 1e-5.
+    #    - Linear jump on a mesh-scale strip (|d| ~ 0.12): 4-pt GL + Moore overlap floor agrees to < 1e-3.
+    p1_a = torch.tensor([[0.25, 0.10, 0.05]], dtype=torch.float64)
+    p1_b = torch.tensor([[0.29, 0.21, 0.08]], dtype=torch.float64)
+    c_tiny = torch.tensor([1e-7], dtype=torch.float64)
+    s_buf = torch.tensor([0.15], dtype=torch.float64)
+    p_inf_a = p1_a + torch.tensor([[800.0, 0.0, 0.0]], dtype=torch.float64)
+    p_inf_b = p1_b + torch.tensor([[800.0, 0.0, 0.0]], dtype=torch.float64)
+    strip_tris = torch.stack(
+        (torch.cat((p1_a, p_inf_a, p_inf_b), dim=0), torch.cat((p1_a, p_inf_b, p1_b), dim=0)), dim=0,
+    )
+
+    h_c_semi = torch.ones((1, 1), dtype=torch.float64)
+    v_semi_c = _semi_infinite_fuzzy_block_eval(
+        p1_a, p1_b, h_c_semi, h_c_semi, mid_targets, c_tiny, s_buf, c_tiny, c_tiny, c_tiny,
+    )
+    strip_hc = torch.ones((2, 3, 1), dtype=torch.float64)
+    v_strip_cfd = torch.zeros_like(v_semi_c)
+    for ax in range(3):
+        shift = torch.zeros(3, dtype=torch.float64)
+        shift[ax] = eps
+        pot_p = torch.einsum("qfk,fkg->qg", _doublet_block(strip_tris, mid_targets + shift, None), strip_hc)
+        pot_m = torch.einsum("qfk,fkg->qg", _doublet_block(strip_tris, mid_targets - shift, None), strip_hc)
+        v_strip_cfd[:, ax, :] = (pot_p - pot_m) / (2.0 * eps)
+    rel_semi_c = float(torch.linalg.vector_norm(v_semi_c - v_strip_cfd) / torch.linalg.vector_norm(v_strip_cfd))
+    assert rel_semi_c < 1e-5, f"Constant-mu semi-infinite strip mismatch: rel_semi_c={rel_semi_c:.3e}"
+
+    h_a = torch.tensor([[0.4, -0.2]], dtype=torch.float64)
+    h_b = torch.tensor([[1.1, 0.6]], dtype=torch.float64)
+    v_semi = _semi_infinite_fuzzy_block_eval(
+        p1_a, p1_b, h_a, h_b, mid_targets, c_tiny, s_buf, c_tiny, c_tiny, c_tiny,
+    )
+    strip_h = torch.stack(
+        (torch.cat((h_a, h_a, h_b), dim=0), torch.cat((h_a, h_b, h_b), dim=0)), dim=0,
+    )
+    v_strip_fd = torch.zeros_like(v_semi)
+    for ax in range(3):
+        shift = torch.zeros(3, dtype=torch.float64)
+        shift[ax] = eps
+        pot_p = torch.einsum("qfk,fkg->qg", _doublet_block(strip_tris, mid_targets + shift, None), strip_h)
+        pot_m = torch.einsum("qfk,fkg->qg", _doublet_block(strip_tris, mid_targets - shift, None), strip_h)
+        v_strip_fd[:, ax, :] = (pot_p - pot_m) / (2.0 * eps)
+    rel_semi = float(torch.linalg.vector_norm(v_semi - v_strip_fd) / torch.linalg.vector_norm(v_strip_fd))
+    assert rel_semi < 1e-3, f"Semi-infinite P1 strip Stokes velocity mismatch: rel_semi={rel_semi:.3e}"
+
 
 def test_non_colliding_high_tail_matches_deflect_bit_for_bit():
-    """Non-colliding wakes must have n_soft_faces == 0 and match legacy fixed wake identically."""
+    """Non-colliding wakes keep only a 1-row collar, have n_soft_faces == 0, and match legacy wake bit-for-bit."""
     xyz_full, faces_full = _closed_tandem_full(dz_rear=0.55)
     hx, hf = _half_from_full(xyz_full, faces_full)
 
     m_w1 = build_panel_mesh(hx, hf, ref_area=4.4, ref_chord=1.0, wake_panels=4, wake_collision_mode="soft_core_w1")
     m_def = build_panel_mesh(hx, hf, ref_area=4.4, ref_chord=1.0, wake_panels=4, wake_collision_mode="deflect")
-    assert get_w1_partition(m_w1) is None
+    part = get_w1_partition(m_w1)
+    assert part is not None and part.n_soft_faces == 0
+    for g in m_w1.groups:
+        assert len(g.wake_faces) == 2 * (len(g.wake_attachment_nodes) - 1)
 
     _, st_w1, _, out_w1 = solve_exact_panel_outlet(m_w1, 4.0, wake_mode="fixed", compact_fixed_tail=True)
     _, st_def, _, out_def = solve_exact_panel_outlet(m_def, 4.0, wake_mode="fixed", compact_fixed_tail=True)
@@ -119,9 +172,11 @@ def test_coplanar_wake_collision_solves_fast_spike_free_and_symmetric():
     part = get_w1_partition(m_half)
     assert part is not None and part.n_soft_faces > 0
 
-    # Free-wake initialization must clear W1 partition cleanly
+    # Free-wake initialization must restore multi-row structured wake and clear W1 partition cleanly
     m_fw_init = freestream_wake(m_half, 4.0)
     assert get_w1_partition(m_fw_init) is None
+    for g_fw in m_fw_init.groups:
+        assert len(g_fw.wake_faces) == 6 * 2 * (len(g_fw.wake_attachment_nodes) - 1)
 
     # Half-model vs full-model AND symmetry=True vs symmetry=False exact equivalence at M=0 and M=0.5
     m_full = build_panel_mesh(

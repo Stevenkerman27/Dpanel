@@ -164,8 +164,9 @@ def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None, assemb
         wake_faces = torch.as_tensor(wing.wake_faces, dtype=torch.long, device=work_dev)
         basis = torch.as_tensor(wing.gamma_hat, dtype=xyz.dtype, device=work_dev)
     from .p1_wake_collision_w1 import (
+        build_w1_virtual_pot_wake_torch,
+        eval_w1_far_velocity_torch,
         get_w1_partition,
-        soft_wake_wall_velocity_torch,
         weak_source_matrix_torch,
     )
     w1_part = get_w1_partition(wing)
@@ -179,42 +180,54 @@ def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None, assemb
             source_basis=basis)
     else:
         clean_m = torch.as_tensor(w1_part.clean_wake_mask, dtype=torch.bool, device=work_dev)
-        soft_m = torch.as_tensor(w1_part.soft_wake_mask, dtype=torch.bool, device=work_dev)
         wf_clean = wake_faces[clean_m]
-        wf_soft = wake_faces[soft_m]
+        w_tris_all = wake_xyz[wf_clean]
+        w_dofs_all = wf_clean
+        w_basis_all = basis
+        if w1_part.n_pot_strips > 0 and basis.shape[1] > 0:
+            pot_built = build_w1_virtual_pot_wake_torch(w1_part, wake_xyz, basis)
+            if pot_built is not None:
+                pt_t, pd_t, pb_t = pot_built
+                w_tris_all = torch.cat((w_tris_all, pt_t), dim=0)
+                w_dofs_all = torch.cat((w_dofs_all, pd_t + len(wake_xyz)), dim=0)
+                w_basis_all = torch.cat((w_basis_all, pb_t), dim=0)
+        cached_w = (None if (saved_weak is None or w1_part.n_soft_faces > 0) else saved_weak[1])
         W_clean = weak_doublet_matrix(
-            wake_xyz[wf_clean], points, test_weights, wf_clean, dofs_t,
-            len(wake_xyz), wing.ndof_mu,
+            w_tris_all, points, test_weights, w_dofs_all, dofs_t,
+            len(w_basis_all), wing.ndof_mu,
             face_chunk=face_chunk, target_chunk=target_chunk,
             checkpoint_blocks=checkpoint_blocks,
-            device=asm_dev, cached_matrix=None,
-            source_basis=basis)
-        r_core_val = float(w1_part.core_ratio) * _length_scale(wing)
-        v_wall_full = soft_wake_wall_velocity_torch(
-            wake_xyz[wf_soft].to(device=asm_dev),
-            basis[wf_soft].to(device=asm_dev),
-            mesh["triangles"].to(device=asm_dev),
-            r_core_val,
-            checkpoint_blocks=checkpoint_blocks,
-        ).to(device=work_dev)
-        sigma_full = (v_wall_full * mesh["normals"][:, :, None]).sum(dim=1)
-        w1_v_tan_full = v_wall_full - mesh["normals"][:, :, None] * sigma_full[:, None, :]
-        W_soft = weak_source_matrix_torch(
-            mesh["triangles"].to(device=asm_dev),
-            sigma_full.to(device=asm_dev),
-            points.to(device=asm_dev),
-            test_weights.to(device=asm_dev),
-            dofs_t.to(device=asm_dev),
-            wing.ndof_mu,
-            self_faces=True,
-            target_face_offset=0,
-            face_chunk=face_chunk,
-            target_chunk=target_chunk,
-            device=asm_dev,
-            checkpoint_blocks=checkpoint_blocks,
-        ).to(device=work_dev)
-        W = W_clean + W_soft
-        mesh["w1_v_tan_full"] = w1_v_tan_full
+            device=asm_dev, cached_matrix=cached_w,
+            source_basis=w_basis_all)
+        if w1_part.n_soft_faces > 0 and basis.shape[1] > 0:
+            v_wall_full = eval_w1_far_velocity_torch(
+                w1_part,
+                _length_scale(wing),
+                wake_xyz.to(device=asm_dev),
+                basis.to(device=asm_dev),
+                mesh["triangles"].to(device=asm_dev),
+                checkpoint_blocks=checkpoint_blocks,
+            ).to(device=work_dev)
+            sigma_full = (v_wall_full * mesh["normals"][:, :, None]).sum(dim=1)
+            w1_v_tan_full = v_wall_full - mesh["normals"][:, :, None] * sigma_full[:, None, :]
+            W_soft = weak_source_matrix_torch(
+                mesh["triangles"].to(device=asm_dev),
+                sigma_full.to(device=asm_dev),
+                points.to(device=asm_dev),
+                test_weights.to(device=asm_dev),
+                dofs_t.to(device=asm_dev),
+                wing.ndof_mu,
+                self_faces=True,
+                target_face_offset=0,
+                face_chunk=face_chunk,
+                target_chunk=target_chunk,
+                device=asm_dev,
+                checkpoint_blocks=checkpoint_blocks,
+            ).to(device=work_dev)
+            W = W_clean + W_soft
+            mesh["w1_v_tan_full"] = w1_v_tan_full
+        else:
+            W = W_clean
     if save_weak is not None:
         save_weak.extend((A, W))
     b = torch.zeros((wing.ndof_mu, 3), dtype=xyz.dtype, device=work_dev)

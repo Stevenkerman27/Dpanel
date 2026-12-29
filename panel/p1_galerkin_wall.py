@@ -194,18 +194,34 @@ def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64,
         dofs = index[dofs[order_ids]]
         tris = tris[order_ids]
         areas = 2.*ms.areas[order_ids]
+    wake_xyz_all = np.vstack([np.asarray(g.wake_xyz, float) for g in mesh.groups]) if mesh.groups else np.empty((0, 3))
     wake_tris=np.concatenate(wake_tris) if wake_tris else np.empty((0,3,3))
     wake_dofs=np.concatenate(wake_dofs) if wake_dofs else np.empty((0,3),int)
     from .p1_wake_collision_w1 import (
+        build_w1_virtual_pot_wake_torch,
+        eval_w1_far_velocity_torch,
         get_w1_partition,
-        soft_wake_wall_velocity_torch,
         weak_source_matrix_torch,
     )
     w1_part = get_w1_partition(mesh)
+    H_clean = H
+    nwake_clean = node_offset
     if w1_part is not None:
         clean_m = np.asarray(w1_part.clean_wake_mask, dtype=bool)
         wake_tris_clean = wake_tris[clean_m]
         wake_dofs_clean = wake_dofs[clean_m]
+        if w1_part.n_pot_strips > 0 and H.shape[1] > 0:
+            pot_built = build_w1_virtual_pot_wake_torch(
+                w1_part,
+                torch.as_tensor(wake_xyz_all, dtype=torch.float64),
+                torch.as_tensor(H, dtype=torch.float64),
+            )
+            if pot_built is not None:
+                pt_t, pd_t, pb_t = pot_built
+                wake_tris_clean = np.concatenate((wake_tris_clean, pt_t.numpy()), axis=0)
+                wake_dofs_clean = np.concatenate((wake_dofs_clean, pd_t.numpy() + node_offset), axis=0)
+                H_clean = np.vstack((H, pb_t.numpy()))
+                nwake_clean = len(H_clean)
     else:
         wake_tris_clean = wake_tris
         wake_dofs_clean = wake_dofs
@@ -216,31 +232,28 @@ def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64,
         prev_quad = None if static is None else static.get("_cuda_wall_quad")
         A,W,bxyz,M_cuda,cuda_quad,cuda_ops=_assemble_cuda(
             tris,dofs,areas,nm,bary,qweights,
-            wake_tris_clean,wake_dofs_clean,H,static is not None,targets,
+            wake_tris_clean,wake_dofs_clean,H_clean,static is not None,targets,
             device=assembly_device, quad_cache=prev_quad)
     elif assembly_device == "cpu":
         A,W,bxyz=_assemble_batched(
             tris,dofs,areas,ms.centers,tris,nm,np.zeros(3),bary,qweights,
-            wake_tris=wake_tris_clean,wake_dofs=wake_dofs_clean,wake_basis=H,nwake=node_offset,
+            wake_tris=wake_tris_clean,wake_dofs=wake_dofs_clean,wake_basis=H_clean,nwake=nwake_clean,
             target_face_batch=target_face_batch,kernel_block=block,wake_only=static is not None,
             targets=targets)
     else:
         raise ValueError("assembly_device must be cpu or cuda")
     w1_v_tan_full = None
     w1_v_tan_eff = None
-    if w1_part is not None and H.shape[1] > 0:
+    if w1_part is not None and w1_part.n_soft_faces > 0 and H.shape[1] > 0:
         from .p1_assembly_torch import cuda_assembly_chunks
         asm_dev = torch.device(assembly_device)
-        soft_m = np.asarray(w1_part.soft_wake_mask, dtype=bool)
         with torch.no_grad():
-            soft_tris_t = torch.as_tensor(wake_tris[soft_m], dtype=torch.float64, device=asm_dev)
-            soft_dofs_t = torch.as_tensor(wake_dofs[soft_m], dtype=torch.long, device=asm_dev)
-            soft_basis_full_t = torch.as_tensor(H_full, dtype=torch.float64, device=asm_dev)[soft_dofs_t]
+            wxyz_t = torch.as_tensor(wake_xyz_all, dtype=torch.float64, device=asm_dev)
+            h_full_t = torch.as_tensor(H_full, dtype=torch.float64, device=asm_dev)
             full_tris_t = torch.as_tensor(ms.triangles, dtype=torch.float64, device=asm_dev)
             normals_t = torch.as_tensor(ms.normals, dtype=torch.float64, device=asm_dev)
-            r_core_val = float(w1_part.core_ratio) * float(mesh.numerical_chord)
-            v_wall_full = soft_wake_wall_velocity_torch(
-                soft_tris_t, soft_basis_full_t, full_tris_t, r_core_val,
+            v_wall_full = eval_w1_far_velocity_torch(
+                w1_part, float(mesh.numerical_chord), wxyz_t, h_full_t, full_tris_t,
                 checkpoint_blocks=False,
             )
             sigma_full = (v_wall_full * normals_t[:, :, None]).sum(dim=1)

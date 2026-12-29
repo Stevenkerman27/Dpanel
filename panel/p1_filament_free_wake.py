@@ -2009,6 +2009,9 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     from .automatic_wake import freestream_wake
     from .p1_steady_free_wake import Anderson
     from .p1_symmetry import mirror_indices
+    if getattr(mesh, "w1_partition", None) is not None:
+        from .p1_wake_collision_w1 import restore_multirow_wake_for_free_wake
+        mesh = restore_multirow_wake_for_free_wake(mesh)
     physical_mesh = mesh
     physical_alpha = float(alpha_deg)
     if static_operators is not None and abs(float(static_operators.get("_mach", 0.0)) - mach_val) > 1e-12:

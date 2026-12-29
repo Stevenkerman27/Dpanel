@@ -31,8 +31,8 @@ def test_fixed_wake_overlay_keeps_swept_streamlines_straight_without_lateral_pul
     assert float(w_verts[:, 1].max()) >= float(xyz[:, 1].max()) - 0.05
 
 
-def test_fixed_wake_overlay_truthfully_exposes_w1_soft_wake_and_bridges():
-    # Wing + fuselage + downstream horizontal tail (CRM screen tier).
+def test_fixed_wake_overlay_shows_only_short_sharp_te_collar_and_hides_fuselage_bridges():
+    # Wing + smooth fuselage + downstream horizontal tail (CRM screen tier).
     wb = design_mesh("crm", config="screen")
     tri = wb.xyz[wb.faces]
     pos_f = wb.faces[tri[:, :, 1].mean(axis=1) > 1e-7]
@@ -41,8 +41,17 @@ def test_fixed_wake_overlay_truthfully_exposes_w1_soft_wake_and_bridges():
 
     ov = extract_wake_display_overlay(pm, is_fixed=True)
     kinds = {te["kind"] for te in ov["trailing_edges"]}
-    assert "sharp_te" in kinds and "root_bridge" in kinds
+    assert kinds == {"sharp_te"}
+    assert len(ov["bridge_cuts"]) >= 1
     assert len(ov["wake_faces"]) > 0
     assert len(ov["soft_wake"]) == len(ov["wake_faces"])
-    # Root bridge wake cells near the fuselage wall are truthfully retained and flagged as W1 soft_wake.
+
+    # Verify zero wake faces are emitted across the smooth fuselage centerline bridge (y -> 0)
+    # and every displayed wake triangle is a short near-TE collar cell (dx <= 0.30 * numerical_chord).
+    w_verts = np.asarray(ov["wake_vertices"], dtype=np.float64)
+    w_faces = np.asarray(ov["wake_faces"], dtype=np.int64)
+    w_tris = w_verts[w_faces]
+    assert float(w_verts[:, 1].min()) > 0.02 * float(pm.numerical_chord)
+    tri_dx = np.ptp(w_tris[:, :, 0], axis=1)
+    assert float(tri_dx.max()) <= 0.30 * float(pm.numerical_chord)
     assert any(ov["soft_wake"])
