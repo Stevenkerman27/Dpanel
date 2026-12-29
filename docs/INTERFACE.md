@@ -14,7 +14,7 @@
 
 | 目录 | 职责 | 状态 |
 |---|---|---|
-| `panel/` | 核心 P1 Galerkin 求解器（固定/自由尾迹 `dpanel_solver_v7`）、自动外壁、放样网格、隐式伴随、`panel/neural/` 物理-AI 模块（共享 `SurfaceOperatorTrunk`、5 通道 `PanelOutlet(cp, u_e, phi)` 与 `(12,13,3)` `FEATURE_SCHEMA_V4`） | **唯一生产主线** |
+| `panel/` | 核心 P1 Galerkin 白盒求解器（**Track 1** 固定尾迹 / **Track 2** 自由尾迹，见 [docs/README.md](README.md)）、自动外壁、放样网格、隐式伴随；另含独立的 `panel/neural/` 物理-AI 模块（共享 `SurfaceOperatorTrunk`、5 通道 `PanelOutlet(cp, u_e, phi)` 与 `FEATURE_SCHEMA_V5` `(16, 13, 3)`） | **唯一生产主线** |
 | `models/` | 神经网络训练实验目录：`panel_surrogate/`（DPanel 代理 $\hat{F}_p$）与 `rans_head/`（Panel→RANS 头 $F_a$），含各自 `experiment_records.md`；权重/图表/日志 gitignore | **模型产物仓库** |
 | `tools/` | 工程 CLI、基准与验证脚本；`tools/web/` 本地浏览器工作台；`tools/neural/` P3 训练与评估工具 | **活跃** |
 | `vspapi/` | 独立 OpenVSP / VSPAERO 客户端（纯层零依赖） | **外部对照** |
@@ -110,7 +110,7 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 
 ## 7 测试与环境契约
 
-- 统一环境：`C:/Users/zyx20/anaconda3/envs/myml/python.exe`；OpenVSP 不装包，通过 `PYTHONPATH` 引用外部目录（见 [vspapi/README.md](../vspapi/README.md)）。
+- 统一 Python 环境与 OpenVSP 路径约定见 [AGENTS.md](../AGENTS.md)（外部对照用法见 [vspapi/README.md](../vspapi/README.md)）。
 - 核心测试契约见 [VALIDATION.md](VALIDATION.md) 与 [test/README.md](../test/README.md)；当前基线数字只记 [STATUS.md](../STATUS.md)。
 
 ### 自由尾迹选路

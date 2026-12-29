@@ -123,7 +123,7 @@ $$\min_s \|L^{-1}(A_{\mathrm{full}} s - b)\|^2 \quad \text{s.t.} \quad C s = 0, 
 
 | 约束 | 说明 |
 |---|---|
-| 单一解释器 | `C:/Users/zyx20/anaconda3/envs/myml/python.exe`（Python 3.13 + PyTorch cu132 + NumPy/SciPy + Gmsh） |
+| 单一解释器 | 统一 `myml` 环境（路径见 [AGENTS.md](../AGENTS.md)） |
 | 设备分工 | 装配与速度探针支持 CPU / CUDA FP64（自动或显式选择）；中小规模稠密线代（QR/SVD/Cholesky）在 CPU 上更快，默认保留 CPU 线代 |
 | 进程隔离 | 同一 Windows 进程内避免先调用 PyTorch 后调用 SciPy LAPACK（可能触发访问冲突）；基准与验证脚本按需分进程执行 |
 | 线程控制 | 对比测试与证据复算统一设 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`；Web/日常计算默认 4 线程 |

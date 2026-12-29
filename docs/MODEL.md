@@ -8,10 +8,10 @@
 |---|---|
 | 介质与流动 | 无粘、定常、无旋势流（$\rho = 1, |U| = 1$）；固定尾迹支持 3D Gothert / Prandtl–Glauert 亚声速压缩性（$0 \le M \le 0.7$） |
 | 几何 | 三角面元闭合外壁（升力面 + 非升力机身）+ 尾迹面；P1 线性单元 |
-| 冻结尾迹与 P3 双轨 | 固定尾迹（Track 1：默认，含隐式梯度与亚声速压缩性，产出 5 通道 `PanelOutlet(cp, u_e, phi)` 供共享 `SurfaceOperatorTrunk` + `FEATURE_SCHEMA_V4` RANS 修正头/面板代理使用）与自由尾迹（Track 2：材料面片 / 有限核涡线，按 [ROADMAP_P1.md](ROADMAP_P1.md) 推进）；两条主线均支持单/双向作动盘推进耦合 |
+| 白盒双轨与独立 P3 | **Track 1**（白盒固定尾迹：默认，含隐式梯度与亚声速压缩性）与 **Track 2**（白盒自由尾迹：涡线 / 材料面片，按 [ROADMAP_P1.md](ROADMAP_P1.md) 推进），两条均支持单/双向作动盘。独立的 `panel/neural/` 模块统一消费 Track 1 的 5 通道 `PanelOutlet(cp, u_e, phi)` 与 `FEATURE_SCHEMA_V5` `(16, 13, 3)`（主线总表见 [docs/README.md](README.md)） |
 | 后缘 | 尖锐后缘，Kutta 条件 $\Delta p_{\mathrm{TE}} = 0$ |
 | 当前不覆盖 | 跨声速/超声速激波（$M > 0.7$）、粘性、附面层/失速、非定常、地面效应 |
-| 冻结研究模块 | 全势/P2（`potential/`）、旧升力面（`lifting3d/`）、旧 JAX 原型（`core/`）、2D 钝后缘变分试验（`panel/base_pressure.py`） |
+| 冻结范围 | 见 [AGENTS.md](../AGENTS.md) 范围冻结项（历史移除模块见 `git log`） |
 
 ## 2 符号表
 
@@ -118,7 +118,7 @@ $$(x', y', z') = (x, \beta y, \beta z), \qquad \tan\alpha' = \beta\tan\alpha, \q
 
 在已通过接触检查的直尾迹上，可以只保存有向后缘段 $[a,b]$、公共释放方向 $d$ 和端点势跳。令 $X=a+t(b-a)+s d$，$t\in[0,1]$、$s\ge0$，势跳沿 $t$ 线性、沿 $s$ 不变。常数势跳的影响是条带的有向立体角；线性项的第一矩可用平面内分部积分化为释放边和两条射线上的边界积分，两条射线的对数远端项相消。对同一势求梯度得到速度。等长有限条带由两条错位的半无限条带相减得到。这个构造既保留势跳所需的幅值和符号，也避免用流向节点数表达完全相同的势和速度。见 [实现](../panel/p1_implicit_wake.py)、[验证](VALIDATION.md#21-统一表面网格与-track-1) 及 [FLOWPanel 刚性尾迹实现](https://github.com/byuflowlab/FLOWPanel.jl)。
 
-Track 1 `v5` 的接口仍是壁面压力、切速、扰动势及带方向的后缘势跳和诱导派生量。无需把下游三角形交给修正头；压成一个总环量会丢掉展向分布和多翼干扰。无核条带在其表面没有唯一的双侧值，软核的势和梯度可以叠加，却不等同于允许尾迹进入实体。下游有实体或近场明显弯曲时，需要保留与真实壁面一致的局部释放、散射和流体区间。
+独立 `panel/neural/`（`v5` 契约）读取的 Track 1 出口仍是壁面压力、切速、扰动势及带方向的后缘势跳和诱导派生量。无需把下游三角形交给修正头；压成一个总环量会丢掉展向分布和多翼干扰。无核条带在其表面没有唯一的双侧值，软核的势和梯度可以叠加，却不等同于允许尾迹进入实体。下游有实体或近场明显弯曲时，需要保留与真实壁面一致的局部释放、散射和流体区间。
 
 自由尾迹优先验证短近场 P1 片与远场无面片表示的交接。交接面必须传递有向环量、平衡尾片和涡量通量，壁面不穿透仍由面元散射处理，不能把两侧诱导简单相加后省略壁面反馈。已有远场涡丝对照不能直接转正。可对比 [Willis 的高阶面元法与复杂几何尾迹](https://www.rle.mit.edu/cpg/documents/willis.pdf) 的近壁处理、[FLOWUnsteady](https://flow.byu.edu/FLOWUnsteady/theory/rvpm/) 的涡粒子输运，以及 [Marichal 等的二维粒子网格与浸入界面方法](https://doi.org/10.1016/j.jcp.2019.05.033)。后两者提供避免远场面片开裂的表示和固壁耦合思路，不直接提供厚体 Dirichlet 双极势跳的替代。
 
@@ -136,5 +136,5 @@ Track 1 `v5` 的接口仍是壁面压力、切速、扰动势及带方向的后�
 1. 无量纲化：$|U| = 1, \rho = 1$；所有力系数按 $\frac{1}{2}\rho U^2 A_{\mathrm{ref}}$ 归一化。
 2. 对称半模：$A_{\mathrm{ref}}$、$c_{\mathrm{ref}}$ 按全模给出；$C_{L,\gamma}$ 含镜像系数 2。
 3. 自由翼尖 $\Gamma = 0$；多升力面 $\Gamma$ 按 group 独立，不跨组混用。
-4. 自由尾迹区分**L1 工程收敛**与**L2 物理平衡诊断**（[NUMERICS.md](NUMERICS.md) §8），不再输出一刀切的 `physical_accuracy_accepted` 字段。
+4. 自由尾迹区分**L1 工程收敛**与**L2 物理平衡诊断**（[NUMERICS.md](NUMERICS.md) §8）。
 5. `solution_status` 是数值灾变门，不是气动精度门（[NUMERICS.md](NUMERICS.md) §6）。

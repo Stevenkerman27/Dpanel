@@ -21,7 +21,7 @@
 
 ## Gap-Filling DoE (`doe_gap_sampler.py`, `doe_gap_report.json`)
 
-Historical plan: two-stage Conditional MaxPro conditioned on **synthetic marginal anchors**, not observed joint coverage; fixed wake was used only for screening. Production labels use free filaments.
+Historical plan: two-stage Conditional MaxPro conditioned on **synthetic marginal anchors**, not observed joint coverage; fixed wake was used only for screening. Current P3 training/labeling baseline is locked to **Track 1 fixed wake** (see [docs/README.md](../docs/README.md)).
 
 - **10 multi-component families**: `canard_layout` (3), `three_surface_layout` (3), `conventional_wing_prop` (2), `conventional_center_prop` (2), `t_tail_layout` (2), `v_tail_layout` (2), `strut_braced_multi_prop` (3), `box_joined_wing` (3), `twin_boom_bridge` (3), `twin_fuselage` (2).
 - **Void coverage**: `25/25` multi-component (`I_wake > 0.09`), `25/25` `AR > 5` (`5.19..14.23`, median `8.52`), `48` cases at $M \ge 0.50$ (`24` at $\alpha < 2^\circ$), `52` cases at $\log_{10} Re \le 6.25$.

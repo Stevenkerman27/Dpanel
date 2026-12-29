@@ -10,7 +10,7 @@ python -m tools.web.server --port 8811   # 浏览器访问 http://127.0.0.1:8811
 
 ## 工作流与界面
 
-- **设计案例与基准对照（统一入口，只读归档 + Track 1/2 切换 + 解锁重算）**：右侧下拉整合 6 种对称设计构型、Euler/VSPAERO/P1-4/AMR/P2-Prop 共 28 项归档基准与随机 `freeass:*` 多部件构型（已随 `dpanel_solver_v7` 刷新归档场）。所有**非数据集**算例顶部显示 **`#trackSwitchRow`**，支持在线切换 **Track 1（固定尾迹 `fixed` + 最新 `v4`/`v3` RANS 修正头半模推理并镜像回映射全展对照）** 与 **Track 2（白盒自由尾迹 `free_filament` `dpanel_solver_v7`）**，推进器算例切换时保留作动盘配置。点「基于此几何新建计算」即复制为可编辑新作业。
+- **设计案例与基准对照（统一入口，只读归档 + Track 1/2 切换 + 解锁重算）**：右侧下拉整合 6 种对称设计构型、Euler/VSPAERO/P1-4/AMR/P2-Prop 共 28 项归档基准与随机 `freeass:*` 多部件构型。所有**非数据集**算例顶部显示 **`#trackSwitchRow`**，支持在线切换 **Track 1（白盒固定尾迹 `fixed`；无桨且存在兼容权重时可选叠加独立的 `v5` RANS 修正头推理）** 与 **Track 2（白盒涡线自由尾迹 `free_filament`）**，推进器算例切换时保留作动盘配置。点「基于此几何新建计算」即复制为可编辑新作业。
 - **视口与网格挡位展示**：**几何** / **网格** / **结果** 标签；多档网格与收敛表同时展示**挡位名、网格大小（`chord×span` 与中位边长 $\bar{h}$）和壁面/尾迹面数**。
 - **求解器配置**：固定尾迹、稳态自由尾迹（面片）或稳态自由尾迹（涡线），统一采用 P1 Galerkin 弱壁面、`pressure`（默认）或 `potential_jump` 闭合、`area` 后缘恢复；支持本机 CPU / CUDA 与远程 GPU 设备选择与刷新。
 - **双层自由尾迹状态**：结果表分栏显示**工程收敛**（L1：载荷滑窗稳定 + 映射收口 + 当前步几何有效，开启 `stop_at_engineering=True`）与**物理平衡（诊断）**（L2：面积加权滑移与跨片压差，不阻塞收敛与 3D 结果展示）。
@@ -31,7 +31,7 @@ python -m tools.web.server --port 8811   # 浏览器访问 http://127.0.0.1:8811
 |---|---|---|
 | 建体 | `tools.web.step_builder`（Gmsh + OCC） | `wing.step`、`body.step`、`trailing_edge.json`、`build.json` |
 | 网格 | 无机身 GRASS：`tools.web.grass_mesh_runner`；CAD/机身：`panel.cad_half` | `mesh/surface.json`、`mesh.log` |
-| 求解 | `tools.web.solve_runner`（P1 Galerkin；旧 P0 仅限 CLI `--wall-formulation p0`） | `summary.json`、`job.log` |
+| 求解 | `tools.web.solve_runner`（P1 Galerkin） | `summary.json`、`job.log` |
 | 梯度 | `tools.web.grass_runner`（单翼固定拓扑 GRASS 网格） | `grass_result.json`、`grass.log` |
 
 ## 几何硬约束（修改前须知）

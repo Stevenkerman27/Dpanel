@@ -40,10 +40,8 @@
 4. **物理趋势**：多翼强干扰构型（鸭翼/串列翼/主翼+平尾）下后翼升力与俯仰力矩相对固定尾迹的变化方向，以及与 VSPAERO 自由尾迹的趋势对比。
 
 ### 本阶段冻结范围（禁止擅自投入工时）
-- 暂停（本清单范围内）：黏性边界层/失速修正与黑盒神经网络代理；P3 智能增广气动已独立为 **Track 1（固定尾迹 + 特征 `v5` + 纯五折 CV）**，按 [ROADMAP_P3_NEURAL.md](ROADMAP_P3_NEURAL.md) 推进；本清单聚焦 **Track 2（白盒自由尾迹 `dpanel_solver_v7`）**。
-- 暂停：二维钝后缘变分环量（Taha 理论，`panel/base_pressure.py` 已移除）。
-- 暂停：全势流 P2（`potential/` 已移除）。
-- 暂停：高容差（`1e-9`）自由尾迹全耦合隐式伴随（`panel/material_adjoint.py`）；有需要时以冻结末次自由尾迹伴随（`panel/face_sensitivity.py` 路线）替代。
+- 暂停（本清单范围内）：黏性边界层/失速修正与黑盒神经网络代理。**Track 1（白盒固定尾迹）与 Track 2（白盒自由尾迹）均为白盒求解器**（见 [docs/README.md](README.md)）；独立的 P3 神经模块（`panel/neural/`，特征 `v5`）锁死 Track 1 固定尾迹作训练/制标基线，按 [ROADMAP_P3_NEURAL.md](ROADMAP_P3_NEURAL.md) 推进；本清单聚焦 **Track 2 自由尾迹**与白盒底层收口。
+- 其余冻结范围（Taha 钝后缘、全势流 P2、`1e-9` 自由尾迹全耦合伴随）统一见 [AGENTS.md](../AGENTS.md)。
 - 禁止：在单一粗网格上为了将局部 `normal_slip_rms` / `wake_cp_jump_rms` 压低至绝对阈值 `0.01` 而继续堆砌 `normal`/`joint` 线性化或探针外推补丁。
 
 ---
@@ -244,7 +242,7 @@
 - [x] **P3 原型审计**：[神经架构、标签、未见几何及切换成本](../verification/neural/README.md)。
 - [x] **P3 半模实现复审**：[Gmsh 几何、DPanel 出口、标签、VJP 选模与回退成本](../verification/neural/README.md)。
 - [x] **RANS 采样复审**：[真实测点覆盖、工况配对、入库缺口和外部数据](../verification/neural/README.md#rans-coverage)。
-- [x] **本机 RANS 接入**：真实湿壁标签走通自由尾迹分折、修正头与纯 RANS 直接训练；已核对开关桨、最终收敛、未配对隔离、采点均衡和结果复用。见[实验记录](../models/rans_head/experiment_records.md)。
+- [x] **本机 RANS 接入（历史原型，已切回 Track 1 固定尾迹基线）**：真实湿壁标签走通早期自由尾迹分折、修正头与纯 RANS 直接训练；已核对开关桨、最终收敛、未配对隔离、采点均衡和结果复用。见[实验记录](../models/rans_head/experiment_records.md)。
 - [x] **外部数据全量复核**：选定的 4,719 个文件已核验，完成 COCOANet 3,513 个整机与半模载荷、力矩原点对照及 401 个构型的统一网格入口审计。见[复核与复现](../verification/neural/README.md#external-rans)。
 - [x] **统一外皮入口**：freeAss 冻结构型 26/26 同皮乱序后顶点、连接与分区相同，成品面重入 26/26。原五库 13 例抽查通过。[契约与复现](../verification/neural/README.md#external-rans)。
 - [x] **复杂整机建网**：COCOANet 401/401 个 STL 通过正侧开边界重网格，按几何检查拓扑、自交、面积、体积与狭长片，3,513 个工况有对应网格。
@@ -276,11 +274,11 @@
 - [x] **已收敛点的主动修正敏感性先导**：T 尾 20° 的载荷对减弱修正不敏感，双尾撑 4° 则失去收敛。没有足够依据全局减弱避障。
 - [ ] **多翼尾迹工程验收**：四个旧失败点仍失败。优先核对控制碰壁的局部尾迹连接是否同时影响后翼载荷或整机俯仰力矩，再扩大网格、涡核和外部对照。局部材料线无接触不能代替整张尾迹和载荷验收。
 - [ ] **多翼有效覆盖**：优先用已下载导出核对来流、力矩参考点、收敛和分标签质量，验证未见构型收益，按可用配对/小时决定扩库。新增 RANS 求解暂缓。
-- [x] **研发与验收原则**：白盒求解器与 P3 共用[研发判断与自我审查原则](../AGENTS.md#研发判断与自我审查原则)，按风险和用途区分日常迭代与正式验收。
+- [x] **研发与验收原则**：白盒求解器与独立 P3 共用 [GEMINI.md 研发判断与自我审查原则](../GEMINI.md#研发判断与自我审查原则)，按风险和用途区分日常迭代与正式验收。
 - [x] **半模效率定位**：[本机 Gmsh、白盒伴随、正式 Fast 权重与展向统计复用对照](../verification/neural/README.md)。
 - [x] **v9 纯几何半模复审**：[前次修复复验、拓扑反例、全自由尾迹与 PRO 6000 制标预算](../verification/neural/README.md#v9-review)。
 - [x] **半模几何与教师契约**：分离几何拓扑、报告弦与输运尺度，保留 AMR 分区及锚点，统一自由尾迹教师和缓存校验，见 [v10 工程复验](../verification/neural/README.md#free-geometry)。
-- [ ] **半模批量制标前验收**：已完成 `v13` / `dpanel_solver_v6` 全分母复验（[unified_mesh_freewake_v13.json](../runs/verification/unified_mesh_freewake_v13.json) & [dataset_wingtip_fidelity_v13.json](../runs/verification/dataset_wingtip_fidelity_v13.json)：5 数据集翼尖审计 `13/13` 通过；`26/26` `freeAss v9` 水密 `1,868–2,831` 半面、升力单调性 `26/26`、负升力异常 `0`、`blocked_step_collapse` `43 → 0`、`live_twin_boom_bridge_s1377907454` `7/7`、`conventional_wing_prop_s101` 4 档收敛 `24.645% → 3.281%`、`1–2` 组 `59/84 (70.2%)`、`3+` 组 `33/98 (33.7%)`、总 L1 `92/182 (50.55%)`、微观门禁 `89/89`）；仍待改善精确 2D 穿壁检测上线后显露的多翼薄壁擦碰（`box_joined_wing s=101`、`twin_fuselage s=202`）、`3–6` 组强干扰、`twin_boom_bridge_s202` 超密 `ms=0.52` 桥接跳变与 `geom_949`。
+- [ ] **半模批量制标前验收**：已完成 `v13` / `dpanel_solver_v6` 全分母复验（原产物 `unified_mesh_freewake_v13.json` 与 `dataset_wingtip_fidelity_v13.json` 已随 2026-12-27 清理移除：5 数据集翼尖审计 `13/13` 通过；`26/26` `freeAss v9` 水密 `1,868–2,831` 半面、升力单调性 `26/26`、负升力异常 `0`、`blocked_step_collapse` `43 → 0`、`live_twin_boom_bridge_s1377907454` `7/7`、`conventional_wing_prop_s101` 4 档收敛 `24.645% → 3.281%`、`1–2` 组 `59/84 (70.2%)`、`3+` 组 `33/98 (33.7%)`、总 L1 `92/182 (50.55%)`、微观门禁 `89/89`）；仍待改善精确 2D 穿壁检测上线后显露的多翼薄壁擦碰（`box_joined_wing s=101`、`twin_fuselage s=202`）、`3–6` 组强干扰、`twin_boom_bridge_s202` 超密 `ms=0.52` 桥接跳变与 `geom_949`。
 - [x] **P3 全量训练复审**：[冻结模型验证集全分母重放、跨入口反例与协作建议](../verification/neural/README.md)。
 - [ ] **P3 数据与验收修复**：划分隔离、真实测点、交线部件归属、约束报告、独立评估及涡线面积门槛变更的四项对照。
 - [ ] **P3 物理+AI 混合增强**：按 [P3 路线图](ROADMAP_P3_NEURAL.md) 分别验收跨几何载荷、壁面场、梯度、吞吐与可信度。
@@ -290,7 +288,7 @@
 ## 四、Astra 执行交接协议
 
 每启动一个任务时，Astra 必须严格遵守以下闭环：
-1. **先读契约**：核对本清单对应条目与 [AGENTS.md](../AGENTS.md) 工程优先准则，不擅自扩大范围。
+1. **先读契约**：核对本清单对应条目与 [AGENTS.md](../AGENTS.md) 项目硬不变量，不擅自扩大范围。
 2. **先写/更新测试**：围绕该任务的验收标准补充微观单测，避免靠调参凑数。
 3. **跑证并报指标**：P1 任务必报「成功率 / 载荷与网格稳健性 / 耗时 / 物理趋势」四行结论与复现命令；P2-Polar 必报「数值等价误差 / 扫角加速比 / 预分解与单角耗时」。
 4. **收口落盘**：更新 `STATUS.md`、在本文勾选 `[x]`、完成本地 `master` 小步提交后，再进入下一项。

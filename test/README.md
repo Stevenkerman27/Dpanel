@@ -1,6 +1,6 @@
 # test
 
-DPanel 的 pytest 分层测试套件，全部在统一环境 `C:/Users/zyx20/anaconda3/envs/myml/python.exe` 下运行。
+DPanel 的 pytest 分层测试套件，在 [AGENTS.md](../AGENTS.md) 规定的统一 `myml` Python 环境下运行。
 
 ## 运行命令
 

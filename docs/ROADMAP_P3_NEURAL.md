@@ -1,6 +1,6 @@
 # P3 路线图：可微智能增广三维面元求解器（亚声速可压缩、黏性与失速）
 
-> **生产基线**：统一正 y 半模、整机参考量、固定尾迹。自由尾迹独立研发。训练使用已核验的现成数据，暂停新增 RANS 求解。进度见 [STATUS](../STATUS.md)，证据见[多翼复审](../verification/neural/README.md#rans-coverage)。
+> **模块定位与生产基线**：本模块（`panel/neural/`）**独立于白盒 Track 1 / Track 2**（唯一定义表见 [docs/README.md](README.md)），统一正 y 半模、整机参考量，**训练与制标基线锁死 Track 1 固定尾迹**，唯一现役特征契约 `feature_version="v5"`（`FEATURE_SCHEMA_V5`，`(16, 13, 3)`，5 通道 `PanelOutlet(cp, u_e, phi)`）。Track 2 自由尾迹独立研发。训练使用已核验的现成数据，暂停新增 RANS 求解。进度见 [STATUS](../STATUS.md)，证据见[多翼复审](../verification/neural/README.md#rans-coverage)。
 > **前置基线**：P1 自由尾迹闭环、P2-Polar、P2-1 亚声速 3D Göthert 压缩性与 P2-Prop 物理审计 #1–#8 已全部验收（见 [STATUS.md](../STATUS.md)）。  
 > **理论依据**：[Literature-Vault 势流与可微伴随技术路线综述](file:///D:/Literature-Vault/Literature/04-势流与可微伴随/智能增广势流与面元求解器技术路线综述.md)（APHYNITY、No-Token Transolver / ANO、B-GNN、PG-RANS-GNN、VortexNet、SATO、NeuralFoil）。
 
@@ -56,7 +56,7 @@ flowchart LR
     X --> FP_EX["精确物理基线 F_p^exact\n(DPanel 固定尾迹 + 3D Göthert)"]
     X -. "生成器高频内环切换" .-> FP_FAST["轻量面板代理 F̂_p\n(纯 No-Token Transolver\n海量免费 DPanel+VJP 预训练)"]
 
-    FP_EX --> OUT["极简 4 通道面板出口\n(Cp_panel, u_e ∈ R^3)"]
+    FP_EX --> OUT["5 通道面板出口（v5）\n(Cp_panel, u_e ∈ R^3, phi)"]
     FP_FAST -.-> OUT
 
     GEO --> DER["解析可微派生层 (双模共用)\n∇sCp_panel / M_loc / Cf_base"]
@@ -89,11 +89,13 @@ flowchart LR
 
 ---
 
-## 三、物理基线与极简 4 通道可插拔接口
+## 三、物理基线与面板出口接口（现役 `v5`：5 通道；下文保留 4 通道原型推导）
 
 ### 3.1 面板出口契约（`PanelOutlet`）
 
-无论上游是 $F_p^{\text{exact}}$ 还是 $\hat{F}_p$，跨模块只传递每面元 **4 个物理量**：
+> **现役版本提示**：代码已升级至 `FEATURE_SCHEMA_V5`（`geom=16, phys=13, cond=3`），`PanelOutlet` 新增第 5 通道去均值扰动势 $\tilde{\phi}$（`panel/neural/features.py`）；下式为初代 4 通道核心物理量定义，其余几何与派生约束沿用。
+
+无论上游是 $F_p^{\text{exact}}$ 还是 $\hat{F}_p$，跨模块只传递每面元物理量（现役 5 通道为 $(C_p^{\text{panel}}, \mathbf{u}_e, \tilde{\phi})$，早期原型为 4 通道）：
 
 $$
 \mathbf{q}_i^{\text{panel}} = \bigl(C_{p,i}^{\text{panel}},\, u_{e,x,i},\, u_{e,y,i},\, u_{e,z,i}\bigr) \in \mathbb{R}^4
@@ -147,7 +149,7 @@ $$
 
 ### 4.1 面板基线代理 $\hat{F}_p$：`PanelSurrogateNet`（No-Token Transolver + Sobolev VJP）
 
-- **定位**：拟合精确 DPanel 固定尾迹的 4 通道物理空间出口 $(C_p^{\text{panel}}, \mathbf{u}_e)$，主导物理为全局椭圆型势流与尾迹耦合。
+- **定位**：拟合精确 Track 1（DPanel 固定尾迹）物理空间出口（现役 `v5` 5 通道 $(C_p^{\text{panel}}, \mathbf{u}_e, \tilde{\phi})$），主导物理为全局椭圆型势流与尾迹耦合。
 - **结构**：**No-Token Transolver + 可选 $K=3$ 局部几何边残差**（`panel/neural/backbones.py::PanelSurrogateNet`，14 维纯几何/工况输入 → 2 层 `W=92, 4 heads, slices=[16, 8]` + `use_local_k3=True, edge_width=24` → 4 通道标准反归一化出口，`~152k` 参数，仅增 `6.8%`）；面积加权 `NoTokenPhysicsSlice` 全局椭圆耦合与 1 跳局部几何边差分并行，严格保持 $C^\infty$ 顶点可微性。
 - **物理硬约束**：输入严格雷诺数无关（仅 `geom[10]` + $(\sin\alpha, \cos\alpha, M_\infty, \beta)$）；输出经 $\mathbf{u}_e^{\parallel} = \mathbf{u}_e - (\mathbf{u}_e\cdot\mathbf{n})\mathbf{n}$ 硬投影强制壁面切向无穿透。
 - **梯度监督路线**：除表面 `asinh(Cp)`、`u_e`、$K=3$ 表面梯度 $\nabla_s C_p$ 与无黏载荷一致性外，利用 DPanel 冻结尾迹隐式伴随（`compute_exact_panel_load_gradients`，`_FixedWakeImplicit` 已内置精确全牛顿抛光，BlendedNet 覆盖率达 `100%`）离线生成精确 $\partial(C_L, C_{D,p}, C_{M,y})/\partial\mathbf{X}$，在训练期以二阶 `autograd` Sobolev VJP 损失（`--vjp-weight`）约束几何灵敏度方向余弦与幅值（16 例过拟合 `vjp_cos = 0.925 / 0.922 / 0.931`）。
@@ -264,7 +266,7 @@ $$
 ```text
 panel/neural/
 ├── __init__.py
-├── features.py          # 极简 4 通道面板出口契约、K=3 邻接、稀疏表面梯度、M_loc、Re_x、解析平板 Cf 基线
+├── features.py          # 现役 v5 特征契约（5 通道 PanelOutlet、16/13/3）、K=3 邻接、稀疏表面梯度、M_loc、Re_x、解析平板 Cf 基线
 ├── sensors.py           # 统一虚拟传感器 H_surf / H_tap / H_int 与面积守恒表面投影
 ├── backbones.py         # No-Token Transolver 与混合架构（+ 固定 K=3 表面邻边残差）
 ├── aphynity.py          # 表面 H¹ 范数、自适应增广拉格朗日优化器与可插拔 HybridAeroModel（精确/高速双模）
@@ -321,7 +323,7 @@ test/
 
 #### 固定尾迹对照实验的四模块边界（适用于历史 v4，不定义生产教师）
 
-为避免“面元法与神经网络职责重叠”或“跑完五折后才发现边界不清”，Track 1 按以下严格正交分工定义（依据 2026-12-25 `fold_0` Shapley/SAGE 与马赫数对照审计）：
+为避免“面元法与神经网络职责重叠”或“跑完五折后才发现边界不清”，历史 `v4` 固定尾迹对照实验按以下严格正交分工定义（依据 2026-12-25 `fold_0` Shapley/SAGE 与马赫数对照审计；现役契约已升为 `v5`）：
 
 | 模块 | 物理目标与求解方程 | 输入 → 输出契约 | 明确覆盖（✅） | 明确排除 / 交给下游（❌） |
 |---|---|---|---|---|
@@ -344,7 +346,7 @@ test/
 - [x] **历史双轨对照**：固定尾迹 v4 的速度和收敛率只代表该试验；旧权重不得直接改换输入基线。
 - [x] **主干 DRY 与简洁因果特征 `v4`**：`panel/neural/backbones.py` 抽离共享 `SurfaceOperatorTrunk`（`PanelSurrogateNet` / `AphynityCorrectionNet` / `DirectAeroNet` 复用）与单 GEMM `NoTokenPhysicsSlice`，移除 5 处重复 `effective_cp_base`；`PanelOutlet` 升级为 **5 通道** $(C_p^{\text{panel}}, \mathbf{u}_e, \tilde{\phi})$ + 后缘势差 `gamma_te` 近似监督；`FEATURE_SCHEMA_V4` 精简为 **`(12, 13, 3)`**（4 个上游尾迹因果通道：$\operatorname{asinh}(\tilde{\phi})$、跨尾迹法向下洗、尾迹偏折速度与流线曲率散度；移除冗余 `concave_*` / `gamma_shed` / `psi_visc_wake`）。
 - [x] **纯五折 CV 纪律 + 本地 STAR-CCM+ `2602` `S-A RANS/` 补缺口管线**：所有数据直接按几何实体零泄漏划分 5 折（`--cv-mode one_fold_overfit` 单折测容量，`--cv-mode five_fold` 正式五折，不再单设 holdout `test`）。`S-A RANS/` 已采用 **Conditional MaxPro + DPanel 亚声速包络**（`25` 架无桨正 `y` 半模 × `4` 迎角 = `100` 快照，`10` 族、`AR>5` `25/25`、`M>=0.50` `48` 例、`log10Re<=6.25` `52` 例），并完成 **`A01`/`C04`/`D01` 3 构型 STAR-CCM+ `2602` 纯网格开算前审计**（`622k`/`1.00M`/`867k` `<3M`、99.93–99.96% 四边形、`y+≈30`、半球 `Freestream`、`y=0` `Symmetry`，零 CFD 迭代，停在用户审核门禁前）。
-- [x] **Track 1 方案 A 落地**：`PanelSurrogateNet` 支持 `gothert_wrapper=True`（纯 $M=0$ 13 维 Laplace 主干 + 精确可微 3D Göthert 拉伸/回拉，不加正驻点 `cp_stag_cap` 补丁，零 `fold_0` 分片重算，`test_neural_features_v4.py` + `test_neural_shapley_audit.py` 全过）；暂按用户指示不启动 `fold_1..4`。
+- [x] **固定尾迹快代理 Göthert 包装落地（历史 `v4` 阶段）**：`PanelSurrogateNet` 支持 `gothert_wrapper=True`（纯 $M=0$ 13 维 Laplace 主干 + 精确可微 3D Göthert 拉伸/回拉，不加正驻点 `cp_stag_cap` 补丁，零 `fold_0` 分片重算）；暂按用户指示不启动 `fold_1..4`。
 - [x] **`fold_0` 固定尾迹对照与 1 折过拟合闭环（`tools/neural/build_track1_cv5.py`）**：严格验收 `2,609 / 2,641 (98.79%)`（`blendednet 100%`, `optiwing3d 100%`, `double_delta 96.82%`, `mf_vortexnet 85.09%`, `valid_vjp 100%`；隔离 `dd_182100-5WA` 原始 VTU 缺陷至 `mesh_failures.json`）。`20261224_track1_v4_fold0_overfit`（`is_oof=False`）：`F_a` `CL=0.00565 / CD=13.50 cts (P95 48.76) / Cp=0.0614`，`F̂_p` `cp_main=0.0823 / u_e=0.0329 / vjp_cos=0.930/0.897/0.932 / swapCD=9.32 cts`。
 - [x] 自算多翼 S-A 数据接入统一建库，成对推进特征使用 v5；直接模型允许只用通过物理审计的 S-A 标签。见[复现记录](../models/rans_head/experiment_records.md)。
 - [ ] 建立固定尾迹五折，按真实教师成功与梯度可用分别记账；按构型隔离评估多翼、开关桨载荷差、效率及覆盖。

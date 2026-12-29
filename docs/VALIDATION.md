@@ -1,6 +1,6 @@
 # 验证与基准手册
 
-本文说明 DPanel 的测试分层、标模校准、大迎角自由尾迹基准及外部求解器对照入口。**实时测试状态与通过数只记录在 [STATUS.md](../STATUS.md)**，本文不堆叠历史跑分日志。Web UI 归档基准场（`design_convergence.json`、`benchmark_fields.npz`、`round_cap_comparison.json`）已随 `dpanel_solver_v7` 重算刷新，并支持 Track 1（固定尾迹 + RANS 修正头）与 Track 2（白盒自由尾迹）在线切换对照。
+本文说明 DPanel 的测试分层、标模校准、大迎角自由尾迹基准及外部求解器对照入口。**实时测试状态与通过数只记录在 [STATUS.md](../STATUS.md)**，本文不堆叠历史跑分日志。Web UI 归档基准场（`design_convergence.json`、`benchmark_fields.npz`、`round_cap_comparison.json`）支持在 **Track 1（白盒固定尾迹；无桨且有兼容权重时可选叠加独立 RANS 修正头）** 与 **Track 2（白盒自由尾迹）** 间在线切换对照。
 
 ## 1 测试分层
 
