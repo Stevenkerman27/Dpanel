@@ -553,9 +553,9 @@ def test_zero_leakage_group_oob_mahalanobis_and_calibrated_risk_monitor():
     torch.manual_seed(7)
     n_g, per_g = 25, 4
     n = n_g * per_g
-    d_maha = 29
+    d_maha = 33
     d_risk = risk_feature_dim("v5")
-    assert d_risk == 42
+    assert d_risk == 46
 
     x_maha = torch.randn((n, d_maha), dtype=torch.float64)
     gids = [f"ds:geom_{i // per_g}" for i in range(n)]
@@ -599,7 +599,7 @@ def test_zero_leakage_group_oob_mahalanobis_and_calibrated_risk_monitor():
     with torch.no_grad():
         corr.out_head.weight.normal_(0.0, 0.02)
     hyb = HybridAeroModel(corr).double()
-    hyb.trust_monitor.fit(torch.randn((20, 29), dtype=torch.float64), group_ids=[f"g{i}" for i in range(20)])
+    hyb.trust_monitor.fit(torch.randn((20, d_maha), dtype=torch.float64), group_ids=[f"g{i}" for i in range(20)])
     hyb.risk_monitor.fit(x_risk.float(), cd_err.float(), cp_rmse=cp_rmse.float(), group_ids=gids)
     out_h = hyb(
         geom, 8.0, 0.3, 2e6,

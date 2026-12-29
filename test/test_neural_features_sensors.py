@@ -583,7 +583,7 @@ def test_features_v3_invariance_crease_stability_stagnation_and_double_backward(
     """Stage B verification for features_v3: zero sideslip, invariances, O(1) crease, stagnation, Sobolev VJP."""
     from panel.neural import AphynityCorrectionNet, HybridAeroModel, PanelSurrogateNet, feature_dims
 
-    assert feature_dims("v5") == (16, 13, 3)
+    assert feature_dims("v5") == (16, 15, 3)
 
     # 1. Translation & scale invariance + zero sideslip slot
     wing = _small_wing()
@@ -597,7 +597,7 @@ def test_features_v3_invariance_crease_stability_stagnation_and_double_backward(
 
     d0 = build_derived_features(g0, outlet, alpha_deg=6.0, mach=0.45, reynolds=3e6, feature_version="v5")
     assert d0.geom_features.shape[-1] == 16
-    assert d0.phys_features.shape[-1] == 13
+    assert d0.phys_features.shape[-1] == 15
     assert d0.global_cond.shape[-1] == 3
     assert d0.s1_hat is not None and d0.t2_hat is not None
 
@@ -657,7 +657,7 @@ def test_features_v3_invariance_crease_stability_stagnation_and_double_backward(
         corr.out_head.weight.normal_(0.0, 0.04)
         corr.out_head.bias.normal_(0.0, 0.01)
     hybrid = HybridAeroModel(corr, panel_surrogate=surr)
-    assert hybrid.trust_monitor.feature_dim == 29
+    assert hybrid.trust_monitor.feature_dim == 33
 
     # Check FD match of Fast Mode v3 geometry VJP.
     def _eval(x_in: torch.Tensor) -> torch.Tensor:

@@ -371,3 +371,36 @@ def test_w1_tandem_downwash_and_v5_wake_signal_preserved():
     assert abs(st_cw1["CL"] - st_cf["CL"]) < 1e-12
     assert float((out_cw1.cp - out_cf.cp).abs().max()) < 1e-11
 
+
+def test_outboard_split_wing_never_routes_root_bridge_over_inner_wing():
+    """An outboard TE ridge on the same shell must never bridge [-y_in, +y_in] over an inner sharp-TE wing."""
+    w_in = make_wing(chord_panels=3, span_panels=8, span=2.0, chord=1.0, thickness=0.12)
+    w_out_r = make_wing(chord_panels=3, span_panels=4, span=0.90, chord=0.6, thickness=0.10)
+    hx_in, hf_in = _half_from_full(w_in.xyz, w_in.faces)
+    hx_out = w_out_r.xyz.copy()
+    hx_out[:, 0] += 0.35
+    hx_out[:, 1] += 1.50  # closed watertight outboard panel y in [1.05, 1.95]
+    hf_out = w_out_r.faces.copy()
+    # Weld one shared junction vertex so both panels belong to the same connected shell (labels == 0)
+    d2 = np.sum((hx_in[:, None, :] - hx_out[None, :, :]) ** 2, axis=-1)
+    i_in, i_out = np.unravel_index(int(np.argmin(d2)), d2.shape)
+    hx_out_s = hx_out + (hx_in[i_in] - hx_out[i_out]) + np.array([0.30, 0.08, 0.0])
+    hx_out_s[i_out] = hx_in[i_in]
+    x_comb = np.vstack((hx_in, hx_out_s))
+    f_comb = np.vstack((hf_in, hf_out + len(hx_in)))
+    f_comb[f_comb == len(hx_in) + i_out] = i_in
+    from panel.neural.exact_bridge import compact_surface_mesh
+    xc, fc, _ = compact_surface_mesh(x_comb, f_comb)
+
+    pm = build_panel_mesh(xc, fc, ref_area=4.4, ref_chord=1.0, wake_panels=3, wake_collision_mode="soft_core_w1")
+    assert len(pm.groups) >= 2
+    for g in pm.groups:
+        att = g.wake_xyz[g.wake_attachment_nodes]
+        te_pos = g.te_xyz[g.te_xyz[:, 1] >= -1e-6]
+        if len(te_pos) and float(te_pos[:, 1].min()) > 0.8:
+            # Outboard segment must NOT have a [0, y_in] symmetric root bridge spanning over the inner wing!
+            for fst, ln in (g.wall_contact_intervals or ()):
+                b_pts = att[fst : fst + ln + 1]
+                assert not (float(b_pts[:, 1].min()) < -0.5 and float(b_pts[:, 1].max()) > 0.5)
+
+

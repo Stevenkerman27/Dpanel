@@ -89,6 +89,7 @@ CORRECTION_V4_CHANNELS: tuple[str, ...] = (
     "p_dcp_s1", "p_dcp_t2",
     "p_psi_sonic", "p_xi_stag", "p_cp_rec", "p_stratford", "p_kappa_aniso",
     "p_asinh_phi", "p_w_wake_cross_n", "p_du_wake_deflect_n", "p_div_s1",
+    "p_psi_uhlman", "p_psi_wake_q",
     "c_sin_alpha", "c_Mach", "c_log10_Re",
 )
 
@@ -99,9 +100,9 @@ CORRECTION_V4_GROUPS: dict[str, tuple[int, ...]] = {
     "panel_cp_crossflow": (16, 17),
     "pressure_gradients": (18, 19),
     "bl_recovery_separation": (21, 22, 23, 24),
-    "v4_wake_causal": (25, 26, 27, 28),
-    "compressibility_mach": (20, 30),
-    "incidence_reynolds": (29, 31),
+    "v4_wake_causal": (25, 26, 27, 28, 29, 30),
+    "compressibility_mach": (20, 32),
+    "incidence_reynolds": (31, 33),
 }
 
 
@@ -240,12 +241,13 @@ def eval_correction_coalition(
         bg = bg.unsqueeze(1)
     m_b = mask_1d.to(dtype=torch.bool, device=x_full.device).view(1, 1, -1)
     x_coal = torch.where(m_b, x_full, bg.expand_as(x_full)) * valid_f
-    phys_coal = x_coal[..., 16:29]
+    n_phys_c = int(corr.phys_mean.numel())
+    phys_coal = x_coal[..., 16 : 16 + n_phys_c]
     phys_norm = (
         (phys_coal - corr.phys_mean.to(phys_coal))
         / corr.phys_std.to(phys_coal).clamp_min(1e-6)
     )
-    cond_coal = x_coal[:, 0, 29:32]
+    cond_coal = x_coal[:, 0, 16 + n_phys_c : 19 + n_phys_c]
     if bool(mask_1d[16].item()):
         cp_edge_coal = derived.cp_panel
     else:
@@ -967,10 +969,11 @@ def _audit_correction(
                 })
 
         # Equivalence check against real HybridAeroModel.forward on first batch
+        n_corr_ch = len(CORRECTION_V4_CHANNELS)
         ref_h = hybrid(batches[0]["geom"], batches[0]["alpha_deg"], batches[0]["mach"], batches[0]["reynolds"], panel_outlet=batches[0]["outlet"])
         chk_h = eval_correction_coalition(
             corr, batches[0]["geom"], derived_list[0], x_full_list[0], x_full_list[0][0, 0],
-            torch.ones((32,), dtype=torch.bool, device=device), batches[0]["alpha_deg"],
+            torch.ones((n_corr_ch,), dtype=torch.bool, device=device), batches[0]["alpha_deg"],
         )
         max_eq_diff = max(
             float((ref_h["cp"] - chk_h["cp"]).abs().max()),
@@ -1019,11 +1022,12 @@ def _audit_correction(
                     acc[k].append(mv[k])
         return {k: torch.cat(v, dim=0) for k, v in acc.items()}
 
+    n_corr_ch = len(CORRECTION_V4_CHANNELS)
     grp_res, grp_eff = compute_exact_grouped_shapley(
-        _eval_grp, CORRECTION_V4_GROUPS, 32, metric_keys, err_keys, device
+        _eval_grp, CORRECTION_V4_GROUPS, n_corr_ch, metric_keys, err_keys, device
     )
     ch_res, ch_eff = compute_antithetic_channel_shapley(
-        _eval_ch, bg_tensors, 32, metric_keys, err_keys, seed=seed, device=device
+        _eval_ch, bg_tensors, n_corr_ch, metric_keys, err_keys, seed=seed, device=device
     )
 
     grp_names = list(CORRECTION_V4_GROUPS.keys())

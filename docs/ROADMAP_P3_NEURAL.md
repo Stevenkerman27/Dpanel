@@ -1,6 +1,6 @@
 # P3 路线图：可微智能增广三维面元求解器（亚声速可压缩、黏性与失速）
 
-> **模块定位与生产基线**：本模块（`panel/neural/`）**独立于白盒 Track 1 / Track 2**（唯一定义表见 [docs/README.md](README.md)），统一正 y 半模、整机参考量，**训练与制标基线锁死 Track 1 固定尾迹**，唯一现役特征契约 `feature_version="v5"`（`FEATURE_SCHEMA_V5`，`(16, 13, 3)`，5 通道 `PanelOutlet(cp, u_e, phi)`）。Track 2 自由尾迹独立研发。训练使用已核验的现成数据，暂停新增 RANS 求解。进度见 [STATUS](../STATUS.md)，证据见[多翼复审](../verification/neural/README.md#rans-coverage)。
+> **模块定位与生产基线**：本模块（`panel/neural/`）**独立于白盒 Track 1 / Track 2**（唯一定义表见 [docs/README.md](README.md)），统一正 y 半模、整机参考量，**训练与制标基线锁死 Track 1 固定尾迹**，唯一现役特征契约 `feature_version="v5"`（`FEATURE_SCHEMA_V5`，`(16, 15, 3)`，5 通道 `PanelOutlet(cp, u_e, phi)`）。Track 2 自由尾迹独立研发。训练使用已核验的现成数据，暂停新增 RANS 求解。进度见 [STATUS](../STATUS.md)，证据见[多翼复审](../verification/neural/README.md#rans-coverage)。
 > **前置基线**：P1 自由尾迹闭环、P2-Polar、P2-1 亚声速 3D Göthert 压缩性与 P2-Prop 物理审计 #1–#8 已全部验收（见 [STATUS.md](../STATUS.md)）。  
 > **理论依据**：[Literature-Vault 势流与可微伴随技术路线综述](file:///D:/Literature-Vault/Literature/04-势流与可微伴随/智能增广势流与面元求解器技术路线综述.md)（APHYNITY、No-Token Transolver / ANO、B-GNN、PG-RANS-GNN、VortexNet、SATO、NeuralFoil）。
 
@@ -93,7 +93,7 @@ flowchart LR
 
 ### 3.1 面板出口契约（`PanelOutlet`）
 
-> **现役版本提示**：代码已升级至 `FEATURE_SCHEMA_V5`（`geom=16, phys=13, cond=3`），`PanelOutlet` 新增第 5 通道去均值扰动势 $\tilde{\phi}$（`panel/neural/features.py`）；下式为初代 4 通道核心物理量定义，其余几何与派生约束沿用。
+> **现役版本提示**：代码已升级至 `FEATURE_SCHEMA_V5`（`geom=16, phys=15, cond=3`；`phys` 含 Uhlman 有旋总压跃变代理 `psi_uhlman` 与 Schlichting 黏性尾迹动压亏损走廊 `psi_wake_q`），`PanelOutlet` 新增第 5 通道去均值扰动势 $\tilde{\phi}$（`panel/neural/features.py`）；下式为初代 4 通道核心物理量定义，其余几何与派生约束沿用。
 
 无论上游是 $F_p^{\text{exact}}$ 还是 $\hat{F}_p$，跨模块只传递每面元物理量（现役 5 通道为 $(C_p^{\text{panel}}, \mathbf{u}_e, \tilde{\phi})$，早期原型为 4 通道）：
 

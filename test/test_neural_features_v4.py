@@ -59,7 +59,7 @@ def _tandem_mesh(dx: float = 2.0, dz: float = 0.08):
 
 
 def test_feature_dims_v5_only():
-    assert feature_dims("v5") == (16, 13, 3)
+    assert feature_dims("v5") == (16, 15, 3)
     for bad in ("v2", "v3", "v4"):
         with pytest.raises(ValueError, match="only 'v5'"):
             feature_dims(bad)
@@ -233,24 +233,27 @@ def test_single_wing_cross_wake_identically_zero_and_multiwing_active():
     g_s, o_s = extract_panel_outlet_from_state(m_single, s_single, alpha_deg=8.0, dtype=torch.float32)
     d_s = build_derived_features(g_s, o_s, 8.0, 0.0, 3e6, feature_version="v5")
     assert d_s.geom_features.shape[-1] == 16
-    assert d_s.phys_features.shape[-1] == 13
+    assert d_s.phys_features.shape[-1] == 15
     assert torch.isfinite(d_s.geom_features).all()
     assert torch.isfinite(d_s.phys_features).all()
     # Channel 9 (asinh(phi)) must be non-trivial
     assert float(d_s.phys_features[0, :, 9].abs().max()) > 1e-3
-    # Cross-only channel 10 (w_cross_n) MUST be strictly 0 on single wing
+    # Cross-only channels 10 (w_cross_n), 13 (psi_uhlman), 14 (psi_wake_q) MUST be strictly 0 on single wing
     assert float(d_s.phys_features[0, :, 10].abs().max()) == 0.0
+    assert float(d_s.phys_features[0, :, 13].abs().max()) == 0.0
+    assert float(d_s.phys_features[0, :, 14].abs().max()) == 0.0
     # 1-step ballistic free-wake shift (ch 11) MUST be active on single wings too (tip/self rollup)
     assert float(d_s.phys_features[0, :, 11].abs().max()) > 1e-4
     # Channel 12 (div_s1) must be finite
     assert torch.isfinite(d_s.phys_features[0, :, 12]).all()
 
-    # Zero-variance normalizer safeguard: fitting on single-wing data must leave ch 10 unscaled (std=1, mean=0)
+    # Zero-variance normalizer safeguard: fitting on single-wing data must leave ch 10, 13, 14 unscaled (std=1, mean=0)
     from panel.neural import fit_masked_zscore
     p_raw = d_s.phys_features[g_s.valid].double()
     p_mean, p_std = fit_masked_zscore(p_raw.sum(0), p_raw.square().sum(0), int(p_raw.shape[0]), zero_std_tol=1e-3)
-    assert float(p_std[10]) == 1.0
-    assert float(p_mean[10]) == 0.0
+    for ch_z in (10, 13, 14):
+        assert float(p_std[ch_z]) == 1.0
+        assert float(p_mean[ch_z]) == 0.0
 
     # Tandem multi-wing: cross-wake channels MUST activate on the rear wing, stay bounded after normalization
     m_tan = _tandem_mesh(dx=2.0, dz=0.05)
@@ -258,9 +261,14 @@ def test_single_wing_cross_wake_identically_zero_and_multiwing_active():
     g_t, o_t = extract_panel_outlet_from_state(m_tan, s_tan, alpha_deg=8.0, dtype=torch.float32)
     d_t = build_derived_features(g_t, o_t, 8.0, 0.0, 3e6, feature_version="v5")
     cid = g_t.component_id[0]
+    front_m = cid == int(cid[m_tan.groups[0].face_ids[0]])
     rear_m = cid == int(cid[m_tan.groups[1].face_ids[0]])
+    assert float(d_t.phys_features[0, front_m, 13].abs().max()) == 0.0
+    assert float(d_t.phys_features[0, front_m, 14].abs().max()) == 0.0
     assert float(d_t.phys_features[0, rear_m, 10].abs().max()) > 1e-3
     assert float(d_t.phys_features[0, rear_m, 11].abs().max()) > 1e-4
+    assert float(d_t.phys_features[0, rear_m, 13].max()) > 1e-3
+    assert float(d_t.phys_features[0, rear_m, 14].max()) > 1e-2
     p_norm_tan = (d_t.phys_features[g_t.valid].double() - p_mean) / p_std
     assert torch.isfinite(p_norm_tan).all()
     assert float(p_norm_tan[:, 10].abs().max()) < 5.0
@@ -446,9 +454,12 @@ def test_boolean_fused_multiwing_cross_wake_and_exact_hybrid_vjp():
     d2 = build_derived_features(g2, o2, 6.0, 0.0, 3e6, feature_version="v5")
     front_faces = g2.centers[0, :, 0] < 0.55
     rear_faces = g2.centers[0, :, 0] > 1.25
-    # Causal upstream silence on front canard + strong cross-wake normal wash on rear collided wing
+    # Causal upstream silence on front canard + strong cross-wake normal wash & Uhlman/Schlichting corridor on rear collided wing
     assert float(d2.phys_features[0, front_faces, 10].abs().max()) < 1e-3
     assert float(d2.phys_features[0, rear_faces, 10].abs().max()) > 2e-2
+    assert float(d2.phys_features[0, front_faces, 13].abs().max()) < 1e-3
+    assert float(d2.phys_features[0, rear_faces, 13].max()) > 1e-2
+    assert float(d2.phys_features[0, rear_faces, 14].max()) > 5e-2
 
     # 3. End-to-end exact HybridAeroModel VJP (W1 fixed wake + v5 fused cross-wake features + F_a head) vs central FD
     torch.manual_seed(17)

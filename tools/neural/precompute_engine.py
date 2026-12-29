@@ -318,7 +318,7 @@ def precompute_config_fingerprint(
         "wake_chords": round(float(eff_wake_chords), 6),
     }
     if eff_wake_mode == TRAINING_WAKE_MODE:
-        payload["fixed_wake_mirror_bridge_policy"] = "raw_exterior_te_and_root_v3"
+        payload["fixed_wake_mirror_bridge_policy"] = "raw_exterior_te_and_root_v4"
         payload["te_sampling_policy"] = "paired_incident_edges_v1"
         payload["fixed_teacher_field_policy"] = FIXED_TEACHER_FIELD_POLICY
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]

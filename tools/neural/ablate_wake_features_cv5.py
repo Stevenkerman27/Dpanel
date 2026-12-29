@@ -297,14 +297,13 @@ def prepare_arm_derived_live(
 
     d = build_derived_features(geom, outlet, alpha_deg, mach, reynolds, feature_version="v5")
     if arm.startswith("no_wake_hint"):
-        pf = d.phys_features.clone()
+        pf = d.phys_features[..., :13].clone()
         pf[..., 10:12] = 0.0
         return replace(d, phys_features=pf)
     if arm.startswith("v5_current"):
-        return d
+        return replace(d, phys_features=d.phys_features[..., :13])
     if arm.startswith("v5_uhlman_corridor"):
-        extra = compute_uhlman_wake_corridor_channels(geom, d.phi_panel, alpha_deg)
-        return replace(d, phys_features=torch.cat((d.phys_features, extra), dim=-1))
+        return d
     raise ValueError(f"Unknown ablation arm {arm!r}")
 
 
@@ -395,14 +394,13 @@ class CachedSplitPool:
                     section_stats=sec_st,
                     feature_version="v5",
                 )
-                extra_u = compute_uhlman_wake_corridor_channels(g_c, d_v5.phi_panel, a_c)
                 d_dir = prepare_arm_derived_live("direct_no_panel", g_c, o_c, a_c, m_c, r_c)
 
                 gf_l.append(d_v5.geom_features)
                 gc_l.append(d_v5.global_cond)
                 st_l.append(s_t)
                 rx_l.append(d_v5.re_x)
-                pf15_l.append(torch.cat((d_v5.phys_features, extra_u), dim=-1))
+                pf15_l.append(d_v5.phys_features)
                 cp_l.append(d_v5.cp_panel)
                 ue_l.append(d_v5.u_e_tan)
                 gcp_l.append(d_v5.grad_cp)

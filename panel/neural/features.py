@@ -18,7 +18,7 @@ from ..compressibility import GAMMA_AIR, static_pressure_ratio
 
 FEATURE_SCHEMA_V5 = "dpanel_p3_features_v5"
 GEOM_FEATURE_DIM_V5 = 16
-PHYS_FEATURE_DIM_V5 = 13
+PHYS_FEATURE_DIM_V5 = 15
 GLOBAL_COND_DIM_V5 = 3
 
 
@@ -1395,13 +1395,15 @@ def _derive_wake_causal_features_v4(
     st: dict[str, torch.Tensor],
     valid_f: torch.Tensor,
 ) -> torch.Tensor:
-    """Compute the 4 concise causal upstream features appended to ``features_v3`` in ``features_v4``.
+    """Compute the 6 concise causal wake & streamline features appended in ``features_v5``.
 
-    Channels returned ``[B, N, 4]`` (phys indices 9..12):
+    Channels returned ``[B, N, 6]`` (phys indices 9..14):
       0. ``asinh(phi_panel)`` — dimensionless zero-mean perturbation potential
       1. ``asinh(w_wake_cross_n / 0.10)`` — normal wash from OTHER components' fixed wakes (0 on single wing)
       2. ``asinh(du_wake_deflect_n / 0.05)`` — 1-step ballistic free-wake normal-wash increment (all lifting geoms)
       3. ``asinh(0.25 * L_ref * div_s(s1_hat))`` — Drela IBL3 streamline convergence/divergence
+      4. ``asinh(uhlman_acc / 0.08)`` — Uhlman rotational Bernoulli total-head jump along deflected cross-wake corridor (0 on single wing)
+      5. ``asinh(wake_q_acc / 0.25)`` — Schlichting viscous wake dynamic-pressure deficit shadow along deflected cross-wake corridor (0 on single wing)
     """
     bsz, n_faces, _ = geom.centers.shape
     dtype, device = geom.centers.dtype, geom.centers.device
@@ -1419,6 +1421,8 @@ def _derive_wake_causal_features_v4(
 
     w_cross_n = torch.zeros((bsz, n_faces), dtype=dtype, device=device)
     du_defl_n = torch.zeros((bsz, n_faces), dtype=dtype, device=device)
+    psi_uhlman = torch.zeros((bsz, n_faces), dtype=dtype, device=device)
+    psi_wake_q = torch.zeros((bsz, n_faces), dtype=dtype, device=device)
 
     has_te = (
         geom.te_top_face is not None
@@ -1602,7 +1606,72 @@ def _derive_wake_causal_features_v4(
                     v_cross_sum = v_cross_sum + gate_g.unsqueeze(-1) * v_g
                 w_cross_n[b, all_valid_m] = torch.asinh(((v_cross_sum * nrm_q).sum(dim=-1)) / 0.10)
 
-    out = torch.stack((phi_f, w_cross_n, du_defl_n, div_s1), dim=-1)
+            # 4-5. C^inf steady deflected cross-wake corridor ribbons (Uhlman rotational head + Schlichting viscous q-shadow)
+            if bool(all_valid_m.any()):
+                e_span_full = pb_full - pa_full
+                t_hat_full = e_span_full / sw_full.unsqueeze(-1)
+                n_sheet_raw = torch.cross(d_def_m, t_hat_full, dim=-1)
+                n_sheet_full = n_sheet_raw / torch.sqrt((n_sheet_raw * n_sheet_raw).sum(dim=-1, keepdim=True) + 1e-8)
+
+                pts_c = x_norm[b, all_valid_m]
+                f_cid_c = f_cid[b, all_valid_m]
+                uhlman_acc = pts_c.new_zeros((pts_c.shape[0],))
+                wake_q_acc = pts_c.new_zeros((pts_c.shape[0],))
+                tau_min_u = 0.015
+
+                def _smooth_box(val: torch.Tensor, lo: float, hi: float, tau_b: float = 0.008) -> torch.Tensor:
+                    v_lo = lo + tau_b * F.softplus((val - lo) / tau_b)
+                    return hi - tau_b * F.softplus((hi - v_lo) / tau_b)
+
+                for u_tc in unique_te_cids.tolist():
+                    s_m = cid_full == int(u_tc)
+                    if not bool(s_m.any()):
+                        continue
+                    pm_g = pm_full[s_m]
+                    sw_g = sw_full[s_m]
+                    gt_g = gt_full[s_m]
+                    t_g = t_hat_full[s_m]
+                    d_g = d_def_m[s_m]
+                    ns_g = n_sheet_full[s_m]
+
+                    if disjoint_comp_partition and int(u_tc) in surf_f_sets:
+                        own_fcids = surf_f_sets[int(u_tc)]
+                        not_own = torch.ones((pts_c.shape[0],), dtype=dtype, device=device)
+                        for ofc in own_fcids:
+                            not_own = not_own * (f_cid_c != int(ofc)).to(dtype=dtype)
+                        gate_nonself = not_own
+                    else:
+                        d3_sq = ((pts_c[:, None, :] - pm_g[None, :, :]) ** 2).sum(dim=-1)
+                        d_min2 = (-tau_min_u * torch.logsumexp(-d3_sq / tau_min_u, dim=1)).clamp_min(0.0)
+                        r_excl = _smooth_box(1.35 * sw_g.mean(), 0.04, 0.22)
+                        gate_nonself = 1.0 - torch.exp(-((d_min2 / (r_excl * r_excl)) ** 2))
+
+                    rel_c = pts_c[:, None, :] - pm_g[None, :, :]
+                    z_par = (rel_c * d_g[None, :, :]).sum(dim=-1)
+                    eta = (rel_c * t_g[None, :, :]).sum(dim=-1)
+                    eta_abs = torch.sqrt(eta * eta + 1e-6)
+                    d_eta = 0.015 * F.softplus((eta_abs - 0.5 * sw_g[None, :]) / 0.015)
+                    h_n = (rel_c * ns_g[None, :, :]).sum(dim=-1)
+                    d_perp2 = h_n * h_n + d_eta * d_eta
+
+                    gate_down = torch.sigmoid((z_par - 0.08) / 0.015)
+                    z_pos = 0.05 * F.softplus(z_par / 0.05)
+
+                    sig_u = _smooth_box(0.75 * sw_g, 0.06, 0.22)
+                    kern_u = (sw_g * (gt_g * gt_g))[None, :] / (d_perp2 + (sig_u * sig_u)[None, :])
+                    uhlman_g = (gate_down * kern_u).sum(dim=1)
+
+                    sig_v2 = (0.045 * 0.045) + 0.015 * z_pos
+                    kern_q = (sw_g[None, :] / torch.sqrt(z_pos + 0.12)) * torch.exp(-d_perp2 / (2.0 * sig_v2))
+                    wake_q_g = (gate_down * kern_q).sum(dim=1)
+
+                    uhlman_acc = uhlman_acc + gate_nonself * uhlman_g
+                    wake_q_acc = wake_q_acc + gate_nonself * wake_q_g
+
+                psi_uhlman[b, all_valid_m] = torch.asinh(uhlman_acc / 0.08)
+                psi_wake_q[b, all_valid_m] = torch.asinh(wake_q_acc / 0.25)
+
+    out = torch.stack((phi_f, w_cross_n, du_defl_n, div_s1, psi_uhlman, psi_wake_q), dim=-1)
     return out * valid_f.unsqueeze(-1)
 
 

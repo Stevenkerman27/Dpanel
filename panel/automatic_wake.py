@@ -216,6 +216,8 @@ def _aft_bridge(x, faces, chains, labels, tol, excluded=(), *, allow_unstructure
                     if d_u > dist_pq.get(u, np.inf):
                         continue
                     for v in undir[u]:
+                        if not sym_half and float(x[v, 1] - x[u, 1]) <= tol:
+                            continue
                         dx = float(x[v, 0] - x[u, 0])
                         seg = float(np.linalg.norm(x[v] - x[u]))
                         dy_fwd = max(0.0, float(x[v, 1] - x[u, 1]))
@@ -1061,6 +1063,8 @@ def _spanwise_continuations(x, fragments, chord):
             # collinear T-junction continuation across thin vertical pylons/fins (dy -> 0).
             if distance <= 2.2 * dy:
                 candidates.append((distance, ka, kb))
+            elif distance <= 0.16 * chord and dx <= 0.14 * chord and dz <= 0.10 * chord:
+                candidates.append((distance, ka, kb))
             elif distance <= 0.22 * chord and dz <= 0.12 * chord:
                 va = x[a[-1]] - x[a[0]]
                 vb = x[b[-1]] - x[b[0]]
@@ -1500,6 +1504,85 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 rim = _single_strip_aft_ridge(x, f, edge_tbl, pos_chains, reference_chord, tol, min_downstream)
                 if rim is not None:
                     pos_chains = [rim]
+                else:
+                    # Trim 1-2 overlapping bevel vertices at cranked-wing planform kinks before mirroring
+                    # so adjacent co-wing sharp-TE segments connect via a strictly y-monotone local skin path.
+                    kink_y_tol = max(tol, 2e-3 * float(reference_chord))
+                    wall_adj_pos: dict[int, list[int]] = defaultdict(list)
+                    for (ea_k, eb_k) in edge_tbl:
+                        if float(x[ea_k, 1]) >= -tol and float(x[eb_k, 1]) >= -tol:
+                            if float(x[eb_k, 1] - x[ea_k, 1]) > tol:
+                                wall_adj_pos[int(ea_k)].append(int(eb_k))
+                            elif float(x[ea_k, 1] - x[eb_k, 1]) > tol:
+                                wall_adj_pos[int(eb_k)].append(int(ea_k))
+
+                    def _has_monotone_kink_path(u_start: int, v_goal: int) -> bool:
+                        p_s, p_g = x[u_start], x[v_goal]
+                        y_g = float(p_g[1])
+                        x_lo_k = min(float(p_s[0]), float(p_g[0])) - 0.14 * float(reference_chord)
+                        x_hi_k = max(float(p_s[0]), float(p_g[0])) + 0.14 * float(reference_chord)
+                        z_lo_k = min(float(p_s[2]), float(p_g[2])) - 0.10 * float(reference_chord)
+                        z_hi_k = max(float(p_s[2]), float(p_g[2])) + 0.10 * float(reference_chord)
+                        frontier = {int(u_start)}
+                        visited = {int(u_start)}
+                        for _ in range(4):
+                            nxt_f: set[int] = set()
+                            for u_cur in frontier:
+                                for w_nxt in wall_adj_pos.get(u_cur, ()):
+                                    if w_nxt == int(v_goal):
+                                        return True
+                                    if w_nxt in visited or float(x[w_nxt, 1]) >= y_g - tol:
+                                        continue
+                                    if (
+                                        x_lo_k <= float(x[w_nxt, 0]) <= x_hi_k
+                                        and z_lo_k <= float(x[w_nxt, 2]) <= z_hi_k
+                                    ):
+                                        visited.add(w_nxt)
+                                        nxt_f.add(w_nxt)
+                            if not nxt_f:
+                                break
+                            frontier = nxt_f
+                        return False
+
+                    pos_chains = sorted(pos_chains, key=lambda c_p: float(x[c_p[0], 1]))
+                    for i_p in range(len(pos_chains)):
+                        for j_p in range(i_p + 1, len(pos_chains)):
+                            ca, cb = pos_chains[i_p], pos_chains[j_p]
+                            if labels[ca[0]] != labels[cb[0]]:
+                                continue
+                            if (
+                                float(x[ca[0], 1]) >= float(x[cb[0], 1]) - kink_y_tol
+                                or float(x[ca[-1], 1]) >= float(x[cb[-1], 1]) - kink_y_tol
+                            ):
+                                continue
+                            dv_k = x[cb[0]] - x[ca[-1]]
+                            if (
+                                float(np.linalg.norm(dv_k)) <= 0.14 * float(reference_chord)
+                                and abs(float(dv_k[0])) <= 0.12 * float(reference_chord)
+                                and abs(float(dv_k[2])) <= 0.10 * float(reference_chord)
+                                and (float(dv_k[1]) <= kink_y_tol or not _has_monotone_kink_path(int(ca[-1]), int(cb[0])))
+                            ):
+                                best_trim = None
+                                for ta in (0, 1, 2):
+                                    if len(ca) - ta < 3:
+                                        continue
+                                    for tb in (0, 1, 2):
+                                        if ta + tb == 0 or ta + tb > 3 or len(cb) - tb < 3:
+                                            continue
+                                        u_end = int(ca[-1 - ta])
+                                        v_beg = int(cb[tb])
+                                        pa_end = x[u_end]
+                                        pb_beg = x[v_beg]
+                                        if float(pb_beg[1] - pa_end[1]) > kink_y_tol and _has_monotone_kink_path(u_end, v_beg):
+                                            cand_k = (ta + tb, float(np.linalg.norm(pb_beg - pa_end)), ta, tb)
+                                            if best_trim is None or cand_k < best_trim:
+                                                best_trim = cand_k
+                                if best_trim is not None:
+                                    _, _, ta_b, tb_b = best_trim
+                                    if ta_b > 0:
+                                        pos_chains[i_p] = ca[: len(ca) - ta_b]
+                                    if tb_b > 0:
+                                        pos_chains[j_p] = cb[tb_b:]
         chains = []
         short_chains_seen = 0
         for ch_arr in pos_chains:
@@ -1788,6 +1871,13 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                                     if partner_sym is not None:
                                         cavity_bridge_verts.add(int(partner_sym[vv]))
             retryable = set()
+            pos_spans_by_body: dict[int, list[tuple[float, float, np.ndarray]]] = defaultdict(list)
+            for ch_sp in chains:
+                ch_sp_pos = ch_sp[x[ch_sp, 1] >= -tol]
+                if len(ch_sp_pos) >= 2 and float(x[ch_sp_pos[-1], 1]) > match_tol:
+                    pos_spans_by_body[int(labels[ch_sp[0]])].append(
+                        (float(x[ch_sp_pos[0], 1]), float(x[ch_sp_pos[-1], 1]), ch_sp_pos)
+                    )
             for (lbl_k, _wp_id), idxs in sorted(grouped_wp.items()):
                 if len(idxs) < 2:
                     continue
@@ -1812,8 +1902,24 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     g_key = ("gap", *gap)
                     root = (unstructured_auto_te and partner_sym is not None
                             and partner_sym[cur[-1]] == nxt[0])
+                    root_occluded = False
+                    if root and y_r > 0.15 * float(reference_chord):
+                        x_r0, z_r0 = float(x[nxt[0], 0]), float(x[nxt[0], 2])
+                        for oy0, oy1, o_ch_p in pos_spans_by_body.get(int(lbl_k), ()):
+                            if oy0 >= y_r - 0.05 * float(reference_chord):
+                                continue
+                            ov_in = min(oy1, y_r) - max(oy0, 0.0)
+                            o_span = max(oy1 - oy0, 1e-9)
+                            if ov_in >= 0.70 * o_span and ov_in >= 0.20 * float(reference_chord):
+                                o_end_pt = x[o_ch_p[-1]]
+                                if (
+                                    abs(float(o_end_pt[0]) - x_r0) < 0.55 * float(reference_chord)
+                                    and abs(float(o_end_pt[2]) - z_r0) < 0.40 * float(reference_chord)
+                                ):
+                                    root_occluded = True
+                                    break
                     proposal = None
-                    if b_key not in excl_bridges and g_key not in excl_bridges and y_l < y_r - tol:
+                    if not root_occluded and b_key not in excl_bridges and g_key not in excl_bridges and y_l < y_r - tol:
                         blocked = (reserved_wp | cavity_bridge_verts).difference([cur[-1], nxt[0]])
                         if g_key not in _retry_roots:
                             try:

@@ -517,7 +517,7 @@ def plan_overfit_cohort(
     }
     plan = {
         "schema": FOLD_PLAN_SCHEMA,
-        "study": "overfit_optA_160_v5",
+        "study": f"overfit_optA_{len(selected_entries)}_v5",
         "wake_mode": TRAINING_WAKE_MODE,
         "seed": int(seed),
         "n_folds": 5,
@@ -895,7 +895,11 @@ def audit_dpanel_vs_rans(precompute_dir: Path, audit_out_path: Path, *, device_s
         "aft_40pct_wake_corridor": {"sq_raw": 0.0, "sq_pg": 0.0, "bias_raw": 0.0, "bias_pg": 0.0, "area": 0.0, "min_cp": 1e9},
     }
     # Streaming weighted correlation accumulators on full-surface Cp datasets
-    feat_names = ("cp_panel", "m_loc", "psi_sonic", "cp_rec", "stratford_asinh", "phi_asinh", "w_wake_cross_asinh", "du_wake_deflect_asinh")
+    feat_names = (
+        "cp_panel", "m_loc", "psi_sonic", "cp_rec", "stratford_asinh",
+        "phi_asinh", "w_wake_cross_asinh", "du_wake_deflect_asinh",
+        "psi_uhlman", "psi_wake_q",
+    )
     feat_X_chunks = []
     feat_y_chunks = []
     feat_w_chunks = []
@@ -969,6 +973,8 @@ def audit_dpanel_vs_rans(precompute_dir: Path, audit_out_path: Path, *, device_s
                     pf_i[:, 9],   # asinh(phi)
                     pf_i[:, 10],  # asinh(w_wake_cross_n / 0.10)
                     pf_i[:, 11],  # asinh(du_wake_deflect_n / 0.05)
+                    pf_i[:, 13],  # psi_uhlman
+                    pf_i[:, 14],  # psi_wake_q
                 ), dim=-1).detach().cpu().numpy()
                 feat_X_chunks.append(X_i)
                 feat_y_chunks.append(d_raw.detach().cpu().numpy())

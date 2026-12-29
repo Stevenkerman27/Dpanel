@@ -455,8 +455,12 @@ class TorchStructuredPressureKutta:
                 if nfev >= max_nfev:
                     break
             if not accepted:
-                status = 0
-                message = "line search failed to reduce the residual"
+                if relative <= stagnation_gate:
+                    status = 5
+                    message = "relative gradient stagnated"
+                else:
+                    status = 0
+                    message = "line search failed to reduce the residual"
                 break
             z, v, wall, p, r, cost = trial, v_t, wall_t, p_t, r_t, cost_t
             g, F = self.gradient_from_split(v, wall, p)
