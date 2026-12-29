@@ -653,26 +653,29 @@ class _FixedWakeImplicit(torch.autograd.Function):
                     scaled_residual = scaled[:, None]
                     scaled_step = torch.cholesky_solve(scaled_residual, fac_cur)
                     step_cur = torch.linalg.solve_triangular(R_cur, scaled_step, upper=True)[:, 0]
+                    cand_cur = (step_cur,)
                     rel_cur = float(step_cur.abs().max()) / max(float(z_cur.abs().max()), 1e-30)
                 elif bool(torch.isfinite(stat_cur).all()) and bool(torch.isfinite(H_cur).all()):
-                    # Shift indefinite intermediate curvature solely to obtain a descent step
-                    # toward the convex basin; rel_cur remains inf so ok_l strictly requires
-                    # unshifted hstat_l == 0 and rel_l <= 1e-8 at stationarity.
-                    min_ev = float(torch.linalg.eigvalsh(H_cur)[0])
-                    shift = max(-min_ev + 1e-2, 1e-2)
-                    H_shift = H_cur + shift * torch.eye(len(z_cur), dtype=z_cur.dtype, device=z_cur.device)
-                    fac_s, hs_s = torch.linalg.cholesky_ex(H_shift)
-                    if int(hs_s) == 0:
-                        scaled_step = torch.cholesky_solve(scaled[:, None], fac_s)
-                        step_cur = torch.linalg.solve_triangular(R_cur, scaled_step, upper=True)[:, 0]
-                    else:
-                        step_cur = None
+                    # More-Sorensen negative-curvature saddle escape: step along the negative
+                    # eigenvector u0 combined with shifted Newton gradient to enter the SPD basin;
+                    # rel_cur stays inf so ok_l strictly requires unshifted hstat_l == 0 and rel_l <= 1e-8.
+                    evals, evecs = torch.linalg.eigh(H_cur)
+                    min_ev = float(evals[0])
+                    u0 = evecs[:, 0]
+                    sgn = 1.0 if float(scaled @ u0) >= 0.0 else -1.0
+                    shift = max(-min_ev + 0.1, 0.1)
+                    sc_grad = evecs @ ((evecs.t() @ scaled) / (evals + shift))
+                    step_grad = torch.linalg.solve_triangular(R_cur, sc_grad[:, None], upper=True)[:, 0]
+                    step_neg = torch.linalg.solve_triangular(R_cur, (sgn * 0.02 * u0)[:, None], upper=True)[:, 0]
+                    step_cur = step_grad + step_neg
+                    cand_cur = (step_cur, step_neg, -step_neg, step_grad)
                     rel_cur = float("inf")
                 else:
                     step_cur = None
+                    cand_cur = ()
                     rel_cur = float("inf")
                 return (st_cur, stat_cur, stat_inf_cur, cost_cur, Q_cur, R_cur,
-                        ab_cur, H_cur, fac_cur, hstat_i, step_cur, rel_cur)
+                        ab_cur, H_cur, fac_cur, hstat_i, step_cur, cand_cur, rel_cur)
 
             def _run_and_polish(x0_vec, nfev_cap, red_in):
                 res_loc = solve_pressure_kutta_torch(
@@ -684,60 +687,76 @@ class _FixedWakeImplicit(torch.autograd.Function):
                 BN_loc = B @ red_loc
                 packed = _eval_full_newton(z_loc, red_loc, BN_loc)
                 (st_l, stat_l, stat_inf_l, cost_l, Q_l, R_l,
-                 ab_l, H_l, fac_l, hstat_l, step_l, rel_l) = packed
-                # When Gauss-Newton stops linearly above 1e-8 (nonzero residual curvature or
-                # curved Kutta pressure valley), run exact full-Newton polish steps with lazy
-                # 2-step Chord-Newton manifold retraction onto p(red @ z) == p_equil.
+                 ab_l, H_l, fac_l, hstat_l, step_l, cand_l, rel_l) = packed
+                # When Gauss-Newton stops linearly above 1e-8 (nonzero residual curvature,
+                # curved Kutta pressure valley, or isolated saddle point), run exact full-Newton
+                # polish steps with lazy 2-step Chord-Newton manifold retraction onto p == p_equil.
                 nw_rows = B.shape[0]
-                for _ in range(24):
-                    if (step_l is None or (hstat_l == 0 and rel_l <= 1e-8)
-                            or not bool(torch.isfinite(step_l).all())):
+                for _ in range(28):
+                    if (not cand_l or (hstat_l == 0 and rel_l <= 1e-8)):
                         break
                     accepted = False
                     svd_jac = None
                     peq_l = None
-                    for alpha_ls in (1.0, 0.5, 0.25, 0.125, 0.0625):
-                        for mode_step in ("straight", "retract2"):
-                            z_try = z_loc - alpha_ls * step_l
-                            if mode_step == "retract2":
-                                if svd_jac is None:
-                                    p_cur = pressure(st_l)
-                                    r_cur = torch.cat((B @ st_l - rhs, 5. * p_cur))
-                                    sc_cur = Q_l.T @ r_cur
-                                    peq_l = p_cur - (Q_l[nw_rows:] @ sc_cur) / 5.
-                                    jac_l = pressure.jacobian(st_l) @ red_loc
-                                    if jac_l.numel() == 0:
-                                        svd_jac = False
-                                    else:
-                                        Uj, sj, Vhj = torch.linalg.svd(jac_l, full_matrices=False)
-                                        if not bool(torch.isfinite(sj).all()) or float(sj[0]) <= 0.0:
+                    is_saddle = hstat_l != 0
+                    alphas = (1.0, 0.5, 0.25, 0.125, 0.0625, 0.015625, 0.004) if is_saddle else (1.0, 0.5, 0.25, 0.125, 0.0625)
+                    modes = ("retract2", "straight") if is_saddle else ("straight", "retract2")
+                    for cand_step in cand_l:
+                        if not bool(torch.isfinite(cand_step).all()):
+                            continue
+                        for alpha_ls in alphas:
+                            for mode_step in modes:
+                                z_try = z_loc - alpha_ls * cand_step
+                                if mode_step == "retract2":
+                                    if svd_jac is None:
+                                        p_cur = pressure(st_l)
+                                        r_cur = torch.cat((B @ st_l - rhs, 5. * p_cur))
+                                        sc_cur = Q_l.T @ r_cur
+                                        peq_l = p_cur - (Q_l[nw_rows:] @ sc_cur) / 5.
+                                        jac_l = pressure.jacobian(st_l) @ red_loc
+                                        if jac_l.numel() == 0:
                                             svd_jac = False
                                         else:
-                                            inv_sj = torch.where(
-                                                sj > 1e-6 * sj[0],
-                                                1.0 / sj.clamp_min(1e-30),
-                                                torch.zeros_like(sj),
-                                            )
-                                            svd_jac = (Uj, inv_sj, Vhj)
-                                if not svd_jac:
-                                    continue
-                                Uj, inv_sj, Vhj = svd_jac
-                                for _ in range(2):
-                                    dp_try = pressure(red_loc @ z_try) - peq_l
-                                    z_try = z_try - (Vhj.mT @ (inv_sj * (Uj.mT @ dp_try)))
-                            st_try = red_loc @ z_try
-                            wall_try = B @ st_try - rhs
-                            p_try = pressure(st_try)
-                            cost_try = 0.5 * float(wall_try @ wall_try + 25. * (p_try @ p_try))
-                            stat_try = red_loc.t() @ (B.t() @ wall_try + 25. * (pressure.jacobian(st_try).t() @ p_try))
-                            stat_try_inf = float(torch.linalg.vector_norm(stat_try, ord=float("inf")))
-                            if (bool(torch.isfinite(stat_try).all())
-                                    and cost_try <= cost_l * (1.0 + 1e-12) + 1e-24
-                                    and (stat_try_inf < stat_inf_l or cost_try < cost_l)):
-                                z_loc = z_try
-                                (st_l, stat_l, stat_inf_l, cost_l, Q_l, R_l,
-                                 ab_l, H_l, fac_l, hstat_l, step_l, rel_l) = _eval_full_newton(z_loc, red_loc, BN_loc)
-                                accepted = True
+                                            Uj, sj, Vhj = torch.linalg.svd(jac_l, full_matrices=False)
+                                            if not bool(torch.isfinite(sj).all()) or float(sj[0]) <= 0.0:
+                                                svd_jac = False
+                                            else:
+                                                inv_sj = torch.where(
+                                                    sj > 1e-6 * sj[0],
+                                                    1.0 / sj.clamp_min(1e-30),
+                                                    torch.zeros_like(sj),
+                                                )
+                                                svd_jac = (Uj, inv_sj, Vhj)
+                                    if not svd_jac:
+                                        continue
+                                    Uj, inv_sj, Vhj = svd_jac
+                                    for _ in range(2):
+                                        dp_try = pressure(red_loc @ z_try) - peq_l
+                                        z_try = z_try - (Vhj.mT @ (inv_sj * (Uj.mT @ dp_try)))
+                                st_try = red_loc @ z_try
+                                wall_try = B @ st_try - rhs
+                                p_try = pressure(st_try)
+                                cost_try = 0.5 * float(wall_try @ wall_try + 25. * (p_try @ p_try))
+                                stat_try = red_loc.t() @ (B.t() @ wall_try + 25. * (pressure.jacobian(st_try).t() @ p_try))
+                                stat_try_inf = float(torch.linalg.vector_norm(stat_try, ord=float("inf")))
+                                step_ok = (
+                                    bool(torch.isfinite(stat_try).all())
+                                    and (
+                                        (cost_try < cost_l - 1e-22)
+                                        if is_saddle
+                                        else (
+                                            cost_try <= cost_l * (1.0 + 1e-12) + 1e-24
+                                            and (stat_try_inf < stat_inf_l or cost_try < cost_l)
+                                        )
+                                    )
+                                )
+                                if step_ok:
+                                    z_loc = z_try
+                                    (st_l, stat_l, stat_inf_l, cost_l, Q_l, R_l,
+                                     ab_l, H_l, fac_l, hstat_l, step_l, cand_l, rel_l) = _eval_full_newton(z_loc, red_loc, BN_loc)
+                                    accepted = True
+                                    break
+                            if accepted:
                                 break
                         if accepted:
                             break
