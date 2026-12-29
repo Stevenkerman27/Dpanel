@@ -83,8 +83,33 @@ def _get_freeass_teacher_module() -> Any:
         if fa_str not in sys.path:
             sys.path.insert(0, fa_str)
         import importlib
+        import importlib.util
 
-        mod = importlib.import_module("data.assembly_teacher_dataset")
+        util_path = fa_root / "util.py"
+        fa_util = None
+        if util_path.is_file():
+            spec_u = importlib.util.spec_from_file_location("_freeass_util", util_path)
+            if spec_u is not None and spec_u.loader is not None:
+                fa_util = importlib.util.module_from_spec(spec_u)
+                spec_u.loader.exec_module(fa_util)
+
+        prev_util = sys.modules.get("util")
+        if fa_util is not None:
+            sys.modules["util"] = fa_util
+        try:
+            spec_m = importlib.util.spec_from_file_location(
+                "_freeass_assembly_teacher_dataset",
+                fa_root / "data" / "assembly_teacher_dataset.py",
+            )
+            if spec_m is None or spec_m.loader is None:
+                raise ImportError("Unable to load assembly_teacher_dataset.py")
+            mod = importlib.util.module_from_spec(spec_m)
+            spec_m.loader.exec_module(mod)
+            if fa_util is not None:
+                mod.util = fa_util
+        finally:
+            if prev_util is not None:
+                sys.modules["util"] = prev_util
         _FREEASS_MOD_CACHE = mod
         return mod
     except Exception:

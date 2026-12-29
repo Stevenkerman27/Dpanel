@@ -173,7 +173,7 @@ def test_uav_aid_reconstruction_filters_missing_handles_span_modes_and_preserves
     assert [g for g, _, _ in cat] == ["uav_1", "uav_2", "uav_4", "uav_5"]
 
     for gname, _, r in cat:
-        ux, uf = rdp._uav_mesh(tmp_path, r, cache)
+        ux, uf = rdp.from_geometry(rdp._uav_geometry(tmp_path, r, cache))
         q = compute_mesh_quality_metrics(ux, uf)
         assert topology(ux, uf)[0] == (1, 1, 1)
         ar_lim = 8.5 if gname == "uav_4" else 4.5

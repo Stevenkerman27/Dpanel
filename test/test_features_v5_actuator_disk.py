@@ -87,8 +87,8 @@ def test_v5_conway_disk_fields_gothert_and_autograd():
         geom0, [disk], 6.0, param_overrides=[{"Tc": tc_param}],
     )
     assert geom_d.disk_vel is not None and geom_d.disk_dcp0 is not None
-    assert float(geom_d.disk_vel.abs().max()) > 0.05
-    assert float(geom_d.disk_dcp0.max()) > 0.1
+    assert float(geom_d.disk_vel.abs().max().detach()) > 0.05
+    assert float(geom_d.disk_dcp0.max().detach()) > 0.1
 
     nf = faces.shape[0]
     outlet = PanelOutlet(
@@ -112,8 +112,8 @@ def test_v5_conway_disk_fields_gothert_and_autograd():
     d_unblown = build_derived_features(geom0, outlet, 6.0, 0.45, 3e6, feature_version="v5")
     d_blown = build_derived_features(geom_d, outlet, 6.0, 0.45, 3e6, feature_version="v5")
     assert torch.isfinite(d_blown.geom_features).all() and torch.isfinite(d_blown.phys_features).all()
-    assert float(d_blown.geom_features[..., 12:16].abs().max()) > 0.1
-    assert float(d_blown.m_loc.max()) > float(d_unblown.m_loc.max())
+    assert float(d_blown.geom_features[..., 12:16].detach().abs().max()) > 0.1
+    assert float(d_blown.m_loc.detach().max()) > float(d_unblown.m_loc.detach().max())
 
     # End-to-end differentiable forward + backward w.r.t. xyz and disk Tc across F_hat_p, F_a, Hybrid, Direct
     torch.manual_seed(0)

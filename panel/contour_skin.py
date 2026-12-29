@@ -121,8 +121,8 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
 
     xw, fw = x_raw, f_raw
     reduction = 'direct'
-    ref_target = max(16 * goal, 32000)
-    if len(f_raw) > max(26 * goal, 90000):
+    ref_target = min(max(7 * goal, 16000), 22000)
+    if len(f_raw) > max(10 * goal, 26000):
         import fast_simplification as fs
 
         cx, cf = fs.simplify(x_raw * 10.0, f_raw, target_count=ref_target, agg=3)
@@ -653,7 +653,18 @@ def remesh_contour_skin(
             p, g, stats, ratios = _run_gmsh_pass(math.pi)
         except ValueError as first_exc:
             msg_first = str(first_exc)
-            if 'Excessive area or volume change' in msg_first and int(round(1.22 * goal)) <= MAX_WALL_FACES:
+            if 'Wall face budget missed' in msg_first and report.get('trial_native_faces', 0) > 0:
+                n_nat = float(report['trial_native_faces'])
+                aim = 0.90 * min(float(goal), float(_MAX_FIELD_TARGET))
+                scale_sz = math.sqrt(n_nat / max(aim, 4.0))
+                try:
+                    p, g, stats, ratios = _run_gmsh_pass(math.pi, size_field=size * scale_sz)
+                except ValueError as rescaled_exc:
+                    msg_first = str(rescaled_exc)
+                    first_exc = rescaled_exc
+                else:
+                    msg_first = ''
+            if msg_first and 'Excessive area or volume change' in msg_first and int(round(1.22 * goal)) <= MAX_WALL_FACES:
                 try:
                     p, g, stats, ratios = _run_gmsh_pass(math.pi, size_field=size / math.sqrt(1.22))
                 except ValueError as second_exc:
@@ -662,9 +673,13 @@ def remesh_contour_skin(
                 else:
                     msg_first = ''
             if msg_first:
-                if 'Self-intersection' not in msg_first and 'Excessive area or volume change' not in msg_first:
+                if (
+                    'Self-intersection' not in msg_first
+                    and 'Excessive area or volume change' not in msg_first
+                    and 'Wall face budget missed' not in msg_first
+                ):
                     raise first_exc
-                # 2D discrete UV parametrization folded or under-resolved slender boom volume;
+                # 2D discrete UV parametrization folded, overshot on fragmented STL seams, or under-resolved slender boom volume;
                 # fall back to pure-geometry R^3 surface remeshing under the exact same _validate gates.
                 from .skin_mesh import remesh_skin
 
@@ -674,7 +689,7 @@ def remesh_contour_skin(
                     f,
                     r3_goal,
                     signature,
-                    base_target=r3_goal,
+                    base_target=max(r3_goal, 2650),
                     turn_deg=13.0,
                     flat_coarsen_factor=max(eff_flat, 1.45),
                     explicit_target=True,

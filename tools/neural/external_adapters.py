@@ -330,12 +330,18 @@ def _build_optiwing3d_mesh(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Mesh watertight symmetric sharp-TE 3D wing via geometry-driven Gmsh 5 ``mesh_sections_universal``."""
     sm = load_rans_mesh_smoothing_config().surface_meshing
+    b_half = OPTIWING3D_CAD_HALF_SPAN if half_span is None else float(half_span)
+    co = np.asarray(coords_9x192x2, dtype=np.float64)
+    c_mean = max(float(np.mean(np.ptp(co[:, :, 0], axis=1))), 1e-6) if co.ndim == 3 and len(co) else 1.0
     eff_c = nc if nc is not None else chord
     eff_s = ns_half if ns_half is not None else span
     if target_faces is not None:
         eff_tf: int | None = int(target_faces)
     elif eff_c is not None or eff_s is not None:
-        eff_tf = max(120, 4 * int(eff_c or 18) * int(eff_s or 18))
+        nc_i = int(eff_c or 18)
+        ns_iso = math.ceil(nc_i * (b_half / c_mean) / max(float(sm.span_anisotropy_max), 1.0))
+        ns_i = max(int(eff_s or 18), ns_iso)
+        eff_tf = min(4000, max(120, 4 * nc_i * ns_i))
     else:
         eff_tf = None
     min_ht = sm.min_half_thickness_ratio if min_half_thickness is None else float(min_half_thickness)
@@ -550,12 +556,17 @@ def _build_delta_wing_mesh(
     **_: object,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Mesh a closed mirror-symmetric sharp-TE NACA 4-digit delta wing via pure-geometry Gmsh 5."""
+    sm = load_rans_mesh_smoothing_config().surface_meshing
+    c_mean = max(0.5 * float(c_root), 1e-6)
     eff_c = nc if nc is not None else chord
     eff_s = ns_half if ns_half is not None else span
     if target_faces is not None:
         eff_tf: int | None = int(target_faces)
     elif eff_c is not None or eff_s is not None:
-        eff_tf = max(120, 4 * int(eff_c or 18) * int(eff_s or 18))
+        nc_i = int(eff_c or 18)
+        ns_iso = math.ceil(nc_i * (float(b_half) / c_mean) / max(float(sm.span_anisotropy_max), 1.0))
+        ns_i = max(int(eff_s or 18), ns_iso)
+        eff_tf = min(4000, max(120, 4 * nc_i * ns_i))
     else:
         eff_tf = None
 
@@ -1066,7 +1077,10 @@ def _build_prowim_wing_mesh(
     if target_faces is not None:
         eff_tf: int | None = int(target_faces)
     elif chord_panels is not None or span_panels is not None:
-        eff_tf = max(120, 4 * int(chord_panels or 18) * int(span_panels or 18))
+        nc_i = int(chord_panels or 18)
+        ns_iso = math.ceil(nc_i * (float(semi_span) / max(float(chord), 1e-6)) / max(float(sm.span_anisotropy_max), 1.0))
+        ns_i = max(int(span_panels or 18), ns_iso)
+        eff_tf = min(4000, max(120, 4 * nc_i * ns_i))
     else:
         eff_tf = None
     return mesh_geometry_universal(

@@ -32,7 +32,7 @@ from tools.neural.unified_db import UNIFIED_SCHEMA
 def test_default_rans_config_loads_and_matches_schema():
     cfg = load_rans_mesh_smoothing_config()
     assert cfg.schema == RANS_MESH_SMOOTHING_SCHEMA_ID
-    assert cfg.config_version == "rans_smoothing_v21"
+    assert cfg.config_version == "rans_smoothing_v22"
     assert cfg.projection.projection_version == "dual_p1_conservative_v8"
     assert cfg.projection.k_nearest == 12
     assert cfg.projection.normal_weight == pytest.approx(0.15)
@@ -42,10 +42,10 @@ def test_default_rans_config_loads_and_matches_schema():
     assert cfg.taps.max_dist_chord_frac == pytest.approx(0.06)
     assert cfg.taps.section_tap_stride == 2
     sm = cfg.surface_meshing
-    assert sm.mesher_version == "gmsh5_exposed_skin_v21"
+    assert sm.mesher_version == "gmsh5_contour_unified_v22"
     assert sm.engine == "gmsh5_unified_geom"
     assert sm.half_model is True
-    assert sm.base_target_faces == 1350
+    assert sm.base_target_faces == 2650
     assert sm.target_faces_single == sm.base_target_faces
     assert sm.target_faces_multi == sm.base_target_faces
     assert sm.min_panels_per_chord == 11
@@ -55,7 +55,7 @@ def test_default_rans_config_loads_and_matches_schema():
     assert sm.collar_te_rows == 3
     assert sm.n_circ_fuselage == 16
     assert sm.grow_ratio == pytest.approx(1.22)
-    assert sm.flat_coarsen_factor == pytest.approx(1.55)
+    assert sm.flat_coarsen_factor == pytest.approx(1.0)
     assert sm.curvature_turn_deg == pytest.approx(13.0)
     assert RANS_MESH_SMOOTHING_JSON_SCHEMA["properties"]["schema"]["const"] == RANS_MESH_SMOOTHING_SCHEMA_ID
     assert len(cfg.fingerprint()) == 16

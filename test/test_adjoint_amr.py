@@ -127,9 +127,9 @@ def test_half_refinement_preserves_multiple_wall_contact_cuts():
 
     wing = make_wing(chord_panels=5, span_panels=20)
     x = wing.xyz.copy()
-    # Interrupt the sharp edge at the centre and two reflected shoulder cuts.
+    # Interrupt the sharp edge at the centre and two reflected shoulder cuts (<65% sharp span).
     y = np.abs(x[:, 1])
-    swell = ((y < .19) | (np.abs(y-.8) < .19)) & (x[:, 0] > .89) & (x[:, 0] < 1.)
+    swell = ((y < .79) | (np.abs(y - 1.2) < .19)) & (x[:, 0] > .89) & (x[:, 0] < 1.)
     x[swell, 2] = .09 * np.sign(x[swell, 2])
     x, f = positive_skin(x, wing.faces)
     mesh = build_panel_mesh(x, f, ref_area=4., ref_chord=1., wake_chords=3., wake_panels=2)
