@@ -1008,6 +1008,10 @@ def precompute_cases(
                 record.update(cp_panel=cp_p, u_e_panel=ue_p, phi_panel=phi_p,
                               loads_panel=torch.tensor([st["CL"], st["CD_pressure"], st["CM_y"]],
                                                        dtype=torch.float32))
+                if "CDi" in st and np.isfinite(float(st["CDi"])):
+                    record["cdi_trefftz"] = float(st["CDi"])
+                if "CL_gamma" in st and np.isfinite(float(st["CL_gamma"])):
+                    record["cl_gamma"] = float(st["CL_gamma"])
             if disks:
                 # Never synthesize a powered record from an airframe-only solve.
                 record.update(disk_teacher=DISK_TEACHER, propulsion=st["propulsion"])
