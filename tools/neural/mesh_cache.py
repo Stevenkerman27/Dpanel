@@ -43,6 +43,8 @@ def current_meshing_cache_fingerprint() -> str:
     payload = {
         "schema": UNIFIED_CACHE_SCHEMA,
         "cfg_fp": str(cfg_fp),
+        "contour_skin_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "contour_skin.py"),
+        "metric_skin_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "metric_skin.py"),
         "skin_mesh_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "skin_mesh.py"),
         "universal_mesher_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "universal_mesher.py"),
     }

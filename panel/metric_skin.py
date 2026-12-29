@@ -98,46 +98,74 @@ def _curvature(x, f, edges, interior, i, j):
     return area2/2, dual, nf, nv, np.maximum(eig[:, [2, 1]], 0.), direction
 
 
-def _opposing_skin(x, f, nf, nv, h):
-    """Bounded local estimate of wall thickness / gap, with normals facing the gap."""
+def _opposing_skin(x, f, nf, nv, h, sharp_vertex_mask=None):
+    """Bounded local estimate of wall thickness / gap, excluding sharp closing wedges."""
     center = x[f].mean(axis=1)
     tree = cKDTree(center)
     out = np.full(len(x), np.inf)
+    sharp_f = (
+        np.any(sharp_vertex_mask[f], axis=1)
+        if sharp_vertex_mask is not None and len(sharp_vertex_mask) == len(x)
+        else None
+    )
     for start in range(0, len(x), 4096):
-        stop = start+4096
+        stop = min(len(x), start + 4096)
         p, n = x[start:stop], nv[start:stop]
         nearest = np.full(len(p), np.inf)
+        sv_sub = (
+            sharp_vertex_mask[start:stop]
+            if sharp_vertex_mask is not None and len(sharp_vertex_mask) == len(x)
+            else None
+        )
         for fraction in (-.65, -.22, .22, .65):
             _, ids = tree.query(p + fraction*h*n, k=min(12, len(f)), workers=1)
             delta = center[ids]-p[:, None, :]
             dist = np.linalg.norm(delta, axis=2)
             axial = np.einsum('bkc,bc->bk', delta, n) * np.sign(fraction)
-            opposite = np.einsum('bkc,bc->bk', nf[ids], n) < -.5
-            plausible = opposite & (axial > .7*dist) & (dist > 1e-6*h)
+            opposite = np.einsum('bkc,bc->bk', nf[ids], n) < -.55
+            plausible = opposite & (axial > .72*dist) & (dist > 1e-6*h)
+            if sharp_f is not None and sv_sub is not None:
+                # Bawin et al. (2020) wedge regularization: ignore opposing facets sharing
+                # the same sharp trailing/tip crease neighborhood where d_opp -> 0 singularly.
+                same_wedge = sv_sub[:, None] & sharp_f[ids] & (dist < 0.85 * h)
+                plausible &= ~same_wedge
             nearest = np.minimum(nearest, np.min(np.where(plausible, dist, np.inf), axis=1))
         out[start:stop] = nearest
     return out
 
 
-def _thickness_weight(x, f, nf, nv, h, edges):
-    distance = _opposing_skin(x, f, nf, nv, h)
-    reach = np.clip(.5*h/np.maximum(distance, 1e-30)-1., 0., 2.)
+def _thickness_weight(x, f, nf, nv, h, edges, *, sharp_vertex_mask=None, scale: float = 1.1):
+    distance = _opposing_skin(x, f, nf, nv, h, sharp_vertex_mask=sharp_vertex_mask)
+    reach = np.clip(.30*h/np.maximum(distance, 1e-30)-1., 0., 1.35)
     # A closing wedge should not vote for refinement on the basis of one
     # nearly coincident opposing facet.
     a, b = edges.T
     pooled = reach.copy()
     np.minimum.at(pooled, a, reach[b])
     np.minimum.at(pooled, b, reach[a])
-    return 1. + 2.*pooled
+    return 1. + float(scale)*pooled
 
 
-def build_contour_sizes(x, f, goal, hinges, lengths):
-    """Budget a scalar edge field from the worst directional chord error.
+def build_contour_sizes(
+    x,
+    f,
+    goal,
+    hinges,
+    lengths,
+    *,
+    seam_edges=None,
+    flat_coarsen_factor: float = 1.0,
+    cavity_vertex_mask=None,
+    hausdorff_fraction: float = 0.055,
+    volume_curv_weight: float = 1.20,
+    grad_slope: float = 0.2,
+):
+    """Budget a scalar edge field combining sagitta + Cauchy-Schwarz volume curvature and regularized LFS.
 
-    The sagitta of a short edge of length s is approximately kappa*s**2/8.
-    Add its inverse squared length to the thickness term. The resulting
-    density grows linearly with curvature, so narrow noses get refinement
-    without taking a quadratic share of the budget from the rest of the wall.
+    Combines linear sagitta density ``k_max / (8 * eps * h)`` for leading-edge normal fidelity
+    with sublinear Cauchy-Schwarz volume-optimal curvature density ``c_vol * sqrt(k_max * h) / h^2``
+    so moderate-curvature volume-enclosing bodies (fuselages, twin booms, nacelles) retain
+    circumferential resolution without thin airfoil leading edges (k_max * h >> 1) blowing up.
     """
     if goal < 4:
         raise ValueError('Expected a positive surface face budget')
@@ -145,26 +173,81 @@ def build_contour_sizes(x, f, goal, hinges, lengths):
     edges, interior, i, j = hinges
     area, dual, nf, nv, curvature, _ = _curvature(x, f, edges, interior, i, j)
     h = np.sqrt(area.sum()/(unit_area*goal))
-    weight = _thickness_weight(x, f, nf, nv, h, edges)
-    sagitta = .055*h
-    raw = 1. / np.sqrt(weight/h**2 + curvature[:, 0]/(8*sagitta))
-    smallest, largest = .19*h, 3.2*h
+
+    # Identify sharp wedge vertices (dihedral turn > 95 deg) for Bawin LFS regularization.
+    sharp_hinge = np.einsum('ij,ij->i', nf[i], nf[j]) < -0.10
+    sharp_v = np.zeros(len(x), dtype=bool)
+    if np.any(sharp_hinge):
+        sharp_v[edges[interior][sharp_hinge].ravel()] = True
+        # Dilate 1 ring so adjacent wedge strips do not trigger d_opp -> 0 singularity.
+        e_a, e_b = edges.T
+        sv1 = sharp_v.copy()
+        sv1[e_a] |= sharp_v[e_b]
+        sv1[e_b] |= sharp_v[e_a]
+        sharp_v = sv1
+
+    weight = _thickness_weight(x, f, nf, nv, h, edges, sharp_vertex_mask=sharp_v, scale=0.30)
+    kh = np.maximum(curvature[:, 0] * h, 0.0)
+    curv_inv2 = (kh / (8.0 * float(hausdorff_fraction)) + float(volume_curv_weight) * np.sqrt(kh)) / (h * h)
+    lam1 = weight / (h * h) + curv_inv2
+    if cavity_vertex_mask is not None and len(cavity_vertex_mask) == len(x) and np.any(cavity_vertex_mask):
+        # Coarsen enclosed internal flow-through ducts so exterior lifting surfaces keep the budget.
+        lam1 = np.where(cavity_vertex_mask, 0.22 / (h * h), lam1)
+
+    raw1 = 1. / np.sqrt(np.maximum(lam1, 1e-30))
+    smallest, largest = .16*h, 3.2*h
+
+    seam_u = seam_v = seam_l = None
+    base_seam_steps = 4.2 * np.sqrt(float(area.sum()))
+    if seam_edges is not None and len(seam_edges) > 0:
+        se = np.asarray(seam_edges, dtype=np.int64)
+        seam_u, seam_v = se[:, 0], se[:, 1]
+        seam_l = np.linalg.norm(x[seam_v] - x[seam_u], axis=1)
 
     # Match the area of the field that the native mesher actually receives,
-    # after limiting its gradient. Reserve the same 5% size margin used for
-    # Frontal-Delaunay before allowing for discrete curves and topology.
+    # after limiting its gradient, plus excess 1D inter-chart seam conformity overhead.
     target = goal/1.05**2
-    lo, hi = np.log(smallest/raw.max()), np.log(largest/raw.min())
-    for _ in range(20):
+    lo, hi = np.log(smallest/raw1.max()), np.log(largest/raw1.min())
+    for _ in range(22):
         scale = .5*(lo+hi)
-        sizes = limit_size_gradient(np.clip(np.exp(scale)*raw, smallest, largest), edges, lengths, .2)
+        sizes = limit_size_gradient(np.clip(np.exp(scale)*raw1, smallest, largest), edges, lengths, grad_slope)
         complexity = np.sum(dual/(sizes*sizes))/unit_area
-        if abs(complexity/target-1.) <= .006:
+        if seam_l is not None:
+            h_seam = np.maximum(0.5 * (sizes[seam_u] + sizes[seam_v]), 1e-30)
+            extra_seam = max(0.0, float(np.sum(seam_l / h_seam) - base_seam_steps / h))
+            eff_complexity = complexity + 0.37 * extra_seam
+        else:
+            eff_complexity = complexity
+        if abs(eff_complexity/target-1.) <= .005:
             break
-        if complexity > target:
+        if eff_complexity > target:
             lo = scale
         else:
             hi = scale
+
+    eff_flat = max(float(flat_coarsen_factor), 1.0)
+    if eff_flat > 1.001:
+        # Coarsen flat interior panels without over-refining curved ridges beyond their target resolution.
+        lam_c = weight / ((eff_flat * h) ** 2) + curv_inv2
+        if cavity_vertex_mask is not None and len(cavity_vertex_mask) == len(x) and np.any(cavity_vertex_mask):
+            lam_c = np.where(cavity_vertex_mask, 0.22 / (h * h), lam_c)
+        raw_c = 1. / np.sqrt(np.maximum(lam_c, 1e-30))
+        sizes_c = limit_size_gradient(np.clip(np.exp(scale) * raw_c, smallest, largest), edges, lengths, grad_slope)
+        comp_c = np.sum(dual / (sizes_c * sizes_c)) / unit_area
+        min_comp = 0.72 * target
+        if comp_c < min_comp:
+            lo2, hi2 = scale, scale + 0.75
+            for _ in range(18):
+                sc2 = 0.5 * (lo2 + hi2)
+                sizes_c = limit_size_gradient(np.clip(np.exp(sc2) * raw_c, smallest, largest), edges, lengths, grad_slope)
+                comp_c = np.sum(dual / (sizes_c * sizes_c)) / unit_area
+                if abs(comp_c / min_comp - 1.0) <= 0.01:
+                    break
+                if comp_c > min_comp:
+                    lo2 = sc2
+                else:
+                    hi2 = sc2
+        sizes, complexity = sizes_c, comp_c
     return sizes, float(h), float(complexity)
 
 
@@ -269,9 +352,13 @@ def read_medit(path):
 class RemeshRejected(ValueError):
     """Keep native evidence when a surface is inadmissible."""
 
-    def __init__(self, message, diagnostics):
+    def __init__(self, message, diagnostics=None):
         super().__init__(message)
-        self.diagnostics = diagnostics
+        self.diagnostics = {} if diagnostics is None else diagnostics
+
+    def __reduce__(self):
+        msg = self.args[0] if self.args else ""
+        return (self.__class__, (msg, self.diagnostics))
 
 
 def _upstream_support(x, labels, pitch):

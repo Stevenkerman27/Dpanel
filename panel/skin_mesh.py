@@ -590,7 +590,7 @@ def estimate_convergence_face_budget(
     h2 = np.minimum(h0, np.maximum(float(span_anisotropy_max) * h1, 0.48 * h0))
     w_sc = a_tot / max(float(areas[rng_idx].sum()), 1e-30)
     raw_n = float(w_sc * (4.0 / math.sqrt(3.0)) * np.sum(areas[rng_idx] / np.maximum(h1 * h2, 1e-18)))
-    complexity = float(np.clip((raw_n / 3600.0) ** 0.45, 1.00, 1.24))
+    complexity = float(np.clip((raw_n / 3600.0) ** 0.45, 1.00, 1.30))
     return int(round(float(base_target) * complexity)), complexity
 
 

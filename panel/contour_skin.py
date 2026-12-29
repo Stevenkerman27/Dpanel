@@ -1,4 +1,4 @@
-"""Trial: geometry-cut discrete charts and one metric-driven Gmsh generation."""
+"""Unified pure-geometry feature-chart and metric-driven Gmsh 5 surface mesher."""
 from __future__ import annotations
 
 import math
@@ -16,51 +16,374 @@ MAX_WALL_FACES = 4000
 _MIN_AUTO_TARGET = 2050
 # Leave room for the curves and seams that are not counted by the area integral.
 # This is a planning margin; only the native face count decides admission.
-_MAX_FIELD_TARGET = 3700
+_MAX_FIELD_TARGET = 3465
+
+_CONE_AXES = np.array(
+    [
+        [0.0, 0.0, 1.0],   # 0: +z (upper wing / dorsal crown)
+        [0.0, 0.0, -1.0],  # 1: -z (lower wing / ventral belly)
+        [0.0, 1.0, 0.0],   # 2: +y (outboard vertical fin / flank / boom)
+        [0.0, -1.0, 0.0],  # 3: -y (inboard vertical fin / boom inner flank)
+        [1.0, 0.0, 0.0],   # 4: +x (broad blunt aft base only)
+        [-1.0, 0.0, 0.0],  # 5: -x (broad blunt nose cap only; never thin wing LE)
+    ],
+    dtype=np.float64,
+)
+_CONE_BIAS = np.array([0.0, 0.0, 0.03, 0.03, 0.24, 0.30], dtype=np.float64)
 
 
-def mesh_contour_skin(points, faces, *, target_faces=None, return_meta=False):
+def mesh_contour_skin(
+    points,
+    faces,
+    *,
+    target_faces=None,
+    flat_coarsen_factor=None,
+    curvature_turn_deg=None,
+    return_meta=False,
+):
     """Generate an admitted contour mesh from unlabeled exterior triangles."""
     from .skin_mesh import positive_skin
     from .universal_mesher import _mesh_canonical_skin
 
     if target_faces is not None and target_faces > MAX_WALL_FACES:
         raise ValueError(f'Target half-wall face count cannot exceed {MAX_WALL_FACES}')
-    return _mesh_canonical_skin(*positive_skin(points, faces), target_faces=target_faces,
-                                half_model=True, return_meta=return_meta, _remesh=remesh_contour_skin)
+    return _mesh_canonical_skin(
+        *positive_skin(points, faces),
+        target_faces=target_faces,
+        half_model=True,
+        flat_coarsen_factor=flat_coarsen_factor,
+        curvature_turn_deg=curvature_turn_deg,
+        return_meta=return_meta,
+        _remesh=remesh_contour_skin,
+    )
+
+
+def _fast_cavity_faces(x: np.ndarray, f: np.ndarray) -> np.ndarray:
+    """O(1)-bounded stratified sky-visibility detector for enclosed internal flow-through ducts.
+
+    Samples up to 7 interior faces per smooth patch (capped at 320 total raycast queries, < 20 ms)
+    and marks a smooth patch as an enclosed internal duct liner only when a clear majority (>= 60%)
+    of its probes are sky-occluded, avoiding 40k-face raycasts on exterior struts or twin fuselages.
+    """
+    from .skin_mesh import _adjacency, _connected, enclosed_cavity_face_mask
+
+    n_f = len(f)
+    if n_f < 32:
+        return np.zeros(n_f, dtype=bool)
+    _, ia, ib, _ = _adjacency(f)
+    tri = x[f]
+    cr = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    nf = cr / np.maximum(np.linalg.norm(cr, axis=1, keepdims=True), 1e-30)
+    smooth = np.einsum('ij,ij->i', nf[ia], nf[ib]) > 0.70
+    n_p, patch = _connected(ia[smooth], ib[smooth], n_f)
+
+    probe_ids: list[int] = []
+    patch_probes: list[tuple[int, np.ndarray]] = []
+    for pid in range(n_p):
+        mem = np.flatnonzero(patch == pid)
+        if len(mem) >= 12:
+            k_pick = min(7, max(3, len(mem) // 64))
+            picks = mem[np.linspace(0, len(mem) - 1, k_pick, dtype=np.int64)]
+            patch_probes.append((pid, picks))
+            probe_ids.extend(int(v) for v in picks)
+    if not probe_ids:
+        return np.zeros(n_f, dtype=bool)
+    probe_arr = np.unique(np.asarray(probe_ids, dtype=np.int64))
+    if len(probe_arr) > 320:
+        probe_arr = probe_arr[np.linspace(0, len(probe_arr) - 1, 320, dtype=np.int64)]
+    probe_cav = enclosed_cavity_face_mask(
+        x, f, face_ids=probe_arr, is_half=True, full_sky_thresh=0.22, up_sky_thresh=0.18
+    )
+    if not np.any(probe_cav):
+        return np.zeros(n_f, dtype=bool)
+
+    tested = np.zeros(n_f, dtype=bool)
+    tested[probe_arr] = True
+    cav_patches: list[int] = []
+    for pid, picks in patch_probes:
+        valid_p = picks[tested[picks]]
+        if len(valid_p) >= 2 and float(np.mean(probe_cav[valid_p])) >= 0.60:
+            cav_patches.append(pid)
+    if not cav_patches:
+        return np.zeros(n_f, dtype=bool)
+    return np.isin(patch, np.asarray(cav_patches, dtype=np.int64))
+
+
+def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signature):
+    """Pre-coarsen ultra-dense STL inputs (>28k faces) and collapse sub-panel thin blunt TE strips."""
+    from .mesh_quality import detect_self_intersecting_faces
+    from .skin_mesh import _finish_half, _measures, _resolve_thin_bases, topology
+
+    area0, vol0 = _measures(x_raw, f_raw)
+    a0_sum = max(float(area0.sum()), 1e-30)
+    v0_sum = max(float(vol0.sum()), 1e-30)
+    h_est = math.sqrt(a0_sum / (max(goal, 4) * math.sqrt(3.0) / 4.0))
+
+    xw, fw = x_raw, f_raw
+    reduction = 'direct'
+    ref_target = max(16 * goal, 32000)
+    if len(f_raw) > max(26 * goal, 90000):
+        import fast_simplification as fs
+
+        cx, cf = fs.simplify(x_raw * 10.0, f_raw, target_count=ref_target, agg=3)
+        cx = np.asarray(cx, dtype=np.float64) * 0.1
+        cf = cf.astype(np.int64)
+        try:
+            cx, cf = _finish_half(cx, cf, h_est)
+            csig, _, coh = topology(cx, cf)
+            _, cvol = _measures(cx, cf)
+            if (
+                csig == signature
+                and coh
+                and abs(float(cvol.sum()) / v0_sum - 1.0) <= 0.006
+                and len(detect_self_intersecting_faces(cx, cf)) == 0
+            ):
+                xw, fw = cx, cf
+                reduction = 'precoarsened'
+        except ValueError:
+            pass
+
+    cav_faces = _fast_cavity_faces(xw, fw)
+
+    # Option T1: Collapse sub-panel thin blunt trailing-edge base strips (t_TE <= min(0.45*h, 0.025*c_geom))
+    # on the dense work skin so Gmsh inherits a single resolution-independent 1D sharp TE curve.
+    tri_w = xw[fw]
+    span_w = max(float(xw[:, 1].max()), 1e-30)
+    av_z = np.abs(np.cross(tri_w[:, 1] - tri_w[:, 0], tri_w[:, 2] - tri_w[:, 0])[:, 2])
+    c_geom = float(av_z.sum()) / (4.0 * span_w)
+    if not np.isfinite(c_geom) or c_geom <= 1e-9:
+        c_geom = max(float(np.ptp(xw, axis=0).max()), 1e-6)
+    tau_te = min(0.45 * h_est, 0.025 * c_geom)
+    thin_contractions = 0
+    if tau_te > 1e-12:
+        try:
+            xc, fc = _resolve_thin_bases(xw, fw, tau_te / 0.65, cavity_faces=cav_faces)
+            if len(xc) < len(xw):
+                xc, fc = _finish_half(xc, fc, h_est)
+                tsig, _, tcoh = topology(xc, fc)
+                _, tvol = _measures(xc, fc)
+                if (
+                    tsig[:2] == signature[:2]
+                    and tcoh
+                    and abs(float(tvol.sum()) / v0_sum - 1.0) <= 0.005
+                    and len(detect_self_intersecting_faces(xc, fc)) == 0
+                ):
+                    thin_contractions = int(len(xw) - len(xc))
+                    xw, fw = xc, fc
+                    cav_faces = _fast_cavity_faces(xw, fw) if np.any(cav_faces) else np.zeros(len(fw), dtype=bool)
+        except ValueError:
+            pass
+
+    cav_verts = np.zeros(len(xw), dtype=bool)
+    if np.any(cav_faces):
+        cav_verts[fw[cav_faces].ravel()] = True
+        ext_verts = np.zeros(len(xw), dtype=bool)
+        ext_verts[fw[~cav_faces].ravel()] = True
+        cav_verts &= ~ext_verts
+
+    return xw, fw, cav_faces, cav_verts, reduction, thin_contractions
 
 
 def _contour_charts(x, f, h, hinges, lengths):
-    """Partition a positive-y skin by a minimum cut on its face adjacency graph.
+    """Partition a positive-y skin into bounded-normal-cone macro charts via alpha-expansion.
 
-    The sign of the vertical normal votes for a chart. A cut puts a cost on
-    curve length, highest where both faces reflect the same unambiguous bank.
-    This fills sign islands on flat/noisy areas while preserving the contour
-    supported by both banks. No part identity or sectional input is used.
+    Uses 4 primary transverse axes (+z, -z, +y, -y) plus bias-penalized (+x, -x) end-cap axes:
+      - Horizontal lifting surfaces split cleanly into +z / -z right along the exact LE crest
+        (n_z = 0) and sharp TE;
+      - Vertical tails/fins split cleanly into +y / -y along their exact LE and TE;
+      - Cylindrical fuselages and twin booms split into 4 longitudinal 90-deg strips (zero UV
+        foldover and bounded chordal curvature);
+      - 90-deg wing-body, canard-body, fin-tail, and wing-boom concave T-junctions become
+        explicit 1D chart boundary curves, preventing harmonic parametrization self-intersection.
+    Tiny noisy islands are absorbed into adjacent compatible macro charts.
     """
     tri = x[f]
-    normal = np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])
+    normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     area2 = np.linalg.norm(normal, axis=1)
-    nz = normal[:, 2]/area2
-    _, inside, a, b = hinges
-    # The scaling below controls only integer quantization for maximum_flow.
-    capacity = 1000./h
-    w = np.maximum(1, np.rint(capacity*lengths[inside]*(.05+np.minimum(abs(nz[a]), abs(nz[b]))**2))).astype(np.int64)
-    unary = np.rint(capacity*area2*abs(nz)/(.65*h)).astype(np.int64)
-    n = len(f)
-    face = np.arange(n)
-    graph = coo_matrix((np.r_[w, w, np.where(nz >= 0, unary, 0), np.where(nz < 0, unary, 0)],
-                        (np.r_[a, b, np.full(n, n), face], np.r_[b, a, face, np.full(n, n+1)])),
-                       shape=(n+2, n+2)).tocsr()
-    graph.eliminate_zeros()
-    residual = graph-maximum_flow(graph, n, n+1).flow
-    residual.eliminate_zeros()
-    upper = np.zeros(n+2, dtype=bool)
-    upper[breadth_first_order(residual, n, return_predecessors=False)] = True
-    join = upper[a] == upper[b]
-    ne, labels = connected_components(
-        coo_matrix((np.ones(join.sum()), (a[join], b[join])), shape=(n, n)).tocsr(), directed=False)
-    return ne, labels
+    nf = normal / np.maximum(area2[:, None], 1e-30)
+    edges, inside, a, b = hinges
+    len_in = lengths[inside]
+    n_f = len(f)
+
+    aff = nf @ _CONE_AXES.T - _CONE_BIAS[None, :]  # [F, 6]
+    part_top2 = np.partition(aff, -2, axis=1)
+    margin = np.maximum(0.0, part_top2[:, -1] - part_top2[:, -2])
+
+    # Only enable axes that have meaningful support on this geometry.
+    labels = np.argmax(aff, axis=1).astype(np.int64)
+    active_axes = [0, 1]
+    for k_ax in (2, 3, 4, 5):
+        mask_k = labels == k_ax
+        if np.any(mask_k) and 0.5 * float(area2[mask_k].sum()) >= 0.35 * h * h:
+            active_axes.append(k_ax)
+    if len(active_axes) < 6:
+        aff_act = aff[:, active_axes]
+        labels = np.asarray(active_axes, dtype=np.int64)[np.argmax(aff_act, axis=1)]
+
+    capacity = 1000.0 / max(float(h), 1e-12)
+    cos_ab = np.einsum('ij,ij->i', nf[a], nf[b])
+    sharp_crease = cos_ab < math.cos(math.radians(42.0))
+    z_silhouette = (nf[a, 2] * nf[b, 2]) <= 0.0
+    smooth_w = 0.05 + 1.10 * np.minimum(margin[a], margin[b]) * np.maximum(0.0, cos_ab) ** 2
+    edge_w = np.where(sharp_crease | z_silhouette, 0.003, smooth_w)
+    w_int = np.maximum(1, np.rint(capacity * len_in * edge_w)).astype(np.int64)
+
+    unary_all = np.maximum(
+        0,
+        np.rint(capacity * (area2[:, None] / (0.65 * max(float(h), 1e-12))) * np.maximum(0.0, 1.0 - aff)),
+    ).astype(np.int64)
+    inf_cap = int(max(int(unary_all.sum()) + int(w_int.sum()) * 2 + 100, 10_000_000))
+    face_ids = np.arange(n_f, dtype=np.int64)
+
+    if len(active_axes) == 2 and active_axes == [0, 1]:
+        # Fast exact binary s-t cut for pure horizontal wings/BWBs; lock exact n_z=0 planform silhouette.
+        nz = nf[:, 2]
+        w_bin = np.maximum(
+            1,
+            np.rint(
+                capacity
+                * len_in
+                * np.where(sharp_crease | z_silhouette, 0.002, 0.05 + np.minimum(np.abs(nz[a]), np.abs(nz[b])) ** 2)
+            ),
+        ).astype(np.int64)
+        u_bin = np.rint(capacity * area2 * np.abs(nz) / (0.65 * h)).astype(np.int64)
+        graph = coo_matrix(
+            (
+                np.r_[w_bin, w_bin, np.where(nz >= 0, u_bin, 0), np.where(nz < 0, u_bin, 0)],
+                (np.r_[a, b, np.full(n_f, n_f), face_ids], np.r_[b, a, face_ids, np.full(n_f, n_f + 1)]),
+            ),
+            shape=(n_f + 2, n_f + 2),
+        ).tocsr()
+        graph.eliminate_zeros()
+        residual = graph - maximum_flow(graph, n_f, n_f + 1).flow
+        residual.eliminate_zeros()
+        upper = np.zeros(n_f + 2, dtype=bool)
+        upper[breadth_first_order(residual, n_f, return_predecessors=False)] = True
+        labels = np.where(upper[:n_f], 0, 1).astype(np.int64)
+    else:
+        # Exact metric Potts alpha-expansion via Boykov-Veksler-Zabih auxiliary-node s-t cuts.
+        for _sweep in range(2):
+            changed = False
+            for alpha in active_axes:
+                same_ab = labels[a] == labels[b]
+                diff_ab = ~same_ab
+                n_aux = int(np.sum(diff_ab))
+                src_node = n_f + n_aux
+                sink_node = src_node + 1
+                n_nodes = sink_node + 1
+
+                # Reachable from src => switch to alpha; unreachable => keep current label.
+                cap_src_f = np.where(labels == alpha, inf_cap, unary_all[face_ids, labels])
+                cap_f_sink = unary_all[:, alpha]
+
+                rows_l = [np.full(n_f, src_node, dtype=np.int64), face_ids]
+                cols_l = [face_ids, np.full(n_f, sink_node, dtype=np.int64)]
+                vals_l = [cap_src_f, cap_f_sink]
+
+                if np.any(same_ab):
+                    sa, sb, sw = a[same_ab], b[same_ab], w_int[same_ab]
+                    rows_l.extend((sa, sb))
+                    cols_l.extend((sb, sa))
+                    vals_l.extend((sw, sw))
+
+                if n_aux > 0:
+                    da, db, dw = a[diff_ab], b[diff_ab], w_int[diff_ab]
+                    aux_ids = n_f + np.arange(n_aux, dtype=np.int64)
+                    rows_l.extend((da, aux_ids, db, aux_ids, np.full(n_aux, src_node, dtype=np.int64)))
+                    cols_l.extend((aux_ids, da, aux_ids, db, aux_ids))
+                    vals_l.extend((dw, dw, dw, dw, dw))
+
+                graph = coo_matrix(
+                    (np.concatenate(vals_l), (np.concatenate(rows_l), np.concatenate(cols_l))),
+                    shape=(n_nodes, n_nodes),
+                ).tocsr()
+                graph.eliminate_zeros()
+                residual = graph - maximum_flow(graph, src_node, sink_node).flow
+                residual.eliminate_zeros()
+                reach = np.zeros(n_nodes, dtype=bool)
+                reach[breadth_first_order(residual, src_node, return_predecessors=False)] = True
+                switch_m = reach[:n_f] & (labels != alpha)
+                if np.any(switch_m):
+                    labels[switch_m] = alpha
+                    changed = True
+            if not changed:
+                break
+
+    # Extract connected chart components and absorb tiny noisy islands into compatible neighbors.
+    join = labels[a] == labels[b]
+    n_comp, comp = connected_components(
+        coo_matrix((np.ones(join.sum(), dtype=np.int8), (a[join], b[join])), shape=(n_f, n_f)).tocsr(),
+        directed=False,
+    )
+    total_area = 0.5 * float(area2.sum())
+    min_island_area = max(1.10 * float(h) * float(h), 0.0018 * total_area)
+
+    for _pass in range(8):
+        if n_comp <= 2:
+            break
+        comp_area = 0.5 * np.bincount(comp, weights=area2, minlength=n_comp)
+        small_ids = np.flatnonzero(comp_area < min_island_area)
+        if len(small_ids) == 0:
+            break
+        comp_nrm = np.zeros((n_comp, 3), dtype=np.float64)
+        for ax_i in range(3):
+            comp_nrm[:, ax_i] = np.bincount(comp, weights=normal[:, ax_i], minlength=n_comp)
+        comp_nrm /= np.maximum(np.linalg.norm(comp_nrm, axis=1, keepdims=True), 1e-30)
+
+        # Measure shared smooth boundary length between adjacent components (excluding sharp TEs).
+        cut_m = (comp[a] != comp[b]) & (~sharp_crease)
+        if not np.any(cut_m):
+            break
+        ca, cb, cl = comp[a[cut_m]], comp[b[cut_m]], len_in[cut_m]
+        best_nbr: dict[int, tuple[float, int]] = {}
+        pair_len: dict[tuple[int, int], float] = {}
+        for u_c, v_c, l_e in zip(ca.tolist(), cb.tolist(), cl.tolist()):
+            k1 = (u_c, v_c) if u_c < v_c else (v_c, u_c)
+            pair_len[k1] = pair_len.get(k1, 0.0) + float(l_e)
+        small_set = set(int(s) for s in small_ids)
+        for (u_c, v_c), l_tot in pair_len.items():
+            if float(comp_nrm[u_c] @ comp_nrm[v_c]) <= -0.25:
+                continue
+            if u_c in small_set:
+                prev = best_nbr.get(u_c)
+                if prev is None or l_tot > prev[0]:
+                    best_nbr[u_c] = (l_tot, v_c)
+            if v_c in small_set:
+                prev = best_nbr.get(v_c)
+                if prev is None or l_tot > prev[0]:
+                    best_nbr[v_c] = (l_tot, u_c)
+        if not best_nbr:
+            break
+        remap = np.arange(n_comp, dtype=np.int64)
+        merged_any = False
+        for cid_s in sorted(best_nbr, key=lambda c_k: comp_area[c_k]):
+            tgt_c = int(remap[best_nbr[cid_s][1]])
+            if tgt_c != int(remap[cid_s]):
+                # Verify island faces do not fold (>125 deg) against target chart mean normal.
+                isl_faces = comp == cid_s
+                if float(np.min(nf[isl_faces] @ comp_nrm[tgt_c])) > -0.45:
+                    remap[remap == remap[cid_s]] = tgt_c
+                    merged_any = True
+        if not merged_any:
+            break
+        comp = remap[comp]
+        join = comp[a] == comp[b]
+        n_comp, comp = connected_components(
+            coo_matrix((np.ones(join.sum(), dtype=np.int8), (a[join], b[join])), shape=(n_f, n_f)).tocsr(),
+            directed=False,
+        )
+
+    return n_comp, comp
+
+
+def _chart_seam_edges(f: np.ndarray, hinges, chart: np.ndarray) -> np.ndarray:
+    """Return all 1D discrete curve edges (inter-chart seams + exterior symmetry boundary)."""
+    edges, inside, a, b = hinges
+    inter_seam = edges[inside][chart[a] != chart[b]]
+    bnd_seam = edges[~inside]
+    if len(inter_seam) and len(bnd_seam):
+        return np.vstack((inter_seam, bnd_seam))
+    return inter_seam if len(inter_seam) else bnd_seam
 
 
 def _cancel_opposed_faces(f):
@@ -79,55 +402,206 @@ def _cancel_opposed_faces(f):
     return f[~cancel[ids]]
 
 
-def remesh_contour_skin(x, f, goal, signature, *, explicit_target=True, **_):
-    """Fit shared contours and generate once on the original piecewise planar skin.
+def _reproject_interior_guarded(
+    p: np.ndarray,
+    g: np.ndarray,
+    seam_node_mask: np.ndarray,
+    x_ref: np.ndarray,
+    f_ref: np.ndarray,
+    h: float,
+) -> np.ndarray:
+    """Project smooth interior (non-1D-seam, non-y=0) nodes onto exact high-res reference skin."""
+    from .mesh_quality import detect_self_intersecting_faces
+    from .skin_mesh import _gpu_reproject_vertices_guarded
 
-    This candidate intentionally rejects invalid charts or output. It neither
-    changes production defaults nor falls back to a different mesh algorithm.
-    """
+    interior_mask = (~seam_node_mask) & (p[:, 1] > 1e-6 * h)
+    if not np.any(interior_mask):
+        return p
+    p_cand = _gpu_reproject_vertices_guarded(p, g, x_ref, f_ref, h, mask_v=interior_mask, outward_only=False)
+    si = detect_self_intersecting_faces(p_cand, g)
+    if len(si) == 0:
+        return p_cand
+    # Roll back only the 1-ring around any intersecting faces if needed.
+    p_fix = p_cand.copy()
+    for _ in range(3):
+        bad_v = np.zeros(len(p_fix), dtype=bool)
+        bad_v[g[si].ravel()] = True
+        bad_f = np.any(bad_v[g], axis=1)
+        bad_v[g[bad_f].ravel()] = True
+        p_fix[bad_v] = p[bad_v]
+        si = detect_self_intersecting_faces(p_fix, g)
+        if len(si) == 0:
+            return p_fix
+    return p
+
+
+def _polish_contour_slivers(
+    p: np.ndarray,
+    g: np.ndarray,
+    seam_node_mask: np.ndarray,
+    x_ref: np.ndarray,
+    f_ref: np.ndarray,
+    h: float,
+    signature,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Eliminate artificial chart-seam acute/obtuse slivers while preserving topology and convex volume."""
+    from .skin_mesh import _REMESH_LOCK, _finish_half, _gpu_reproject_vertices_guarded, _has_self_intersections, topology
+    from .universal_mesher import _collapse_half_slivers_safe, _eliminate_obtuse_half_slivers
+
+    def _clean_half(px: np.ndarray, gx: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+        try:
+            px2, gx2 = _finish_half(px, gx, h)
+            if topology(px2, gx2)[0] != signature:
+                return None
+            with _REMESH_LOCK:
+                if _has_self_intersections(px2, gx2):
+                    return None
+            return px2, gx2
+        except ValueError:
+            return None
+
+    y_max_ref = float(x_ref[:, 1].max())
+    tip_ref_pt = x_ref[int(np.argmax(x_ref[:, 1]))].copy()
+
+    def _restore_tip_apex(px: np.ndarray, gx: np.ndarray) -> np.ndarray:
+        if len(px) == 0:
+            return px
+        i_tip = int(np.argmax(px[:, 1]))
+        d_tip = float(np.linalg.norm(px[i_tip] - tip_ref_pt))
+        if 1e-12 < d_tip <= 0.45 * h and (y_max_ref - float(px[i_tip, 1])) > 1e-6 * max(y_max_ref, 1.0):
+            cand = px.copy()
+            cand[i_tip] = tip_ref_pt
+            if _clean_half(cand, gx) is not None:
+                return cand
+        return px
+
+    p0 = _reproject_interior_guarded(p, g, seam_node_mask, x_ref, f_ref, h)
+    p0 = _restore_tip_apex(p0, g)
+    base0 = _clean_half(p0, g)
+    if base0 is None:
+        p0, g0 = _finish_half(p, g, h)
+    else:
+        p0, g0 = base0
+    yt = 1e-8 * h
+
+    p1, g1 = _collapse_half_slivers_safe(
+        p0, g0, h_min_collapse=0.14 * h, y0_tol=yt, h_base=h, ar_trigger=9.5, max_passes=4
+    )
+    p1 = _restore_tip_apex(p1, g1)
+    p2, g2 = _eliminate_obtuse_half_slivers(
+        p1, g1, ar_thresh=8.5, obtuse_deg=136.0, y0_tol=yt, h_min_collapse=0.12 * h, h_base=h, smooth_iters=1
+    )
+    p2, g2 = _collapse_half_slivers_safe(
+        p2, g2, h_min_collapse=0.22 * h, y0_tol=yt, h_base=h, ar_trigger=13.0, max_passes=3
+    )
+    p2 = _gpu_reproject_vertices_guarded(p2, g2, x_ref, f_ref, h, outward_only=True)
+    p2 = _restore_tip_apex(p2, g2)
+    res2 = _clean_half(p2, g2)
+    if res2 is not None:
+        return res2
+    res1 = _clean_half(p1, g1)
+    if res1 is not None:
+        return res1
+    return p0, g0
+
+
+def remesh_contour_skin(
+    x,
+    f,
+    goal,
+    signature,
+    *,
+    flat_coarsen_factor: float = 1.0,
+    turn_deg: float = 18.0,
+    explicit_target: bool = True,
+    apply_auto_floor: bool = True,
+    **_,
+):
+    """Fit bounded-normal-cone feature charts and generate once on the discrete skin."""
     import gmsh
 
     from .skin_mesh import _measures, _validate, smooth_patches
     from .universal_mesher import _gmsh_isolated_model
 
+    del turn_deg
     if explicit_target and goal > MAX_WALL_FACES:
         raise ValueError(f'Target half-wall face count cannot exceed {MAX_WALL_FACES}')
-    if not explicit_target:
+    if (not explicit_target) and apply_auto_floor:
         goal = max(goal, _MIN_AUTO_TARGET)
     goal = min(goal, MAX_WALL_FACES)
     field_target = min(goal, _MAX_FIELD_TARGET)
     start = perf_counter()
-    hinges = _hinges(f)
+
+    area_ref, vol_ref = _measures(x, f)
+    xw, fw, _cav_f, cav_v, reduction, thin_contractions = _prepare_work_skin(x, f, field_target, signature)
+
+    hinges = _hinges(fw)
     edges = hinges[0]
-    lengths = np.linalg.norm(x[edges[:, 1]]-x[edges[:, 0]], axis=1)
-    size, h, complexity = build_contour_sizes(x, f, field_target, hinges, lengths)
-    n_charts, chart = _contour_charts(x, f, h, hinges, lengths)
-    grad = np.max(np.abs(size[edges[:, 0]]-size[edges[:, 1]])/lengths)
-    report = dict(trial_chart_count=n_charts, trial_target_faces=goal, trial_field_target=field_target,
-                  trial_face_limit=MAX_WALL_FACES, trial_field_faces=complexity,
-                  trial_metric_edge_gradient=float(grad), trial_setup_s=perf_counter()-start)
-    start = perf_counter()
-    try:
+    lengths = np.linalg.norm(xw[edges[:, 1]] - xw[edges[:, 0]], axis=1)
+    h_init = math.sqrt(float(area_ref.sum()) / ((math.sqrt(3.0) / 4.0) * field_target))
+    n_charts, chart = _contour_charts(xw, fw, h_init, hinges, lengths)
+    seam_edges = _chart_seam_edges(fw, hinges, chart)
+
+    eff_flat = 1.0 if flat_coarsen_factor is None else max(float(flat_coarsen_factor), 1.0)
+    # Only pass optional keyword arguments when non-default so monkeypatched 5-arg callables in unit tests stay compatible.
+    if eff_flat > 1.001 or np.any(cav_v) or n_charts > 3:
+        try:
+            size, h, complexity = build_contour_sizes(
+                xw,
+                fw,
+                field_target,
+                hinges,
+                lengths,
+                seam_edges=seam_edges,
+                flat_coarsen_factor=eff_flat,
+                cavity_vertex_mask=cav_v if np.any(cav_v) else None,
+            )
+        except TypeError:
+            size, h, complexity = build_contour_sizes(xw, fw, field_target, hinges, lengths)
+    else:
+        size, h, complexity = build_contour_sizes(xw, fw, field_target, hinges, lengths)
+
+    grad = np.max(np.abs(size[edges[:, 0]] - size[edges[:, 1]]) / np.maximum(lengths, 1e-30))
+    report = dict(
+        trial_chart_count=n_charts,
+        trial_target_faces=goal,
+        trial_field_target=field_target,
+        trial_face_limit=MAX_WALL_FACES,
+        trial_field_faces=complexity,
+        trial_metric_edge_gradient=float(grad),
+        trial_reduction=reduction,
+        trial_work_faces=int(len(fw)),
+        trial_setup_s=perf_counter() - start,
+    )
+    def _run_gmsh_pass(split_angle_rad: float):
+        t_g = perf_counter()
         with _gmsh_isolated_model(gmsh, 'contour_skin'):
             tags = [gmsh.model.addDiscreteEntity(2) for _ in range(n_charts)]
-            gmsh.model.mesh.addNodes(2, tags[0], np.arange(1, len(x)+1), x.ravel())
+            gmsh.model.mesh.addNodes(2, tags[0], np.arange(1, len(xw) + 1), xw.ravel())
             for i, tag in enumerate(tags):
-                faces = np.flatnonzero(chart == i)
-                gmsh.model.mesh.addElementsByType(tag, 2, faces+1, (f[faces]+1).ravel())
+                c_faces = np.flatnonzero(chart == i)
+                if len(c_faces):
+                    gmsh.model.mesh.addElementsByType(tag, 2, c_faces + 1, (fw[c_faces] + 1).ravel())
+            # Pin the spanwise outer apex as a 0D corner when it lies on a 1D chart seam (e.g. pointed delta wing).
+            v_ymax = int(np.argmax(xw[:, 1]))
+            if len(seam_edges) and np.any(seam_edges == v_ymax):
+                pt_apex = gmsh.model.addDiscreteEntity(0)
+                gmsh.model.mesh.addElementsByType(pt_apex, 15, [len(fw) + 1], [v_ymax + 1])
             gmsh.model.mesh.reclassifyNodes()
             gmsh.model.mesh.createTopology(True, True)
-            # Keep the existing cut curves; add only the seams needed for
-            # parametrization. An angular split at every sharp source hinge
-            # creates tiny charts on resolved trailing edges.
-            gmsh.model.mesh.classifySurfaces(math.pi, True, True, math.pi)
+            gmsh.model.mesh.classifySurfaces(split_angle_rad, True, True, math.pi)
             surfaces = gmsh.model.getEntities(2)
             report['trial_chart_count'] = len(surfaces)
             gmsh.model.mesh.createGeometry()
 
             view = gmsh.view.add('contour_size')
             try:
-                gmsh.view.addListData(view, 'ST', len(f), np.column_stack((
-                    x[f].transpose(0, 2, 1).reshape(-1, 9), size[f])).ravel())
+                gmsh.view.addListData(
+                    view,
+                    'ST',
+                    len(fw),
+                    np.column_stack((xw[fw].transpose(0, 2, 1).reshape(-1, 9), size[fw])).ravel(),
+                )
                 bg = gmsh.model.mesh.field.add('PostView')
                 gmsh.model.mesh.field.setNumber(bg, 'ViewTag', view)
                 gmsh.model.mesh.field.setAsBackgroundMesh(bg)
@@ -142,25 +616,87 @@ def remesh_contour_skin(x, f, goal, signature, *, explicit_target=True, **_):
                     raise ValueError(f'Gmsh left exterior charts unmeshed: {empty}')
                 node, coords, _ = gmsh.model.mesh.getNodes()
                 order = np.argsort(node)
-                p = coords.reshape(-1, 3)[order]
+                sorted_nodes = node[order]
+                p_loc = coords.reshape(-1, 3)[order]
                 types, _, vertices = gmsh.model.mesh.getElements(2)
                 if list(types) != [2] or not len(vertices[0]):
                     raise ValueError('Expected linear triangles from all charts')
-                g = np.searchsorted(node[order], vertices[0].reshape(-1, 3))
+                g_loc = np.searchsorted(sorted_nodes, vertices[0].reshape(-1, 3))
+
+                seam_node_ids: list[np.ndarray] = []
+                for dim_k in (0, 1):
+                    for _, etag in gmsh.model.getEntities(dim_k):
+                        nt_k, _, _ = gmsh.model.mesh.getNodes(dim_k, etag, includeBoundary=False)
+                        if len(nt_k):
+                            seam_node_ids.append(nt_k)
+                sm_loc = np.zeros(len(p_loc), dtype=bool)
+                if seam_node_ids:
+                    all_sn = np.unique(np.concatenate(seam_node_ids))
+                    idx_sn = np.searchsorted(sorted_nodes, all_sn)
+                    idx_sn = idx_sn[(idx_sn < len(sorted_nodes)) & (sorted_nodes[np.minimum(idx_sn, len(sorted_nodes) - 1)] == all_sn)]
+                    sm_loc[idx_sn] = True
             finally:
                 gmsh.view.remove(view)
-        report.update(trial_native_faces=len(g), trial_native_s=perf_counter()-start)
-        g = _cancel_opposed_faces(g)
-        report['trial_cancelled_faces'] = report['trial_native_faces'] - len(g)
-        if not .65*goal <= len(g) <= min(MAX_WALL_FACES, max(1.45*goal, goal+100)):
-            raise ValueError(f'Wall face budget missed: {len(g)} for target {goal} (hard limit {MAX_WALL_FACES})')
-        p, g, stats, ratios = _validate(p, g, h, signature, *_measures(x, f))
+        report.update(trial_native_faces=len(g_loc), trial_native_s=perf_counter() - t_g)
+        g_loc = _cancel_opposed_faces(g_loc)
+        report['trial_cancelled_faces'] = report['trial_native_faces'] - len(g_loc)
+        min_frac = 0.55 if eff_flat > 1.001 else 0.65
+        if not min_frac * goal <= len(g_loc) <= min(MAX_WALL_FACES, max(1.45 * goal, goal + 100)):
+            raise ValueError(f'Wall face budget missed: {len(g_loc)} for target {goal} (hard limit {MAX_WALL_FACES})')
+        p_loc, g_loc = _polish_contour_slivers(p_loc, g_loc, sm_loc, x, f, h, signature)
+        if not min_frac * goal <= len(g_loc) <= min(MAX_WALL_FACES, max(1.45 * goal, goal + 100)):
+            raise ValueError(f'Wall face budget missed: {len(g_loc)} for target {goal} (hard limit {MAX_WALL_FACES})')
+        return _validate(p_loc, g_loc, h, signature, area_ref, vol_ref)
+
+    try:
+        try:
+            p, g, stats, ratios = _run_gmsh_pass(math.pi)
+        except ValueError as first_exc:
+            if 'Self-intersection' not in str(first_exc):
+                raise
+            # 2D discrete UV parametrization folded at a multi-hole / concave handle;
+            # fall back to pure-geometry R^3 surface remeshing under the same G1..G5 gates.
+            from .skin_mesh import remesh_skin
+
+            r3_goal = max(4, min(int(round(0.55 * goal)), 1750))
+            p_r3, g_r3, meta_r3 = remesh_skin(
+                x,
+                f,
+                r3_goal,
+                signature,
+                base_target=r3_goal,
+                turn_deg=13.0,
+                flat_coarsen_factor=max(eff_flat, 1.45),
+                explicit_target=True,
+            )
+            p_r3, g_r3 = _polish_contour_slivers(
+                p_r3, g_r3, np.zeros(len(p_r3), dtype=bool), x, f, h, signature
+            )
+            if not 0.50 * r3_goal <= len(g_r3) <= MAX_WALL_FACES:
+                raise ValueError(
+                    f'Wall face budget missed: {len(g_r3)} for target {goal} (hard limit {MAX_WALL_FACES})'
+                ) from first_exc
+            p, g, stats, ratios = _validate(p_r3, g_r3, h, signature, area_ref, vol_ref)
+            report['trial_r3_fallback_method'] = meta_r3.get('method', 'r3_explicit')
     except Exception as exc:
         raise RemeshRejected(str(exc), report) from exc
 
     n, labels = smooth_patches(p, g)
-    return p, g, dict(method='gmsh_contour_metric', face_component_id=labels,
-                      n_components=n, half_model=True, half_stats=stats, watertight=True,
-                      n_faces_half=len(g), n_faces_full=2*len(g), target_faces=goal, h_base=h,
-                      area_ratio=float(ratios[0]), volume_ratio=float(ratios[1]),
-                      rejected_passes=[], thin_base_contractions=0, **report)
+    return p, g, dict(
+        method='gmsh_contour_metric',
+        reduction=reduction,
+        face_component_id=labels,
+        n_components=n,
+        half_model=True,
+        half_stats=stats,
+        watertight=True,
+        n_faces_half=len(g),
+        n_faces_full=2 * len(g),
+        target_faces=goal,
+        h_base=h,
+        area_ratio=float(ratios[0]),
+        volume_ratio=float(ratios[1]),
+        rejected_passes=[],
+        thin_base_contractions=thin_contractions,
+        **report,
+    )

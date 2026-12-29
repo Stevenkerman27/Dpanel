@@ -879,9 +879,12 @@ def _collapse_half_slivers_safe(
             common = nu & nv
             if len(common) != len(shared):
                 continue
-            # Valence pouch guard: <= 2 on y=0 boundary edge (len(shared)==1), <= 3 on interior edge (len(shared)==2)
-            min_val_guard = len(shared) + 1
-            if any(sum(1 for fi in v2f[w] if alive[fi]) <= min_val_guard for w in common):
+            # Valence pouch guard: boundary vertices remain valid down to valence 2 (-> 1),
+            # whereas interior vertices form double-covered pouches if reduced from valence 3 (-> 2).
+            if any(
+                sum(1 for fi in v2f[w] if alive[fi]) <= (2 if _is_live_b(w) else 3)
+                for w in common
+            ):
                 continue
 
             def _is_te(vid: int) -> bool:
@@ -1963,9 +1966,10 @@ def _mesh_canonical_skin(
     return_meta=False, _remesh=None,
 ):
     """Only the exposed wall and explicit resolution controls enter mesh decisions."""
+    from .contour_skin import remesh_contour_skin
     from .half_surface_mesh import _orient_open_half_wall
     from .neural.rans_config import load_rans_mesh_smoothing_config
-    from .skin_mesh import _measures, canonical_skin, estimate_convergence_face_budget, remesh_skin, topology
+    from .skin_mesh import _measures, canonical_skin, estimate_convergence_face_budget, topology
 
     cfg = load_rans_mesh_smoothing_config().surface_meshing
     half = cfg.half_model if half_model is None else bool(half_model)
@@ -2012,7 +2016,7 @@ def _mesh_canonical_skin(
     if goal < 4:
         raise ValueError("Invalid half-model panel budget")
 
-    p, g, meta = (remesh_skin if _remesh is None else _remesh)(
+    p, g, meta = (remesh_contour_skin if _remesh is None else _remesh)(
         x_u,
         f,
         goal,
@@ -2021,6 +2025,7 @@ def _mesh_canonical_skin(
         turn_deg=eff_turn,
         flat_coarsen_factor=eff_flat,
         explicit_target=(target_faces is not None),
+        apply_auto_floor=(target_faces is None and abs(float(mesh_scale) - 1.0) <= 1e-6),
     )
     if not half:  # explicit legacy full-model comparison only
         p, g = mirror_parts([(p, g)])
