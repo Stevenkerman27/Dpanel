@@ -269,3 +269,54 @@ def test_w1_implicit_adjoint_matches_central_finite_differences():
     rel_obj = abs(dir_adj_obj - fd_obj) / max(abs(fd_obj), 1e-12)
     assert rel_loads < 1e-4, f"W1 load gradient mismatch vs central FD: adj={adj_dir_loads.tolist()}, fd={fd_loads.tolist()}, rel={rel_loads:.3e}"
     assert rel_obj < 1e-4, f"W1 outlet VJP mismatch vs central FD: adj={dir_adj_obj:.8e}, fd={fd_obj:.8e}, rel={rel_obj:.3e}"
+
+
+def test_w1_tandem_downwash_and_v5_wake_signal_preserved():
+    """Verify colliding 1-row + fuzzy closure retains rear-wing downwash in Cp_panel and v5 wake channels."""
+    from dataclasses import replace
+    from panel.neural.features import build_derived_features, trailing_edge_jump
+    from panel.p1_wake_collision_w1 import restore_multirow_wake_for_free_wake
+
+    # Isolated rear wing baseline at alpha=5 deg
+    w_rear = make_wing(chord_panels=4, span_panels=6, span=2.4, thickness=0.12, wake_panels=4, wake_length=6.0)
+    xr = np.asarray(w_rear.xyz, dtype=np.float64).copy()
+    xr[:, 0] += 1.65
+    hx_iso, hf_iso = _half_from_full(xr, np.asarray(w_rear.faces, dtype=np.int64))
+    m_iso = build_panel_mesh(hx_iso, hf_iso, ref_area=2.4, ref_chord=1.0, wake_panels=4, wake_collision_mode="soft_core_w1")
+    _, st_iso, geom_iso, out_iso = solve_exact_panel_outlet(m_iso, 5.0, wake_mode="fixed")
+    feat_iso = build_derived_features(geom_iso, out_iso, alpha_deg=5.0, mach=0.0, reynolds=2e6)
+    assert float(feat_iso.phys_features[0, :, 10].abs().max()) == 0.0
+    cl_iso = float(st_iso["CL"])
+
+    # Coplanar colliding tandem (dz=0) vs well-separated tandem (dz=0.40)
+    hx0, hf0 = _half_from_full(*_closed_tandem_full(dz_rear=0.0))
+    rear_m0 = hx0[hf0].mean(axis=1)[:, 0] > 1.3
+    m0 = build_panel_mesh(hx0, hf0, ref_area=4.4, ref_chord=1.0, wake_panels=4, wake_collision_mode="soft_core_w1")
+    _, _, geom0_a2, out0_a2 = solve_exact_panel_outlet(m0, 2.0, wake_mode="fixed")
+    _, _, geom0_a5, out0_a5 = solve_exact_panel_outlet(m0, 5.0, wake_mode="fixed")
+
+    areas0 = geom0_a5.areas[0].numpy()
+    nrm0 = geom0_a5.normals[0].numpy()
+    lift_dir = np.array([-np.sin(np.deg2rad(5.0)), 0.0, np.cos(np.deg2rad(5.0))])
+    f_rear0 = -(out0_a5.cp[0].numpy()[rear_m0] * areas0[rear_m0])[:, None] * nrm0[rear_m0]
+    cl_rear_hit = float(2.0 * (f_rear0.sum(axis=0) @ lift_dir) / 2.4)
+    # Physical downwash from front wing must reduce rear-wing CL substantially even under diffused collision
+    assert 0.25 * cl_iso < cl_rear_hit < 0.72 * cl_iso
+
+    f2 = build_derived_features(geom0_a2, out0_a2, alpha_deg=2.0, mach=0.0, reynolds=2e6)
+    f5 = build_derived_features(geom0_a5, out0_a5, alpha_deg=5.0, mach=0.0, reynolds=2e6)
+    assert float(trailing_edge_jump(geom0_a5, out0_a5.phi).abs().mean()) > 2.0 * float(
+        trailing_edge_jump(geom0_a2, out0_a2.phi).abs().mean()
+    )
+    assert float(f5.phys_features[0, rear_m0, 10].norm()) > 2.0 * float(f2.phys_features[0, rear_m0, 10].norm())
+
+    # Clear separation (dz=0.40 -> w_hit == 0) must match full 4-row straight analytic wake bit-for-bit
+    hxc, hfc = _half_from_full(*_closed_tandem_full(dz_rear=0.40))
+    mc_w1 = build_panel_mesh(hxc, hfc, ref_area=4.4, ref_chord=1.0, wake_panels=4, wake_collision_mode="soft_core_w1")
+    assert float(mc_w1.w1_partition.w_hit.max()) == 0.0
+    mc_full = replace(restore_multirow_wake_for_free_wake(mc_w1), wake_collision_mode="straight_analytic", w1_partition=None)
+    _, st_cw1, _, out_cw1 = solve_exact_panel_outlet(mc_w1, 5.0, wake_mode="fixed")
+    _, st_cf, _, out_cf = solve_exact_panel_outlet(mc_full, 5.0, wake_mode="fixed")
+    assert abs(st_cw1["CL"] - st_cf["CL"]) < 1e-12
+    assert float((out_cw1.cp - out_cf.cp).abs().max()) < 1e-11
+
