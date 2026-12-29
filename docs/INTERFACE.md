@@ -61,8 +61,9 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 
 ### 无标签全外壁与镜像对称
 
-- `panel.automatic_wake.candidate_mesh` 与 Web 全壁 JSON（`schema="dpanel.full_wall.v1"`，含 `coordinates`、`faces`、`reference_area`、`reference_chord`、可选 `moment_reference`）默认 `symmetry=True`：输入为闭合全展外壁，中线需有节点且左右镜像；求解仅积分右半测试面并合并镜像自由度，输出仍为全展。非对称网格显式传 `symmetry=False`。
-- 自动识别外法向一致闭合体上的下游尖脊（默认楔角 $\le 55^\circ$、至少 3 站）并挤出尾迹；同壁镜像尖脊对可沿机身光滑尾部连续连接（`continuous_root=True` 默认开启，光滑段等势跃不加额外 Kutta；`continuous_root=False` 退回根部归零）。无尖脊时返回附着无环量解，自由尾迹返回 `no_sharp_ridge`。
+- `panel.automatic_wake.candidate_mesh` 与 Web 全壁 JSON（`schema="dpanel.full_wall.v1"`，含 `coordinates`、`faces`、`reference_area`、`reference_chord`、可选 `moment_reference`）默认 `symmetry=True`：输入为闭合全展外壁（或经 `panel.neural.exact_bridge.build_panel_mesh` 输入 `y >= 0` 开边界水密半模），求解仅积分右半测试面并合并镜像自由度。非对称网格显式传 `symmetry=False`。
+- 自动识别外法向一致外壁上的下游尖脊：除楔角、下游指向与至少 3 站连通门禁外，强制检验横流平面 $(y, z)$ 双侧法向对立（$(\mathbf{n}_{i,yz}\cdot\mathbf{n}_{j,yz}) / (\|\mathbf{n}_{i,yz}\|\|\mathbf{n}_{j,yz}\|) \le -0.35$）与流向薄片跨度过滤，剔除 90° 翼尖平端盖折角、翼身正交接缝和短钝尾锥折痕；同壁镜像尖脊对可沿机身光滑尾部连续连接（`continuous_root=True` 默认开启，桥接内节点仅沿机身拱向有符号垂向抬升以杜绝侧向越界翻折）。`build_panel_mesh` 默认 `wake_collision_mode="soft_core_w1"`（Track 1 软核弱源耦合）；Track 2 自由尾迹传 `wake_collision_mode="deflect"`。
+- 统一纯几何表面网格器（`panel.contour_skin.mesh_contour_skin` / `panel.universal_mesher.mesh_geometry_universal`）不读取任何数据集标签或 CAD 零件 ID，输出经 `panel.mesh_quality.evaluate_surface_mesh_quality`（`G1–G5` 门禁：开边界半模拓扑与零自交、单元长宽比与角度、前缘曲率加密与亚面元薄钝后缘收缩、封闭内腔分层射线粗化、尺度与乱序不变性）准入的 `y >= 0` 水密半模（上限 `4,000` 面）。
 - 自动材料片前向推进支持 `transport="edge"`（沿流向边平均相邻面速度）与默认 `transport="nodal"`（用于裁切网格及研究型自由伴随）。
 
 ### 参数化对称放样与网格档位

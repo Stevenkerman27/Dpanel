@@ -114,6 +114,15 @@ $$(x', y', z') = (x, \beta y, \beta z), \qquad \tan\alpha' = \beta\tan\alpha, \q
 
 > `legacy_gauss` 仅为兼容旧快照重放保留，非公开模型；`lagrangian_filaments` 在 `p1_coupled_material_wake` 中显式拒绝（涡线自由尾迹走独立入口 `solve_filament_free_wake`）。
 
+### Track 1 固定尾迹软核弱穿透耦合（Option W1, `soft_core_w1`）
+
+复杂多翼/多机身构型（鸭翼、串列翼、双尾撑、翼吊短舱）在直挤出固定尾迹下不可避免地发生下游尾迹擦碰或穿越后体。为消除多轮几何推移启发式带来的桥接折叠、尖峰跳变与高耗时，并保持单次矩阵分解跨迎角极曲线复用与隐式伴随可微性，Track 1 默认采用基于第一性原理 Stokes 定理与 Green 第三恒等式的软核弱穿透分解（[panel/p1_wake_collision_w1.py](../panel/p1_wake_collision_w1.py)）：
+
+1. **尾迹单元精确二分**：首排 Kutta 附着排（`row == 0`）及所有与下游实体距离大于安全裕度的外流尾迹单元归入精确解析偶极子集 $\mathcal{T}_{\mathrm{clean}}$；任何邻接或穿越下游实体的 `row >= 1` 单元（及其为保证连续偶极势在切口闭合而连带的下游尾段）归入软核子集 $\mathcal{T}_{\mathrm{soft}}$（满足 $C^0$ 分片线性势跳 $\mu_W$ 在全尾迹连续，无内部伪线涡泄漏）。
+2. **Stokes 等价有限核速度基与 Green 弱源耦合**：对 $\mathcal{T}_{\mathrm{soft}}$ 上的分片线性偶极片，按 Stokes 等价拆为面内常值面涡量 $\boldsymbol{\gamma}_s = \mathbf{n}_W \times \nabla_s \mu_W$（7 点 $S_3$ 对称 5 阶 Dunavant 求积）与边界线性环量涡丝（闭式 Rosenhead–Moore 有限核解析积分，核半径 $r_c = \max(0.035\,c_{\mathrm{ref}}, 0.75\,h_{\mathrm{local}})$），预装配单位环量诱导速度基 $\mathbf{V}_{\mathrm{wall}}$，并按与作动盘完全同源的 Green 内势为零恒等式耦合入壁面方程与表面切速：
+   $$A\boldsymbol{\mu} + \bigl(W_{\mathrm{clean}} + S_{\mathrm{weak}}(\mathbf{V}_{\mathrm{wall}}\cdot\mathbf{n})\bigr)\boldsymbol{\Gamma} = \mathbf{b}_{xyz}\mathbf{U}, \qquad \mathbf{u}_{\mathrm{tan}} = G\boldsymbol{\mu} + \mathbf{V}_{\mathrm{tan}}\boldsymbol{\Gamma}$$
+   当 $\mathcal{T}_{\mathrm{soft}} = \varnothing$ 时严格退化为纯解析偶极 $W_{\mathrm{clean}}$；碰撞尾迹的黏性耗散、涡破碎与分离交由下游 `panel/neural/` 修正头 $F_a$（结合因果跨部件尾迹冲刷特征 `phys_features[..., 10:12]`）修正。Track 2 自由尾迹仍显式使用 `wake_collision_mode="deflect"` 几何避障推进。
+
 ### 固定尾迹的隐式直条带与自由尾迹交接
 
 在已通过接触检查的直尾迹上，可以只保存有向后缘段 $[a,b]$、公共释放方向 $d$ 和端点势跳。令 $X=a+t(b-a)+s d$，$t\in[0,1]$、$s\ge0$，势跳沿 $t$ 线性、沿 $s$ 不变。常数势跳的影响是条带的有向立体角；线性项的第一矩可用平面内分部积分化为释放边和两条射线上的边界积分，两条射线的对数远端项相消。对同一势求梯度得到速度。等长有限条带由两条错位的半无限条带相减得到。这个构造既保留势跳所需的幅值和符号，也避免用流向节点数表达完全相同的势和速度。见 [实现](../panel/p1_implicit_wake.py)、[验证](VALIDATION.md#21-统一表面网格与-track-1) 及 [FLOWPanel 刚性尾迹实现](https://github.com/byuflowlab/FLOWPanel.jl)。
