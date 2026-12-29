@@ -64,6 +64,8 @@ class MultiLiftingMesh:
     n_half_faces: int | None = None
     geometry_chord: float | None = None
     face_component_id: np.ndarray | None = None
+    wake_collision_mode: str = "deflect"
+    w1_partition: object = None
 
     @property
     def numerical_chord(self):
@@ -701,6 +703,11 @@ def alpha_sensitivity_multi(mesh,alpha_deg=5.,*,operators=None):
     else:
         v=np.einsum('fki,fk->fi',ms.basis_gradients,mu[mesh.dof_face])
         dv=np.einsum('fki,fk->fi',ms.basis_gradients,dmu[mesh.dof_face])
+    w1_v_eff = ops.get('w1_v_tan_eff')
+    if w1_v_eff is not None and X.shape[0] > nm:
+        w1_np = w1_v_eff.detach().cpu().numpy() if hasattr(w1_v_eff, 'detach') else np.asarray(w1_v_eff, float)
+        v = v + np.einsum('fig,g->fi', w1_np, X[nm:, 0])
+        dv = dv + np.einsum('fig,g->fi', w1_np, dg)
     cp=1-np.sum(v**2,axis=1)
     dcp=-2*np.einsum('fi,fi->f',v,dv)
     force=-np.einsum('f,f,fi->i',cp,ms.areas,ms.normals)

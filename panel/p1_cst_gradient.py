@@ -163,13 +163,58 @@ def galerkin_operators(wing, xyz, order=3, wake_xyz=None, recompute=None, assemb
                     if wake_xyz is None else wake_xyz.to(device=work_dev))
         wake_faces = torch.as_tensor(wing.wake_faces, dtype=torch.long, device=work_dev)
         basis = torch.as_tensor(wing.gamma_hat, dtype=xyz.dtype, device=work_dev)
-    W = weak_doublet_matrix(
-        wake_xyz[wake_faces], points, test_weights, wake_faces, dofs_t,
-        len(wake_xyz), wing.ndof_mu,
-        face_chunk=face_chunk, target_chunk=target_chunk,
-        checkpoint_blocks=checkpoint_blocks,
-        device=asm_dev, cached_matrix=None if saved_weak is None else saved_weak[1],
-        source_basis=basis)
+    from .p1_wake_collision_w1 import (
+        get_w1_partition,
+        soft_wake_wall_velocity_torch,
+        weak_source_matrix_torch,
+    )
+    w1_part = get_w1_partition(wing)
+    if w1_part is None:
+        W = weak_doublet_matrix(
+            wake_xyz[wake_faces], points, test_weights, wake_faces, dofs_t,
+            len(wake_xyz), wing.ndof_mu,
+            face_chunk=face_chunk, target_chunk=target_chunk,
+            checkpoint_blocks=checkpoint_blocks,
+            device=asm_dev, cached_matrix=None if saved_weak is None else saved_weak[1],
+            source_basis=basis)
+    else:
+        clean_m = torch.as_tensor(w1_part.clean_wake_mask, dtype=torch.bool, device=work_dev)
+        soft_m = torch.as_tensor(w1_part.soft_wake_mask, dtype=torch.bool, device=work_dev)
+        wf_clean = wake_faces[clean_m]
+        wf_soft = wake_faces[soft_m]
+        W_clean = weak_doublet_matrix(
+            wake_xyz[wf_clean], points, test_weights, wf_clean, dofs_t,
+            len(wake_xyz), wing.ndof_mu,
+            face_chunk=face_chunk, target_chunk=target_chunk,
+            checkpoint_blocks=checkpoint_blocks,
+            device=asm_dev, cached_matrix=None,
+            source_basis=basis)
+        r_core_val = float(w1_part.core_ratio) * _length_scale(wing)
+        v_wall_full = soft_wake_wall_velocity_torch(
+            wake_xyz[wf_soft].to(device=asm_dev),
+            basis[wf_soft].to(device=asm_dev),
+            mesh["triangles"].to(device=asm_dev),
+            r_core_val,
+            checkpoint_blocks=checkpoint_blocks,
+        ).to(device=work_dev)
+        sigma_full = (v_wall_full * mesh["normals"][:, :, None]).sum(dim=1)
+        w1_v_tan_full = v_wall_full - mesh["normals"][:, :, None] * sigma_full[:, None, :]
+        W_soft = weak_source_matrix_torch(
+            mesh["triangles"].to(device=asm_dev),
+            sigma_full.to(device=asm_dev),
+            points.to(device=asm_dev),
+            test_weights.to(device=asm_dev),
+            dofs_t.to(device=asm_dev),
+            wing.ndof_mu,
+            self_faces=True,
+            target_face_offset=0,
+            face_chunk=face_chunk,
+            target_chunk=target_chunk,
+            device=asm_dev,
+            checkpoint_blocks=checkpoint_blocks,
+        ).to(device=work_dev)
+        W = W_clean + W_soft
+        mesh["w1_v_tan_full"] = w1_v_tan_full
     if save_weak is not None:
         save_weak.extend((A, W))
     b = torch.zeros((wing.ndof_mu, 3), dtype=xyz.dtype, device=work_dev)
@@ -294,6 +339,9 @@ def _coefficients(state, mesh, reference_area, angle, wing, xyz,
     U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
     lift = torch.stack((-torch.sin(angle), torch.zeros_like(angle), torch.cos(angle)))
     velocity = _face_velocity(state, mesh["basis_gradients"], mesh["dofs"], grad=grad)
+    w1_v_tan = mesh.get("w1_v_tan_full")
+    if w1_v_tan is not None and state.numel() > wing.ndof_mu:
+        velocity = velocity + torch.einsum("fig,g->fi", w1_v_tan, state[wing.ndof_mu:])
     if v_disk_tan is not None:
         velocity = velocity + v_disk_tan
     cp = 1 - (velocity * velocity).sum(dim=1)
@@ -324,6 +372,11 @@ def _coefficients(state, mesh, reference_area, angle, wing, xyz,
 
 def _surface_cp(state, mesh, grad=None, v_disk_tan=None, dcp0_face=None):
     velocity = _face_velocity(state, mesh["basis_gradients"], mesh["dofs"], grad=grad)
+    w1_v_tan = mesh.get("w1_v_tan_full")
+    if w1_v_tan is not None:
+        ng_w1 = int(w1_v_tan.shape[2])
+        if ng_w1 > 0 and state.numel() >= ng_w1:
+            velocity = velocity + torch.einsum("fig,g->fi", w1_v_tan, state[-ng_w1:])
     if v_disk_tan is not None:
         velocity = velocity + v_disk_tan
     cp = 1 - (velocity * velocity).sum(dim=1)
@@ -347,13 +400,22 @@ def _length_scale(wing) -> float:
 
 
 def _pressure_model(model, xyz, n_unknown, recovery, velocity_bias=None, dcp0_diff=None,
-                    length_scale=1.0):
-    from .p1_te_recovery import matched_te_velocity_maps
+                    length_scale=1.0, w1_v_tan_full=None):
+    from .p1_te_recovery import matched_te_face_weights, matched_te_velocity_maps
 
     top, bottom, _ = matched_te_velocity_maps(model, xyz, method=recovery)
     if length_scale != 1.0:
         top = top * length_scale
         bottom = bottom * length_scale
+    if w1_v_tan_full is not None and int(w1_v_tan_full.shape[2]) > 0:
+        n_st, (r_top, f_top, w_top), (r_bot, f_bot, w_bot) = matched_te_face_weights(model, xyz)
+        ng_full = int(w1_v_tan_full.shape[2])
+        v_top_g = xyz.new_zeros((n_st, 3, ng_full)).index_add(
+            0, r_top, w_top[:, None, None] * w1_v_tan_full[f_top])
+        v_bot_g = xyz.new_zeros((n_st, 3, ng_full)).index_add(
+            0, r_bot, w_bot[:, None, None] * w1_v_tan_full[f_bot])
+        top = torch.cat((top, v_top_g * length_scale), dim=2)
+        bottom = torch.cat((bottom, v_bot_g * length_scale), dim=2)
     return TorchPressureModel((top, bottom), n_unknown, device=xyz.device,
                               velocity_bias=velocity_bias, dcp0_diff=dcp0_diff)
 
@@ -442,7 +504,8 @@ def _assemble_whitened_system(meta, xg, wg, disk_g, work_dev, *, save_weak=None,
     rhs = torch.linalg.solve_triangular(L, rhs_vec[:, None], upper=False)[:, 0] * inv_L2
     pressure = _pressure_model(
         model, xg, B.shape[1], meta["pressure_recovery"],
-        velocity_bias=vel_bias, dcp0_diff=dcp0_diff, length_scale=L_ref)
+        velocity_bias=vel_bias, dcp0_diff=dcp0_diff, length_scale=L_ref,
+        w1_v_tan_full=mesh.get("w1_v_tan_full"))
     return base, mesh, A, W, angle, B, rhs, pressure, v_disk_tan, dcp0_face
 
 
@@ -459,6 +522,13 @@ def _linear_kutta_start(base, mesh, wing, B, rhs, J, ng, work_dev):
     L_ref = _length_scale(wing)
     pairs = [p for group in base["te_face_pairs"] for p in group]
     K = _linear_kutta_matrix(pairs, mesh["basis_gradients"], mesh["dofs"], wing.ndof_mu, ng) * L_ref
+    w1_v_tan = mesh.get("w1_v_tan_full")
+    if w1_v_tan is not None and ng > 0:
+        for row_i, (top_f, bot_f) in enumerate(pairs):
+            if len(top_f):
+                K[row_i, wing.ndof_mu:] = K[row_i, wing.ndof_mu:] + w1_v_tan[list(top_f), 0, :].mean(dim=0) * L_ref
+            if len(bot_f):
+                K[row_i, wing.ndof_mu:] = K[row_i, wing.ndof_mu:] - w1_v_tan[list(bot_f), 0, :].mean(dim=0) * L_ref
     basis = _feasible_basis(base, torch.cat((J, K), dim=0), work_dev)
     z0, _, _ = _fast_qr_or_lstsq(B @ basis, rhs, work_dev)
     return basis @ z0
@@ -718,6 +788,9 @@ class _FixedWakeImplicit(torch.autograd.Function):
                 dofs=mesh["dofs"],
                 areas=mesh["areas"].detach(),
                 normals=mesh["normals"].detach(),
+                w1_v_tan_full=(
+                    None if mesh.get("w1_v_tan_full") is None else mesh["w1_v_tan_full"].detach()
+                ),
             )
             coef_z = _coefficients(
                 state_grad * L_ref, mesh_det, ag.detach(), angle, wing,
@@ -1050,9 +1123,11 @@ def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
             None if v is None else torch.as_tensor(v, dtype=xyz.dtype, device=xyz.device)
             for v in disk_inflows
         ]
+    from .p1_wake_collision_w1 import get_w1_partition
+    eff_recompute = True if (recompute is None and get_w1_partition(wing) is not None) else recompute
     meta = dict(wing=wing, alpha_deg=alpha_deg, include_ideal_drag=include_ideal_drag,
                 include_circulation_lift=include_circulation_lift, ideal_drag=ideal_drag,
-                max_nfev=max_nfev, recompute=recompute, sink=sink,
+                max_nfev=max_nfev, recompute=eff_recompute, sink=sink,
                 pressure_recovery=pressure_recovery, assembly_device=assembly_device,
                 solve_device=solve_device,
                 capture_cp=bool(capture_cp), include_state=include_state,

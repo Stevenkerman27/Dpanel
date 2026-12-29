@@ -573,7 +573,7 @@ def remesh_contour_skin(
         trial_work_faces=int(len(fw)),
         trial_setup_s=perf_counter() - start,
     )
-    def _run_gmsh_pass(split_angle_rad: float):
+    def _run_gmsh_pass(split_angle_rad: float, size_field: np.ndarray = size):
         t_g = perf_counter()
         with _gmsh_isolated_model(gmsh, 'contour_skin'):
             tags = [gmsh.model.addDiscreteEntity(2) for _ in range(n_charts)]
@@ -600,15 +600,15 @@ def remesh_contour_skin(
                     view,
                     'ST',
                     len(fw),
-                    np.column_stack((xw[fw].transpose(0, 2, 1).reshape(-1, 9), size[fw])).ravel(),
+                    np.column_stack((xw[fw].transpose(0, 2, 1).reshape(-1, 9), size_field[fw])).ravel(),
                 )
                 bg = gmsh.model.mesh.field.add('PostView')
                 gmsh.model.mesh.field.setNumber(bg, 'ViewTag', view)
                 gmsh.model.mesh.field.setAsBackgroundMesh(bg)
                 for opt in ('Mesh.MeshSizeFromPoints', 'Mesh.MeshSizeExtendFromBoundary'):
                     gmsh.option.setNumber(opt, 0)
-                gmsh.option.setNumber('Mesh.MeshSizeMin', size.min())
-                gmsh.option.setNumber('Mesh.MeshSizeMax', size.max())
+                gmsh.option.setNumber('Mesh.MeshSizeMin', size_field.min())
+                gmsh.option.setNumber('Mesh.MeshSizeMax', size_field.max())
                 gmsh.option.setNumber('Mesh.Algorithm', 6)
                 gmsh.model.mesh.generate(2)
                 empty = [tag for _, tag in surfaces if not len(gmsh.model.mesh.getElementsByType(2, tag)[0])]
@@ -652,32 +652,39 @@ def remesh_contour_skin(
         try:
             p, g, stats, ratios = _run_gmsh_pass(math.pi)
         except ValueError as first_exc:
-            if 'Self-intersection' not in str(first_exc):
-                raise
-            # 2D discrete UV parametrization folded at a multi-hole / concave handle;
-            # fall back to pure-geometry R^3 surface remeshing under the same G1..G5 gates.
-            from .skin_mesh import remesh_skin
+            msg_first = str(first_exc)
+            if 'Excessive area or volume change' in msg_first and int(round(1.22 * goal)) <= MAX_WALL_FACES:
+                try:
+                    p, g, stats, ratios = _run_gmsh_pass(math.pi, size_field=size / math.sqrt(1.22))
+                except ValueError as second_exc:
+                    msg_first = str(second_exc)
+                    first_exc = second_exc
+                else:
+                    msg_first = ''
+            if msg_first:
+                if 'Self-intersection' not in msg_first and 'Excessive area or volume change' not in msg_first:
+                    raise first_exc
+                # 2D discrete UV parametrization folded or under-resolved slender boom volume;
+                # fall back to pure-geometry R^3 surface remeshing under the exact same _validate gates.
+                from .skin_mesh import remesh_skin
 
-            r3_goal = max(4, min(int(round(0.55 * goal)), 1750))
-            p_r3, g_r3, meta_r3 = remesh_skin(
-                x,
-                f,
-                r3_goal,
-                signature,
-                base_target=r3_goal,
-                turn_deg=13.0,
-                flat_coarsen_factor=max(eff_flat, 1.45),
-                explicit_target=True,
-            )
-            p_r3, g_r3 = _polish_contour_slivers(
-                p_r3, g_r3, np.zeros(len(p_r3), dtype=bool), x, f, h, signature
-            )
-            if not 0.50 * r3_goal <= len(g_r3) <= MAX_WALL_FACES:
-                raise ValueError(
-                    f'Wall face budget missed: {len(g_r3)} for target {goal} (hard limit {MAX_WALL_FACES})'
-                ) from first_exc
-            p, g, stats, ratios = _validate(p_r3, g_r3, h, signature, area_ref, vol_ref)
-            report['trial_r3_fallback_method'] = meta_r3.get('method', 'r3_explicit')
+                r3_goal = max(4, min(int(goal), 1850))
+                p_r3, g_r3, meta_r3 = remesh_skin(
+                    x,
+                    f,
+                    r3_goal,
+                    signature,
+                    base_target=r3_goal,
+                    turn_deg=13.0,
+                    flat_coarsen_factor=max(eff_flat, 1.45),
+                    explicit_target=True,
+                )
+                if not 0.50 * r3_goal <= len(g_r3) <= MAX_WALL_FACES:
+                    raise ValueError(
+                        f'Wall face budget missed: {len(g_r3)} for target {goal} (hard limit {MAX_WALL_FACES})'
+                    ) from first_exc
+                p, g, stats, ratios = _validate(p_r3, g_r3, h, signature, area_ref, vol_ref)
+                report['trial_r3_fallback_method'] = meta_r3.get('method', 'r3_explicit')
     except Exception as exc:
         raise RemeshRejected(str(exc), report) from exc
 

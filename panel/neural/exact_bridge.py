@@ -204,6 +204,7 @@ def build_panel_mesh(
     component_id: np.ndarray | torch.Tensor | None = None,
     solver_config: DPanelSolverConfig | None = None,
     repair_mirror_bridges: bool = True,
+    wake_collision_mode: str = "soft_core_w1",
 ):
     """Build a dataset-agnostic DPanel MultiLiftingMesh from any watertight closed surface."""
     wm = (solver_config if solver_config is not None else load_dpanel_solver_config()).wake_mesh
@@ -232,6 +233,7 @@ def build_panel_mesh(
         symmetry=bool(symmetry),
         min_downstream=eff_md,
         unstructured_auto_te=True,
+        wake_collision_mode=wake_collision_mode,
     )
     mesh = candidate_mesh(x_arr, f_arr, **options)
     if symmetry and repair_mirror_bridges:
@@ -375,6 +377,9 @@ def extract_panel_outlet_from_state(
     dofs = torch.as_tensor(model.dof_face[:f_cnt], dtype=torch.long, device=device)
     mu = torch.as_tensor(state["mu"], dtype=torch.float64, device=device)
     u_g = torch.einsum("fki,fk->fi", mk_g["basis_gradients"], mu[dofs])
+    w1_vel_raw = state.get("w1_v_tan_vel")
+    if w1_vel_raw is not None:
+        u_g = u_g + torch.as_tensor(w1_vel_raw[:f_cnt], dtype=torch.float64, device=device)
     eff_disks = state.get("disks") or disks
     if eff_disks:
         from ..actuator_disk import expand_disks
@@ -761,6 +766,26 @@ def differentiable_exact_panel_outlet(
 
     mk_g = mesh_kernel(xyz_out_g, faces, device=device, dtype=torch.float64)
     u_g = torch.einsum("fkj,fk->fj", mk_g["basis_gradients"], state_phys[dofs])
+    from ..p1_wake_collision_w1 import get_w1_partition, soft_wake_wall_velocity_torch
+    w1_part_g = get_w1_partition(op_mesh_g)
+    if w1_part_g is not None and op_mesh_g.groups:
+        offsets_w = np.cumsum([0] + [len(g.wake_xyz) for g in op_mesh_g.groups])
+        wf_all = torch.as_tensor(
+            np.concatenate([g.wake_faces + off for g, off in zip(op_mesh_g.groups, offsets_w)]),
+            dtype=torch.long, device=device,
+        )
+        basis_all = torch.block_diag(
+            *(torch.as_tensor(g.gamma_hat, dtype=torch.float64, device=device) for g in op_mesh_g.groups)
+        )
+        soft_m_t = torch.as_tensor(w1_part_g.soft_wake_mask, dtype=torch.bool, device=device)
+        wf_soft = wf_all[soft_m_t]
+        r_core_val = float(w1_part_g.core_ratio) * float(op_mesh_g.numerical_chord)
+        v_wall_out = soft_wake_wall_velocity_torch(
+            wake_g[wf_soft], basis_all[wf_soft], mk_g["triangles"], r_core_val,
+        )
+        gamma_g = state_phys[op_mesh_g.ndof_mu:]
+        v_w1_out = torch.einsum("fig,g->fi", v_wall_out, gamma_g)
+        u_g = u_g + (v_w1_out - (v_w1_out * mk_g["normals"]).sum(-1, keepdim=True) * mk_g["normals"])
     if disks:
         u_g = u_g + geom.disk_vel[0]
         u_g = u_g - (u_g * geom.normals[0]).sum(-1, keepdim=True) * geom.normals[0]
@@ -849,10 +874,11 @@ def compute_exact_panel_load_gradients(
     sym_fac = 2.0 if is_half_in else 1.0
 
     # 1. Forward solve with detached adjoint context (zero double graph)
+    from ..p1_wake_collision_w1 import get_w1_partition
     xyz_in = torch.tensor(model.xyz[:v_in], dtype=torch.float64, device=work_dev)
-    if (forward_state or {}).get("disks"):
-        # The disk-free batched adjoint omits source and slipstream derivatives.
-        # Reuse the powered implicit solve and freeze the accepted disk inflow.
+    if (forward_state or {}).get("disks") or get_w1_partition(model) is not None:
+        # Powered disks and W1 soft-core wakes carry source/tangential coupling derivatives
+        # handled exactly by _FixedWakeImplicit inside differentiable_exact_panel_outlet.
         with torch.enable_grad():
             xyz_in.requires_grad_(True)
             geom, outlet, info = differentiable_exact_panel_outlet(
@@ -861,12 +887,14 @@ def compute_exact_panel_load_gradients(
                 solve_device=eff_solve_dev, forward_state=forward_state,
                 component_id=component_id, solver_config=scfg)
             loads = integrate_surface_loads(outlet.cp, torch.zeros_like(outlet.u_e), geom, alpha_deg)["loads"][0]
-            reference = loads.new_tensor([forward_state[k] for k in ("CL", "CD_pressure", "CM_y")])
-            if not torch.allclose(loads.detach(), reference, atol=1e-5, rtol=1e-4):
-                raise ValueError("Powered gradient solve disagrees with forward airframe loads")
+            if (forward_state or {}).get("disks"):
+                reference = loads.new_tensor([forward_state[k] for k in ("CL", "CD_pressure", "CM_y")])
+                if not torch.allclose(loads.detach(), reference, atol=1e-5, rtol=1e-4):
+                    raise ValueError("Powered gradient solve disagrees with forward airframe loads")
             gradients = torch.stack([torch.autograd.grad(loads[k], xyz_in, retain_graph=k < 2)[0]
                                      for k in range(3)])
-        return loads.detach().cpu(), gradients.detach().cpu(), dict(info, disk_inflow="frozen")
+        extra_meta = {"disk_inflow": "frozen"} if (forward_state or {}).get("disks") else {}
+        return loads.detach().cpu(), gradients.detach().cpu(), dict(info, **extra_meta)
     with torch.no_grad():
         _, _, info = differentiable_exact_panel_outlet(
             model,

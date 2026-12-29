@@ -54,7 +54,7 @@ def ribbon_quadrature(mesh, grids):
         a,b,c,d = grid[:-1,:-1],grid[1:,:-1],grid[1:,1:],grid[:-1,1:]
         faces = np.stack((a,b,c,a,c,d,a,b,d,b,c,d), axis=-1).reshape(-1,3)
         groups.append(replace(g, wake_faces=faces, gamma_hat=.5*g.gamma_hat))
-    return replace(mesh, groups=tuple(groups))
+    return replace(mesh, groups=tuple(groups), w1_partition=None)
 
 
 def resample_structured_wake(mesh, wake_panels=8, wake_length=None):

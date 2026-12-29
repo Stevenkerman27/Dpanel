@@ -1196,8 +1196,11 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                    reference_point=(0., 0., 0.), max_wedge_deg=55., wake_chords=12.,
                    wake_panels=1, continuous_root=None, symmetry=True, frozen_groups=None,
                    min_downstream=0.1, declared_te_polylines=None, unstructured_auto_te=False,
+                   wake_collision_mode="deflect",
                    _excluded_bridge_ids=None, _chain_trims=None, _check_mirror_bridges=False,
                    _retry_roots=frozenset()):
+    if wake_collision_mode not in ("deflect", "soft_core_w1"):
+        raise ValueError(f"Unsupported wake_collision_mode {wake_collision_mode!r}; expected 'deflect' or 'soft_core_w1'")
     if not isinstance(wake_panels, (int, np.integer)) or wake_panels < 1:
         raise ValueError("wake_panels must be a positive integer")
     x = np.asarray(vertices, dtype=float)
@@ -1294,6 +1297,14 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             if seg_data is None:
                 m_ab = 0.5 * (x[a] + x[b])
                 if float((centers[j] - m_ab) @ normals[i]) >= -tol or float((centers[i] - m_ab) @ normals[j]) >= -tol:
+                    continue
+                nyz_i = float(np.hypot(normals[i, 1], normals[i, 2]))
+                nyz_j = float(np.hypot(normals[j, 1], normals[j, 2]))
+                if (
+                    nyz_i < 0.25
+                    or nyz_j < 0.25
+                    or (float(normals[i, 1] * normals[j, 1] + normals[i, 2] * normals[j, 2]) / (nyz_i * nyz_j)) > -0.35
+                ):
                     continue
                 t_yz = x[b] - x[a]
                 if (
@@ -1446,6 +1457,15 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                         and arc_c < 0.32 * float(reference_chord)
                     ):
                         continue
+                    # Prune short blunt body/tailcone creases lacking thin-airfoil bilateral skin support
+                    if arc_c < 0.25 * float(reference_chord) and dy_c < 0.18 * span_half:
+                        ndots_c = []
+                        for ua, ub in zip(ch_arr[:-1], ch_arr[1:]):
+                            pr_c = edge_tbl.get((int(min(ua, ub)), int(max(ua, ub))), ())
+                            if len(pr_c) == 2:
+                                ndots_c.append(float(normals[pr_c[0][0]] @ normals[pr_c[1][0]]))
+                        if ndots_c and float(np.mean(ndots_c)) > -0.76:
+                            continue
                     filtered_pos.append(ch_arr)
                 if filtered_pos:
                     pos_chains = filtered_pos
@@ -1842,6 +1862,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 reference_point=reference_point, max_wedge_deg=max_wedge_deg, wake_chords=wake_chords,
                 wake_panels=wake_panels, symmetry=symmetry, min_downstream=min_downstream,
                 declared_te_polylines=declared_te_polylines, unstructured_auto_te=unstructured_auto_te,
+                wake_collision_mode=wake_collision_mode,
                 _excluded_bridge_ids=excl_bridges | rejected, _chain_trims=_chain_trims,
                 _check_mirror_bridges=True, _retry_roots=_retry_roots,
             )
@@ -1874,7 +1895,8 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
         return MultiLiftingMesh(x, f, bank, owner, f.copy(), len(x), (), reference_area,
                                 reporting_chord, point, symmetry, half_model=is_half_input,
                                 n_half_vertices=v_half_in, n_half_faces=f_half_in,
-                                geometry_chord=reference_chord if unstructured_auto_te else None)
+                                geometry_chord=reference_chord if unstructured_auto_te else None,
+                                wake_collision_mode=wake_collision_mode)
 
     # For one continuous wing use its actual root chord for transport and
     # core sizing. Averaging over the span shortens both on highly tapered
@@ -1951,6 +1973,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     min_downstream=min_downstream,
                     declared_te_polylines=declared_te_polylines,
                     unstructured_auto_te=unstructured_auto_te,
+                    wake_collision_mode=wake_collision_mode,
                     _check_mirror_bridges=_check_mirror_bridges,
                 )
         raise
@@ -2017,7 +2040,11 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
         half_model=is_half_input,
         n_half_vertices=v_half_in,
         n_half_faces=f_half_in,
+        wake_collision_mode=wake_collision_mode,
     )
+    if wake_collision_mode == "soft_core_w1":
+        from .p1_wake_collision_w1 import prepare_w1_fixed_wake
+        return prepare_w1_fixed_wake(mesh)
     from .p1_geometry_contact import GeometryGates, geometry_audit, wake_wall_attachments
     from .p1_steady_free_wake import prepare_wake_material
     gates = GeometryGates()
@@ -2254,7 +2281,7 @@ def freestream_wake(mesh, alpha_deg):
                 targets[_g_o.name] = _ch
         except ValueError:
             pass
-    tilted = with_wake_xyz(mesh, targets)
+    tilted = replace(with_wake_xyz(mesh, targets), wake_collision_mode="deflect", w1_partition=None)
     if len(tilted.groups) >= 2 or any(g.contact_pairs is not None for g in tilted.groups):
         gates = GeometryGates(max_step_fraction=float("inf"), max_area_ratio=float("inf"))
         cref = float(tilted.numerical_chord)
@@ -2269,7 +2296,7 @@ def freestream_wake(mesh, alpha_deg):
         if audit["reason"] or audit["detail"]["contacts"]["pre_existing"]:
             cleared, aud_c = _deflect_wake_clear_of_walls(tilted, cref, allow_inter_group_crossing=True)
             if not aud_c["reason"] and not aud_c["detail"]["contacts"]["pre_existing"]:
-                return cleared
+                return replace(cleared, wake_collision_mode="deflect", w1_partition=None)
             declared_fw = wake_wall_attachments(mesh, gates.tolerance_fraction * cref)
             mats_fw = {g.name: prepare_wake_material(g) for g in mesh.groups}
             for lam in (0.65, 0.35, 0.15, 0.0):
@@ -2278,7 +2305,7 @@ def freestream_wake(mesh, alpha_deg):
                     b_xyz = (1.0 - lam) * g.wake_xyz + lam * targets[g.name]
                     b_xyz[g.wake_attachment_nodes] = g.wake_xyz[g.wake_attachment_nodes]
                     blend_targets[g.name] = b_xyz
-                cand_fw = with_wake_xyz(mesh, blend_targets)
+                cand_fw = replace(with_wake_xyz(mesh, blend_targets), wake_collision_mode="deflect", w1_partition=None)
                 aud_b = geometry_audit(
                     cand_fw,
                     {g.name: g.wake_xyz for g in cand_fw.groups},
@@ -2289,7 +2316,7 @@ def freestream_wake(mesh, alpha_deg):
                 )
                 if not aud_b["reason"] and not aud_b["detail"]["contacts"]["pre_existing"]:
                     return cand_fw
-            return mesh
+            return replace(mesh, wake_collision_mode="deflect", w1_partition=None)
     return tilted
 
 
@@ -2326,15 +2353,37 @@ def solve_active_wakes(mesh, alpha, *, kutta=None, assembly_device="cpu", solve_
                 dofs[g.contact_pairs[:, 1]] = g.contact_pairs[:, 0]
     _, renumber = np.unique(dofs, return_inverse=True)
     kept = []
+    kept_soft_slices = []
+    kept_soft_counts = []
+    w1_part = getattr(mesh, "w1_partition", None)
+    w_off = 0
     owner = np.full(len(mesh.faces), -1)
     for g in mesh.groups:
+        n_wf = len(g.wake_faces)
         if g.name not in dropped:
             if not g.shared_wall:
                 owner[g.face_ids] = len(kept)
             kept.append(replace(g, te_pairs=renumber[g.te_pairs],
                                 contact_pairs=None if g.contact_pairs is None else renumber[g.contact_pairs]))
+            if w1_part is not None and getattr(w1_part, "n_soft_faces", 0) > 0:
+                sl_m = np.asarray(w1_part.soft_wake_mask[w_off : w_off + n_wf], dtype=bool)
+                kept_soft_slices.append(sl_m)
+                kept_soft_counts.append(int(sl_m.sum()))
+        w_off += n_wf
+    new_w1 = None
+    if kept_soft_slices and sum(kept_soft_counts) > 0:
+        from .p1_wake_collision_w1 import W1WakePartition
+        comb_soft = np.concatenate(kept_soft_slices)
+        new_w1 = W1WakePartition(
+            soft_wake_mask=comb_soft,
+            clean_wake_mask=~comb_soft,
+            core_ratio=float(w1_part.core_ratio),
+            shield_ratio=float(w1_part.shield_ratio),
+            n_soft_faces=int(comb_soft.sum()),
+            group_soft_counts=tuple(kept_soft_counts),
+        )
     trial = replace(mesh, dof_face=renumber[mesh.dof_face], ndof_mu=int(renumber.max()+1),
-                    groups=tuple(kept), face_group=owner)
+                    groups=tuple(kept), face_group=owner, w1_partition=new_w1)
     corrected = solve(trial)
     delta_cp = float(np.max(abs(corrected["cp"] - pilot["cp"])))
     delta_cl = abs(corrected["CL"] - pilot["CL"])

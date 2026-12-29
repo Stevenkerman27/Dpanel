@@ -144,12 +144,16 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             mirror_t, gamma_map_t = None, None
         group_face_ids = {g.name: _i(g.face_ids, device) for g in mesh.groups}
         group_gamma_y = {g.name: _t(g.gamma_y, device) for g in mesh.groups}
+        w1_full_raw = operators.get("w1_v_tan_full")
+        w1_eff_raw = operators.get("w1_v_tan_eff")
         dstatic = dict(
             A=A_t, J=J_t, K=K_t, b_xyz=b_xyz_t,
             centers=centers_t, areas=areas_t, normals=normals_t, ref_point=ref_point_t,
             bg=bg_t, dof_face=dof_face_t, grad=grad_t,
             mirror=mirror_t, gamma_map=gamma_map_t,
             group_face_ids=group_face_ids, group_gamma_y=group_gamma_y,
+            w1_v_tan_full=None if w1_full_raw is None else _t(w1_full_raw, device),
+            w1_v_tan_eff=None if w1_eff_raw is None else _t(w1_eff_raw, device),
         )
         dev_cache_map[dev_key] = dstatic
     A = dstatic["A"]
@@ -349,6 +353,19 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             top, bottom = (op.new_zeros((*op.shape[:2], nm)).index_add_(2, mirror_index, op)
                            for op in (top, bottom))
         top, bottom = top * L_ref, bottom * L_ref
+        w1_v_eff_t = dstatic.get("w1_v_tan_eff")
+        if w1_v_eff_t is not None:
+            te_w = dstatic.get("_te_face_weights")
+            if te_w is None:
+                te_w = matched_te_face_weights(mesh, device=device)
+                dstatic["_te_face_weights"] = te_w
+            n_st, (r_top, f_top, w_top), (r_bot, f_bot, w_bot) = te_w
+            v_top_g = torch.zeros((n_st, 3, ng), dtype=DTYPE, device=device).index_add(
+                0, r_top, w_top[:, None, None] * w1_v_eff_t[f_top])
+            v_bot_g = torch.zeros((n_st, 3, ng), dtype=DTYPE, device=device).index_add(
+                0, r_bot, w_bot[:, None, None] * w1_v_eff_t[f_bot])
+            top = torch.cat((top, v_top_g * L_ref), dim=2)
+            bottom = torch.cat((bottom, v_bot_g * L_ref), dim=2)
         model = TorchPressureModel((top, bottom), nm+ng, device=device)
         if cache is not None and polar is None:
             cache[key] = L, B[:, :nm], basis, model, recovery_receipt, None, None
@@ -468,6 +485,10 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         velocity = torch.einsum("fki,fk->fi", dstatic["bg"], mu[dstatic["dof_face"]])
     else:
         velocity = torch.einsum("fij,j->fi", dstatic["grad"], mu)
+    v_w1_tan = None
+    if dstatic.get("w1_v_tan_full") is not None and gamma.numel():
+        v_w1_tan = torch.einsum("fig,g->fi", dstatic["w1_v_tan_full"], gamma)
+        velocity = velocity + v_w1_tan
     if has_disk:
         velocity = velocity + v_disk_tan
         cp = 1.0 - (velocity * velocity).sum(dim=1) + dcp0_face
@@ -547,6 +568,8 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         pressure_seconds=pressure_seconds,
         pressure_history=(getattr(rr, "history", None) if rr is not None else None),
         backend="torch", device=str(device), solve_seconds=time.perf_counter()-start)
+    if v_w1_tan is not None:
+        out["w1_v_tan_vel"] = v_w1_tan.detach().cpu()
     if propulsion is not None:
         out["propulsion"] = propulsion
         out["disks"] = [disk.to_dict() for disk in disk_tuple]
