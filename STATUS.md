@@ -24,22 +24,25 @@
 - **里程碑与基准**：`P1-1~P1-5`（含 BWB 6,028 面 8/12/16° `3/3`）与 `P2-AMR` 已验收（详见 [docs/ROADMAP_P1.md](docs/ROADMAP_P1.md)）。自由尾迹显式保留 `wake_collision_mode="deflect"`（`freestream_wake`）初值避障，不混用 Track 1 的 `W1` 软核弱源算子。原六构型 `engineering` −5°~20° 为 **`48/48`**（CUDA `110.31 s`）；`v13` 13 族基准 **`92/182 (50.55%)`**（`1–2` 组 `59/84`, `3+` 组 `33/98`, 单调性 `26/26`, 中位 `24.65 s`）。混合近场+远场涡丝模式（`near_wake_mode`）与 `squire_diffusion` 保留为显式 opt-in 实验开关（默认关闭）。
 
 ### 独立 P3 神经模块、采样与本地 `S-A RANS/` 数据
-- **跨七库 151 例过拟合容量与尾迹可学习性已验证（`20261229_overfit_optA_v5`）**：在 151 例七库混合集上，生产规模修正头 $F_a$（`hybrid_k3, width=64, 82k` 参数）全集过拟合至 **`CL = 0.0134`（基线 `0.1105`）、`CD = 14.93 cts`（基线 `215.41 cts`, `P95 45.4 cts`）、`CMy = 0.0245`（基线 `0.2747`）、`Cp = 0.1109`、`Cf = 0.00058`、`taps = 0.1261`**（标准 `h1=1.0` 正则组 `CD = 27.53 cts, h1 = 0.497`）；在 `COCOANet` 92 例后 40% 主翼尾迹冲刷走廊区将 `Cp` RMSE 从 **`0.2246` 压至 `0.0976`**，证实 `W1 + v5` 尾迹信息可被 $F_a$ 干净吸收。3 层加宽版面板代理 $\hat{F}_p$（`width=128, layers=3, 412k` 参数）无黏拟合达 **`CL = 0.0203 / CDp = 14.76 cts`**（`COCOANet` `11.90 cts`），经 45 轮 `swap=0.50` 精调后切换偏差 `swapCD = 23.03 cts`、端到端 Fast Mode `CD = 29.96 cts`（尾迹走廊 `Cp = 0.1086`）。详情见 [models/rans_head/experiment_records.md](models/rans_head/experiment_records.md) 与 [models/panel_surrogate/experiment_records.md](models/panel_surrogate/experiment_records.md)。
-- **共享五折与批产待启动项**：单一远端工作树 `.58:/mnt/sda/zyx/Dpanel` 已同步最新代码与 `v5` 过拟合检验权重。`public_cv5` 冻结公开 5 库 `16,747` 候选 / `2,175` 实体，整折 `v5` 制标与五折正式训练**待用户确认后启动**。`freeass_balanced_sobol_v1` 已冻结 120 架 / 720 工况计划；本地 `S-A RANS/` `manifest_100_cases.json` 不计入公开五折 `public_cv5`。
+- **跨七库 151 例过拟合与 5-Fold 未见几何尾迹/Uhlman 消融检验已闭环（`20261229_overfit_optA_v5`）**：
+  - **过拟合容量（`is_oof=False`）**：生产规模修正头 $F_a$（`hybrid_k3, width=64, 82k` 参数）全集 151 例过拟合至 `CL = 0.0134`、`CD = 14.93 cts`（`P95 45.4 cts`）、`CMy = 0.0245`、`Cp = 0.1109`（`COCOANet` 后 40% 尾迹走廊 `Cp: 0.2246 → 0.0976`）；3 层面板代理 $\hat{F}_p$（`width=128, layers=3, 412k`）+ 45 轮 `swap=0.50` 达 `Fast Mode CD = 29.96 cts`。
+  - **5-Fold 严格未见几何消融（[`ablate_wake_features_cv5.py`](tools/neural/ablate_wake_features_cv5.py)，`runs/studies/overfit_optA_v5/wake_feature_ablation_oof5.json`）**：① 白盒 `W1` 面元场相对无面元纯几何基线（`direct_no_panel`）将 25 架未见 `COCOANet` 飞机的 `CL` MAE 从 `0.1374` 压至 `0.0583–0.0589`、`CD` 从 `107.0` 压至 `64.0–71.6 cts`、`Cp` 从 `0.3171` 压至 `0.1646`；② 补入 2 通道定常偏转尾迹走廊特征 **`v5_uhlman_corridor`**（Uhlman 有旋总水头跃变 $\propto \Gamma^2/(d_\perp^2+\sigma_u^2)$ + Schlichting 黏性尾迹动压亏损走廊）在 **5/5 折** 未见飞机尾迹走廊 `Cp` RMSE 上全胜现役 `v5`（`best_val`: `0.1504 → 0.1347`、`20/25` 架胜出、`CD: 71.6 → 64.0 cts`、其余 6 库 `CD: 119.2 → 107.6 cts`；末轮无选模偏置 `wake Cp: 0.1395 → 0.1340`、`18/25` 架胜出）；③ **成功提前暴露三项真问题**：`cocoa_70`/`cocoa_113` 折角主翼锐后缘分段断裂触发外翼内端点误连 `y=0` 跨翼面根桥（`cocoa_70_r4` `minCp_p = -449.71` 贴 `500` 上限漏入且吃掉半数升力），以及仅 20 架训练飞机下纯几何代理 $\hat{F}_p$ 在未见复杂整机上退化至 `Cp = 0.369 / Fast CD = 127.6 cts`（详见 [models/rans_head/experiment_records.md](models/rans_head/experiment_records.md)）。
+- **`W1` 冻结尾迹 3-RHS 批量精确伴随 VJP 已修复加速（`0423150`, `93ca19e`）**：新增分块单层源算子批量 VJP `batched_weak_source_vjp` + `(A, W_clean, W_soft)` 缓存复用，以及惰性 2 步弦切压强流形收缩 + Moré–Sorensen 单负特征值鞍点逃逸（不放宽 `1e-8` 定常门限）；本地 49 项单测全绿，`.58` GPU 1 多部件 `COCOANet` 整机 3-RHS VJP 由 `57s` 报错压缩至 **`8.1–12.5s` 收敛**，`cocoa_2335_r8` 实机中心有限差分相对误差 **`4.41e-7`（余弦 `1.00000000`）**。
+- **共享五折与批产待启动项**：单一远端工作树 `.58:/mnt/sda/zyx/Dpanel` 已同步最新代码。`public_cv5`（`16,747` 候选 / `2,175` 实体）全量制标在修复折角主翼跨翼误桥接并确认特征契约升级后启动。
 
 ## 当前阻塞与未解决问题
 
-1. **批产前两项明确技术边界**：
-   - **`W1` 弱源耦合下的隐式几何 VJP 路径**：`compute_exact_panel_load_gradients` 在检测到 `w1_partition` 时当前回退至未批处理的 `_FixedWakeImplicit` 自动微分分支，且内部全牛顿抛光在单层弱源非零壁面残差下会触发步长门限拒收（`status=3`）；不影响无 VJP 的 `public_cv5` RANS 修正头制标，但在启动 `freeass_balanced_sobol_v1` 含形状梯度（VJP）批量制标前需对齐至有约束驻点判据与 3-RHS 批处理伴随。
-   - **极少数夹捏涵道狭缝单面负压与多拓扑代理深度需求**：`COCOANet` 约 `8/100` 高迎角/狭缝点未过严格 L1 准入，个别夹捏缝隙存在 `<0.1%` 面积孤立单面高负压（已由 $F_a$ 的 `asinh` 与吸力饱和层平滑吸收）；此外跨七库异构构型联合训练 $\hat{F}_p$ 时，2 层 `width=96` 容量偏紧（`CDp = 39.6 cts`），正式多拓扑代理训练宜升至 3 层 `width=128`（`CDp = 14.8 cts`）。
-2. **`public_cv5` 整折制标与五折训练待确认启动**：过拟合检验已通过，待用户拍板是否启动 `public_cv5` 全量五折制标（及是否在全量前对未见整机做 `v5` 尾迹走廊/Uhlman 总压亏损特征留出消融）。
+1. **全量批产前由 5-Fold 未见飞机检验暴露的真问题（最高优先级）**：
+   - **折角主翼锐后缘分段断裂与跨翼面误桥接（`cocoa_70`、`cocoa_113`）**：当平面折角/多锥度主翼后缘在折角顶点断开为多段时，`_build_root_bridges` 将外段内端点（如 `y = 4.31 m`）误判为机身翼根并沿内翼表面桥接回 `y = 0`，将接触支割线直接铺在升力内翼面上重叠（导致 `cocoa_70_r4` `minCp_p = -449.71` 贴着 `500` 硬阈值漏过教师准入且损失半数升力 `CL 0.622 vs 1.359`）；跑 `16,747` 例全量前必须先合并共翼折角后缘段、禁止 `root_bridge` 横穿已有后缘翼展区间并收紧教师单面极端负压/重叠桥门禁。
+   - **小样本下快代理 $\hat{F}_p$ 未见多体构型泛化不足**：20 架训练飞机下 $\hat{F}_p$ 在未见 `COCOANet` 上退化至 `Cp = 0.369 / CDp = 81.4 cts`（Fast Mode `CD = 127.6 cts`），必须依赖全量 `public_cv5` + `freeass_balanced_sobol_v1`（开启已修通的 `W1` 3-RHS VJP）扩充几何覆盖后方可投入生成器快模式。
+2. **特征契约是否纳入定常 Uhlman + 黏性动压走廊通道待拍板**：2 通道走廊特征在 25 架未见 `COCOANet` 飞机上实现 `5/5` 折尾迹走廊增益且零额外求解开销，待用户拍板是否并入生产特征层后再跑全量五折。
 3. **Track 2 多翼自由尾迹碰壁与推进**：`3–6` 组强干扰构型自由尾迹收敛率（`33/98`）仍待专门攻坚（候选方向：`n_wp=1` 领口 + 无拓扑离散涡粒子/rVPM + 面元源阻挡 + Uhlman 有旋压力恢复，严格限不可压/低亚声速）。
 4. **本地 `S-A RANS/` 与外部验证遗留**：`A04 2°` 开桨与 `D01 0°/5.5°` 最终窗口失败待复查；后置/串列作动盘缺外部风洞/CFD 参照；`P2-2` 10k+ 规模扩展暂缓；`P2-3` 可微优化闭环待推进。
 
 ## 下一步优先级
 
-1. **按用户拍板推进 `public_cv5` 整折制标或未见整机尾迹特征留出消融**：① 若直接推进五折生产，可在 `.58` 双 RTX PRO 6000 上启动无 VJP 的 `public_cv5` 固定尾迹制标与 $F_a$ 五折训练；② 若先测未见整机泛化收益，可在同批 25 架 `COCOANet` 上做 5 折未见整机留出消融（对比现役 `v5` 与补入定常 Uhlman 总压亏损提示）。
-2. **修复 `W1` 冻结尾迹 3-RHS 批处理伴随 VJP**：消除 `_FixedWakeImplicit` 在非零弱源壁面残差下的全牛顿抛光误拒，解锁 `freeass_balanced_sobol_v1` 含 VJP 快代理（3 层 `width=128` + `swap`）批量制标。
+1. **修复折角主翼后缘拼接与跨翼误桥接门禁，并按用户拍板锁定特征契约**：消除 `cocoa_70`/`cocoa_113` 外翼内端点跨翼面连 `y=0` 的几何拓扑缺陷与 `-449` 漏检教师，确认是否将定常 Uhlman + 黏性动压走廊合入生产特征契约。
+2. **启动 `.58` 双 GPU 全量 `public_cv5`（含 `--compute-vjp`）五折制标与 $F_a / \hat{F}_p$ 正式训练**：同时产出带精确 `W1` 3-RHS VJP 的一鱼两吃分片供 $F_a$ 与 3 层 `width=128` $\hat{F}_p$ 训练。
 3. Track 2 自由尾迹 `n_wp=1` 离散涡粒子 + Uhlman 压力恢复评估与本地 `S-A RANS/` `A04`/`D01` 窗口复查（见 [docs/ROADMAP_P1.md](docs/ROADMAP_P1.md)）。
 
 ## 文档入口

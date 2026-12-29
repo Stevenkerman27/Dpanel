@@ -19,7 +19,18 @@
    - **标准生产正则组 `20261229_overfit_optA_v5_h1_1`（`h1_weight=1.0, 180 ep`）**：在表面残差 $H^1$ 范数压低 `3.7×`（`0.497` vs `1.820`）下仍收敛至 **`CL=0.0193 / CD=27.53 cts (摩阻 5.8 cts) / CMy=0.0353 / Cp=0.1430`**，风险护栏 `oob_r2_log_cd = 0.217`。
    - **`COCOANet` 三分区尾迹走廊学习增益（92 例整机）**：前 60% 主翼/前体 `Cp` RMSE `0.5229 → 0.1282`（`4.08×`），后 40% 非尾迹区 `0.2824 → 0.0909`（`3.11×`），**后 40% 尾迹冲刷走廊区 `0.2246 → 0.0976`（`2.30×`；配对 3 层快代理 Fast Mode 亦达 `0.1086`）**，实证确认单排领口 + `W1` 闭合 + `v5` 洗流特征向 $F_a$ 提供了充足的跨部件干扰信号。
    - **逐库 Exact `F_a (h1=0)` 指标**：`BlendedNet` `CL=0.0040 / CD=7.94 cts / Cp=0.0927`；`COCOANet` `CL=0.0153 / CD=15.31 cts / Cp=0.1107`；`Double-Delta`（`11°–19°`）`CL=0.0081 / CD=25.98 cts (基线 987.0) / Cp=0.1293`；`OptiWing3D` `CL=0.0140 / CD=7.07 cts / taps=0.0884`；`MF-VortexNet` `CL=0.0074 / CD=9.13 cts / taps=0.1564`；`UAV-AID`（含 `21°`）`CL=0.0154 / CD=13.70 cts / CMy=0.0257`；`PROWIM` `CL=0.0125 / CD=21.63 cts`。
-   - **新暴露的批产前 VJP 边界**：带 `W1` 弱源耦合时 `compute_exact_panel_load_gradients` 当前走未批处理的 `_FixedWakeImplicit` 分支，且其内部全牛顿抛光在非零壁面残差下会触发步长门限拒收（`status=3`），启动含 VJP 的批量代理采样前需将其对齐至有约束驻点判据与 3-RHS 批处理伴随。
+   - **批产前 VJP 边界修复闭环（`0423150`, `93ca19e`）**：新增分块单层源算子批量 VJP `batched_weak_source_vjp` + `_CachedWeakSource` 并在 `batched_fixed_wake_state_vjp` 中原生支持 `W1` `(A, W_clean, W_soft)` 复用，同时在 `_FixedWakeImplicit.forward` 中引入惰性 2 步弦切压强流形收缩与 Moré–Sorensen 单负特征值鞍点逃逸（严格维持 `rel_step <= 1e-8` 定常门限）；本地 49 项单测全绿，`.58` GPU 1 多部件 `COCOANet` 整机 3-RHS VJP 由 `57s` 报错压缩至 **`8.1–12.5s` 收敛**，`cocoa_2335_r8` 实机中心有限差分相对误差 **`4.41e-7`（余弦 `1.00000000`）**。
+3. **5-Fold 严格未见几何尾迹/Uhlman 走廊消融与问题暴露检验（[`ablate_wake_features_cv5.py`](../../tools/neural/ablate_wake_features_cv5.py)，`runs/studies/overfit_optA_v5/wake_feature_ablation_oof5.json`）**：
+   - 将同批 `151` 例七库收敛分片按几何实体严格切为 **5 折零泄漏交叉验证**（每折留出 `5` 架未见 `COCOANet` 整机 + 其余 6 库未见几何，OOF 汇总覆盖全部 `25` 架未见 `COCOANet` 共 `92` 例与其余 6 库 `32` 个未见几何共 `59` 例；同架构 `hybrid_k3, width=64`、同种子、150 ep）：
+     - `WB_DPanel_M0+CfBase`（纯白盒基线）：`COCOANet` `CL=0.1292 / CD=152.1 cts / CMy=0.3058 / Cp=0.2992 [up=0.5229, wake=0.2246]`；
+     - `direct_no_panel`（无面元纯几何对照）：`COCOANet` `CL=0.1374 / CD=107.0 cts / CMy=0.2615 / Cp=0.3171 [up=0.3926, wake=0.2135]`；
+     - `no_wake_hint_h1_1`（`W1` 面元场，抹零尾迹洗流提示）：`COCOANet` `CL=0.0603 / CD=66.7 cts / CMy=0.1350 / Cp=0.1753 [up=0.2218, wake=0.1487]`；
+     - `v5_current_h1_1`（现行 `v5`）：`COCOANet` `CL=0.0583 / CD=71.6 cts (med 54.2, P95 188.1) / CMy=0.1305 / Cp=0.1699 [up=0.2036, wake=0.1504]`（末轮 `CD=72.0 cts, wake=0.1395`）；
+     - **`v5_uhlman_corridor_h1_1`（`v5` + 2 通道定常偏转尾迹带特征：Uhlman 有旋总水头跃变 $\propto \Gamma^2/(d_\perp^2+\sigma_u^2)$ + Schlichting 黏性尾迹动压亏损走廊）**：`COCOANet` **`CL=0.0589 / CD=64.0 cts (P95 171.6) / Cp=0.1646 [up=0.2091, nonwk=0.1408, wake=0.1347]`**（在 **5/5 折** 未见飞机尾迹走廊 `Cp` 上全胜现行 `v5`，逐机胜率 **`20/25` 架**；其余 6 库未见几何 `CL=0.0401 / CD=107.6 cts` 亦优于 `v5` 的 `0.0416 / 119.2 cts`；零选模偏置末轮 `CD=70.3 cts, wake=0.1340`，逐机胜率 `18/25` 架；无 $H^1$ 组 `v5_uhlman_corridor_h1_0` 末轮中位 `CD=46.5 cts, Cp=0.1499, wake=0.1256`）。
+   - **未见几何检验提前暴露的三项真问题（阻止带病跑全量 16,747 例）**：
+     1. **折角主翼分段断裂与外翼内端点误连 `y=0` 跨翼根桥**：离群飞机拆解抓出 `cocoa_70`（主翼被切成 3 段共 5 组尾迹，`c1` 从折角 `y=4.31` 一路横穿内翼连回 `y=0`，致 `cocoa_70_r4` `minCp_p = -449.71` 贴 `500` 上限漏入教师库且吃掉半数升力 `CL_panel=0.622 vs CL_rans=1.359`）、`cocoa_113`（主翼碎成 3 段重叠桥接，`minCp_p = -39.59`）及 `cocoa_56`（平尾仅检出 3 条带）；全量前须修补共翼折角锐边合并并禁止 `root_bridge` 横穿已有升力翼展。
+     2. **小样本（20 架训练整机）下纯几何快代理 $\hat{F}_p$ 的未见多体泛化坍塌**：配对 3 层 $\hat{F}_p$ 在未见 `COCOANet` 整机上无黏误差退化至 `Cp=0.369 / CDp=81.4 cts`，使 `Fast_Cascade` 退化至 `CL=0.1242 / CD=127.6 cts`（与 Exact 模式 `0.0589 / 64.0 cts` 形成鲜明对比），证实纯几何代理必须吃全量数千几何 + Sobolev VJP 方可泛化。
+     3. **高形阻钝体机身零升压阻稀疏性（`cocoa_905`、`cocoa_154`）**：`2°` 下 $C_{D,\mathrm{RANS}} \approx 436\text{–}520\text{ cts}$，20 架训练样本不足以覆盖高形阻机身尾流（中位误差已达 `46.5–56.4 cts`，需靠全量 `400+` 架 `COCOANet` 覆盖）。
 
 ## 20261227_v17_conformal_le_and_m0_teacher · 纯几何内腔剔除、共形前缘加密与 `panel_mach = 0.0` 教师
 
