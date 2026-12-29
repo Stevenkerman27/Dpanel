@@ -366,7 +366,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
                 0, r_bot, w_bot[:, None, None] * w1_v_eff_t[f_bot])
             top = torch.cat((top, v_top_g * L_ref), dim=2)
             bottom = torch.cat((bottom, v_bot_g * L_ref), dim=2)
-        model = TorchPressureModel((top, bottom), nm+ng, device=device)
+        model = TorchPressureModel((top, bottom), nm+ng, device=device, forward_branch=True)
         if cache is not None and polar is None:
             cache[key] = L, B[:, :nm], basis, model, recovery_receipt, None, None
     if model is not None:
@@ -467,7 +467,8 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             dd_sym = None if model.dcp0_diff is None else model.dcp0_diff[rows]
             closure = TorchPressureModel(tuple(v[rows] for v in model.velocity_maps),
                                          nm+ng, device=device,
-                                         velocity_bias=vb_sym, dcp0_diff=dd_sym)
+                                         velocity_bias=vb_sym, dcp0_diff=dd_sym,
+                                         forward_branch=model.forward_branch)
         x, nonlinear = solve_potential_jump(B, bw, J, closure, x[nm:], nm,
                                             max_nfev=max_nfev, affine=affine)
         pressure_seconds = time.perf_counter()-t_closure

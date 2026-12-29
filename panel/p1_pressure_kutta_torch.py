@@ -262,6 +262,19 @@ class TorchStructuredPressureKutta:
         v = -c_perp + U @ (-scaled_rhs * inv_h)
         w = torch.linalg.solve_triangular(self._R, v.unsqueeze(-1), upper=True).squeeze(-1)
         slope = -(c_perp @ c_perp + torch.sum(scaled_rhs * scaled_rhs))
+        self._last_lm_factors = (c_perp, U, s, Ut_cw, V_rp)
+        return w, slope
+
+    def _lm_damped_step(self, lam: float):
+        """Evaluate exact Whitened Levenberg-Marquardt step ((1+lam)I + Y Y^T) v = -(c_w + Y r_p)."""
+        c_perp, U, s, Ut_cw, V_rp = self._last_lm_factors
+        one_p_lam = 1.0 + float(lam)
+        v_perp = (-1.0 / one_p_lam) * c_perp
+        denom = one_p_lam + s * s
+        v_u = -(Ut_cw + s * V_rp) / denom
+        v = v_perp + U @ v_u
+        w = torch.linalg.solve_triangular(self._R, v.unsqueeze(-1), upper=True).squeeze(-1)
+        slope = -(one_p_lam * (v_perp @ v_perp) + torch.sum(denom * (v_u * v_u)))
         return w, slope
 
     def step_from_gradient(self, g, F):
@@ -384,26 +397,60 @@ class TorchStructuredPressureKutta:
             alpha = 1.0
             scale = max(1.0, z_norm)
             accepted = False
+            lm_factors = getattr(self, "_last_lm_factors", None) if self.n_pressure > 0 else None
+            lam_base = 1.0
+            if lm_factors is not None:
+                s_vec = lm_factors[2]
+                pos_s = s_vec[s_vec > 0]
+                if pos_s.numel() > 0:
+                    lam_base = max(1e-2, float(pos_s[-1].item()) ** 2)
+            w_cur = w
+            slope_cur = slope
+            step_norm = w_norm
             for _attempt in range(max_backtracks + 1):
-                trial = z + alpha * w
+                if _attempt > 0:
+                    if lm_factors is not None:
+                        lam_try = lam_base * (8.0 ** (_attempt - 1))
+                        w_cur, slope_cur_t = self._lm_damped_step(lam_try)
+                        slope_cur, cur_wnorm = torch.stack((
+                            slope_cur_t,
+                            torch.linalg.vector_norm(w_cur),
+                        )).detach().cpu().tolist()
+                        alpha_eff = 1.0
+                        step_norm = cur_wnorm
+                    else:
+                        alpha *= 0.5
+                        alpha_eff = alpha
+                        step_norm = alpha_eff * w_norm
+                else:
+                    alpha_eff = 1.0
+                    step_norm = w_norm
+                trial = z + alpha_eff * w_cur
                 v_t, wall_t, p_t = self._split(trial)
                 r_t = torch.cat((wall_t, self.weight * p_t))
                 cost_t = 0.5 * float(r_t @ r_t)
                 nfev += 1
                 reduction = cost - cost_t
                 if abs(reduction) < 1e-10 * cost and hasattr(self.pressure, "paired_velocity"):
-                    # Squared-speed Kutta is exactly quadratic. At tiny steps
+                    # Squared-speed Kutta is locally quadratic. At tiny steps
                     # evaluate the cost increment without subtracting two
                     # nearly equal objectives (or two nearby wall fields).
-                    dw = self._M @ w
-                    quad_fn = getattr(self.pressure, "quadratic_part", self.pressure)
-                    dp2 = self.weight * quad_fn(self.N @ w)
-                    dr = alpha * torch.cat((dw, F @ w + alpha * dp2))
-                    reduction = -alpha*slope - alpha**2 * float(self.weight*p @ dp2) - .5*float(dr @ dr)
-                if reduction >= -armijo * alpha * slope:
+                    dw = self._M @ w_cur
+                    quad_fn = getattr(self.pressure, "quadratic_part", None)
+                    if quad_fn is not None:
+                        try:
+                            dp2 = self.weight * quad_fn(self.N @ w_cur, state=v)
+                        except TypeError:
+                            dp2 = self.weight * quad_fn(self.N @ w_cur)
+                    else:
+                        dp2 = self.weight * self.pressure(self.N @ w_cur)
+                    Fw_cur = (self.weight * (self.pressure_jacobian(v) @ (self.N @ w_cur))) if _attempt > 0 else (F @ w_cur)
+                    slope_exact = float(wall @ dw + (self.weight * p) @ Fw_cur)
+                    dr = alpha_eff * torch.cat((dw, Fw_cur + alpha_eff * dp2))
+                    reduction = -alpha_eff * slope_exact - (alpha_eff ** 2) * float(self.weight * p @ dp2) - 0.5 * float(dr @ dr)
+                if reduction >= -armijo * alpha_eff * slope_cur:
                     accepted = True
                     break
-                alpha *= 0.5
                 backtracks += 1
                 if nfev >= max_nfev:
                     break
@@ -411,17 +458,16 @@ class TorchStructuredPressureKutta:
                 status = 0
                 message = "line search failed to reduce the residual"
                 break
-            step_norm = alpha * w_norm
             z, v, wall, p, r, cost = trial, v_t, wall_t, p_t, r_t, cost_t
             g, F = self.gradient_from_split(v, wall, p)
             nfev += 1
             optimality, relative, wall_rms, p_rms = self._metrics_from_state(g, F, wall, p, r)
             accepted_steps += 1
-            if ftol > 0.0 and reduction <= ftol * cost:
+            if ftol > 0.0 and reduction <= ftol * cost and relative <= stagnation_gate:
                 status = 2
                 message = "ftol termination condition is satisfied"
                 break
-            if xtol > 0.0 and step_norm <= xtol * (xtol + scale):
+            if xtol > 0.0 and step_norm <= xtol * (xtol + scale) and relative <= stagnation_gate:
                 status = 3
                 message = "xtol termination condition is satisfied"
                 break

@@ -430,7 +430,8 @@ def _pressure_model(model, xyz, n_unknown, recovery, velocity_bias=None, dcp0_di
         top = torch.cat((top, v_top_g * length_scale), dim=2)
         bottom = torch.cat((bottom, v_bot_g * length_scale), dim=2)
     return TorchPressureModel((top, bottom), n_unknown, device=xyz.device,
-                              velocity_bias=velocity_bias, dcp0_diff=dcp0_diff)
+                              velocity_bias=velocity_bias, dcp0_diff=dcp0_diff,
+                              forward_branch=True)
 
 
 def _disk_coupling_terms(model, wing, mesh, xyz, U, meta, disk_tensors, work_dev):
@@ -638,7 +639,7 @@ class _FixedWakeImplicit(torch.autograd.Function):
                 scaled = Q_cur.T @ residual
                 p_equil = p_r - (Q_cur[len(wall_r):] @ scaled) / 5.
                 H_cur = (torch.eye(len(z_cur), dtype=z_cur.dtype, device=z_cur.device)
-                         + 25. * pressure.reduced_curvature(p_equil, ab_cur))
+                         + 25. * pressure.reduced_curvature(p_equil, ab_cur, state=st_cur))
                 stat_inf_cur = float(torch.linalg.vector_norm(stat_cur, ord=float("inf")))
                 fac_cur, hstat_cur = torch.linalg.cholesky_ex(H_cur)
                 hstat_i = int(hstat_cur)

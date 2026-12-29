@@ -44,7 +44,7 @@ class TorchPressureModel:
     """
 
     def __init__(self, velocity_maps, n_unknown, *, device=None, dtype=torch.float64,
-                 velocity_bias=None, dcp0_diff=None):
+                 velocity_bias=None, dcp0_diff=None, forward_branch: bool = False):
         top, bottom = (torch.as_tensor(value, dtype=dtype, device=device)
                        for value in velocity_maps)
         if top.ndim != 3 or top.shape[1] != 3 or not top.numel() or bottom.shape != top.shape:
@@ -54,6 +54,8 @@ class TorchPressureModel:
         if self.n_unknown < self.n_wall:
             raise ValueError("n_unknown cannot be smaller than the wall block")
         self.velocity_maps = (top, bottom)
+        self.forward_branch = bool(forward_branch)
+        self._last_signs: tuple[torch.Tensor, torch.Tensor] | None = None
         self.velocity_bias = None
         self.dcp0_diff = None
         self.set_bias(velocity_bias, dcp0_diff)
@@ -90,33 +92,71 @@ class TorchPressureModel:
         return float(torch.maximum((top * top).sum(dim=1).max(),
                                     (bottom * bottom).sum(dim=1).max()))
 
+    def _branch_signs(self, vt: torch.Tensor, vb: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        st = torch.ones_like(vt)
+        sb = torch.ones_like(vb)
+        if self.forward_branch:
+            st[:, 0] = torch.where(vt[:, 0] >= 0.0, 1.0, -1.0)
+            sb[:, 0] = torch.where(vb[:, 0] >= 0.0, 1.0, -1.0)
+        return st, sb
+
     def __call__(self, state):
         top, bottom = self.paired_velocity(state)
-        res = (top ** 2).sum(dim=1) - (bottom ** 2).sum(dim=1)
+        if self.forward_branch:
+            st, sb = self._branch_signs(top, bottom)
+            self._last_signs = (st.detach(), sb.detach())
+            res = (st * (top ** 2)).sum(dim=1) - (sb * (bottom ** 2)).sum(dim=1)
+        else:
+            res = (top ** 2).sum(dim=1) - (bottom ** 2).sum(dim=1)
         if self.dcp0_diff is not None:
             res = res - self.dcp0_diff
         return res
 
-    def quadratic_part(self, delta_state):
-        """Pure homogeneous quadratic term ||T ds||^2 - ||B ds||^2 for Taylor increments."""
+    def quadratic_part(self, delta_state, state=None):
+        """Pure homogeneous quadratic term ||T ds||^2 - ||B ds||^2 for local Taylor increments."""
         top = self.velocity_maps[0] @ delta_state[:self.n_wall]
         bottom = self.velocity_maps[1] @ delta_state[:self.n_wall]
+        if self.forward_branch:
+            if state is not None:
+                st, sb = self._branch_signs(*self.paired_velocity(state))
+            elif self._last_signs is not None:
+                st, sb = self._last_signs
+            else:
+                st = sb = None
+            if st is not None:
+                return (st * (top ** 2)).sum(dim=1) - (sb * (bottom ** 2)).sum(dim=1)
         return (top ** 2).sum(dim=1) - (bottom ** 2).sum(dim=1)
 
     def jacobian(self, state):
         top, bottom = self.velocity_maps
         vt, vb = self.paired_velocity(state)
+        if self.forward_branch:
+            st, sb = self._branch_signs(vt, vb)
+            self._last_signs = (st.detach(), sb.detach())
+            vt = st * vt
+            vb = sb * vb
         wall = 2. * (torch.einsum("pi,pij->pj", vt, top) - torch.einsum("pi,pij->pj", vb, bottom))
         zeros = state.new_zeros((self.n_pressure, self.n_unknown - self.n_wall))
         return torch.cat((wall, zeros), dim=1)
 
-    def reduced_curvature(self, residual, basis):
+    def reduced_curvature(self, residual, basis, state=None):
         """Sum p_i * Hessian(p_i) in reduced coordinates."""
         top, bottom = (operator @ basis[:self.n_wall] for operator in self.velocity_maps)
-        weights = residual[:, None, None]
+        weights_t = residual[:, None, None]
+        weights_b = residual[:, None, None]
+        if self.forward_branch:
+            if state is not None:
+                st, sb = self._branch_signs(*self.paired_velocity(state))
+            elif self._last_signs is not None:
+                st, sb = self._last_signs
+            else:
+                st = sb = None
+            if st is not None:
+                weights_t = weights_t * st[:, :, None]
+                weights_b = weights_b * sb[:, :, None]
         columns = basis.shape[1]
-        return 2. * (top.reshape(-1, columns).T @ (weights * top).reshape(-1, columns)
-                     - bottom.reshape(-1, columns).T @ (weights * bottom).reshape(-1, columns))
+        return 2. * (top.reshape(-1, columns).T @ (weights_t * top).reshape(-1, columns)
+                     - bottom.reshape(-1, columns).T @ (weights_b * bottom).reshape(-1, columns))
 
 
 @dataclass

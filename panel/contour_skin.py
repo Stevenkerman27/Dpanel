@@ -726,9 +726,14 @@ def remesh_contour_skin(
             p, g, stats, ratios = _run_gmsh_pass(math.pi)
         except ValueError as first_exc:
             msg_first = str(first_exc)
-            if 'Wall face budget missed' in msg_first and report.get('trial_native_faces', 0) > 0:
+            if (not explicit_target) and 'Wall face budget missed' in msg_first and report.get('trial_native_faces', 0) > 0:
                 n_nat = float(report['trial_native_faces'])
-                aim = 0.90 * min(float(goal), float(_MAX_FIELD_TARGET))
+                max_ok = float(min(MAX_WALL_FACES, max(1.45 * goal, goal + 100)))
+                min_frac_retry = 0.55 if eff_flat > 1.001 else 0.65
+                if n_nat > max_ok:
+                    aim = 0.90 * max_ok
+                else:
+                    aim = max(1.12 * min_frac_retry * float(goal), 0.85 * min(float(goal), max_ok))
                 scale_sz = math.sqrt(n_nat / max(aim, 4.0))
                 try:
                     p, g, stats, ratios = _run_gmsh_pass(math.pi, size_field=size * scale_sz)
@@ -746,11 +751,14 @@ def remesh_contour_skin(
                 else:
                     msg_first = ''
             if msg_first:
-                if (
-                    'Self-intersection' not in msg_first
-                    and 'Excessive area or volume change' not in msg_first
-                    and 'Wall face budget missed' not in msg_first
-                ):
+                recoverable_tokens = (
+                    'Self-intersection',
+                    'Excessive area or volume change',
+                    'Non-manifold surface edge',
+                    'Invalid half-wall',
+                    'Gmsh left exterior charts unmeshed',
+                ) + (() if explicit_target else ('Wall face budget missed',))
+                if not any(tok in msg_first for tok in recoverable_tokens):
                     raise first_exc
                 # 2D discrete UV parametrization folded, overshot on fragmented STL seams, or under-resolved slender boom volume;
                 # fall back to pure-geometry R^3 surface remeshing under the exact same _validate gates.
