@@ -1520,25 +1520,87 @@ def _derive_wake_causal_features_v4(
                 )[0]
                 du_defl_n[b, all_valid_m] = torch.asinh((((v_def_all - v_fix_all) * nrm_all).sum(dim=-1)) / 0.05)
 
-            face_cids = torch.unique(f_cid[b][all_valid_m])
-            if face_cids.numel() <= 1:
+            unique_te_cids = torch.unique(cid_all)
+            if unique_te_cids.numel() <= 1:
                 continue
 
-            for t_cid_t in face_cids.tolist():
-                f_mask = geom.valid[b] & (f_cid[b] == t_cid_t)
-                other_r = cid_all != t_cid_t
-                if not bool(f_mask.any()) or not bool(other_r.any()):
-                    continue
-                pts_f = x_norm[b, f_mask].unsqueeze(0)   # [1, Q, 3]
-                nrm_f = geom.normals[b, f_mask]          # [Q, 3]
+            # Determine if geom.component_id cleanly partitions the distinct lifting-surface wakes
+            # (e.g. disconnected multi-wing meshes where each TE surface maps to a disjoint set of face_cids).
+            te_top_b = geom.te_top_face[b, te_mask_all]
+            te_bot_b = geom.te_bot_face[b, te_mask_all]
+            surf_f_sets: dict[int, set[int]] = {}
+            disjoint_comp_partition = True
+            for u_tc in unique_te_cids.tolist():
+                m_tc = cid_b == int(u_tc)
+                if not bool(m_tc.any()):
+                    disjoint_comp_partition = False
+                    break
+                f_ids_tc = torch.cat((te_top_b[m_tc].reshape(-1), te_bot_b[m_tc].reshape(-1)), dim=0)
+                c_vals = set(int(v) for v in torch.unique(f_cid[b, f_ids_tc]).tolist())
+                if len(c_vals) != 1 or any(bool(c_vals & prev_s) for prev_s in surf_f_sets.values()):
+                    disjoint_comp_partition = False
+                    break
+                surf_f_sets[int(u_tc)] = c_vals
+            if disjoint_comp_partition:
+                all_f_cids = set(int(v) for v in torch.unique(f_cid[b][all_valid_m]).tolist())
+                if set().union(*surf_f_sets.values()) != all_f_cids:
+                    disjoint_comp_partition = False
 
-                o_o = o_all[other_r]
-                g_o = g_all[other_r]
-                r_o = r_all[other_r]
-                df_o = df_all[other_r]
-
-                v_fix = _rosenhead_ray_vel(pts_f, o_o.unsqueeze(0), df_o.unsqueeze(0), g_o.unsqueeze(0), r_o.unsqueeze(0))[0]
-                w_cross_n[b, f_mask] = torch.asinh(((v_fix * nrm_f).sum(dim=-1)) / 0.10)
+            if disjoint_comp_partition:
+                face_cids = torch.unique(f_cid[b][all_valid_m])
+                for t_cid_t in face_cids.tolist():
+                    owner_te = [tc for tc, cset in surf_f_sets.items() if int(t_cid_t) in cset]
+                    f_mask = geom.valid[b] & (f_cid[b] == t_cid_t)
+                    other_r = (cid_all != owner_te[0]) if len(owner_te) == 1 else torch.ones_like(cid_all, dtype=torch.bool)
+                    if not bool(f_mask.any()) or not bool(other_r.any()):
+                        continue
+                    pts_f = x_norm[b, f_mask].unsqueeze(0)   # [1, Q, 3]
+                    nrm_f = geom.normals[b, f_mask]          # [Q, 3]
+                    v_fix = _rosenhead_ray_vel(
+                        pts_f,
+                        o_all[other_r].unsqueeze(0),
+                        df_all[other_r].unsqueeze(0),
+                        g_all[other_r].unsqueeze(0),
+                        r_all[other_r].unsqueeze(0),
+                    )[0]
+                    w_cross_n[b, f_mask] = torch.asinh(((v_fix * nrm_f).sum(dim=-1)) / 0.10)
+            elif bool(all_valid_m.any()):
+                # Boolean-fused multi-wing aircraft (or smooth-patch component labels):
+                # evaluate C^inf causal downstream cross-wake wash per lifting-surface wake group.
+                pts_q = x_norm[b, all_valid_m]               # [Q, 3]
+                nrm_q = geom.normals[b, all_valid_m]         # [Q, 3]
+                v_cross_sum = torch.zeros_like(pts_q)
+                tau_min = 0.015
+                for u_tc in unique_te_cids.tolist():
+                    r_m = cid_all == int(u_tc)
+                    s_m = cid_full == int(u_tc)
+                    if not bool(r_m.any()) or not bool(s_m.any()):
+                        continue
+                    v_g = _rosenhead_ray_vel(
+                        pts_q.unsqueeze(0),
+                        o_all[r_m].unsqueeze(0),
+                        df_all[r_m].unsqueeze(0),
+                        g_all[r_m].unsqueeze(0),
+                        r_all[r_m].unsqueeze(0),
+                    )[0]                                     # [Q, 3]
+                    pm_g = pm_full[s_m]                      # [M_g, 3]
+                    sw_g = sw_full[s_m]                      # [M_g]
+                    dyz2 = (
+                        (pts_q[:, None, 1] - pm_g[None, :, 1]).square()
+                        + 0.35 * (pts_q[:, None, 2] - pm_g[None, :, 2]).square()
+                    )
+                    w_sp = torch.softmax(-dyz2 / (0.14 * 0.14), dim=1)
+                    x_te_ref = w_sp @ pm_g                   # [Q, 3]
+                    z_down = ((pts_q - x_te_ref) * u_b.unsqueeze(0)).sum(dim=-1)
+                    d3_sq = ((pts_q[:, None, :] - pm_g[None, :, :]) ** 2).sum(dim=-1)
+                    # Smooth C^inf softmin squared 3D distance to source TE chain
+                    d_min2 = (-tau_min * torch.logsumexp(-d3_sq / tau_min, dim=1)).clamp_min(0.0)
+                    r_excl = (1.35 * sw_g.mean()).clamp(min=0.04, max=0.22)
+                    gate_down = torch.sigmoid((z_down - 0.06) / 0.02)
+                    gate_nonself = 1.0 - torch.exp(-((d_min2 / (r_excl * r_excl)) ** 2))
+                    gate_g = gate_down * gate_nonself
+                    v_cross_sum = v_cross_sum + gate_g.unsqueeze(-1) * v_g
+                w_cross_n[b, all_valid_m] = torch.asinh(((v_cross_sum * nrm_q).sum(dim=-1)) / 0.10)
 
     out = torch.stack((phi_f, w_cross_n, du_defl_n, div_s1), dim=-1)
     return out * valid_f.unsqueeze(-1)
@@ -1591,11 +1653,28 @@ def extract_mesh_wake_seam_meta(
     te_bot: list[tuple[int, int]] = []
     te_pa: list[np.ndarray] = []
     te_pb: list[np.ndarray] = []
-    te_cid: list[int] = []
+    te_raw_fcid: list[int] = []
+    te_raw_sid: list[int] = []
 
-    for g in getattr(pmesh, "groups", ()):
+    raw_groups = list(getattr(pmesh, "groups", ()) or ())
+    group_surf_ids = list(range(len(raw_groups)))
+    if getattr(pmesh, "symmetry", False) and len(raw_groups) >= 2:
+        pair_tol = max(10.0 * tol_y, 1e-3 * max(c_ref, 1e-6))
+        for i_g in range(len(raw_groups)):
+            pts_i = np.asarray(raw_groups[i_g].te_xyz, dtype=np.float64)
+            if len(pts_i) == 0:
+                continue
+            for j_g in range(i_g + 1, len(raw_groups)):
+                pts_j = np.asarray(raw_groups[j_g].te_xyz, dtype=np.float64)
+                if len(pts_j) == len(pts_i) and np.allclose(
+                    pts_i * np.array([1.0, -1.0, 1.0]), pts_j[::-1], atol=pair_tol, rtol=0.0
+                ):
+                    group_surf_ids[j_g] = group_surf_ids[i_g]
+
+    for g_idx, g in enumerate(raw_groups):
         if len(g.te_xyz) == 0:
             continue
+        s_id_cur = int(group_surf_ids[g_idx])
         te_pts = np.asarray(g.te_xyz, dtype=np.float64)
         n_st = len(te_pts)
         use_local = local_support and g.te_face_pairs is not None
@@ -1699,9 +1778,13 @@ def extract_mesh_wake_seam_meta(
             te_bot.append((f_b, f_b2))
             te_pa.append(pa)
             te_pb.append(pb)
-            te_cid.append(int(c_id[f_t]))
+            te_raw_fcid.append(int(c_id[f_t]))
+            te_raw_sid.append(s_id_cur)
 
     if te_top:
+        uniq_sids = sorted(set(te_raw_sid))
+        sid_to_compact = {s: idx for idx, s in enumerate(uniq_sids)}
+        te_cid = [sid_to_compact[s_v] for s_v in te_raw_sid]
         return {
             "te_top_face": torch.tensor(te_top, dtype=torch.long),
             "te_bot_face": torch.tensor(te_bot, dtype=torch.long),

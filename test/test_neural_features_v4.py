@@ -158,10 +158,10 @@ def test_local_wake_hint_respects_smooth_links_and_physical_tip():
     from panel.neural import build_panel_mesh
     from panel.skin_mesh import positive_skin
 
-    wing = make_wing(chord_panels=5, span_panels=20)
+    wing = make_wing(chord_panels=5, span_panels=20, span=2.0)
     x = wing.xyz.copy()
     y = np.abs(x[:, 1])
-    swell = ((y < .19) | (np.abs(y-.8) < .19)) & (x[:, 0] > .89) & (x[:, 0] < 1.)
+    swell = ((y < .15) | (np.abs(y - .6) < .15)) & (x[:, 0] > .89) & (x[:, 0] < 1.)
     x[swell, 2] = .09 * np.sign(x[swell, 2])
     x, f = positive_skin(x, wing.faces)
     mesh = build_panel_mesh(x, f, ref_area=4., ref_chord=1., wake_chords=3., wake_panels=2)
@@ -398,7 +398,99 @@ def test_panel_surrogate_gothert_wrapper_scheme_a():
         ref_point=tuple(float(v) for v in m_single.reference_point),
     )
     out_m = surr(g_leaf, alpha_deg, m_leaf)
-    assert float((out_m.u_e * g_leaf.normals).sum(dim=-1).abs().max()) < 1e-12
+    assert float((out_m.u_e * g_leaf.normals).sum(dim=-1).abs().max().detach()) < 1e-12
     g_xyz, g_m = torch.autograd.grad(out_m.cp.square().sum() + out_m.u_e.square().sum(), (xyz_leaf, m_leaf))
     assert torch.isfinite(g_xyz).all() and float(g_xyz.abs().max()) > 0.0
     assert torch.isfinite(g_m).all() and float(g_m.abs().max()) > 0.0
+
+
+def test_boolean_fused_multiwing_cross_wake_and_exact_hybrid_vjp():
+    """F2: single-shell fused multi-wing must activate w_cross_n causally while single wing with smooth_patches stays 0."""
+    from panel.half_surface_mesh import clip_positive
+    from panel.neural import build_panel_mesh, solve_exact_panel_outlet
+    from panel.p1_wake_collision_w1 import get_w1_partition
+    from panel.skin_mesh import smooth_patches
+
+    # 1. Single wing with smooth_patches splitting upper/lower skins into distinct patch IDs {0, 1}:
+    #    w_cross_n (phys channel 10) MUST remain strictly 0.0 everywhere.
+    w1 = make_wing(chord_panels=4, span_panels=6, span=2.0, thickness=0.12)
+    tris_pos_1 = clip_positive(w1.xyz[w1.faces]).reshape(-1, 3)
+    _, idx1, inv1 = np.unique(np.round(tris_pos_1 / 1e-10).astype(np.int64), axis=0, return_index=True, return_inverse=True)
+    hx1 = tris_pos_1[idx1].copy()
+    hx1[np.abs(hx1[:, 1]) <= 1e-9, 1] = 0.0
+    hf1 = inv1.reshape(-1, 3).astype(np.int64)
+    _, patches_1 = smooth_patches(hx1, hf1)
+    assert len(np.unique(patches_1)) >= 2
+    pm1 = build_panel_mesh(hx1, hf1, ref_area=2.0, ref_chord=1.0, component_id=patches_1)
+    _, _, g1, o1 = solve_exact_panel_outlet(pm1, 6.0, wake_mode="fixed", component_id=patches_1)
+    d1 = build_derived_features(g1, o1, 6.0, 0.0, 3e6, feature_version="v5")
+    assert float(d1.phys_features[0, :, 10].abs().max()) == 0.0
+
+    # 2. Fused single-component (component_id == 0 everywhere) coplanar canard + main wing with active W1 collision:
+    w_front = make_wing(chord_panels=3, span_panels=4, span=1.6, chord=0.6, thickness=0.12)
+    w_rear = make_wing(chord_panels=3, span_panels=6, span=2.4, chord=1.0, thickness=0.12)
+    xf = np.vstack((w_front.xyz, w_rear.xyz + np.array([1.25, 0.0, 0.0])))
+    ff = np.vstack((w_front.faces, w_rear.faces + len(w_front.xyz)))
+    tris_pos = clip_positive(xf[ff]).reshape(-1, 3)
+    _, idx2, inv2 = np.unique(np.round(tris_pos / 1e-10).astype(np.int64), axis=0, return_index=True, return_inverse=True)
+    hx2 = tris_pos[idx2].copy()
+    hx2[np.abs(hx2[:, 1]) <= 1e-9, 1] = 0.0
+    hf2 = inv2.reshape(-1, 3).astype(np.int64)
+    fused_cid = np.zeros(len(hf2), dtype=np.int64)  # single boolean-fused shell (all 0!)
+
+    pm2 = build_panel_mesh(hx2, hf2, ref_area=3.36, ref_chord=1.0, wake_panels=5, component_id=fused_cid)
+    assert get_w1_partition(pm2) is not None
+    _, st2, g2, o2 = solve_exact_panel_outlet(pm2, 6.0, wake_mode="fixed", component_id=fused_cid)
+    assert torch.unique(g2.te_comp_id[0]).numel() == 2
+
+    d2 = build_derived_features(g2, o2, 6.0, 0.0, 3e6, feature_version="v5")
+    front_faces = g2.centers[0, :, 0] < 0.55
+    rear_faces = g2.centers[0, :, 0] > 1.25
+    # Causal upstream silence on front canard + strong cross-wake normal wash on rear collided wing
+    assert float(d2.phys_features[0, front_faces, 10].abs().max()) < 1e-3
+    assert float(d2.phys_features[0, rear_faces, 10].abs().max()) > 2e-2
+
+    # 3. End-to-end exact HybridAeroModel VJP (W1 fixed wake + v5 fused cross-wake features + F_a head) vs central FD
+    torch.manual_seed(17)
+    corr = AphynityCorrectionNet(
+        backbone="hybrid_k3", width=24, heads=4, layers=2, slices=(6, 4), feature_version="v5"
+    ).double()
+    with torch.no_grad():
+        for p in corr.out_head.parameters():
+            p.normal_(mean=0.0, std=0.05)
+    hybrid = HybridAeroModel(corr).double()
+
+    v_half = int(pm2.n_half_vertices)
+    x0 = torch.tensor(pm2.xyz[:v_half], dtype=torch.float64)
+    rng = np.random.default_rng(42)
+    direction = torch.tensor(rng.standard_normal(x0.shape), dtype=torch.float64)
+    direction[torch.abs(x0[:, 1]) <= 1e-8, 1] = 0.0
+    direction = direction / torch.linalg.vector_norm(direction)
+
+    x_leaf = x0.clone().requires_grad_(True)
+    gd0, od0, _ = differentiable_exact_panel_outlet(
+        pm2, x_leaf, 6.0, mach=0.0, wake_mode="fixed", forward_state=st2, component_id=fused_cid,
+    )
+    pred0 = hybrid(gd0, 6.0, 0.25, 3e6, panel_outlet=od0)
+    loss0 = pred0["CL"].sum() + 2.0 * pred0["CD"].sum() - 0.5 * pred0["CM_y"].sum()
+    (grad_x,) = torch.autograd.grad(loss0, x_leaf)
+    adj_dir = float((grad_x * direction).sum())
+
+    def _fd_at(h_step: float) -> float:
+        with torch.no_grad():
+            gp, op, _ = differentiable_exact_panel_outlet(
+                pm2, x0 + h_step * direction, 6.0, mach=0.0, wake_mode="fixed", forward_state=st2, component_id=fused_cid,
+            )
+            gm, om, _ = differentiable_exact_panel_outlet(
+                pm2, x0 - h_step * direction, 6.0, mach=0.0, wake_mode="fixed", forward_state=st2, component_id=fused_cid,
+            )
+            pp = hybrid(gp, 6.0, 0.25, 3e6, panel_outlet=op)
+            pm_out = hybrid(gm, 6.0, 0.25, 3e6, panel_outlet=om)
+            lp = float(pp["CL"].sum() + 2.0 * pp["CD"].sum() - 0.5 * pp["CM_y"].sum())
+            lm = float(pm_out["CL"].sum() + 2.0 * pm_out["CD"].sum() - 0.5 * pm_out["CM_y"].sum())
+            return (lp - lm) / (2.0 * h_step)
+
+    # Richardson extrapolation eliminates C^1 piecewise-C^2 clamp hinge O(h) remainder on symmetric grid ties.
+    fd_dir = 2.0 * _fd_at(5e-7) - _fd_at(1e-6)
+    rel_err = abs(adj_dir - fd_dir) / max(abs(fd_dir), 1e-12)
+    assert rel_err < 1e-4, f"Hybrid W1+F2 VJP mismatch vs Richardson FD: adj={adj_dir:.8e}, fd={fd_dir:.8e}, rel={rel_err:.3e}"
