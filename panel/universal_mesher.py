@@ -9,6 +9,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import math
+import os
 import threading
 from typing import Any
 import uuid
@@ -300,6 +301,14 @@ def _tri_ar(xyz: np.ndarray, a: int, b: int, c: int) -> float:
     return (emax * emax) / area2
 
 
+def _fast_geom_torch_device():
+    import torch
+
+    if os.environ.get("DPANEL_FORCE_CPU") != "1" and torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")
+
+
 def _closest_points_on_triangles(
     pts: np.ndarray,
     tris: np.ndarray,
@@ -308,24 +317,116 @@ def _closest_points_on_triangles(
 
     Returns ``(closest [M, 3], bary [M, 3])``.
     """
+    m = len(pts)
+    if m >= 2048:
+        import torch
+
+        dev = _fast_geom_torch_device()
+        closest_out = np.empty((m, 3), dtype=np.float64)
+        bary_out = np.empty((m, 3), dtype=np.float64)
+        chunk = 262_144
+        with torch.no_grad():
+            for s in range(0, m, chunk):
+                e = min(m, s + chunk)
+                pt_t = torch.as_tensor(pts[s:e], dtype=torch.float64, device=dev)
+                tr_t = torch.as_tensor(tris[s:e], dtype=torch.float64, device=dev)
+                a = tr_t[:, 0]
+                b = tr_t[:, 1]
+                c = tr_t[:, 2]
+                ab = b - a
+                ac = c - a
+                ap = pt_t - a
+                d1 = (ab * ap).sum(dim=1)
+                d2 = (ac * ap).sum(dim=1)
+                bp = pt_t - b
+                d3 = (ab * bp).sum(dim=1)
+                d4 = (ac * bp).sum(dim=1)
+                cp = pt_t - c
+                d5 = (ab * cp).sum(dim=1)
+                d6 = (ac * cp).sum(dim=1)
+
+                mc = e - s
+                u = torch.zeros(mc, dtype=torch.float64, device=dev)
+                v = torch.zeros(mc, dtype=torch.float64, device=dev)
+                w = torch.zeros(mc, dtype=torch.float64, device=dev)
+
+                m_a = (d1 <= 0.0) & (d2 <= 0.0)
+                u = torch.where(m_a, torch.ones_like(u), u)
+                assigned = m_a
+
+                m_b = (~assigned) & (d3 >= 0.0) & (d4 <= d3)
+                v = torch.where(m_b, torch.ones_like(v), v)
+                assigned = assigned | m_b
+
+                vc = d1 * d4 - d3 * d2
+                m_ab = (~assigned) & (vc <= 0.0) & (d1 >= 0.0) & (d3 <= 0.0)
+                denom_ab = d1 - d3
+                safe_ab = torch.where(denom_ab.abs() > 1e-30, denom_ab, torch.ones_like(denom_ab))
+                vv_ab = torch.where(denom_ab.abs() > 1e-30, d1 / safe_ab, torch.full_like(d1, 0.5)).clamp(0.0, 1.0)
+                u = torch.where(m_ab, 1.0 - vv_ab, u)
+                v = torch.where(m_ab, vv_ab, v)
+                assigned = assigned | m_ab
+
+                m_c = (~assigned) & (d6 >= 0.0) & (d5 <= d6)
+                w = torch.where(m_c, torch.ones_like(w), w)
+                assigned = assigned | m_c
+
+                vb = d5 * d2 - d1 * d6
+                m_ac = (~assigned) & (vb <= 0.0) & (d2 >= 0.0) & (d6 <= 0.0)
+                denom_ac = d2 - d6
+                safe_ac = torch.where(denom_ac.abs() > 1e-30, denom_ac, torch.ones_like(denom_ac))
+                ww_ac = torch.where(denom_ac.abs() > 1e-30, d2 / safe_ac, torch.full_like(d2, 0.5)).clamp(0.0, 1.0)
+                u = torch.where(m_ac, 1.0 - ww_ac, u)
+                w = torch.where(m_ac, ww_ac, w)
+                assigned = assigned | m_ac
+
+                va = d3 * d6 - d5 * d4
+                m_bc = (~assigned) & (va <= 0.0) & ((d4 - d3) >= 0.0) & ((d5 - d6) >= 0.0)
+                denom_bc = (d4 - d3) + (d5 - d6)
+                safe_bc = torch.where(denom_bc.abs() > 1e-30, denom_bc, torch.ones_like(denom_bc))
+                ww_bc = torch.where(
+                    denom_bc.abs() > 1e-30,
+                    (d4 - d3) / safe_bc,
+                    torch.full_like(d4, 0.5),
+                ).clamp(0.0, 1.0)
+                v = torch.where(m_bc, 1.0 - ww_bc, v)
+                w = torch.where(m_bc, ww_bc, w)
+                assigned = assigned | m_bc
+
+                m_in = ~assigned
+                denom = va + vb + vc
+                safe_d = torch.where(denom.abs() > 1e-30, denom, torch.ones_like(denom))
+                inv = torch.where(denom.abs() > 1e-30, 1.0 / safe_d, torch.zeros_like(denom))
+                vv_in = (vb * inv).clamp(0.0, 1.0)
+                ww_in = (vc * inv).clamp(0.0, 1.0)
+                uu_in = (1.0 - vv_in - ww_in).clamp(0.0, 1.0)
+                ss = (uu_in + vv_in + ww_in).clamp_min(1e-30)
+                u = torch.where(m_in, uu_in / ss, u)
+                v = torch.where(m_in, vv_in / ss, v)
+                w = torch.where(m_in, ww_in / ss, w)
+
+                cl_t = u[:, None] * a + v[:, None] * b + w[:, None] * c
+                closest_out[s:e] = cl_t.cpu().numpy()
+                bary_out[s:e] = torch.stack((u, v, w), dim=1).cpu().numpy()
+        return closest_out, bary_out
+
     a = tris[:, 0]
     b = tris[:, 1]
     c = tris[:, 2]
     ab = b - a
     ac = c - a
     ap = pts - a
-    d1 = np.einsum("ij,ij->i", ab, ap)
-    d2 = np.einsum("ij,ij->i", ac, ap)
+    d1 = (ab * ap).sum(axis=1)
+    d2 = (ac * ap).sum(axis=1)
 
     bp = pts - b
-    d3 = np.einsum("ij,ij->i", ab, bp)
-    d4 = np.einsum("ij,ij->i", ac, bp)
+    d3 = (ab * bp).sum(axis=1)
+    d4 = (ac * bp).sum(axis=1)
 
     cp = pts - c
-    d5 = np.einsum("ij,ij->i", ab, cp)
-    d6 = np.einsum("ij,ij->i", ac, cp)
+    d5 = (ab * cp).sum(axis=1)
+    d6 = (ac * cp).sum(axis=1)
 
-    m = len(pts)
     u = np.zeros(m, dtype=np.float64)
     v = np.zeros(m, dtype=np.float64)
     w = np.zeros(m, dtype=np.float64)
@@ -549,7 +650,6 @@ def _solid_angle_winding_number(
     """Exact vectorized van Oosterom–Strackee winding number of closed oriented polyhedron."""
     q = np.asarray(queries, dtype=np.float64)
     tris = np.asarray(poly_xyz, dtype=np.float64)[np.asarray(poly_faces, dtype=np.int64)]
-    v0, v1, v2 = tris[:, 0], tris[:, 1], tris[:, 2]
     bb_min = tris.min(axis=(0, 1))
     bb_max = tris.max(axis=(0, 1))
     out = np.zeros(len(q), dtype=np.float64)
@@ -557,6 +657,40 @@ def _solid_angle_winding_number(
     cand_idx = np.flatnonzero(inside_bb)
     if len(cand_idx) == 0:
         return out
+    n_f = len(tris)
+    if len(cand_idx) * n_f >= 4096:
+        import torch
+
+        dev = _fast_geom_torch_device()
+        eff_b = max(16, min(512 if dev.type == "cuda" else batch_q, 2_000_000 // max(n_f, 1)))
+        with torch.no_grad():
+            tris_t = torch.as_tensor(tris, dtype=torch.float64, device=dev)
+            v0, v1, v2 = tris_t[:, 0], tris_t[:, 1], tris_t[:, 2]
+            q_cand = torch.as_tensor(q[cand_idx], dtype=torch.float64, device=dev)
+            res_c = torch.empty(len(cand_idx), dtype=torch.float64, device=dev)
+            inv_2pi = 1.0 / (2.0 * math.pi)
+            for s in range(0, len(cand_idx), eff_b):
+                e = min(len(cand_idx), s + eff_b)
+                qb = q_cand[s:e, None, :]
+                a = v0[None, :, :] - qb
+                b = v1[None, :, :] - qb
+                c = v2[None, :, :] - qb
+                la = torch.linalg.vector_norm(a, dim=2)
+                lb = torch.linalg.vector_norm(b, dim=2)
+                lc = torch.linalg.vector_norm(c, dim=2)
+                cx = b[:, :, 1] * c[:, :, 2] - b[:, :, 2] * c[:, :, 1]
+                cy = b[:, :, 2] * c[:, :, 0] - b[:, :, 0] * c[:, :, 2]
+                cz = b[:, :, 0] * c[:, :, 1] - b[:, :, 1] * c[:, :, 0]
+                num = a[:, :, 0] * cx + a[:, :, 1] * cy + a[:, :, 2] * cz
+                ab = (a * b).sum(dim=2)
+                bc = (b * c).sum(dim=2)
+                ca = (c * a).sum(dim=2)
+                den = la * lb * lc + ab * lc + bc * la + ca * lb
+                res_c[s:e] = torch.atan2(num, den).sum(dim=1) * inv_2pi
+            out[cand_idx] = res_c.cpu().numpy()
+        return out
+
+    v0, v1, v2 = tris[:, 0], tris[:, 1], tris[:, 2]
     for s in range(0, len(cand_idx), batch_q):
         sel = cand_idx[s : s + batch_q]
         qb = q[sel]  # [B, 3]
@@ -566,13 +700,14 @@ def _solid_angle_winding_number(
         la = np.linalg.norm(a, axis=2)
         lb = np.linalg.norm(b, axis=2)
         lc = np.linalg.norm(c, axis=2)
-        num = np.einsum("bfi,bfi->bf", a, np.cross(b, c))
-        den = (
-            la * lb * lc
-            + np.einsum("bfi,bfi->bf", a, b) * lc
-            + np.einsum("bfi,bfi->bf", b, c) * la
-            + np.einsum("bfi,bfi->bf", c, a) * lb
-        )
+        cx = b[:, :, 1] * c[:, :, 2] - b[:, :, 2] * c[:, :, 1]
+        cy = b[:, :, 2] * c[:, :, 0] - b[:, :, 0] * c[:, :, 2]
+        cz = b[:, :, 0] * c[:, :, 1] - b[:, :, 1] * c[:, :, 0]
+        num = a[:, :, 0] * cx + a[:, :, 1] * cy + a[:, :, 2] * cz
+        ab = (a * b).sum(axis=2)
+        bc = (b * c).sum(axis=2)
+        ca = (c * a).sum(axis=2)
+        den = la * lb * lc + ab * lc + bc * la + ca * lb
         out[sel] = np.sum(np.arctan2(num, den), axis=1) / (2.0 * math.pi)
     return out
 

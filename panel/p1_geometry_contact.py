@@ -1523,6 +1523,9 @@ def wake_wall_attachments(mesh, tolerance):
             point = group.wake_xyz[node]
             nearby = np.flatnonzero(np.all((lower-tolerance <= point)
                                            & (point <= upper+tolerance), axis=1))
+            if len(nearby):
+                d_plane = np.abs(np.einsum("jk,jk->j", w_nrm[nearby], point[None, :] - wall[nearby, 0]))
+                nearby = nearby[d_plane <= tolerance]
             hits = {
                 int(j) for j in nearby
                 if abs(_plane_distance(point[None], wall[j])[0][0]) <= tolerance

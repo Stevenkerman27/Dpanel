@@ -59,6 +59,15 @@ class TorchPressureResult:
     history: list = field(default_factory=list)
 
 
+def _fast_svd(matrix: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Use CPU ATen SVD for small CUDA FP64 matrices (cuSOLVER launch dominates <= 256)."""
+    if matrix.is_cuda and not matrix.requires_grad and max(matrix.shape) <= 256:
+        U, s, Vh = torch.linalg.svd(matrix.detach().cpu(), full_matrices=False)
+        dev = matrix.device
+        return U.to(device=dev), s.to(device=dev), Vh.to(device=dev)
+    return torch.linalg.svd(matrix, full_matrices=False)
+
+
 def _as_tensor(value, name, dtype=torch.float64):
     if not isinstance(value, torch.Tensor):
         value = torch.as_tensor(value, dtype=dtype)
@@ -143,7 +152,67 @@ class TorchStructuredPressureKutta:
         out = torch.linalg.solve_triangular(self._R, self._Q.mT @ b, upper=True)
         return out.squeeze(-1) if vector else out
 
+    def _ensure_vmap_subspace(self):
+        """Cache fixed 6p-dimensional whitened velocity-map subspace for TorchPressureModel."""
+        if self.n_pressure == 0 or self.B.requires_grad or self.N.requires_grad:
+            return None
+        pm = self.pressure
+        vmaps = getattr(pm, "velocity_maps", None)
+        n_wall = getattr(pm, "n_wall", None)
+        if vmaps is None or n_wall is None or not hasattr(pm, "_branch_signs"):
+            return None
+        top, bot = vmaps
+        key = (id(top), id(bot))
+        cached = getattr(self, "_vmap_subspace", None)
+        if cached is not None and cached["key"] == key:
+            return cached
+        p = self.n_pressure
+        n_w = int(n_wall)
+        Nw = self.N[:n_w]
+        top_d = top.to(device=self.device, dtype=self.dtype).reshape(3 * p, n_w)
+        bot_d = bot.to(device=self.device, dtype=self.dtype).reshape(3 * p, n_w)
+        TN = top_d @ Nw
+        BN = bot_d @ Nw
+        TBN = torch.cat((TN, BN), dim=0)
+        W_TB = torch.linalg.solve_triangular(self._R.mT, TBN.mT, upper=False)
+        if self.n_free > 6 * p:
+            Q_TB, R_TB = torch.linalg.qr(W_TB, mode="reduced")
+        else:
+            Q_TB, R_TB = None, W_TB
+        m_sub = int(R_TB.shape[0])
+        cached = {
+            "key": key,
+            "top_ref": top,
+            "bot_ref": bot,
+            "TN": TN.reshape(p, 3, self.n_free),
+            "BN": BN.reshape(p, 3, self.n_free),
+            "Q_TB": Q_TB,
+            "RT": R_TB[:, : 3 * p].reshape(m_sub, p, 3),
+            "RB": R_TB[:, 3 * p :].reshape(m_sub, p, 3),
+        }
+        self._vmap_subspace = cached
+        return cached
+
     def _split(self, z):
+        sub = self._ensure_vmap_subspace()
+        if sub is not None:
+            pm = self.pressure
+            wall = self._M @ z - self.bw
+            vt = torch.einsum("pdf,f->pd", sub["TN"], z)
+            vb = torch.einsum("pdf,f->pd", sub["BN"], z)
+            if pm.velocity_bias is not None:
+                vt = vt + pm.velocity_bias[0]
+                vb = vb + pm.velocity_bias[1]
+            if pm.forward_branch:
+                st, sb = pm._branch_signs(vt, vb)
+                pm._last_signs = (st.detach(), sb.detach())
+                p = (st * (vt * vt)).sum(dim=1) - (sb * (vb * vb)).sum(dim=1)
+            else:
+                st = sb = None
+                p = (vt * vt).sum(dim=1) - (vb * vb).sum(dim=1)
+            if pm.dcp0_diff is not None:
+                p = p - pm.dcp0_diff
+            return (vt, vb, st, sb), wall, p
         v = self.N @ z
         wall = self._M @ z - self.bw
         p = torch.as_tensor(self.pressure(v), dtype=self.dtype, device=self.device).reshape(-1)
@@ -160,6 +229,19 @@ class TorchStructuredPressureKutta:
         return 0.5 * float(r @ r)
 
     def gradient_from_split(self, v, wall, p):
+        sub = self._ensure_vmap_subspace()
+        if sub is not None and isinstance(v, tuple):
+            vt, vb, st, sb = v
+            vt_s, vb_s = (st * vt, sb * vb) if st is not None else (vt, vb)
+            at = (2.0 * self.weight) * vt_s
+            ab = (2.0 * self.weight) * vb_s
+            F = torch.einsum("pd,pdf->pf", at, sub["TN"]) - torch.einsum("pd,pdf->pf", ab, sub["BN"])
+            self._pending_y_sub = (
+                torch.einsum("mpd,pd->mp", sub["RT"], at)
+                - torch.einsum("mpd,pd->mp", sub["RB"], ab)
+            )
+            return self._M.T @ wall + F.T @ (self.weight * p), F
+        self._pending_y_sub = None
         P = torch.as_tensor(self.pressure_jacobian(v), dtype=self.dtype, device=self.device)
         if P.shape[0] != self.n_pressure or P.shape[1] != self.n_full:
             raise ValueError("pressure_jacobian must be (n_pressure, n_unknown)")
@@ -201,8 +283,54 @@ class TorchStructuredPressureKutta:
         and can trigger singular-matrix errors in float64 once ||Y|| > ~1e8,
         such as fine cosine-spaced meshes with mirrored TE stations).  For tall
         Y (n_free > 2 * n_pressure), reduce first via QR (Chan's R-SVD) so SVD
-        only runs on the small p x p triangular factor.
+        only runs on the small p x p triangular factor. When TorchPressureModel
+        subspace QR is active, QR+SVD runs strictly inside the <= 6p subspace.
         """
+        sub = self._ensure_vmap_subspace()
+        y_sub = getattr(self, "_pending_y_sub", None)
+        self._pending_y_sub = None
+        if sub is not None and y_sub is not None:
+            Q_TB = sub["Q_TB"]
+            n_rows = self.n_free
+            n_cols = int(y_sub.shape[1])
+            k = min(n_rows, n_cols)
+            if y_sub.numel() == 0:
+                return (
+                    y_sub.new_empty((n_rows, n_cols)),
+                    y_sub.new_empty((n_rows, k)),
+                    y_sub.new_empty((k,)),
+                    y_sub.new_empty((k, n_cols)),
+                )
+            scale = y_sub.abs().max()
+            finite_y, pos_scale = torch.stack((
+                torch.isfinite(y_sub).all(),
+                scale > 0,
+            )).detach().cpu().tolist()
+            if not finite_y:
+                return None, None, None, None
+            if not pos_scale:
+                return (
+                    y_sub.new_zeros((n_rows, n_cols)),
+                    torch.eye(n_rows, k, dtype=self.dtype, device=self.device),
+                    y_sub.new_zeros((k,)),
+                    torch.eye(k, n_cols, dtype=self.dtype, device=self.device),
+                )
+            Ys = y_sub / scale
+            if int(Ys.shape[0]) > 2 * n_cols:
+                Qy, Ry = torch.linalg.qr(Ys, mode="reduced")
+                Ur, s_scaled, Vh = _fast_svd(Ry)
+                U_sub = Qy @ Ur
+            else:
+                U_sub, s_scaled, Vh = _fast_svd(Ys)
+            U = (Q_TB @ U_sub) if Q_TB is not None else U_sub
+            s = s_scaled * scale
+            if not bool(torch.isfinite(s).all()):
+                return None, None, None, None
+            tol = max(n_rows, n_cols) * torch.finfo(self.dtype).eps * s[0]
+            s = torch.where(s > tol, s, torch.zeros_like(s))
+            Y = (Q_TB @ y_sub) if Q_TB is not None else y_sub
+            return Y, U, s, Vh
+
         Y = torch.linalg.solve_triangular(self._R.mT, F.mT, upper=False)
         n_rows, n_cols = int(Y.shape[0]), int(Y.shape[1])
         k = min(n_rows, n_cols)
@@ -225,10 +353,10 @@ class TorchStructuredPressureKutta:
         Ys = Y / scale
         if n_rows > 2 * n_cols:
             Qy, Ry = torch.linalg.qr(Ys, mode="reduced")
-            Ur, s_scaled, Vh = torch.linalg.svd(Ry, full_matrices=False)
+            Ur, s_scaled, Vh = _fast_svd(Ry)
             U = Qy @ Ur
         else:
-            U, s_scaled, Vh = torch.linalg.svd(Ys, full_matrices=False)
+            U, s_scaled, Vh = _fast_svd(Ys)
         s = s_scaled * scale
         if not bool(torch.isfinite(s).all()):
             return None, None, None, None
@@ -436,15 +564,25 @@ class TorchStructuredPressureKutta:
                     # evaluate the cost increment without subtracting two
                     # nearly equal objectives (or two nearby wall fields).
                     dw = self._M @ w_cur
-                    quad_fn = getattr(self.pressure, "quadratic_part", None)
-                    if quad_fn is not None:
-                        try:
-                            dp2 = self.weight * quad_fn(self.N @ w_cur, state=v)
-                        except TypeError:
-                            dp2 = self.weight * quad_fn(self.N @ w_cur)
+                    sub_q = self._ensure_vmap_subspace()
+                    if sub_q is not None and isinstance(v, tuple):
+                        _, _, st_v, sb_v = v
+                        vt_dw = torch.einsum("pdf,f->pd", sub_q["TN"], w_cur)
+                        vb_dw = torch.einsum("pdf,f->pd", sub_q["BN"], w_cur)
+                        if st_v is not None:
+                            dp2 = self.weight * ((st_v * (vt_dw * vt_dw)).sum(dim=1) - (sb_v * (vb_dw * vb_dw)).sum(dim=1))
+                        else:
+                            dp2 = self.weight * ((vt_dw * vt_dw).sum(dim=1) - (vb_dw * vb_dw).sum(dim=1))
                     else:
-                        dp2 = self.weight * self.pressure(self.N @ w_cur)
-                    Fw_cur = (self.weight * (self.pressure_jacobian(v) @ (self.N @ w_cur))) if _attempt > 0 else (F @ w_cur)
+                        quad_fn = getattr(self.pressure, "quadratic_part", None)
+                        if quad_fn is not None:
+                            try:
+                                dp2 = self.weight * quad_fn(self.N @ w_cur, state=v)
+                            except TypeError:
+                                dp2 = self.weight * quad_fn(self.N @ w_cur)
+                        else:
+                            dp2 = self.weight * self.pressure(self.N @ w_cur)
+                    Fw_cur = F @ w_cur
                     slope_exact = float(wall @ dw + (self.weight * p) @ Fw_cur)
                     dr = alpha_eff * torch.cat((dw, Fw_cur + alpha_eff * dp2))
                     reduction = -alpha_eff * slope_exact - (alpha_eff ** 2) * float(self.weight * p @ dp2) - 0.5 * float(dr @ dr)

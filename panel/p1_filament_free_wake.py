@@ -1,5 +1,6 @@
 """Structured material-line wake coupled to the P1 weak wall."""
 from dataclasses import replace
+import copy
 import time
 
 import numpy as np
@@ -2271,20 +2272,38 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             audit_ctx["materials"] = {g.name: prepare_wake_material(g) for g in near_ref.groups}
             audit_ctx["gates"] = gates_local
             audit_ctx["declared"] = wake_wall_attachments(near_ref, gates_local.tolerance_fraction * mesh.numerical_chord)
+            audit_ctx["near_ref_xyz"] = {g.name: g.wake_xyz.copy() for g in near_ref.groups}
+            audit_ctx["frozen_collar_audit"] = None
         return audit_ctx
 
     def _hybrid_geometry_audit(mesh_state, cand_map):
         ctx = _ensure_audit_ctx()
         near_state = _near_view(mesh_state)
         near_cand = _near_candidates(cand_map)
-        aud = ctx["geometry_audit"](
-            near_state,
-            near_cand,
-            ctx["materials"],
-            ctx["gates"],
-            declared=ctx["declared"],
-            allow_inter_group_crossing=allow_inter_wake_crossing,
-        )
+        if is_w1_strands and all(
+            np.array_equal(ng.wake_xyz, near_cand[ng.name])
+            and np.array_equal(ng.wake_xyz, ctx["near_ref_xyz"][ng.name])
+            for ng in near_state.groups
+        ):
+            if ctx["frozen_collar_audit"] is None:
+                ctx["frozen_collar_audit"] = ctx["geometry_audit"](
+                    near_state,
+                    near_cand,
+                    ctx["materials"],
+                    ctx["gates"],
+                    declared=ctx["declared"],
+                    allow_inter_group_crossing=allow_inter_wake_crossing,
+                )
+            aud = copy.deepcopy(ctx["frozen_collar_audit"])
+        else:
+            aud = ctx["geometry_audit"](
+                near_state,
+                near_cand,
+                ctx["materials"],
+                ctx["gates"],
+                declared=ctx["declared"],
+                allow_inter_group_crossing=allow_inter_wake_crossing,
+            )
         if has_hybrid:
             tol_s = ctx["gates"].tolerance_fraction * float(mesh.numerical_chord)
             s_viols, s_depth = _audit_far_wake_strands(

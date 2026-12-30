@@ -117,6 +117,8 @@ class TorchPressureModel:
         top = self.velocity_maps[0] @ delta_state[:self.n_wall]
         bottom = self.velocity_maps[1] @ delta_state[:self.n_wall]
         if self.forward_branch:
+            if isinstance(state, tuple):
+                state = None
             if state is not None:
                 st, sb = self._branch_signs(*self.paired_velocity(state))
             elif self._last_signs is not None:
@@ -145,6 +147,8 @@ class TorchPressureModel:
         weights_t = residual[:, None, None]
         weights_b = residual[:, None, None]
         if self.forward_branch:
+            if isinstance(state, tuple):
+                state = None
             if state is not None:
                 st, sb = self._branch_signs(*self.paired_velocity(state))
             elif self._last_signs is not None:
