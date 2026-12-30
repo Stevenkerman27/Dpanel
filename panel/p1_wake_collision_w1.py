@@ -1062,6 +1062,7 @@ def batched_weak_source_vjp(
     face_chunk: int = 128,
     target_chunk: int = 512,
     device=None,
+    _use_triton: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Compute weak_source_matrix_torch VJPs for K RHS matrices in a single tile sweep.
 
@@ -1079,17 +1080,52 @@ def batched_weak_source_vjp(
     ntarget, nq = int(pts.shape[0]), int(pts.shape[1])
     nsource, ncols = int(sig.shape[0]), int(sig.shape[1])
 
-    d_tri = torch.zeros((k_rhs, nsource, 3, 3), dtype=DTYPE, device=dev)
-    d_sig = torch.zeros((k_rhs, nsource, ncols), dtype=DTYPE, device=dev)
-    d_pts = torch.zeros((k_rhs, ntarget, nq, 3), dtype=DTYPE, device=dev)
-    d_wts = torch.zeros((k_rhs, ntarget, nq, 3), dtype=DTYPE, device=dev)
     if k_rhs == 0 or ntarget == 0 or nsource == 0 or ncols == 0:
+        d_tri = torch.zeros((k_rhs, nsource, 3, 3), dtype=DTYPE, device=dev)
+        d_sig = torch.zeros((k_rhs, nsource, ncols), dtype=DTYPE, device=dev)
+        d_pts = torch.zeros((k_rhs, ntarget, nq, 3), dtype=DTYPE, device=dev)
+        d_wts = torch.zeros((k_rhs, ntarget, nq, 3), dtype=DTYPE, device=dev)
         return (
             d_tri.to(device=triangles.device),
             d_sig.to(device=sigma_mat.device),
             d_pts.to(device=points.device),
             d_wts.to(device=test_weights.device),
         )
+
+    if _use_triton and dev.type == "cuda" and tri.dtype == torch.float64 and nq <= 25:
+        from .p1_assembly_torch import _source_invariants_torch
+        from .p1_triton_kernels import triton_available, triton_weak_source_bwd
+        if triton_available(dev):
+            tri_grads, sig_grads, pts_grads, wts_grads = [], [], [], []
+            with torch.enable_grad():
+                tri_leaf = tri.detach().requires_grad_(True)
+                inv = _source_invariants_torch(tri_leaf, check=False)
+                inv_det = tuple(t.detach() for t in inv)
+                for k in range(k_rhs):
+                    d_t_dir, d_n, d_ll, d_out, d_sig_k, d_pts_k, d_wts_k = triton_weak_source_bwd(
+                        inv_det, sig, pts, wts, tdofs, mg[k],
+                        self_faces=bool(self_faces),
+                        target_face_offset=int(target_face_offset),
+                    )
+                    (d_tri_inv,) = torch.autograd.grad(
+                        (inv[1], inv[4], inv[5]), (tri_leaf,), (d_n, d_ll, d_out),
+                        retain_graph=(k < k_rhs - 1),
+                    )
+                    tri_grads.append((d_t_dir + d_tri_inv).to(device=triangles.device))
+                    sig_grads.append(d_sig_k.to(device=sigma_mat.device))
+                    pts_grads.append(d_pts_k.to(device=points.device))
+                    wts_grads.append(d_wts_k.to(device=test_weights.device))
+            return (
+                torch.stack(tri_grads, dim=0),
+                torch.stack(sig_grads, dim=0),
+                torch.stack(pts_grads, dim=0),
+                torch.stack(wts_grads, dim=0),
+            )
+
+    d_tri = torch.zeros((k_rhs, nsource, 3, 3), dtype=DTYPE, device=dev)
+    d_sig = torch.zeros((k_rhs, nsource, ncols), dtype=DTYPE, device=dev)
+    d_pts = torch.zeros((k_rhs, ntarget, nq, 3), dtype=DTYPE, device=dev)
+    d_wts = torch.zeros((k_rhs, ntarget, nq, 3), dtype=DTYPE, device=dev)
 
     eff_fc = max(int(face_chunk), 128) if dev.type == "cuda" else max(nsource, 1)
     eff_tc = max(int(target_chunk), 256) if dev.type == "cuda" else max(ntarget, 1)

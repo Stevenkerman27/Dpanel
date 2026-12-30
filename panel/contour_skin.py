@@ -157,6 +157,34 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
                         si_c = detect_self_intersecting_faces(cx_u, cf_c)
                         if len(si_c) == 0:
                             break
+                    if len(si_c) > 0:
+                        e_src = np.concatenate([cf_c[:, 0], cf_c[:, 1], cf_c[:, 1], cf_c[:, 2], cf_c[:, 2], cf_c[:, 0]])
+                        e_dst = np.concatenate([cf_c[:, 1], cf_c[:, 0], cf_c[:, 2], cf_c[:, 1], cf_c[:, 0], cf_c[:, 2]])
+                        deg_c = np.bincount(e_src, minlength=len(cx_u)).astype(np.float64)
+                        deg_c_safe = np.maximum(deg_c, 1.0)[:, None]
+                        cx_t = cx_u.copy()
+                        si_t = si_c
+                        for _ in range(6):
+                            fn_c = np.cross(cx_t[cf_c[:, 1]] - cx_t[cf_c[:, 0]], cx_t[cf_c[:, 2]] - cx_t[cf_c[:, 0]])
+                            vn_c = np.zeros_like(cx_t)
+                            np.add.at(vn_c, cf_c[:, 0], fn_c)
+                            np.add.at(vn_c, cf_c[:, 1], fn_c)
+                            np.add.at(vn_c, cf_c[:, 2], fn_c)
+                            vn_c[y0_m, 1] = 0.0
+                            vn_c /= np.maximum(np.linalg.norm(vn_c, axis=1, keepdims=True), 1e-30)
+                            p_sum = np.zeros_like(cx_t)
+                            np.add.at(p_sum, e_src, cx_t[e_dst])
+                            disp = (p_sum / deg_c_safe) - cx_t
+                            disp_tan = disp - np.sum(disp * vn_c, axis=1, keepdims=True) * vn_c
+                            v_si = np.unique(cf_c[si_t].ravel())
+                            cx_t[v_si] += 0.35 * disp_tan[v_si] - (0.015 * h_est) * vn_c[v_si]
+                            cx_t[~y0_m, 1] = np.maximum(cx_t[~y0_m, 1], 1e-7 * h_est)
+                            cx_t[y0_m, 1] = 0.0
+                            si_t = detect_self_intersecting_faces(cx_t, cf_c)
+                            if len(si_t) == 0:
+                                cx_u = cx_t
+                                si_c = si_t
+                                break
                     if len(si_c) == 0:
                         _, cvol_u = _measures(cx_u, cf_c)
                         csig_u, _, coh_u = topology(cx_u, cf_c)
@@ -188,9 +216,15 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
                 reduction = 'precoarsened_agg2'
             elif len(f_raw) > 48000:
                 cx3, cf3 = x10, f_raw
-                for tgt in (75000, 48000, 32000, ref_target):
-                    if len(cf3) > tgt:
-                        cx3, cf3 = fs.simplify(cx3, cf3, target_count=tgt, agg=1)
+                for _ in range(10):
+                    if len(cf3) <= 32000:
+                        break
+                    prev_n = len(cf3)
+                    cx3, cf3 = fs.simplify(cx3, cf3, target_count=ref_target, agg=1)
+                    if prev_n - len(cf3) < max(200, int(0.015 * prev_n)):
+                        break
+                if len(cf3) > 55000:
+                    cx3, cf3 = fs.simplify(cx3, cf3, target_count=36000, agg=2)
                 if _try_accept_coarse(cx3, cf3, 0.010, max_faces=55000):
                     reduction = 'precoarsened_agg1'
     if reduction == 'direct' and len(f_raw) > 60000:

@@ -967,6 +967,342 @@ if HAS_TRITON:
         tl.atomic_add(d_src_ptr + sbase + 35, acc_o2z, mask=mask_s)
 
 
+    @triton.jit(do_not_specialize=["nf", "S_n", "ncols", "target_face_offset"])
+    def _weak_source_bwd_kernel(
+        pts_ptr, wts_ptr, td_ptr,
+        t0_ptr, t1_ptr, t2_ptr, n_ptr, ll_ptr, out_ptr,
+        mat_grad_ptr, sig_ptr,
+        d_pts_ptr, d_wts_ptr, d_src_ptr, d_sig_ptr,
+        nf, S_n, ncols, target_face_offset,
+        N_QUAD: tl.constexpr, SELF_FACES: tl.constexpr,
+        BLOCK_F: tl.constexpr, BLOCK_S: tl.constexpr, BLOCK_G: tl.constexpr,
+    ):
+        pid_f = tl.program_id(0)
+        pid_s = tl.program_id(1)
+        offs_f = pid_f * BLOCK_F + tl.arange(0, BLOCK_F)
+        offs_s = pid_s * BLOCK_S + tl.arange(0, BLOCK_S)
+        mask_f = offs_f < nf
+        mask_s = offs_s < S_n
+        mask_fs = mask_f[:, None] & mask_s[None, :]
+
+        zero = tl.full([1, 1], 0.0, dtype=tl.float64)
+        one = tl.full([1, 1], 1.0, dtype=tl.float64)
+        two = tl.full([1, 1], 2.0, dtype=tl.float64)
+        inv4pi = tl.full([1, 1], 0.07957747154594767, dtype=tl.float64)
+
+        td0 = tl.load(td_ptr + offs_f * 3 + 0, mask=mask_f, other=0)[:, None] * ncols
+        td1 = tl.load(td_ptr + offs_f * 3 + 1, mask=mask_f, other=0)[:, None] * ncols
+        td2 = tl.load(td_ptr + offs_f * 3 + 2, mask=mask_f, other=0)[:, None] * ncols
+
+        # Contract C_c[f, s] = sum_g mg[td[f, c], g] * sig[s, g]
+        C0 = tl.zeros([BLOCK_F, BLOCK_S], dtype=tl.float64)
+        C1 = tl.zeros([BLOCK_F, BLOCK_S], dtype=tl.float64)
+        C2 = tl.zeros([BLOCK_F, BLOCK_S], dtype=tl.float64)
+        for g0 in range(0, ncols, BLOCK_G):
+            offs_g = g0 + tl.arange(0, BLOCK_G)
+            mask_g = offs_g < ncols
+            mask_fg = mask_f[:, None] & mask_g[None, :]
+            mask_gs = mask_g[:, None] & mask_s[None, :]
+            gw0 = tl.load(mat_grad_ptr + td0 + offs_g[None, :], mask=mask_fg, other=0.0)
+            gw1 = tl.load(mat_grad_ptr + td1 + offs_g[None, :], mask=mask_fg, other=0.0)
+            gw2 = tl.load(mat_grad_ptr + td2 + offs_g[None, :], mask=mask_fg, other=0.0)
+            sig_t = tl.load(sig_ptr + offs_s[None, :] * ncols + offs_g[:, None], mask=mask_gs, other=0.0)
+            C0 += tl.dot(gw0, sig_t, input_precision="ieee")
+            C1 += tl.dot(gw1, sig_t, input_precision="ieee")
+            C2 += tl.dot(gw2, sig_t, input_precision="ieee")
+
+        t0x = tl.load(t0_ptr + offs_s * 3 + 0, mask=mask_s, other=0.0)[None, :]
+        t0y = tl.load(t0_ptr + offs_s * 3 + 1, mask=mask_s, other=0.0)[None, :]
+        t0z = tl.load(t0_ptr + offs_s * 3 + 2, mask=mask_s, other=0.0)[None, :]
+        t1x = tl.load(t1_ptr + offs_s * 3 + 0, mask=mask_s, other=1.0)[None, :]
+        t1y = tl.load(t1_ptr + offs_s * 3 + 1, mask=mask_s, other=0.0)[None, :]
+        t1z = tl.load(t1_ptr + offs_s * 3 + 2, mask=mask_s, other=0.0)[None, :]
+        t2x = tl.load(t2_ptr + offs_s * 3 + 0, mask=mask_s, other=0.0)[None, :]
+        t2y = tl.load(t2_ptr + offs_s * 3 + 1, mask=mask_s, other=1.0)[None, :]
+        t2z = tl.load(t2_ptr + offs_s * 3 + 2, mask=mask_s, other=0.0)[None, :]
+        nx = tl.load(n_ptr + offs_s * 3 + 0, mask=mask_s, other=0.0)[None, :]
+        ny = tl.load(n_ptr + offs_s * 3 + 1, mask=mask_s, other=0.0)[None, :]
+        nz = tl.load(n_ptr + offs_s * 3 + 2, mask=mask_s, other=1.0)[None, :]
+        ll0 = tl.load(ll_ptr + offs_s * 3 + 0, mask=mask_s, other=1.0)[None, :]
+        ll1 = tl.load(ll_ptr + offs_s * 3 + 1, mask=mask_s, other=1.0)[None, :]
+        ll2 = tl.load(ll_ptr + offs_s * 3 + 2, mask=mask_s, other=1.0)[None, :]
+        o0x = tl.load(out_ptr + offs_s * 9 + 0, mask=mask_s, other=0.0)[None, :]
+        o0y = tl.load(out_ptr + offs_s * 9 + 1, mask=mask_s, other=0.0)[None, :]
+        o0z = tl.load(out_ptr + offs_s * 9 + 2, mask=mask_s, other=0.0)[None, :]
+        o1x = tl.load(out_ptr + offs_s * 9 + 3, mask=mask_s, other=0.0)[None, :]
+        o1y = tl.load(out_ptr + offs_s * 9 + 4, mask=mask_s, other=0.0)[None, :]
+        o1z = tl.load(out_ptr + offs_s * 9 + 5, mask=mask_s, other=0.0)[None, :]
+        o2x = tl.load(out_ptr + offs_s * 9 + 6, mask=mask_s, other=0.0)[None, :]
+        o2y = tl.load(out_ptr + offs_s * 9 + 7, mask=mask_s, other=0.0)[None, :]
+        o2z = tl.load(out_ptr + offs_s * 9 + 8, mask=mask_s, other=0.0)[None, :]
+
+        is_self = (offs_f[:, None] + target_face_offset) == offs_s[None, :]
+
+        Gw0 = tl.zeros([BLOCK_F, BLOCK_S], dtype=tl.float64)
+        Gw1 = tl.zeros([BLOCK_F, BLOCK_S], dtype=tl.float64)
+        Gw2 = tl.zeros([BLOCK_F, BLOCK_S], dtype=tl.float64)
+        acc_t0x = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_t0y = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_t0z = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_t1x = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_t1y = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_t1z = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_t2x = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_t2y = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_t2z = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_nx = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_ny = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_nz = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_ll0 = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_ll1 = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_ll2 = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_o0x = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_o0y = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_o0z = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_o1x = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_o1y = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_o1z = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_o2x = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_o2y = tl.zeros([BLOCK_S], dtype=tl.float64)
+        acc_o2z = tl.zeros([BLOCK_S], dtype=tl.float64)
+
+        for q in range(0, N_QUAD):
+            qbase = (offs_f * N_QUAD + q) * 3
+            px = tl.load(pts_ptr + qbase + 0, mask=mask_f, other=0.0)[:, None]
+            py = tl.load(pts_ptr + qbase + 1, mask=mask_f, other=0.0)[:, None]
+            pz = tl.load(pts_ptr + qbase + 2, mask=mask_f, other=10.0)[:, None]
+            w0 = tl.load(wts_ptr + qbase + 0, mask=mask_f, other=0.0)[:, None]
+            w1 = tl.load(wts_ptr + qbase + 1, mask=mask_f, other=0.0)[:, None]
+            w2 = tl.load(wts_ptr + qbase + 2, mask=mask_f, other=0.0)[:, None]
+
+            ax = t0x - px; ay = t0y - py; az = t0z - pz
+            bx = t1x - px; by = t1y - py; bz = t1z - pz
+            cx = t2x - px; cy = t2y - py; cz = t2z - pz
+
+            L0 = tl.sqrt(ax * ax + ay * ay + az * az)
+            L1 = tl.sqrt(bx * bx + by * by + bz * bz)
+            L2 = tl.sqrt(cx * cx + cy * cy + cz * cz)
+
+            ab = ax * bx + ay * by + az * bz
+            bc = bx * cx + by * cy + bz * cz
+            ca = cx * ax + cy * ay + cz * az
+            den = L0 * L1 * L2 + ab * L2 + bc * L0 + ca * L1
+            bcx = by * cz - bz * cy
+            bcy = bz * cx - bx * cz
+            bcz = bx * cy - by * cx
+            num = ax * bcx + ay * bcy + az * bcz
+            D = -two * tl.extra.cuda.libdevice.atan2(num, den) * inv4pi
+            h = -(ax * nx + ay * ny + az * nz)
+
+            # Edge 0: (a, b)
+            crx = ay * bz - az * by; cry = az * bx - ax * bz; crz = ax * by - ay * bx
+            op0 = ab < zero
+            p0 = tl.where(op0, (crx * crx + cry * cry + crz * crz) / tl.where(op0, L0 * L1 - ab, one), L0 * L1 + ab)
+            gap0 = two * p0 / (L0 + L1 + ll0)
+            lg0 = tl.extra.cuda.libdevice.log1p(two * ll0 / tl.where(gap0 > zero, gap0, one))
+            de0 = ax * o0x + ay * o0y + az * o0z
+
+            # Edge 1: (b, c)
+            op1 = bc < zero
+            p1 = tl.where(op1, (bcx * bcx + bcy * bcy + bcz * bcz) / tl.where(op1, L1 * L2 - bc, one), L1 * L2 + bc)
+            gap1 = two * p1 / (L1 + L2 + ll1)
+            lg1 = tl.extra.cuda.libdevice.log1p(two * ll1 / tl.where(gap1 > zero, gap1, one))
+            de1 = bx * o1x + by * o1y + bz * o1z
+
+            # Edge 2: (c, a)
+            crx = cy * az - cz * ay; cry = cz * ax - cx * az; crz = cx * ay - cy * ax
+            op2 = ca < zero
+            p2 = tl.where(op2, (crx * crx + cry * cry + crz * crz) / tl.where(op2, L2 * L0 - ca, one), L2 * L0 + ca)
+            gap2 = two * p2 / (L2 + L0 + ll2)
+            lg2 = tl.extra.cuda.libdevice.log1p(two * ll2 / tl.where(gap2 > zero, gap2, one))
+            de2 = cx * o2x + cy * o2y + cz * o2z
+
+            edge_sum = de0 * lg0 + de1 * lg1 + de2 * lg2
+            hD = h * D
+            if SELF_FACES:
+                hD = tl.where(is_self, zero, hD)
+            G_val = edge_sum * inv4pi - hD
+            G_masked = tl.where(mask_fs, G_val, zero)
+
+            dw0 = tl.sum(C0 * G_masked, axis=1)
+            dw1 = tl.sum(C1 * G_masked, axis=1)
+            dw2 = tl.sum(C2 * G_masked, axis=1)
+            tl.atomic_add(d_wts_ptr + qbase + 0, dw0, mask=mask_f)
+            tl.atomic_add(d_wts_ptr + qbase + 1, dw1, mask=mask_f)
+            tl.atomic_add(d_wts_ptr + qbase + 2, dw2, mask=mask_f)
+
+            Gw0 += w0 * G_masked
+            Gw1 += w1 * G_masked
+            Gw2 += w2 * G_masked
+
+            u = tl.where(mask_fs, w0 * C0 + w1 * C1 + w2 * C2, zero)
+            u_inv = u * inv4pi
+
+            # Edge 0 VJP: (a, b) with d_o = +u_inv * lg0 * a, d_lg = +u_inv * (a . o0), d_a_dir = +u_inv * lg0 * o0
+            (e_ax, e_ay, e_az, e_bx, e_by, e_bz,
+             e_L0, e_L1, e_ll0, e_o0x, e_o0y, e_o0z) = _edge_vjp(
+                ax, ay, az, bx, by, bz, L0, L1, ab, ll0, o0x, o0y, o0z,
+                -u_inv * ax, -u_inv * ay, -u_inv * az,
+            )
+            ulg0 = u_inv * lg0
+            dax = e_ax + ulg0 * o0x
+            day = e_ay + ulg0 * o0y
+            daz = e_az + ulg0 * o0z
+            dbx = e_bx; dby = e_by; dbz = e_bz
+            dL0 = e_L0; dL1 = e_L1
+            acc_ll0 += tl.sum(e_ll0, axis=0)
+            acc_o0x += tl.sum(e_o0x, axis=0)
+            acc_o0y += tl.sum(e_o0y, axis=0)
+            acc_o0z += tl.sum(e_o0z, axis=0)
+
+            # Edge 1 VJP: (b, c)
+            (e_bx, e_by, e_bz, e_cx, e_cy, e_cz,
+             e_L1, e_L2, e_ll1, e_o1x, e_o1y, e_o1z) = _edge_vjp(
+                bx, by, bz, cx, cy, cz, L1, L2, bc, ll1, o1x, o1y, o1z,
+                -u_inv * bx, -u_inv * by, -u_inv * bz,
+            )
+            ulg1 = u_inv * lg1
+            dbx += e_bx + ulg1 * o1x
+            dby += e_by + ulg1 * o1y
+            dbz += e_bz + ulg1 * o1z
+            dcx = e_cx; dcy = e_cy; dcz = e_cz
+            dL1 += e_L1; dL2 = e_L2
+            acc_ll1 += tl.sum(e_ll1, axis=0)
+            acc_o1x += tl.sum(e_o1x, axis=0)
+            acc_o1y += tl.sum(e_o1y, axis=0)
+            acc_o1z += tl.sum(e_o1z, axis=0)
+
+            # Edge 2 VJP: (c, a)
+            (e_cx, e_cy, e_cz, e_ax, e_ay, e_az,
+             e_L2, e_L0, e_ll2, e_o2x, e_o2y, e_o2z) = _edge_vjp(
+                cx, cy, cz, ax, ay, az, L2, L0, ca, ll2, o2x, o2y, o2z,
+                -u_inv * cx, -u_inv * cy, -u_inv * cz,
+            )
+            ulg2 = u_inv * lg2
+            dcx += e_cx + ulg2 * o2x
+            dcy += e_cy + ulg2 * o2y
+            dcz += e_cz + ulg2 * o2z
+            dax += e_ax; day += e_ay; daz += e_az
+            dL2 += e_L2; dL0 += e_L0
+            acc_ll2 += tl.sum(e_ll2, axis=0)
+            acc_o2x += tl.sum(e_o2x, axis=0)
+            acc_o2y += tl.sum(e_o2y, axis=0)
+            acc_o2z += tl.sum(e_o2z, axis=0)
+
+            # -h * D VJP
+            u_hd = tl.where(is_self, zero, u) if SELF_FACES else u
+            d_h = -u_hd * D
+            d_D = -u_hd * h
+
+            # h = -(a . n)
+            dax -= d_h * nx; day -= d_h * ny; daz -= d_h * nz
+            acc_nx += tl.sum(-d_h * ax, axis=0)
+            acc_ny += tl.sum(-d_h * ay, axis=0)
+            acc_nz += tl.sum(-d_h * az, axis=0)
+
+            # D = -2 * inv4pi * atan2(num, den)
+            d_atan = -two * inv4pi * d_D
+            r2 = num * num + den * den
+            inv_r2 = tl.where(r2 > zero, one / tl.where(r2 > zero, r2, one), zero)
+            d_num = d_atan * den * inv_r2
+            d_den = -d_atan * num * inv_r2
+
+            dax += d_num * bcx; day += d_num * bcy; daz += d_num * bcz
+            dbx += d_num * (cy * az - cz * ay)
+            dby += d_num * (cz * ax - cx * az)
+            dbz += d_num * (cx * ay - cy * ax)
+            dcx += d_num * (ay * bz - az * by)
+            dcy += d_num * (az * bx - ax * bz)
+            dcz += d_num * (ax * by - ay * bx)
+
+            dL0 += d_den * (L1 * L2 + bc)
+            dL1 += d_den * (L0 * L2 + ca)
+            dL2 += d_den * (L0 * L1 + ab)
+            dab = d_den * L2
+            dbc = d_den * L0
+            dca = d_den * L1
+            dax += dab * bx + dca * cx
+            day += dab * by + dca * cy
+            daz += dab * bz + dca * cz
+            dbx += dab * ax + dbc * cx
+            dby += dab * ay + dbc * cy
+            dbz += dab * az + dbc * cz
+            dcx += dbc * bx + dca * ax
+            dcy += dbc * by + dca * ay
+            dcz += dbc * bz + dca * az
+
+            # L0, L1, L2 norms
+            s0 = dL0 / tl.where(L0 > zero, L0, one)
+            s1 = dL1 / tl.where(L1 > zero, L1, one)
+            s2 = dL2 / tl.where(L2 > zero, L2, one)
+            dax += s0 * ax; day += s0 * ay; daz += s0 * az
+            dbx += s1 * bx; dby += s1 * by; dbz += s1 * bz
+            dcx += s2 * cx; dcy += s2 * cy; dcz += s2 * cz
+
+            # Target point p = t_k - r_k (no centroid term)
+            dpx = tl.sum(-(dax + dbx + dcx), axis=1)
+            dpy = tl.sum(-(day + dby + dcy), axis=1)
+            dpz = tl.sum(-(daz + dbz + dcz), axis=1)
+            tl.atomic_add(d_pts_ptr + qbase + 0, dpx, mask=mask_f)
+            tl.atomic_add(d_pts_ptr + qbase + 1, dpy, mask=mask_f)
+            tl.atomic_add(d_pts_ptr + qbase + 2, dpz, mask=mask_f)
+
+            acc_t0x += tl.sum(dax, axis=0)
+            acc_t0y += tl.sum(day, axis=0)
+            acc_t0z += tl.sum(daz, axis=0)
+            acc_t1x += tl.sum(dbx, axis=0)
+            acc_t1y += tl.sum(dby, axis=0)
+            acc_t1z += tl.sum(dbz, axis=0)
+            acc_t2x += tl.sum(dcx, axis=0)
+            acc_t2y += tl.sum(dcy, axis=0)
+            acc_t2z += tl.sum(dcz, axis=0)
+
+        sbase = offs_s * 24
+        tl.atomic_add(d_src_ptr + sbase + 0, acc_t0x, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 1, acc_t0y, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 2, acc_t0z, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 3, acc_t1x, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 4, acc_t1y, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 5, acc_t1z, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 6, acc_t2x, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 7, acc_t2y, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 8, acc_t2z, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 9, acc_nx, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 10, acc_ny, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 11, acc_nz, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 12, acc_ll0, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 13, acc_ll1, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 14, acc_ll2, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 15, acc_o0x, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 16, acc_o0y, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 17, acc_o0z, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 18, acc_o1x, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 19, acc_o1y, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 20, acc_o1z, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 21, acc_o2x, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 22, acc_o2y, mask=mask_s)
+        tl.atomic_add(d_src_ptr + sbase + 23, acc_o2z, mask=mask_s)
+
+        # Accumulate d_sig[s, g] = sum_{f, c} Gw_c[f, s] * mg[td[f, c], g]
+        Gw0_t = tl.trans(Gw0)
+        Gw1_t = tl.trans(Gw1)
+        Gw2_t = tl.trans(Gw2)
+        for g0 in range(0, ncols, BLOCK_G):
+            offs_g = g0 + tl.arange(0, BLOCK_G)
+            mask_g = offs_g < ncols
+            mask_fg = mask_f[:, None] & mask_g[None, :]
+            mask_sg = mask_s[:, None] & mask_g[None, :]
+            gw0 = tl.load(mat_grad_ptr + td0 + offs_g[None, :], mask=mask_fg, other=0.0)
+            gw1 = tl.load(mat_grad_ptr + td1 + offs_g[None, :], mask=mask_fg, other=0.0)
+            gw2 = tl.load(mat_grad_ptr + td2 + offs_g[None, :], mask=mask_fg, other=0.0)
+            ds_tile = (
+                tl.dot(Gw0_t, gw0, input_precision="ieee")
+                + tl.dot(Gw1_t, gw1, input_precision="ieee")
+                + tl.dot(Gw2_t, gw2, input_precision="ieee")
+            )
+            tl.atomic_add(d_sig_ptr + offs_s[:, None] * ncols + offs_g[None, :], ds_tile, mask=mask_sg)
+
+
 def _pack_source_invariants(tri, normal, G, ctr, ll, out):
     return (
         tri[:, 0].contiguous(),
@@ -1162,6 +1498,59 @@ def triton_weak_doublet_bwd(
         d_src[:, 12:15],
         d_src[:, 24:27],
         d_src[:, 27:36].reshape(S, 3, 3),
+        d_pts,
+        d_wts,
+    )
+
+
+def triton_weak_source_bwd(
+    inv, sigma_mat, points, test_weights, target_dofs, matrix_grad, *,
+    self_faces=True, target_face_offset=0,
+):
+    """Fused FP64 Triton backward VJP for weak single-layer source operator W_soft."""
+    tri, normal, G, ctr, ll, out = inv
+    nf, n_quad = int(points.shape[0]), int(points.shape[1])
+    S = int(tri.shape[0])
+    ncols = int(sigma_mat.shape[1])
+    d_pts = points.new_zeros((nf, n_quad, 3))
+    d_wts = test_weights.new_zeros((nf, n_quad, 3))
+    d_src = tri.new_zeros((S, 24))
+    d_sig = sigma_mat.new_zeros((S, ncols))
+    if nf == 0 or S == 0 or ncols == 0:
+        return (
+            d_src[:, 0:9].reshape(S, 3, 3),
+            d_src[:, 9:12],
+            d_src[:, 12:15],
+            d_src[:, 15:24].reshape(S, 3, 3),
+            d_sig,
+            d_pts,
+            d_wts,
+        )
+    t0, t1, t2, n_c, _ctr_c, _G_c, ll_c, out_c = _pack_source_invariants(
+        tri, normal, G, ctr, ll, out
+    )
+    pts_c = points.contiguous()
+    wts_c = test_weights.contiguous()
+    td_c = target_dofs.reshape(nf, 3).contiguous()
+    mg_c = matrix_grad.contiguous()
+    sig_c = sigma_mat.contiguous()
+    BLOCK_F, BLOCK_S, BLOCK_G = 16, 32, 32
+    grid = (triton.cdiv(nf, BLOCK_F), triton.cdiv(S, BLOCK_S))
+    _weak_source_bwd_kernel[grid](
+        pts_c, wts_c, td_c,
+        t0, t1, t2, n_c, ll_c, out_c,
+        mg_c, sig_c,
+        d_pts, d_wts, d_src, d_sig,
+        nf, S, ncols, int(target_face_offset),
+        N_QUAD=n_quad, SELF_FACES=bool(self_faces),
+        BLOCK_F=BLOCK_F, BLOCK_S=BLOCK_S, BLOCK_G=BLOCK_G,
+    )
+    return (
+        d_src[:, 0:9].reshape(S, 3, 3),
+        d_src[:, 9:12],
+        d_src[:, 12:15],
+        d_src[:, 15:24].reshape(S, 3, 3),
+        d_sig,
         d_pts,
         d_wts,
     )
