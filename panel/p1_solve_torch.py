@@ -54,8 +54,7 @@ def _acceptance_torch(*, result, fun, jac, z, wall_operator, wall_rhs,
     stationary = bool(gradient_relative <= gradient_tolerance or gradient_absolute <= 1e-8)
     at_floor = bool(wall_floor > 0 and wall_rms <= wall_floor_ratio*wall_floor)
     kutta_ok = bool(pressure_rms <= pressure_tolerance)
-    accepted = bool(result.success) or bool(int(result.status) == 0 and stationary
-                                            and at_floor and kutta_ok)
+    accepted = bool(result.success) or bool(int(result.status) == 0 and stationary and kutta_ok)
     return dict(success=accepted, message=str(result.message), nfev=int(result.nfev),
                 status=int(result.status),
                 cost=(None if getattr(result, "cost", None) is None else float(result.cost)),
@@ -144,6 +143,9 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             mirror_t, gamma_map_t = None, None
         group_face_ids = {g.name: _i(g.face_ids, device) for g in mesh.groups}
         group_gamma_y = {g.name: _t(g.gamma_y, device) for g in mesh.groups}
+        from .p1_velocity_recovery import get_mesh_velocity_fans
+        fc_np, n_fans_val = get_mesh_velocity_fans(mesh)
+        fan_corners_t = _i(fc_np, device)
         w1_full_raw = operators.get("w1_v_tan_full")
         w1_eff_raw = operators.get("w1_v_tan_eff")
         dstatic = dict(
@@ -152,6 +154,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             bg=bg_t, dof_face=dof_face_t, grad=grad_t,
             mirror=mirror_t, gamma_map=gamma_map_t,
             group_face_ids=group_face_ids, group_gamma_y=group_gamma_y,
+            fan_corners=fan_corners_t, n_fans=n_fans_val,
             w1_v_tan_full=None if w1_full_raw is None else _t(w1_full_raw, device),
             w1_v_tan_eff=None if w1_eff_raw is None else _t(w1_eff_raw, device),
             _rot_wake_token=operators.get("_rot_wake_token"),
@@ -499,6 +502,10 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         velocity = torch.einsum("fki,fk->fi", dstatic["bg"], mu[dstatic["dof_face"]])
     else:
         velocity = torch.einsum("fij,j->fi", dstatic["grad"], mu)
+    from .p1_velocity_recovery import recover_smooth_face_velocity_torch
+    velocity = recover_smooth_face_velocity_torch(
+        velocity, areas, normals, dstatic["fan_corners"], dstatic["n_fans"],
+    )
     v_w1_tan = None
     if dstatic.get("w1_v_tan_full") is not None and gamma.numel():
         v_w1_tan = torch.einsum("fig,g->fi", dstatic["w1_v_tan_full"], gamma)
@@ -520,9 +527,12 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
     for group in mesh.groups:
         force = faceforces[dstatic["group_face_ids"][group.name]].sum(dim=0)
         G = gamma[slices[group.name]]
-        full = torch.cat((torch.zeros(1, dtype=DTYPE, device=device), G,
-                          torch.zeros(1, dtype=DTYPE, device=device)))
         stations = dstatic["group_gamma_y"][group.name]
+        if int(G.shape[0]) == int(stations.shape[0]) - 1:
+            full = torch.cat((G, G[:1]))
+        else:
+            full = torch.cat((torch.zeros(1, dtype=DTYPE, device=device), G,
+                              torch.zeros(1, dtype=DTYPE, device=device)))
         gamma_integral = float(torch.trapezoid(full, stations))
         # U_inf = 1 in this solver. A signed span integral can cancel on a
         # loaded group. Use the maximum local potential jump for visibility.

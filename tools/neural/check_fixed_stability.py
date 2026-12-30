@@ -225,8 +225,8 @@ def _run(job):
             name: dict(calls=nc, inclusive_s=ct, self_s=tt)
             for (_, _, name), (_, nc, tt, ct, _) in pstats.Stats(profile).stats.items()
             if name in ("mesh_exposed_skin", "candidate_mesh", "geometry_audit",
-                        "_deflect_wake_clear_of_walls", "solve_exact_panel_outlet",
-                        "_drape_wake_outside_walls", "classify_swept_wall")}
+                        "solve_exact_panel_outlet",
+                        "classify_swept_wall")}
     result["elapsed_s"] = time.perf_counter() - start
     return result
 

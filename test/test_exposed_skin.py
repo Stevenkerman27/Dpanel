@@ -270,7 +270,8 @@ def test_enclosed_cavity_mask_filters_internal_duct_nozzle_but_keeps_wings():
 
 
 def test_conformal_le_refinement_preserves_topology_and_refines_wing_nose():
-    from panel.skin_mesh import remesh_skin, topology
+    from panel.contour_skin import mesh_contour_skin
+    from panel.skin_mesh import topology
     from panel.universal_mesher import LoftedSolid3D
 
     angles = np.linspace(0.0, 2.0 * np.pi, 24, endpoint=False)
@@ -292,12 +293,12 @@ def test_conformal_le_refinement_preserves_topology_and_refines_wing_nose():
         w_secs.append(np.column_stack([x_le + yu * c_loc, np.full_like(yu, yv), zu * c_loc]))
     wing_solid = LoftedSolid3D(tuple(w_secs))
 
-    # Construct unlabeled triangle skin and test remesh_skin's conformal LE refinement directly.
+    # Construct unlabeled triangle skin and verify native Gmsh contour metric mesher directly.
     wx_full, wf_full = exposed_skin(Geometry3D((fuse_solid, wing_solid)))
     sig_in, _, coh_in = topology(wx_full, wf_full)
     assert coh_in
-    p_out, g_out, meta = remesh_skin(wx_full, wf_full, 1400, sig_in, base_target=1800)
-    assert meta["method"] == "skin_conformal_le", f"Expected skin_conformal_le, got {meta['method']} (rejected={meta.get('rejected_passes')})"
+    p_out, g_out, meta = mesh_contour_skin(wx_full, wf_full, target_faces=1400, return_meta=True)
+    assert meta["method"] == "gmsh_contour_metric", f"Expected gmsh_contour_metric, got {meta['method']} (rejected={meta.get('rejected_passes')})"
     assert meta["watertight"] is True
     sig_out, _, coh_out = topology(p_out, g_out)
     assert coh_out and sig_out == sig_in

@@ -145,7 +145,7 @@ def test_non_colliding_high_tail_matches_deflect_bit_for_bit():
     hx, hf = _half_from_full(xyz_full, faces_full)
 
     m_w1 = build_panel_mesh(hx, hf, ref_area=4.4, ref_chord=1.0, wake_panels=4, wake_collision_mode="soft_core_w1")
-    m_def = build_panel_mesh(hx, hf, ref_area=4.4, ref_chord=1.0, wake_panels=4, wake_collision_mode="deflect")
+    m_def = build_panel_mesh(hx, hf, ref_area=4.4, ref_chord=1.0, wake_panels=4, wake_collision_mode="straight")
     part = get_w1_partition(m_w1)
     assert part is not None and part.n_soft_faces == 0
     for g in m_w1.groups:
@@ -365,7 +365,7 @@ def test_w1_tandem_downwash_and_v5_wake_signal_preserved():
     hxc, hfc = _half_from_full(*_closed_tandem_full(dz_rear=0.40))
     mc_w1 = build_panel_mesh(hxc, hfc, ref_area=4.4, ref_chord=1.0, wake_panels=4, wake_collision_mode="soft_core_w1")
     assert float(mc_w1.w1_partition.w_hit.max()) == 0.0
-    mc_full = replace(restore_multirow_wake_for_free_wake(mc_w1), wake_collision_mode="straight_analytic", w1_partition=None)
+    mc_full = replace(restore_multirow_wake_for_free_wake(mc_w1), wake_collision_mode="straight", w1_partition=None)
     _, st_cw1, _, out_cw1 = solve_exact_panel_outlet(mc_w1, 5.0, wake_mode="fixed")
     _, st_cf, _, out_cf = solve_exact_panel_outlet(mc_full, 5.0, wake_mode="fixed")
     assert abs(st_cw1["CL"] - st_cf["CL"]) < 1e-12
@@ -402,5 +402,83 @@ def test_outboard_split_wing_never_routes_root_bridge_over_inner_wing():
             for fst, ln in (g.wall_contact_intervals or ()):
                 b_pts = att[fst : fst + ln + 1]
                 assert not (float(b_pts[:, 1].min()) < -0.5 and float(b_pts[:, 1].max()) > 0.5)
+
+
+def test_podded_annular_nacelle_periodic_ring_wake():
+    """Closed off-center annular nacelle produces a periodic ring W1 wake matching full-model symmetry."""
+    from panel.neural.exact_bridge import compact_surface_mesh
+
+    # Half-model main wing (y >= 0)
+    w = make_wing(chord_panels=4, span_panels=6, span=3.2, chord=1.0, thickness=0.12)
+    hx_w, hf_w = _half_from_full(w.xyz, w.faces)
+
+    # Watertight revolved NACA-0012 annular duct/nacelle centered at (0.35, 0.85, -0.35)
+    n_c = 10  # airfoil stations around closed section (sharp TE)
+    n_th = 16  # azimuthal stations around +x axis
+    chord_n = 0.55
+    r_mean = 0.18
+    yc_n, zc_n, x0_n = 0.85, -0.35, 0.05
+    tc_n = 0.14
+    beta = np.linspace(0.0, np.pi, n_c // 2 + 1)
+    u = 0.5 * (1.0 - np.cos(beta))
+    yt = 5.0 * tc_n * (0.2969 * np.sqrt(u) - 0.1260 * u - 0.3516 * u**2 + 0.2843 * u**3 - 0.1036 * u**4)
+    # Closed sharp-TE profile starting at TE -> upper -> LE -> lower (excluding duplicate TE)
+    x_prof = np.concatenate((u[::-1], u[1:-1])) * chord_n + x0_n
+    r_prof = r_mean + np.concatenate((yt[::-1], -yt[1:-1])) * chord_n
+    n_p = len(x_prof)
+    thetas = np.linspace(0.0, 2.0 * np.pi, n_th, endpoint=False)
+    nac_xyz = np.array([
+        [x_prof[ip], yc_n + r_prof[ip] * np.cos(th), zc_n + r_prof[ip] * np.sin(th)]
+        for th in thetas for ip in range(n_p)
+    ], dtype=np.float64)
+    nac_faces = []
+    for it in range(n_th):
+        it2 = (it + 1) % n_th
+        for ip in range(n_p):
+            ip2 = (ip + 1) % n_p
+            a = it * n_p + ip
+            b = it * n_p + ip2
+            c = it2 * n_p + ip2
+            d = it2 * n_p + ip
+            nac_faces.append([a, b, c])
+            nac_faces.append([a, c, d])
+    nac_faces = np.asarray(nac_faces, dtype=np.int64)
+    # Ensure outward normals (positive signed volume)
+    tri_n = nac_xyz[nac_faces]
+    vol_n = float(np.sum(np.einsum("ij,ij->i", tri_n[:, 0], np.cross(tri_n[:, 1], tri_n[:, 2]))) / 6.0)
+    if vol_n < 0.0:
+        nac_faces = nac_faces[:, ::-1]
+
+    hx_comb, hf_comb, _ = compact_surface_mesh(
+        np.vstack((hx_w, nac_xyz)),
+        np.vstack((hf_w, nac_faces + len(hx_w))),
+    )
+    # Build full mirrored geometry for half-vs-full symmetry check
+    other = np.flatnonzero(np.abs(hx_comb[:, 1]) > 1e-10)
+    idx_map = np.full(len(hx_comb), -1, dtype=np.int64)
+    idx_map[other] = np.arange(len(other), dtype=np.int64) + len(hx_comb)
+    on_sym = idx_map < 0
+    idx_map[on_sym] = np.flatnonzero(on_sym)
+    x_full = np.vstack((hx_comb, hx_comb[other] * np.array([1.0, -1.0, 1.0])))
+    f_full = np.vstack((hf_comb, idx_map[hf_comb[:, ::-1]]))
+
+    m_half = build_panel_mesh(hx_comb, hf_comb, ref_area=3.2, ref_chord=1.0, symmetry=True, wake_panels=3, wake_collision_mode="soft_core_w1")
+    m_full = build_panel_mesh(x_full, f_full, ref_area=3.2, ref_chord=1.0, symmetry=False, wake_panels=3, wake_collision_mode="soft_core_w1")
+
+    periodic_groups = [g for g in m_half.groups if len(g.gamma_y) == g.gamma_hat.shape[1] + 1]
+    assert len(periodic_groups) >= 1, f"Expected closed periodic ring wake for annular nacelle, got groups={[ (g.name, len(g.gamma_y), g.gamma_hat.shape[1]) for g in m_half.groups ]}"
+
+    for mach in (0.0, 0.5):
+        _, st_h, _, out_h = solve_exact_panel_outlet(m_half, 4.0, mach=mach, wake_mode="fixed")
+        _, st_f, _, _ = solve_exact_panel_outlet(m_full, 4.0, mach=mach, wake_mode="fixed")
+        ok_h, status_h, _ = panel_state_acceptance(st_h, "fixed")
+        ok_f, status_f, _ = panel_state_acceptance(st_f, "fixed")
+        assert ok_h, f"Half annular nacelle solve failed at M={mach}: {status_h}"
+        assert ok_f, f"Full annular nacelle solve failed at M={mach}: {status_f}"
+        cp_h = out_h.cp[0].numpy()
+        assert np.isfinite(cp_h).all() and float(np.max(np.abs(cp_h))) < 10.0
+        assert abs(float(st_h["CL"]) - float(st_f["CL"])) < 1e-6, (
+            f"Half vs full CL mismatch at M={mach}: half={st_h['CL']:.8f}, full={st_f['CL']:.8f}"
+        )
 
 

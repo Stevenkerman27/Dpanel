@@ -176,7 +176,6 @@ def _run(task):
     name, case, target, stage_limit, device, sampling, inspection_dir, diagnose_wall, *options = task
     angle, diagnose_wake, compare_bridge, alpha, compare_extension = options or (180., False, False, 6., False)
     original_audit = contact.geometry_audit
-    original_deflect = wake._deflect_wake_clear_of_walls
     report = dict(geometry=name, target_faces=target, feature_angle_deg=angle)
     wake_report = report
     if case is not None:
@@ -211,15 +210,6 @@ def _run(task):
                     len(hits['pre_existing_pairs']) + len(hits['violations'])
                     < hits['pre_existing'] + hits['violations_count'])
         return audit
-
-    def trace_deflect(mesh, chord, **options):
-        start = perf_counter()
-        repaired, audit = original_deflect(mesh, chord, **options)
-        wake_report['deflection'] = dict(seconds=perf_counter()-start, reason=audit['reason'],
-                                         max_shift_over_chord=max((float(np.max(np.linalg.norm(
-                                             a.wake_xyz-b.wake_xyz, axis=1)))/chord
-                                             for a, b in zip(mesh.groups, repaired.groups, strict=True)), default=0.))
-        return repaired, audit
 
     stage = 'source'
     try:
@@ -278,7 +268,7 @@ def _run(task):
         def build():
             return build_panel_mesh(x, f, symmetry=True, **ref, component_id=meta['face_component_id'])
 
-        with patch.object(wake, '_deflect_wake_clear_of_walls', trace_deflect), patch.object(contact, 'geometry_audit', trace_audit):
+        with patch.object(contact, 'geometry_audit', trace_audit):
             pm = build()
         report.update(wake_s=perf_counter()-start, groups=_wake_attachment_report(pm, src))
 
@@ -289,8 +279,7 @@ def _run(task):
             wake_report = report['no_root_bridge'] = {}
             start = perf_counter()
             try:
-                with (patch.object(wake, '_deflect_wake_clear_of_walls', trace_deflect),
-                      patch.object(contact, 'geometry_audit', trace_audit),
+                with (patch.object(contact, 'geometry_audit', trace_audit),
                       patch.object(exact_bridge, 'candidate_mesh',
                                    lambda *a, **kw: original_candidate(*a, **kw, continuous_root=False))):
                     alt = build()

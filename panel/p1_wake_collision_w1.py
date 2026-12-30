@@ -195,12 +195,12 @@ def extrude_w1_collar_strands(mesh, *, wake_panels: int | None = None):
         mesh = prepare_w1_fixed_wake(mesh)
         part = get_w1_partition(mesh)
     if part is None:
-        return replace(mesh, wake_collision_mode="deflect", w1_partition=None)
+        return replace(mesh, wake_collision_mode="straight", w1_partition=None)
 
     default_wp = int(part.orig_wake_panels) if int(part.orig_wake_panels) >= 2 else 6
     wp = max(int(wake_panels if wake_panels is not None else default_wp), 2)
     if len(part.orig_wake_end_x) != len(mesh.groups):
-        return replace(mesh, wake_collision_mode="deflect", w1_partition=None)
+        return replace(mesh, wake_collision_mode="straight", w1_partition=None)
 
     rebuilt_groups = []
     for gi, g in enumerate(mesh.groups):
@@ -230,9 +230,12 @@ def extrude_w1_collar_strands(mesh, *, wake_panels: int | None = None):
         mst = None if g.material_station is None else np.tile(np.asarray(g.material_station[r0], dtype=np.float64), wp + 1)
 
         node_grid = np.arange((wp + 1) * n_cols, dtype=np.int64).reshape(wp + 1, n_cols)
-        a_r, b_r = node_grid[:-1], node_grid[1:]
+        is_periodic = (n_cols >= 3 and len(g.wake_faces) == 2 * (len(grid) - 1) * n_cols)
+        n_strips_r = n_cols if is_periodic else (n_cols - 1)
+        ng_wrap = np.column_stack((node_grid, node_grid[:, :1])) if is_periodic else node_grid
+        a_r, b_r = ng_wrap[:-1], ng_wrap[1:]
         qa, qb, qc, qd = a_r[:, :-1], b_r[:, :-1], b_r[:, 1:], a_r[:, 1:]
-        ubd_mat = np.broadcast_to(np.asarray(use_bd_0, dtype=bool)[None, :], (wp, n_cols - 1))
+        ubd_mat = np.broadcast_to(np.asarray(use_bd_0, dtype=bool)[None, :], (wp, n_strips_r))
         f1 = np.where(ubd_mat[:, :, None], np.stack((qa, qb, qd), -1), np.stack((qa, qb, qc), -1))
         f2 = np.where(ubd_mat[:, :, None], np.stack((qb, qc, qd), -1), np.stack((qa, qc, qd), -1))
         w_faces = np.stack((f1.reshape(-1, 3), f2.reshape(-1, 3)), axis=1).reshape(-1, 3)
@@ -248,7 +251,7 @@ def extrude_w1_collar_strands(mesh, *, wake_panels: int | None = None):
                 wake_attachment_nodes=np.arange(n_cols, dtype=np.int64),
             )
         )
-    return replace(mesh, groups=tuple(rebuilt_groups), wake_collision_mode="deflect", w1_partition=None)
+    return replace(mesh, groups=tuple(rebuilt_groups), wake_collision_mode="straight", w1_partition=None)
 
 
 def restore_multirow_wake_for_free_wake(mesh):
@@ -260,7 +263,7 @@ def restore_multirow_wake_for_free_wake(mesh):
         return mesh
     wp = int(part.orig_wake_panels)
     if wp <= 1 or len(part.orig_wake_end_x) != len(mesh.groups):
-        return replace(mesh, wake_collision_mode="deflect", w1_partition=None)
+        return replace(mesh, wake_collision_mode="straight", w1_partition=None)
 
     rebuilt_groups = []
     for gi, g in enumerate(mesh.groups):
@@ -287,9 +290,12 @@ def restore_multirow_wake_for_free_wake(mesh):
         mst = None if g.material_station is None else np.tile(np.asarray(g.material_station[r0], dtype=np.float64), wp + 1)
 
         node_grid = np.arange((wp + 1) * n_cols, dtype=np.int64).reshape(wp + 1, n_cols)
-        a_r, b_r = node_grid[:-1], node_grid[1:]
+        is_periodic = (n_cols >= 3 and len(g.wake_faces) == 2 * (len(grid) - 1) * n_cols)
+        n_strips_r = n_cols if is_periodic else (n_cols - 1)
+        ng_wrap = np.column_stack((node_grid, node_grid[:, :1])) if is_periodic else node_grid
+        a_r, b_r = ng_wrap[:-1], ng_wrap[1:]
         qa, qb, qc, qd = a_r[:, :-1], b_r[:, :-1], b_r[:, 1:], a_r[:, 1:]
-        ubd_mat = np.broadcast_to(np.asarray(use_bd_0, dtype=bool)[None, :], (wp, n_cols - 1))
+        ubd_mat = np.broadcast_to(np.asarray(use_bd_0, dtype=bool)[None, :], (wp, n_strips_r))
         f1 = np.where(ubd_mat[:, :, None], np.stack((qa, qb, qd), -1), np.stack((qa, qb, qc), -1))
         f2 = np.where(ubd_mat[:, :, None], np.stack((qb, qc, qd), -1), np.stack((qa, qc, qd), -1))
         w_faces = np.stack((f1.reshape(-1, 3), f2.reshape(-1, 3)), axis=1).reshape(-1, 3)
@@ -305,7 +311,7 @@ def restore_multirow_wake_for_free_wake(mesh):
                 wake_attachment_nodes=np.arange(n_cols, dtype=np.int64),
             )
         )
-    return replace(mesh, groups=tuple(rebuilt_groups), wake_collision_mode="deflect", w1_partition=None)
+    return replace(mesh, groups=tuple(rebuilt_groups), wake_collision_mode="straight", w1_partition=None)
 
 
 def prepare_w1_fixed_wake(
@@ -393,12 +399,14 @@ def prepare_w1_fixed_wake(
         mst_in = None if g.material_station is None else np.asarray(g.material_station, dtype=np.float64)
         n_rows, n_cols = grid.shape
         max_orig_wp = max(max_orig_wp, n_rows - 1)
+        is_periodic = (n_cols >= 3 and len(w_faces_in) == 2 * (n_rows - 1) * n_cols)
+        n_strips = n_cols if is_periodic else (n_cols - 1)
 
         r0 = grid[0]
         p0 = w_xyz_in[r0].copy()
         p_end = w_xyz_in[grid[-1]].copy()
         orig_len = np.maximum(p_end[:, 0] - p0[:, 0], 0.5 * c_num)
-        old_use_bd = w_faces_in.reshape(n_rows - 1, n_cols - 1, 2, 3)[0, :, 0, 2] == r0[1:]
+        old_use_bd = w_faces_in.reshape(n_rows - 1, n_strips, 2, 3)[0, :, 0, 2] == (np.roll(r0, -1) if is_periodic else r0[1:])
         orig_end_list.append(p_end[:, 0].copy())
         orig_ubd_list.append(old_use_bd.copy())
 
@@ -513,11 +521,17 @@ def prepare_w1_fixed_wake(
                 p1 = 0.5 * (p1 + p1[::-1] * np.array([1.0, -1.0, 1.0]))
                 p1[np.abs(p0[:, 1]) <= tol_sym, 1] = 0.0
 
-        # Construct the 1-row near-TE resolved collar group (2 * n_cols nodes, 2 * (n_cols - 1) faces).
-        qa = np.arange(0, n_cols - 1, dtype=np.int64)
-        qb = np.arange(n_cols, 2 * n_cols - 1, dtype=np.int64)
-        qc = np.arange(n_cols + 1, 2 * n_cols, dtype=np.int64)
-        qd = np.arange(1, n_cols, dtype=np.int64)
+        # Construct the 1-row near-TE resolved collar group (2 * n_cols nodes, 2 * n_strips faces).
+        if is_periodic:
+            qa = np.arange(0, n_cols, dtype=np.int64)
+            qb = np.arange(n_cols, 2 * n_cols, dtype=np.int64)
+            qc = n_cols + np.roll(qa, -1)
+            qd = np.roll(qa, -1)
+        else:
+            qa = np.arange(0, n_cols - 1, dtype=np.int64)
+            qb = np.arange(n_cols, 2 * n_cols - 1, dtype=np.int64)
+            qc = np.arange(n_cols + 1, 2 * n_cols, dtype=np.int64)
+            qd = np.arange(1, n_cols, dtype=np.int64)
         f1 = np.where(old_use_bd[:, None], np.stack((qa, qb, qd), -1), np.stack((qa, qb, qc), -1))
         f2 = np.where(old_use_bd[:, None], np.stack((qb, qc, qd), -1), np.stack((qa, qc, qd), -1))
         w_faces_1 = np.stack((f1, f2), axis=1).reshape(-1, 3)
@@ -545,8 +559,11 @@ def prepare_w1_fixed_wake(
         if att_f_1r:
             att_arr[list(att_f_1r)] = True
 
-        n_strips = n_cols - 1
-        mids = 0.5 * (p1[:-1] + p1[1:])
+        p1_b = np.roll(p1, -1, axis=0) if is_periodic else p1[1:]
+        p1_a = p1 if is_periodic else p1[:-1]
+        p_end_b = np.roll(p_end, -1, axis=0) if is_periodic else p_end[1:]
+        p_end_a = p_end if is_periodic else p_end[:-1]
+        mids = 0.5 * (p1_a + p1_b)
         s_max_probe = max(6.0 * c_num, float(np.max(orig_len)))
         s_probes = np.geomspace(0.05 * c_num, s_max_probe, 18)
         probe_pts = mids[:, None, :] + s_probes[None, :, None] * np.array([[[1.0, 0.0, 0.0]]])
@@ -566,7 +583,7 @@ def prepare_w1_fixed_wake(
         wn_pr = np.abs(_solid_angle_winding_number(flat_pr, wall_x, wall_f)).reshape(n_strips, len(s_probes)).max(axis=1)
         min_d_strip = np.where(wn_pr > 0.22, 0.0, min_d_strip)
 
-        if is_span_mirror:
+        if is_span_mirror and not is_periodic:
             min_d_strip = np.minimum(min_d_strip, min_d_strip[::-1])
 
         r_in = float(r_inner_ratio) * c_num
@@ -576,25 +593,31 @@ def prepare_w1_fixed_wake(
 
         r_sh = float(r_shield_ratio) * c_num
         hit_g = np.exp(-((min_d_strip / max(r_sh, 1e-9)) ** 2))
-        strip_sub_r = 0.25 * np.linalg.norm(p1[1:] - p1[:-1], axis=1) / c_num
+        strip_sub_r = 0.25 * np.linalg.norm(p1_b - p1_a, axis=1) / c_num
         sig_far_r = np.maximum(float(core_ratio) + float(hit_core_ratio) * hit_g, 0.75 * strip_sub_r)
-        sig_node_r = np.empty(n_cols, dtype=np.float64)
-        sig_node_r[0] = sig_far_r[0]
-        sig_node_r[-1] = sig_far_r[-1]
-        if n_cols > 2:
-            sig_node_r[1:-1] = 0.5 * (sig_far_r[:-1] + sig_far_r[1:])
+        if is_periodic:
+            sig_node_a_r = 0.5 * (sig_far_r + np.roll(sig_far_r, 1))
+            sig_node_b_r = 0.5 * (sig_far_r + np.roll(sig_far_r, -1))
+        else:
+            sig_node_r = np.empty(n_cols, dtype=np.float64)
+            sig_node_r[0] = sig_far_r[0]
+            sig_node_r[-1] = sig_far_r[-1]
+            if n_cols > 2:
+                sig_node_r[1:-1] = 0.5 * (sig_far_r[:-1] + sig_far_r[1:])
+            sig_node_a_r = sig_node_r[:-1]
+            sig_node_b_r = sig_node_r[1:]
         s_buf_r = np.minimum(0.18, 0.45 * np.maximum(min_d_strip / c_num, 0.02))
         sig_j_r = np.full(n_strips, 2e-4, dtype=np.float64)
 
         far_dx_g = np.maximum(
-            0.5 * ((p_end[:-1, 0] - p1[:-1, 0]) + (p_end[1:, 0] - p1[1:, 0])),
+            0.5 * ((p_end_a[:, 0] - p1_a[:, 0]) + (p_end_b[:, 0] - p1_b[:, 0])),
             0.25 * c_num,
         )
-        if is_span_mirror:
+        if is_span_mirror and not is_periodic:
             far_dx_g = 0.5 * (far_dx_g + far_dx_g[::-1])
 
-        p1a_ids = wake_node_offset + np.arange(n_cols, 2 * n_cols - 1, dtype=np.int64)
-        p1b_ids = wake_node_offset + np.arange(n_cols + 1, 2 * n_cols, dtype=np.int64)
+        p1a_ids = wake_node_offset + qb
+        p1b_ids = wake_node_offset + qc
         wake_node_offset += 2 * n_cols
 
         p1a_list.append(p1a_ids)
@@ -604,8 +627,8 @@ def prepare_w1_fixed_wake(
         wh_list.append(w_hit)
         sj_list.append(sig_j_r)
         sb_list.append(s_buf_r)
-        sna_list.append(sig_node_r[:-1])
-        snb_list.append(sig_node_r[1:])
+        sna_list.append(sig_node_a_r)
+        snb_list.append(sig_node_b_r)
         sf_list.append(sig_far_r)
         g_strip_counts.append(n_strips)
         g_soft_counts.append(2 * int(np.count_nonzero(w_hit > 1e-12)))

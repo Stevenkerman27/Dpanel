@@ -427,621 +427,6 @@ def _edge_matches_declared_te(pa, pb, seg_data, te_tol, min_align=0.62):
     return bool(np.any(ok))
 
 
-def _deflect_wake_clear_of_walls(mesh, reference_chord, *, allow_inter_group_crossing=False):
-    """Smoothly deflect offending downstream wake columns clear of exact reported wall/wake contacts."""
-    from .p1_filament_free_wake import structured_wake
-    from .p1_geometry_contact import GeometryGates, geometry_audit, wake_wall_attachments
-    from .p1_steady_free_wake import prepare_wake_material, with_wake_xyz
-    from .p1_symmetry import mirror_indices
-
-    gates = GeometryGates(max_step_fraction=float("inf"), max_area_ratio=float("inf"))
-    tol_att = gates.tolerance_fraction * reference_chord
-    declared = wake_wall_attachments(mesh, tol_att)
-    tris = mesh.xyz[mesh.faces]
-    f_av = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-    f_dbl_area = np.linalg.norm(f_av, axis=1)
-    f_normals = f_av / np.maximum(f_dbl_area[:, None], 1e-18)
-    f_areas = 0.5 * f_dbl_area
-    f_ctrs = tris.mean(axis=1)
-    f_bb_min = tris.min(axis=1)
-    f_bb_max = tris.max(axis=1)
-    clear_dist = max(0.08 * reference_chord, 4.0 * tol_att)
-
-    targets = {g.name: g.wake_xyz.copy() for g in mesh.groups}
-    w_mirror = None
-    g_names = [g.name for g in mesh.groups]
-    g_splits = np.cumsum([len(targets[nm]) for nm in g_names])[:-1]
-    if mesh.symmetry and g_names:
-        try:
-            w_mirror = mirror_indices(np.vstack([targets[nm] for nm in g_names]), 1e-7 * reference_chord)
-        except ValueError:
-            w_mirror = None
-
-    def _symmetrize_targets() -> None:
-        if w_mirror is None:
-            return
-        stacked = np.vstack([targets[nm] for nm in g_names])
-        stacked = 0.5 * (stacked + stacked[w_mirror] * np.array([1.0, -1.0, 1.0]))
-        stacked[np.abs(stacked[:, 1]) <= 1e-12 * reference_chord, 1] = 0.0
-        for nm, chunk in zip(g_names, np.split(stacked, g_splits)):
-            g_obj = next(gg for gg in mesh.groups if gg.name == nm)
-            att = g_obj.wake_attachment_nodes
-            chunk[att] = g_obj.wake_xyz[att]
-            targets[nm] = chunk
-
-    orig_grids = {g0.name: structured_wake(g0) for g0 in mesh.groups}
-    orig_lines = {g0.name: g0.wake_xyz[orig_grids[g0.name]].copy() for g0 in mesh.groups}
-    orig_seg_l = {nm: np.linalg.norm(np.diff(ln, axis=0), axis=2) for nm, ln in orig_lines.items()}
-    orig_seg_dx = {
-        nm: np.maximum(np.diff(ln[:, :, 0], axis=0), 1e-4 * reference_chord)
-        for nm, ln in orig_lines.items()
-    }
-
-    def _rebuild_with_orig_lengths(nm: str, w_arr: np.ndarray, grid_arr: np.ndarray) -> None:
-        w_pre = w_arr[grid_arr].copy()
-        raw_v = np.diff(w_pre, axis=0)
-        ref_l_g = orig_seg_l[nm]
-        ref_dx_g = orig_seg_dx[nm]
-        raw_v[:, :, 0] = np.maximum(raw_v[:, :, 0], 0.35 * ref_dx_g)
-        raw_n = np.maximum(np.linalg.norm(raw_v, axis=2), 1e-12)
-        unit_v = raw_v / raw_n[:, :, None]
-        rebuilt = np.empty_like(w_pre)
-        rebuilt[0] = orig_lines[nm][0]
-        for r_len in range(grid_arr.shape[0] - 1):
-            rebuilt[r_len + 1] = rebuilt[r_len] + ref_l_g[r_len][:, None] * unit_v[r_len]
-        w_arr[grid_arr] = rebuilt
-
-    from .p1_geometry_contact import closest_wall_surface, outward_wall_normals
-    col_sgn_lock: dict[tuple[str, int], float] = {}
-    wall_data_dr = outward_wall_normals(mesh.xyz, mesh.faces) if any(g.contact_pairs is not None for g in mesh.groups) else None
-
-    def _drape_wake_outside_walls() -> None:
-        if wall_data_dr is None:
-            return
-        w_tris_d, w_nrms_d, w_min_d, w_max_d = wall_data_dr
-        margin_d = 0.048 * float(reference_chord)
-        for g_d in mesh.groups:
-            if g_d.contact_pairs is None:
-                continue
-            gr_d = orig_grids[g_d.name]
-            w_arr = targets[g_d.name]
-            n_r_d, n_c_d = gr_d.shape
-            att_pts_d = w_arr[gr_d[0]]
-            is_vert_d = float(np.ptp(att_pts_d[:, 2])) > 2.0 * max(float(np.ptp(att_pts_d[:, 1])), 1e-12)
-            br_mask = np.count_nonzero(g_d.gamma_hat[gr_d[0]], axis=1) > 1
-            if not np.any(br_mask):
-                continue
-            br_band = br_mask.copy()
-            for sh_b in (1, 2):
-                br_band[sh_b:] |= br_mask[:-sh_b]
-                br_band[:-sh_b] |= br_mask[sh_b:]
-            # Build 2-ring wall mask of vertices sharing the group's attachment line (rows 1-2 only).
-            if g_d.wake_wall_indices is None:
-                att_mask_2r = np.zeros(len(mesh.faces), dtype=bool)
-            else:
-                att_v_ids = np.asarray(g_d.wake_wall_indices[g_d.wake_attachment_nodes], dtype=int)
-                v_flag = np.zeros(len(mesh.xyz), dtype=bool)
-                v_flag[att_v_ids] = True
-                att_mask_1r = np.any(v_flag[mesh.faces], axis=1)
-                v_flag2 = v_flag.copy()
-                v_flag2[mesh.faces[att_mask_1r].ravel()] = True
-                att_mask_2r = np.any(v_flag2[mesh.faces], axis=1)
-            moved_d = False
-            for r_d in range(1, n_r_d):
-                cum_s_r = np.sum(orig_seg_l[g_d.name][:r_d], axis=0)
-                c_tgt = np.minimum(0.045 * float(reference_chord), 0.42 * cum_s_r)
-                p_prev = w_arr[gr_d[r_d - 1]]
-                p_cur = w_arr[gr_d[r_d]]
-                p_mid = 0.5 * (p_prev + p_cur)
-                excl = att_mask_2r if r_d <= 2 else None
-                act_c, sd_c, dir_c, _ = closest_wall_surface(
-                    p_cur, w_tris_d, w_nrms_d, w_min_d, w_max_d,
-                    margin=margin_d, excluded_mask=excl,
-                )
-                act_m, sd_m, dir_m, _ = closest_wall_surface(
-                    p_mid, w_tris_d, w_nrms_d, w_min_d, w_max_d,
-                    margin=margin_d, excluded_mask=excl,
-                )
-                push_vec = np.zeros_like(p_cur)
-                pushed_c = np.zeros(n_c_d, dtype=bool)
-                for j_c in range(n_c_d):
-                    if not bool(br_band[j_c]):
-                        continue
-                    tgt_j = float(c_tgt[j_c])
-                    def_c = (tgt_j - float(sd_c[j_c])) if (act_c[j_c] and float(sd_c[j_c]) < tgt_j) else 0.0
-                    def_m = (tgt_j - float(sd_m[j_c])) if (act_m[j_c] and float(sd_m[j_c]) < tgt_j) else 0.0
-                    if def_c > 0.0 or def_m > 0.0:
-                        if def_c >= def_m:
-                            push_vec[j_c] = def_c * dir_c[j_c]
-                        else:
-                            push_vec[j_c] = def_m * dir_m[j_c]
-                        pushed_c[j_c] = True
-                if np.any(pushed_c):
-                    row_new = p_cur + push_vec
-                    if n_c_d >= 3:
-                        sm_mask = pushed_c.copy()
-                        sm_mask[1:] |= pushed_c[:-1]
-                        sm_mask[:-1] |= pushed_c[1:]
-                        row_sm = row_new.copy()
-                        for j_c in range(1, n_c_d - 1):
-                            if sm_mask[j_c]:
-                                row_sm[j_c] = 0.2 * row_new[j_c - 1] + 0.6 * row_new[j_c] + 0.2 * row_new[j_c + 1]
-                        row_new = row_sm
-                    w_arr[gr_d[r_d]] = row_new
-                    moved_d = True
-            if moved_d:
-                ax_sp = 2 if is_vert_d else 1
-                s0 = att_pts_d[:, ax_sp]
-                d0 = np.diff(s0)
-                if len(d0):
-                    asc = float(s0[-1] - s0[0]) >= 0.0
-                    min_gap = 0.25 * np.maximum(np.abs(d0), 1e-6 * reference_chord)
-                    for r_m in range(1, n_r_d):
-                        vals = w_arr[gr_d[r_m], ax_sp].copy()
-                        for c_m in range(1, n_c_d):
-                            if asc and vals[c_m] < vals[c_m - 1] + min_gap[c_m - 1]:
-                                vals[c_m] = vals[c_m - 1] + min_gap[c_m - 1]
-                            elif (not asc) and vals[c_m] > vals[c_m - 1] - min_gap[c_m - 1]:
-                                vals[c_m] = vals[c_m - 1] - min_gap[c_m - 1]
-                        w_arr[gr_d[r_m], ax_sp] = vals
-                _rebuild_with_orig_lengths(g_d.name, w_arr, gr_d)
-                targets[g_d.name] = w_arr
-        _symmetrize_targets()
-
-    _drape_wake_outside_walls()
-
-    for pass_i in range(16):
-        _symmetrize_targets()
-        cur_mesh = with_wake_xyz(mesh, targets)
-        audit = geometry_audit(
-            cur_mesh,
-            {g.name: targets[g.name] for g in cur_mesh.groups},
-            {g.name: prepare_wake_material(g) for g in cur_mesh.groups},
-            gates,
-            declared=declared,
-            allow_inter_group_crossing=allow_inter_group_crossing,
-        )
-        c_det = audit["detail"]["contacts"]
-        if not audit["reason"] and not c_det["pre_existing"]:
-            return cur_mesh, audit
-
-        moved_any = False
-        all_pairs = list(c_det.get("pre_existing_pairs", [])) + list(c_det.get("violations", []))
-        pairs_by_g: dict[str, list[dict]] = defaultdict(list)
-        for p in all_pairs:
-            pairs_by_g[p["group"]].append(p)
-
-        ip = c_det.get("intersection_pair")
-        ip_groups = {item[0] for item in ip} if ip else set()
-        hit_groups = set(pairs_by_g.keys()) | ip_groups
-
-        for g in cur_mesh.groups:
-            if hit_groups and g.name not in hit_groups:
-                continue
-            grid = structured_wake(g)
-            w_xyz = targets[g.name]
-            n_rows, n_cols = grid.shape
-            att_pts = w_xyz[grid[0]]
-
-            is_vert_fin = float(np.ptp(att_pts[:, 2])) > 2.0 * max(float(np.ptp(att_pts[:, 1])), 1e-12)
-
-            def _enforce_sheet_monotone(w_arr: np.ndarray) -> None:
-                ax_sp = 2 if is_vert_fin else 1
-                s0 = att_pts[:, ax_sp]
-                d0 = np.diff(s0)
-                if len(d0) == 0:
-                    return
-                asc = float(s0[-1] - s0[0]) >= 0.0
-                min_gap = 0.25 * np.maximum(np.abs(d0), 1e-6 * reference_chord)
-                for r_m in range(1, n_rows):
-                    vals = w_arr[grid[r_m], ax_sp].copy()
-                    for c_m in range(1, n_cols):
-                        if asc:
-                            if vals[c_m] < vals[c_m - 1] + min_gap[c_m - 1]:
-                                vals[c_m] = vals[c_m - 1] + min_gap[c_m - 1]
-                        else:
-                            if vals[c_m] > vals[c_m - 1] - min_gap[c_m - 1]:
-                                vals[c_m] = vals[c_m - 1] - min_gap[c_m - 1]
-                    w_arr[grid[r_m], ax_sp] = vals
-
-            # Map wake vertex id -> column index
-            v2col: dict[int, int] = {}
-            for c_idx in range(n_cols):
-                for r_idx in range(n_rows):
-                    v2col[int(grid[r_idx, c_idx])] = c_idx
-
-            g_pairs = pairs_by_g.get(g.name, [])
-            if g_pairs:
-                moved_g = False
-                col_walls: dict[int, set[int]] = defaultdict(set)
-                for p in g_pairs:
-                    wf = int(p["wake_face"])
-                    wall_f = int(p["wall_face"])
-                    if 0 <= wf < len(g.wake_faces) and 0 <= wall_f < len(mesh.faces):
-                        for nid in g.wake_faces[wf]:
-                            c0 = v2col.get(int(nid))
-                            if c0 is not None:
-                                for cc in range(max(0, c0 - 1), min(n_cols, c0 + 2)):
-                                    col_walls[cc].add(wall_f)
-
-                margin = max(0.08 * reference_chord, clear_dist) + 0.015 * pass_i * reference_chord
-                # Split hit columns into contiguous runs (gap <= 1) and give EACH contiguous run
-                # ONE consistent vertical deflection sign based on that run's own attachment z.
-                all_cols = sorted(col_walls.keys())
-                runs: list[list[int]] = []
-                for cc in all_cols:
-                    if not runs or cc > runs[-1][-1] + 1:
-                        runs.append([cc])
-                    else:
-                        runs[-1].append(cc)
-
-                for run_idx, run_cols in enumerate(runs):
-                    run_w_ids = np.asarray(sorted({wf for cc in run_cols for wf in col_walls[cc]}), dtype=int)
-                    xy_lo_r = f_bb_min[run_w_ids, :2].min(axis=0) - 0.15 * reference_chord
-                    xy_hi_r = f_bb_max[run_w_ids, :2].max(axis=0) + 0.15 * reference_chord
-                    x_obs_min = float(f_bb_min[run_w_ids, 0].min())
-                    x_obs_max = float(f_bb_max[run_w_ids, 0].max())
-                    z_lo_r = float(f_bb_min[run_w_ids, 2].min())
-                    z_hi_r = float(f_bb_max[run_w_ids, 2].max())
-                    att_z_r = float(np.mean(att_pts[run_cols, 2]))
-                    near_r = np.all((f_ctrs[:, :2] >= xy_lo_r) & (f_ctrs[:, :2] <= xy_hi_r), axis=1)
-                    d_own_3d = np.min(np.linalg.norm(f_ctrs[:, None, :] - att_pts[run_cols][None, :, :], axis=2), axis=1)
-                    near_r &= d_own_3d > 0.045 * reference_chord
-                    near_r &= (f_bb_max[:, 2] >= z_lo_r - 0.12 * reference_chord) & (f_bb_min[:, 2] <= z_hi_r + 0.12 * reference_chord)
-                    if not is_vert_fin:
-                        # Exclude vertical-fin side walls (|n_y| > 0.75) from inflating vertical obstacle bounds
-                        near_r &= np.abs(f_normals[:, 1]) <= 0.75
-                    obs_r = np.flatnonzero(near_r)
-                    if len(obs_r):
-                        z_wall_min_r = min(z_lo_r, float(f_bb_min[obs_r, 2].min()))
-                        z_wall_max_r = max(z_hi_r, float(f_bb_max[obs_r, 2].max()))
-                    else:
-                        z_wall_min_r, z_wall_max_r = z_lo_r, z_hi_r
-
-                    hit_area_sum = float(np.sum(f_areas[run_w_ids]))
-                    hit_nz_vals = f_normals[run_w_ids, 2]
-                    mean_hit_nz = float(np.sum(f_areas[run_w_ids] * hit_nz_vals) / max(hit_area_sum, 1e-18))
-                    one_sided_skin = not (float(hit_nz_vals.min()) < -0.25 and float(hit_nz_vals.max()) > 0.25)
-
-                    # Expand run_cols across full span of a separate downstream thin horizontal obstacle (e.g. aft h-tail)
-                    # so boundary wake triangles never slice diagonally through the tail plane.
-                    max_att_x_r = float(np.max(att_pts[run_cols, 0]))
-                    if (z_hi_r - z_lo_r) < 0.30 * reference_chord and x_obs_min > max_att_x_r + 0.22 * reference_chord:
-                        mean_y_r = float(np.mean(att_pts[run_cols, 1]))
-                        slab_mask = (
-                            (f_ctrs[:, 0] >= x_obs_min - 0.18 * reference_chord)
-                            & (f_ctrs[:, 0] <= x_obs_max + 0.35 * reference_chord)
-                            & (f_bb_max[:, 2] >= z_lo_r - 0.08 * reference_chord)
-                            & (f_bb_min[:, 2] <= z_hi_r + 0.08 * reference_chord)
-                        )
-                        if abs(mean_y_r) > 0.05 * reference_chord:
-                            slab_mask &= (np.sign(f_ctrs[:, 1]) == np.sign(mean_y_r))
-                        slab_ids = np.flatnonzero(slab_mask)
-                        if len(slab_ids):
-                            y_slab_min = float(f_bb_min[slab_ids, 1].min())
-                            y_slab_max = float(f_bb_max[slab_ids, 1].max())
-                            exp_cols = [
-                                c_i for c_i in range(n_cols)
-                                if (y_slab_min - 0.06 * reference_chord) <= float(att_pts[c_i, 1]) <= (y_slab_max + 0.06 * reference_chord)
-                            ]
-                            if len(exp_cols) > len(run_cols):
-                                run_cols = exp_cols
-                                z_wall_min_r = min(z_wall_min_r, float(f_bb_min[slab_ids, 2].min()))
-                                z_wall_max_r = max(z_wall_max_r, float(f_bb_max[slab_ids, 2].max()))
-
-                    # Scan ALL non-own wall faces in the full downstream (x, y) wake corridor before locking sign
-                    # so low booms/fins never trick pass 0 into locking upward over a tall downstream vertical fin.
-                    max_att_x_r = float(np.max(att_pts[run_cols, 0]))
-                    x_wake_end_r = float(np.max(w_xyz[grid[-1, run_cols], 0]))
-                    y_lo_corr = float(np.min(att_pts[run_cols, 1])) - 0.06 * reference_chord
-                    y_hi_corr = float(np.max(att_pts[run_cols, 1])) + 0.06 * reference_chord
-                    corr_mask = (
-                        (f_bb_max[:, 0] >= max_att_x_r + 0.04 * reference_chord)
-                        & (f_bb_min[:, 0] <= x_wake_end_r)
-                        & (f_bb_max[:, 1] >= y_lo_corr)
-                        & (f_bb_min[:, 1] <= y_hi_corr)
-                    )
-                    corr_own_d = np.min(np.linalg.norm(f_ctrs[:, None, :] - att_pts[run_cols][None, :, :], axis=2), axis=1)
-                    corr_mask &= corr_own_d > 0.045 * reference_chord
-                    corr_mask &= (f_bb_max[:, 2] >= z_lo_r - 0.12 * reference_chord) & (f_bb_min[:, 2] <= z_hi_r + 0.12 * reference_chord)
-                    if not is_vert_fin:
-                        corr_mask &= np.abs(f_normals[:, 1]) <= 0.75
-                    corr_ids = np.flatnonzero(corr_mask)
-                    up_imm = z_wall_max_r - float(np.mean(att_pts[run_cols, 2]))
-                    dn_imm = float(np.mean(att_pts[run_cols, 2])) - z_wall_min_r
-                    if (
-                        x_obs_min > max_att_x_r + 0.20 * reference_chord
-                        and len(corr_ids)
-                        and abs(up_imm - dn_imm) <= 0.045 * reference_chord
-                    ):
-                        z_corr_min = min(z_wall_min_r, float(f_bb_min[corr_ids, 2].min()))
-                        z_corr_max = max(z_wall_max_r, float(f_bb_max[corr_ids, 2].max()))
-                    else:
-                        z_corr_min, z_corr_max = z_wall_min_r, z_wall_max_r
-
-                    att_z_r = float(np.mean(att_pts[run_cols, 2]))
-                    min_att_x_r = float(np.min(att_pts[run_cols, 0]))
-                    up_travel = z_corr_max - att_z_r
-                    dn_travel = att_z_r - z_corr_min
-                    rz_mask = (
-                        (f_ctrs[:, 0] >= max_att_x_r + 0.01 * reference_chord)
-                        & (f_bb_min[:, 0] <= max_att_x_r + 0.35 * reference_chord)
-                        & (f_bb_max[:, 1] >= y_lo_corr)
-                        & (f_bb_min[:, 1] <= y_hi_corr)
-                        & (f_bb_max[:, 2] >= att_z_r - 0.45 * reference_chord)
-                        & (f_bb_min[:, 2] <= att_z_r + 0.45 * reference_chord)
-                    )
-                    if not is_vert_fin:
-                        rz_mask &= np.abs(f_normals[:, 1]) <= 0.75
-                    rz_own_d = np.min(np.linalg.norm(f_ctrs[:, None, :] - att_pts[run_cols][None, :, :], axis=2), axis=1)
-                    rz_mask &= rz_own_d > 0.025 * reference_chord
-                    rz_ids = np.flatnonzero(rz_mask)
-                    dn_root_blk = max(0.0, att_z_r - float(f_bb_min[rz_ids, 2].min())) if len(rz_ids) else 0.0
-                    up_root_blk = max(0.0, float(f_bb_max[rz_ids, 2].max()) - att_z_r) if len(rz_ids) else 0.0
-                    force_sgn = None
-                    if x_obs_min <= max_att_x_r + 0.25 * reference_chord:
-                        if dn_imm > 0.10 * reference_chord and dn_imm > 2.0 * max(up_imm, 0.015 * reference_chord):
-                            force_sgn = 1.0
-                        elif up_imm > 0.10 * reference_chord and up_imm > 2.0 * max(dn_imm, 0.015 * reference_chord):
-                            force_sgn = -1.0
-                    if force_sgn is None:
-                        if dn_root_blk > 0.18 * reference_chord and dn_root_blk > 2.5 * max(up_root_blk, 0.02 * reference_chord):
-                            force_sgn = 1.0
-                        elif up_root_blk > 0.18 * reference_chord and up_root_blk > 2.5 * max(dn_root_blk, 0.02 * reference_chord):
-                            force_sgn = -1.0
-                    locked_sgns = [
-                        col_sgn_lock[(g.name, c_i)]
-                        for c_i in range(max(0, run_cols[0] - 2), min(n_cols, run_cols[-1] + 3))
-                        if (g.name, c_i) in col_sgn_lock
-                    ]
-                    if locked_sgns:
-                        sgn_r = 1.0 if sum(locked_sgns) >= 0.0 else -1.0
-                    elif force_sgn is not None:
-                        sgn_r = force_sgn
-                    else:
-                        cur_dz_mean = float(np.mean(w_xyz[grid[-1, run_cols], 2] - g.wake_xyz[grid[-1, run_cols], 2]))
-                        if abs(cur_dz_mean) > 0.025 * reference_chord:
-                            sgn_r = 1.0 if cur_dz_mean > 0.0 else -1.0
-                        elif one_sided_skin and abs(mean_hit_nz) > 0.25 and x_obs_min <= max_att_x_r + 0.35 * reference_chord:
-                            sgn_r = 1.0 if mean_hit_nz > 0.0 else -1.0
-                        elif abs(up_travel - dn_travel) <= 0.025 * reference_chord and abs(mean_hit_nz) > 0.15:
-                            sgn_r = 1.0 if mean_hit_nz > 0.0 else -1.0
-                        else:
-                            sgn_r = 1.0 if up_travel <= dn_travel else -1.0
-                    for c_i in run_cols:
-                        col_sgn_lock[(g.name, c_i)] = sgn_r
-                    if not is_vert_fin and float(np.max(np.abs(f_normals[run_w_ids, 1]))) > 0.75:
-                        fin_box = (
-                            (f_bb_max[:, 0] >= x_obs_min - 0.08 * reference_chord)
-                            & (f_bb_min[:, 0] <= x_obs_max + 0.15 * reference_chord)
-                            & (f_bb_max[:, 1] >= y_lo_corr)
-                            & (f_bb_min[:, 1] <= y_hi_corr)
-                            & (f_bb_max[:, 2] >= z_lo_r - 0.25 * reference_chord)
-                            & (f_bb_min[:, 2] <= z_hi_r + 0.25 * reference_chord)
-                            & (corr_own_d > 0.045 * reference_chord)
-                        )
-                        fin_ids = np.flatnonzero(fin_box)
-                        if len(fin_ids):
-                            if sgn_r > 0.0:
-                                z_corr_max = max(z_corr_max, float(f_bb_max[fin_ids, 2].max()))
-                            else:
-                                z_corr_min = min(z_corr_min, float(f_bb_min[fin_ids, 2].min()))
-                    z_clear_r = (z_corr_max + margin) if sgn_r > 0.0 else (z_corr_min - margin)
-                    is_bridge_col = (
-                        (np.count_nonzero(g.gamma_hat[grid[0]], axis=1) > 1)
-                        if g.contact_pairs is not None
-                        else np.zeros(n_cols, dtype=bool)
-                    )
-                    if np.any(is_bridge_col):
-                        min_abs_y_sheet = float(np.max(np.abs(att_pts[is_bridge_col, 1])))
-                    else:
-                        min_abs_y_sheet = float(np.min(np.abs(att_pts[:, 1])))
-                    max_abs_y_sheet = float(np.max(np.abs(att_pts[:, 1])))
-
-                    for cc in run_cols:
-                        x0_c = float(att_pts[cc, 0])
-                        y0_c = float(att_pts[cc, 1])
-                        z0_c = float(att_pts[cc, 2])
-                        cw_ids = sorted(col_walls.get(cc, ()))
-                        is_inboard_end = (
-                            not is_vert_fin
-                            and not bool(is_bridge_col[cc])
-                            and min_abs_y_sheet > 0.035 * reference_chord
-                            and abs(y0_c) <= min_abs_y_sheet + 0.18 * reference_chord
-                        )
-                        is_outboard_boom_end = (
-                            not is_vert_fin
-                            and not bool(is_bridge_col[cc])
-                            and abs(y0_c) >= max_abs_y_sheet - 0.18 * reference_chord
-                        )
-                        y_flank_goal = None
-                        y_flank_dir = 0.0
-                        if is_inboard_end and cw_ids:
-                            near_flank = [
-                                wf for wf in cw_ids
-                                if float(f_bb_min[wf, 0]) <= x0_c + 0.75 * reference_chord
-                                and float(np.max(np.abs(tris[wf, :, 1]))) <= abs(y0_c) + 0.18 * reference_chord
-                            ]
-                            if near_flank:
-                                nf_arr = np.asarray(near_flank, dtype=int)
-                                cw_y_max = float(np.max(np.abs(tris[nf_arr, :, 1])))
-                                y_flank_goal = max(
-                                    abs(y0_c) + (0.060 + 0.025 * pass_i) * reference_chord,
-                                    cw_y_max + (0.035 + 0.015 * pass_i) * reference_chord,
-                                )
-                                y_flank_dir = 1.0
-                        elif is_outboard_boom_end and cw_ids:
-                            near_out_flank = [
-                                wf for wf in cw_ids
-                                if float(f_bb_max[wf, 0]) >= x0_c + 0.15 * reference_chord
-                                and float(np.min(np.abs(tris[wf, :, 1]))) >= abs(y0_c) - 0.18 * reference_chord
-                            ]
-                            if near_out_flank:
-                                nf_arr = np.asarray(near_out_flank, dtype=int)
-                                cw_y_min = float(np.min(np.abs(tris[nf_arr, :, 1])))
-                                y_flank_goal = max(
-                                    0.04 * reference_chord,
-                                    min(
-                                        abs(y0_c) - (0.060 + 0.025 * pass_i) * reference_chord,
-                                        cw_y_min - (0.035 + 0.015 * pass_i) * reference_chord,
-                                    ),
-                                )
-                                y_flank_dir = -1.0
-
-                        prev_goal_z = z0_c
-                        for r in range(1, n_rows):
-                            ramp = min(1.0, (r / max(float(n_rows - 1), 1.0)) ** 0.55)
-                            nid = int(grid[r, cc])
-                            xr_c = float(w_xyz[nid, 0])
-                            if y_flank_goal is not None and r == 1:
-                                goal_z = z0_c + 0.28 * (z_clear_r - z0_c) + sgn_r * 0.01 * reference_chord
-                            else:
-                                min_rx = 0.08 if x_obs_min > x0_c + 0.35 * reference_chord else 0.25
-                                ramp_x = float(np.clip((xr_c - x0_c) / max(x_obs_min - x0_c, 0.18 * reference_chord), min_rx, 1.0))
-                                goal_z = z0_c + ramp_x * (z_clear_r - z0_c) + sgn_r * 0.015 * reference_chord * ramp
-                            if r > 1:
-                                goal_z = max(goal_z, prev_goal_z) if sgn_r > 0.0 else min(goal_z, prev_goal_z)
-                            prev_goal_z = goal_z
-                            cur_z = float(w_xyz[nid, 2])
-                            if (sgn_r > 0.0 and cur_z < goal_z) or (sgn_r < 0.0 and cur_z > goal_z):
-                                w_xyz[nid, 2] = goal_z
-                                moved_g = True
-                            if y_flank_goal is not None:
-                                sgn_y = 1.0 if y0_c > 0.0 else -1.0
-                                r_y = max(ramp, 0.78 if r == 1 else ramp)
-                                tgt_abs_y = abs(y0_c) + (y_flank_goal - abs(y0_c)) * r_y
-                                cur_y = float(w_xyz[nid, 1])
-                                if y_flank_dir > 0.0:
-                                    dz_cap = min(abs(float(w_xyz[nid, 2]) - z0_c), 0.32 * reference_chord)
-                                    tgt_abs_y = max(tgt_abs_y, abs(y0_c) + 0.95 * dz_cap)
-                                    if abs(cur_y) < tgt_abs_y - 1e-12:
-                                        w_xyz[nid, 1] = sgn_y * tgt_abs_y
-                                        moved_g = True
-                                elif y_flank_dir < 0.0 and abs(cur_y) > tgt_abs_y + 1e-12:
-                                    w_xyz[nid, 1] = sgn_y * tgt_abs_y
-                                    moved_g = True
-
-                    # Blend up to 5 transition columns outside run_cols so canard/tail tips never form vertical cliffs
-                    for offset, w_bl in enumerate((0.88, 0.70, 0.50, 0.30, 0.14), start=1):
-                        for c_out in (run_cols[0] - offset, run_cols[-1] + offset):
-                            if 0 <= c_out < n_cols and c_out not in run_cols:
-                                for r in range(1, n_rows):
-                                    ramp = min(1.0, (r / max(float(n_rows - 1), 1.0)) ** 0.55)
-                                    nid = int(grid[r, c_out])
-                                    cur_z = float(w_xyz[nid, 2])
-                                    if (sgn_r > 0.0 and cur_z < z_clear_r) or (sgn_r < 0.0 and cur_z > z_clear_r):
-                                        goal_bl = (1.0 - w_bl) * cur_z + w_bl * (z_clear_r + sgn_r * 0.015 * reference_chord * ramp)
-                                        w_xyz[nid, 2] = goal_bl
-                                        moved_g = True
-                if moved_g:
-                    _enforce_sheet_monotone(w_xyz)
-                    _rebuild_with_orig_lengths(g.name, w_xyz, grid)
-                    targets[g.name] = w_xyz
-                    moved_any = True
-                    continue
-
-            # Handle intra-sheet fold when no wall move resolved this group
-            if ip and g.name in ip_groups:
-                g_a, _ = ip[0]
-                g_b, _ = ip[1]
-                if g_a == g_b and g.name == g_a:
-                    for r in range(1, n_rows):
-                        for ax_sm in (1, 2):
-                            v_row = w_xyz[grid[r], ax_sm].copy()
-                            if n_cols >= 3:
-                                v_row[1:-1] = 0.25 * v_row[:-2] + 0.50 * v_row[1:-1] + 0.25 * v_row[2:]
-                                w_xyz[grid[r], ax_sm] = v_row
-                    _enforce_sheet_monotone(w_xyz)
-                    _rebuild_with_orig_lengths(g.name, w_xyz, grid)
-                    targets[g.name] = w_xyz
-                    moved_any = True
-
-        # Handle inter-group wake-wake intersection ONLY after all groups have processed wall contacts
-        if not moved_any and ip and ip[0][0] != ip[1][0]:
-            g_a, f_a = ip[0][0], int(ip[0][1])
-            g_b, f_b = ip[1][0], int(ip[1][1])
-            ga_obj = next(gg for gg in cur_mesh.groups if gg.name == g_a)
-            gb_obj = next(gg for gg in cur_mesh.groups if gg.name == g_b)
-            ya_lo, ya_hi = float(ga_obj.te_xyz[:, 1].min()), float(ga_obj.te_xyz[:, 1].max())
-            yb_lo, yb_hi = float(gb_obj.te_xyz[:, 1].min()), float(gb_obj.te_xyz[:, 1].max())
-            y_ov_lo, y_ov_hi = max(ya_lo, yb_lo), min(ya_hi, yb_hi)
-            ma_ov = (ga_obj.te_xyz[:, 1] >= y_ov_lo - 1e-6) & (ga_obj.te_xyz[:, 1] <= y_ov_hi + 1e-6)
-            mb_ov = (gb_obj.te_xyz[:, 1] >= y_ov_lo - 1e-6) & (gb_obj.te_xyz[:, 1] <= y_ov_hi + 1e-6)
-            z_a = float(np.mean(ga_obj.te_xyz[ma_ov, 2])) if np.any(ma_ov) else float(np.mean(ga_obj.te_xyz[:, 2]))
-            z_b = float(np.mean(gb_obj.te_xyz[mb_ov, 2])) if np.any(mb_ov) else float(np.mean(gb_obj.te_xyz[:, 2]))
-            hi_g, lo_g = (g_a, g_b) if z_a >= z_b else (g_b, g_a)
-            shifts = {hi_g: +0.07 * reference_chord, lo_g: -0.07 * reference_chord}
-            if mesh.symmetry:
-                for base_name, dz in list(shifts.items()):
-                    gb = next(gg for gg in cur_mesh.groups if gg.name == base_name)
-                    zb = float(np.mean(gb.te_xyz[:, 2]))
-                    yb = float(np.mean(gb.te_xyz[:, 1]))
-                    for go in cur_mesh.groups:
-                        if go.name not in shifts and abs(float(np.mean(go.te_xyz[:, 2])) - zb) < 1e-3 * reference_chord and abs(float(np.mean(go.te_xyz[:, 1])) + yb) < 1e-3 * reference_chord:
-                            shifts[go.name] = dz
-            for s_name, dz in shifts.items():
-                gs = next(gg for gg in cur_mesh.groups if gg.name == s_name)
-                gr_s = structured_wake(gs)
-                ws = targets[s_name]
-                for r in range(1, gr_s.shape[0]):
-                    ramp = min(1.0, (r / max(float(gr_s.shape[0] - 1), 1.0)) ** 0.7)
-                    for c in range(gr_s.shape[1]):
-                        ws[int(gr_s[r, c]), 2] += dz * (0.35 + 0.65 * ramp)
-                _rebuild_with_orig_lengths(s_name, ws, gr_s)
-                targets[s_name] = ws
-            moved_any = True
-
-        if not moved_any:
-            return cur_mesh, audit
-
-    _symmetrize_targets()
-    cur_mesh = with_wake_xyz(mesh, targets)
-    audit = geometry_audit(
-        cur_mesh,
-        {g.name: targets[g.name] for g in cur_mesh.groups},
-        {g.name: prepare_wake_material(g) for g in cur_mesh.groups},
-        gates,
-        declared=declared,
-        allow_inter_group_crossing=allow_inter_group_crossing,
-    )
-    return cur_mesh, audit
-
-
-def _bisector_release(mesh, chains, edges, normals, chord):
-    """Try the local trailing-edge bisector when a straight wake hits another wall."""
-    from .p1_filament_free_wake import line_target, structured_wake
-    from .p1_steady_free_wake import with_wake_xyz
-
-    release_length = .25 * chord
-    targets = {}
-    for group, chain in zip(mesh.groups, chains, strict=True):
-        grid = structured_wake(group)
-        lines = group.wake_xyz[grid]
-        avg = np.zeros_like(lines[0])
-        for k, (i, j) in enumerate(zip(chain, chain[1:])):
-            a, b = edges[tuple(sorted((i, j)))]
-            normal = normals[a[0]] + normals[b[0]]
-            if normal[0] > 0:
-                avg[k:k+2] += normal / np.linalg.norm(normal)
-        # Limit the lateral slope near blunt junctions. Relax toward the
-        # downstream axis over the near wake, using the geometric chord.
-        slope = avg / np.maximum(avg[:, :1], 1.)
-        slope[:, 0] = 0.
-        lengths = np.linalg.norm(np.diff(lines, axis=0), axis=2)
-        # A coarse first row can jump over the entire near wake. Cluster
-        # the same number of rows, preserving total filament arclength.
-        if len(lengths) > 1 and lengths[0, 0] > release_length:
-            arc = np.linspace(0., 1., len(lines))**3
-            lengths = np.diff(arc)[:, None] * lengths.sum(axis=0)
-            lines = lines[0] + arc[:, None, None] * (lines[-1] - lines[0])
-        distance = np.vstack((np.zeros_like(lengths[0]), np.cumsum(lengths, axis=0)))
-        trial = lines + slope * (release_length * -np.expm1(-distance / release_length))[..., None]
-        xyz = group.wake_xyz.copy()
-        xyz[grid] = line_target(lines, np.diff(trial, axis=0), lengths)
-        targets[group.name] = xyz
-    return with_wake_xyz(mesh, targets)
-
-
 def _spanwise_continuations(x, fragments, chord):
     """Match non-overlapping positive-span fragments, one continuation per end.
 
@@ -1224,14 +609,14 @@ def _single_strip_aft_ridge(x, faces, edge_table, positive_chains, chord, tol, m
 
 
 def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
-                   reference_point=(0., 0., 0.), max_wedge_deg=55., wake_chords=12.,
-                   wake_panels=1, continuous_root=None, symmetry=True, frozen_groups=None,
-                   min_downstream=0.1, declared_te_polylines=None, unstructured_auto_te=False,
-                   wake_collision_mode="deflect",
+                   reference_point=(0., 0., 0.), max_wedge_deg=55., wake_chords=4.,
+                   wake_panels=6, continuous_root=None, symmetry=True, frozen_groups=None,
+                   min_downstream=0.02, declared_te_polylines=None, unstructured_auto_te=False,
+                   wake_collision_mode="soft_core_w1",
                    _excluded_bridge_ids=None, _chain_trims=None, _check_mirror_bridges=False,
                    _retry_roots=frozenset()):
-    if wake_collision_mode not in ("deflect", "soft_core_w1"):
-        raise ValueError(f"Unsupported wake_collision_mode {wake_collision_mode!r}; expected 'deflect' or 'soft_core_w1'")
+    if wake_collision_mode not in ("soft_core_w1", "straight"):
+        raise ValueError(f"Unsupported wake_collision_mode {wake_collision_mode!r}; expected 'soft_core_w1' or 'straight'")
     if not isinstance(wake_panels, (int, np.integer)) or wake_panels < 1:
         raise ValueError("wake_panels must be a positive integer")
     x = np.asarray(vertices, dtype=float)
@@ -1329,23 +714,6 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 m_ab = 0.5 * (x[a] + x[b])
                 if float((centers[j] - m_ab) @ normals[i]) >= -tol or float((centers[i] - m_ab) @ normals[j]) >= -tol:
                     continue
-                nyz_i = float(np.hypot(normals[i, 1], normals[i, 2]))
-                nyz_j = float(np.hypot(normals[j, 1], normals[j, 2]))
-                if (
-                    nyz_i < 0.25
-                    or nyz_j < 0.25
-                    or (float(normals[i, 1] * normals[j, 1] + normals[i, 2] * normals[j, 2]) / (nyz_i * nyz_j)) > -0.35
-                ):
-                    continue
-                t_yz = x[b] - x[a]
-                if (
-                    max(abs(float(normals[i, 2])), abs(float(normals[j, 2]))) < 0.36
-                    and min(abs(float(normals[i, 1])), abs(float(normals[j, 1]))) > 0.80
-                ) or (
-                    abs(float(t_yz[2])) > 2.2 * abs(float(t_yz[1]))
-                    and float(normals[i, 2] * normals[j, 2]) >= -0.08
-                ):
-                    continue
         tangent = x[b] - x[a]
         downstream = np.array([1., 0., 0.]) - tangent * tangent[0] / (tangent @ tangent)
         upstream = (centers[[i, j]] - x[a]) @ downstream
@@ -1353,31 +721,8 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
             continue
         if seg_data is not None and not _edge_matches_declared_te(x[a], x[b], seg_data, te_tol):
             continue
-        cand_te_edges.append((a, b, i, j))
-
-    # Pure-geometry exterior filter: drop internal flow-through duct / annular nozzle inner-lip edges.
-    if auto_mode and seg_data is None and cand_te_edges:
-        from .skin_mesh import enclosed_cavity_face_mask
-        if is_half_input and f_half_in is not None and v_half_in is not None:
-            q_half = sorted({int(i) % f_half_in for _, _, i, j in cand_te_edges}
-                            | {int(j) % f_half_in for _, _, i, j in cand_te_edges})
-            cav_half = enclosed_cavity_face_mask(x[:v_half_in], f[:f_half_in], face_ids=q_half, is_half=True)
-            def _is_cav_face(fi: int) -> bool:
-                return bool(cav_half[int(fi) % f_half_in])
-        else:
-            q_full = sorted({int(i) for _, _, i, j in cand_te_edges} | {int(j) for _, _, i, j in cand_te_edges})
-            cav_full = enclosed_cavity_face_mask(x, f, face_ids=q_full, is_half=False)
-            def _is_cav_face(fi: int) -> bool:
-                return bool(cav_full[int(fi)])
-        for a, b, i, j in cand_te_edges:
-            if _is_cav_face(i) or _is_cav_face(j):
-                continue
-            adjacent[a].add(b)
-            adjacent[b].add(a)
-    else:
-        for a, b, _, _ in cand_te_edges:
-            adjacent[a].add(b)
-            adjacent[b].add(a)
+        adjacent[a].add(b)
+        adjacent[b].add(a)
 
     if auto_mode and adjacent:
         changed_prune = True
@@ -1456,55 +801,32 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                 rem_pos.remove(nxt_p)
             if len(ch_p) < 2:
                 continue
+            if len(ch_p) >= 3 and ch_p[0] in adj_pos[ch_p[-1]]:
+                # Closed periodic trailing-edge loop (e.g. wing-mounted annular nacelle aft lip at y > 0).
+                # Orient clockwise around +x so outer skin is the plus bank matching CL_gamma sign.
+                u_arr = np.asarray(ch_p, dtype=int)
+                cy_z = x[u_arr, 1:].mean(axis=0)
+                ry = x[u_arr, 1] - cy_z[0]
+                rz = x[u_arr, 2] - cy_z[1]
+                signed_x = float(np.sum(ry * np.roll(rz, -1) - rz * np.roll(ry, -1)))
+                if signed_x > 0.0:
+                    u_arr = u_arr[::-1]
+                pos_chains.append(np.append(u_arr, u_arr[0]))
+                continue
             ch_arr = np.asarray(ch_p, dtype=int)
             if x[ch_arr[0], 1] > x[ch_arr[-1], 1]:
                 ch_arr = ch_arr[::-1]
             pos_chains.append(ch_arr)
         if auto_mode and seg_data is None and len(pos_chains) >= 2:
-            span_half = max(float(np.max(x[:, 1])), 1e-6)
-            has_primary_wing = any(
-                len(ch) >= 5 and float(np.ptp(x[ch, 1])) >= 0.25 * span_half
-                for ch in pos_chains
-            )
-            if has_primary_wing:
-                filtered_pos = []
-                for ch_arr in pos_chains:
-                    dy_c = float(np.ptp(x[ch_arr, 1]))
-                    dz_c = float(np.ptp(x[ch_arr, 2]))
-                    arc_c = float(np.sum(np.linalg.norm(np.diff(x[ch_arr], axis=0), axis=1)))
-                    # Prune predominantly vertical (>70 deg) tip-strut / endplate chains while keeping canted V-tails/wings
-                    if dz_c > 2.8 * max(dy_c, 1e-9):
-                        ny_adj = []
-                        for ua, ub in zip(ch_arr[:-1], ch_arr[1:]):
-                            ek_c = (int(min(ua, ub)), int(max(ua, ub)))
-                            for f_i, _, _ in edge_tbl.get(ek_c, ()):
-                                ny_adj.append(abs(float(normals[f_i, 1])))
-                        if ny_adj and float(np.mean(ny_adj)) > 0.85:
-                            continue
-                    # Prune corner-fillet and dorsal fin-junction collar micro-stubs
-                    if (
-                        len(ch_arr) <= 5
-                        and dy_c < min(0.12 * float(reference_chord), 0.08 * span_half)
-                        and arc_c < 0.32 * float(reference_chord)
-                    ):
-                        continue
-                    # Prune short blunt body/tailcone creases lacking thin-airfoil bilateral skin support
-                    if arc_c < 0.25 * float(reference_chord) and dy_c < 0.18 * span_half:
-                        ndots_c = []
-                        for ua, ub in zip(ch_arr[:-1], ch_arr[1:]):
-                            pr_c = edge_tbl.get((int(min(ua, ub)), int(max(ua, ub))), ())
-                            if len(pr_c) == 2:
-                                ndots_c.append(float(normals[pr_c[0][0]] @ normals[pr_c[1][0]]))
-                        if ndots_c and float(np.mean(ndots_c)) > -0.76:
-                            continue
-                    filtered_pos.append(ch_arr)
-                if filtered_pos:
-                    pos_chains = filtered_pos
             if len(pos_chains) >= 2 and unstructured_auto_te:
-                rim = _single_strip_aft_ridge(x, f, edge_tbl, pos_chains, reference_chord, tol, min_downstream)
+                open_idx = [i_c for i_c, c_p in enumerate(pos_chains) if c_p[0] != c_p[-1]]
+                loop_chains = [c_p for c_p in pos_chains if c_p[0] == c_p[-1]]
+                open_chains = [pos_chains[i_c] for i_c in open_idx]
+                rim = (_single_strip_aft_ridge(x, f, edge_tbl, open_chains, reference_chord, tol, min_downstream)
+                       if len(open_chains) >= 2 else None)
                 if rim is not None:
-                    pos_chains = [rim]
-                else:
+                    pos_chains = [rim] + loop_chains
+                elif len(open_chains) >= 2:
                     # Trim 1-2 overlapping bevel vertices at cranked-wing planform kinks before mirroring
                     # so adjacent co-wing sharp-TE segments connect via a strictly y-monotone local skin path.
                     kink_y_tol = max(tol, 2e-3 * float(reference_chord))
@@ -1544,7 +866,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                             frontier = nxt_f
                         return False
 
-                    pos_chains = sorted(pos_chains, key=lambda c_p: float(x[c_p[0], 1]))
+                    pos_chains = sorted(open_chains, key=lambda c_p: float(x[c_p[0], 1]))
                     for i_p in range(len(pos_chains)):
                         for j_p in range(i_p + 1, len(pos_chains)):
                             ca, cb = pos_chains[i_p], pos_chains[j_p]
@@ -1583,9 +905,18 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                                         pos_chains[i_p] = ca[: len(ca) - ta_b]
                                     if tb_b > 0:
                                         pos_chains[j_p] = cb[tb_b:]
+                    if loop_chains:
+                        pos_chains.extend(loop_chains)
         chains = []
         short_chains_seen = 0
         for ch_arr in pos_chains:
+            if ch_arr[0] == ch_arr[-1] and len(ch_arr) >= 4:
+                if float(np.min(x[ch_arr[:-1], 1])) > tol:
+                    chains.append(partner_sym[ch_arr[::-1]])
+                    chains.append(ch_arr)
+                else:
+                    chains.append(ch_arr)
+                continue
             if int(partner_sym[ch_arr[0]]) == int(ch_arr[0]):
                 full_ch = np.r_[partner_sym[ch_arr[:0:-1]], ch_arr]
                 if len(full_ch) >= 3:
@@ -1636,27 +967,18 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
                     short_chains_seen += 1
                     continue
                 raise ValueError("Candidate ridge needs at least three stations")
-            chains.append(np.asarray(chain))
+            if len(chain) >= 3 and chain[0] in adjacent[chain[-1]]:
+                u_arr = np.asarray(chain, dtype=int)
+                cy_z = x[u_arr, 1:].mean(axis=0)
+                ry = x[u_arr, 1] - cy_z[0]
+                rz = x[u_arr, 2] - cy_z[1]
+                if float(np.sum(ry * np.roll(rz, -1) - rz * np.roll(ry, -1))) > 0.0:
+                    u_arr = u_arr[::-1]
+                chains.append(np.append(u_arr, u_arr[0]))
+            else:
+                chains.append(np.asarray(chain))
     if auto_mode and not chains and short_chains_seen > 0:
         raise ValueError("Candidate ridge needs at least three stations")
-    if auto_mode and len(chains) >= 2:
-        decl_lens = [
-            float(np.sum(np.linalg.norm(np.diff(np.asarray(p, dtype=float), axis=0), axis=1)))
-            for p in (declared_te_polylines or ())
-            if len(p) >= 2
-        ]
-        min_chain_len = min(0.10 * float(reference_chord), 0.25 * min(decl_lens)) if decl_lens else 0.08 * float(reference_chord)
-        kept_chains = [
-            ch_c for ch_c in chains
-            if float(np.sum(np.linalg.norm(np.diff(x[ch_c], axis=0), axis=1))) >= min_chain_len
-        ]
-        if kept_chains and len(kept_chains) < len(chains):
-            chains = kept_chains
-            adjacent = defaultdict(set)
-            for ch_c in chains:
-                for u, v in zip(ch_c[:-1], ch_c[1:]):
-                    adjacent[int(u)].add(int(v))
-                    adjacent[int(v)].add(int(u))
 
     bridges: dict[int, list[tuple[int, int]]] = {}
     if frozen_groups is not None:
@@ -1697,7 +1019,7 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
 
         by_body = defaultdict(list)
         for idx_c, ch_c in enumerate(chains):
-            if np.all(np.diff(x[ch_c, 1]) > tol):
+            if ch_c[0] != ch_c[-1] and np.all(np.diff(x[ch_c, 1]) > tol):
                 by_body[int(labels[ch_c[0]])].append(idx_c)
         if any(len(v) >= 3 for v in by_body.values()):
             consumed = set()
@@ -1772,6 +1094,8 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
 
             grouped_wp = defaultdict(list)
             for idx_c, ch_c in enumerate(chains):
+                if ch_c[0] == ch_c[-1]:
+                    continue
                 if np.ptp(x[ch_c, 1]) > match_tol and np.all(np.diff(x[ch_c, 1]) >= -match_tol):
                     if np.any(np.diff(x[ch_c, 1]) <= tol):
                         ok_step = np.diff(x[ch_c, 1]) > tol
@@ -2047,15 +1371,18 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     ext_chunks = [x]
     chain_nodes = []
     for chain in chains:
-        downstream = np.arange(offset, offset + wake_panels*len(chain)).reshape(wake_panels, -1)
+        is_periodic = bool(len(chain) >= 4 and chain[0] == chain[-1])
+        u_chain = chain[:-1] if is_periodic else chain
+        downstream = np.arange(offset, offset + wake_panels * len(u_chain)).reshape(wake_panels, -1)
         offset += downstream.size
-        nodes = np.vstack((chain, downstream))
-        rows.append(nodes)
-        chain_nodes.append((chain, nodes))
+        u_nodes = np.vstack((u_chain, downstream))
+        nodes = np.column_stack((u_nodes, u_nodes[:, :1])) if is_periodic else u_nodes
+        rows.append(u_nodes)
+        chain_nodes.append((chain, nodes, is_periodic))
         for s in np.linspace(0., 1., wake_panels+1)[1:]:
-            ext_chunks.append(x[chain] + [s*s*wake_chords*reference_chord, 0., 0.])
+            ext_chunks.append(x[u_chain] + [s*s*wake_chords*reference_chord, 0., 0.])
     extended = np.concatenate(ext_chunks)
-    for chain, nodes in chain_nodes:
+    for chain, nodes, is_periodic in chain_nodes:
         a, b = nodes[:-1], nodes[1:]
         qa, qb, qc, qd = a[:, :-1], b[:, :-1], b[:, 1:], a[:, 1:]
         faces1 = np.stack((qa, qb, qc), axis=-1).reshape(-1, 3)
@@ -2078,7 +1405,10 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     # Only the jump support on the wall enters the trace split.
     support = np.zeros((len(extended), 1))
     for chain in chains:
-        support[chain[1:-1]] = 1.
+        if len(chain) >= 4 and chain[0] == chain[-1]:
+            support[chain[:-1]] = 1.
+        else:
+            support[chain[1:-1]] = 1.
     edges = np.concatenate(cuts)
     kinds = np.full(len(edges), "trailing_edge", dtype="U19")
     offsets = np.cumsum([0]+list(map(len, cuts)))
@@ -2120,10 +1450,38 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
         if not shared:
             owner[ids] = k
         by_node = {node: i for i, node in enumerate(trace["te_geo"])}
-        active = np.ones(len(chain), bool)
+        is_periodic = bool(len(chain) >= 4 and chain[0] == chain[-1])
+        u_chain = chain[:-1] if is_periodic else chain
+        active = np.ones(len(u_chain), bool)
         iv_list = bridges.get(k, [])
         for first, length in iv_list:
             active[first+1:first+length] = False
+        if is_periodic:
+            stations = np.array([by_node[v] for v in u_chain], int)
+            nodes = trace["te_geo"][stations]
+            wake_nodes, local = np.unique(wake, return_inverse=True)
+            columns = np.searchsorted(wake_nodes, nodes_by_row)
+            gamma_y = x[chain, 1]
+            hats = np.eye(len(u_chain))
+            contact = {}
+            basis = np.empty((len(wake_nodes), hats.shape[1]))
+            basis[columns] = hats
+            anchors = np.empty_like(wake_nodes)
+            anchors[columns] = u_chain
+            station = np.empty(len(wake_nodes))
+            station[columns] = np.r_[0., np.cumsum(np.linalg.norm(np.diff(x[u_chain], axis=0), axis=1))]
+            grp = LiftingGroup(
+                name=f"ridge_{k}", face_ids=ids, te_pairs=trace["te_pairs"][stations],
+                te_xyz=x[nodes], te_pair_y=x[nodes, 1], wake_xyz=extended[wake_nodes],
+                wake_faces=local.reshape(wake.shape), gamma_y=gamma_y, gamma_hat=basis,
+                shared_wall=shared, wake_wall_indices=anchors,
+                material_station=station,
+                wall_contact_intervals=(),
+                chord=reference_chord, reference_area=reference_area,
+                te_face_pairs=tuple(trace["te_face_pairs"][s] for s in stations),
+                wake_attachment_nodes=np.searchsorted(wake_nodes, u_chain))
+            groups.append(grp)
+            continue
         stations = np.array([by_node[v] for v in chain[active][1:-1]], int)
         nodes = trace["te_geo"][stations]
         wake_nodes, local = np.unique(wake, return_inverse=True)
@@ -2248,200 +1606,6 @@ def candidate_mesh(vertices, faces, *, reference_area, reference_chord,
     if wake_collision_mode == "soft_core_w1":
         from .p1_wake_collision_w1 import prepare_w1_fixed_wake
         return prepare_w1_fixed_wake(mesh)
-    from .p1_geometry_contact import GeometryGates, geometry_audit, wake_wall_attachments
-    from .p1_steady_free_wake import prepare_wake_material
-    gates = GeometryGates()
-    straight = mesh
-    allow_ig_init = bool(auto_mode and len(groups) >= 2)
-    audit = geometry_audit(
-        mesh,
-        {g.name: g.wake_xyz for g in groups},
-        {g.name: prepare_wake_material(g) for g in groups},
-        gates,
-        declared=wake_wall_attachments(mesh, gates.tolerance_fraction * reference_chord),
-        allow_inter_group_crossing=allow_ig_init,
-    )
-    if (audit["reason"] or audit["detail"]["contacts"]["pre_existing"]) and auto_mode:
-        mesh, audit = _deflect_wake_clear_of_walls(
-            mesh, reference_chord, allow_inter_group_crossing=allow_ig_init
-        )
-    if (audit["reason"] or audit["detail"]["contacts"]["pre_existing"]) and auto_mode and continuous_root is None and symmetry and bridges:
-        c_det = audit["detail"]["contacts"]
-        bad_pairs_all = list(c_det.get("pre_existing_pairs", [])) + list(c_det.get("violations", []))
-        bad_g_names = {p["group"] for p in bad_pairs_all}
-        ip = c_det.get("intersection_pair")
-        if ip:
-            bad_g_names.update(item[0] for item in ip)
-        bridged_g_names = {f"ridge_{ch_idx}" for ch_idx in bridge_pair_key_by_chain}
-        new_excl = set(excl_bridges)
-        any_unmatched_outboard = False
-        if bool(bad_g_names & bridged_g_names):
-            for ch_idx, b_key in bridge_pair_key_by_chain.items():
-                g_nm = f"ridge_{ch_idx}"
-                if g_nm not in bad_g_names:
-                    continue
-                g_obj_b = groups[ch_idx]
-                iv_list_b = bridges.get(ch_idx, [])
-                g_keys_b = bridge_gap_keys_by_chain.get(ch_idx, [])
-                g_bad_b = [p for p in bad_pairs_all if p.get("group") == g_nm]
-                matched_gap = False
-                if iv_list_b and len(g_keys_b) == len(iv_list_b) and g_bad_b:
-                    from .p1_filament_free_wake import structured_wake as _sw_b
-                    grid_b = _sw_b(g_obj_b)
-                    v2c_b = {
-                        int(grid_b[r_b, c_b]): c_b
-                        for c_b in range(grid_b.shape[1])
-                        for r_b in range(grid_b.shape[0])
-                    }
-                    hit_cols_b: set[int] = set()
-                    for p in g_bad_b:
-                        wf_i = int(p.get("wake_face", -1))
-                        if 0 <= wf_i < len(g_obj_b.wake_faces):
-                            for nid in g_obj_b.wake_faces[wf_i]:
-                                if int(nid) in v2c_b:
-                                    hit_cols_b.add(v2c_b[int(nid)])
-                    for (fst_b, ln_b), g_key_b in zip(iv_list_b, g_keys_b):
-                        if any(fst_b - 3 <= c <= fst_b + ln_b + 3 for c in hit_cols_b):
-                            new_excl.add(g_key_b)
-                            matched_gap = True
-                    if not matched_gap and hit_cols_b:
-                        any_unmatched_outboard = True
-                if not matched_gap and not g_bad_b:
-                    # Intra-sheet fold/intersection without specific wall-face pairs: drop this bridge pair.
-                    if g_keys_b:
-                        new_excl.update(g_keys_b)
-                    else:
-                        new_excl.add(b_key)
-            # A failed extrusion need not imply a free tip. Try the local
-            # symmetric cut once, with the same trace and contact checks.
-            if len(new_excl) > len(excl_bridges):
-                retry = new_excl & retryable
-                return candidate_mesh(
-                    vertices, faces,
-                    reference_area=reference_area,
-                    reference_chord=reporting_chord,
-                    reference_point=reference_point,
-                    max_wedge_deg=max_wedge_deg,
-                    wake_chords=wake_chords,
-                    wake_panels=wake_panels,
-                    continuous_root=None,
-                    symmetry=symmetry,
-                    frozen_groups=frozen_groups,
-                    min_downstream=min_downstream,
-                    declared_te_polylines=declared_te_polylines,
-                    unstructured_auto_te=unstructured_auto_te,
-                    _excluded_bridge_ids=new_excl - retry,
-                    _retry_roots=_retry_roots | retry,
-                    _check_mirror_bridges=_check_mirror_bridges,
-                )
-            if not any_unmatched_outboard:
-                return candidate_mesh(
-                    vertices, faces,
-                    reference_area=reference_area,
-                    reference_chord=reporting_chord,
-                    reference_point=reference_point,
-                    max_wedge_deg=max_wedge_deg,
-                    wake_chords=wake_chords,
-                    wake_panels=wake_panels,
-                    continuous_root=False,
-                    symmetry=symmetry,
-                    frozen_groups=frozen_groups,
-                    min_downstream=min_downstream,
-                    declared_te_polylines=declared_te_polylines,
-                    unstructured_auto_te=unstructured_auto_te,
-                    _chain_trims=_chain_trims,
-                    _check_mirror_bridges=_check_mirror_bridges,
-                )
-    if ((audit["reason"] or audit["detail"]["contacts"]["pre_existing"])
-            and unstructured_auto_te and frozen_groups is None):
-        seeded = _bisector_release(straight, chains, edge_tbl, normals, reference_chord)
-        candidate, checked = _deflect_wake_clear_of_walls(
-            seeded, reference_chord, allow_inter_group_crossing=allow_ig_init)
-        if not checked["reason"] and not checked["detail"]["contacts"]["pre_existing"]:
-            return candidate
-        mesh, audit = candidate, checked
-    if (audit["reason"] or audit["detail"]["contacts"]["pre_existing"]) and auto_mode:
-        # Concave junction-pocket TE trim fallback on unbridged or outer-end-of-bridged ridges.
-        c_det = audit["detail"]["contacts"]
-        bad_pairs = list(c_det.get("pre_existing_pairs", [])) + list(c_det.get("violations", []))
-        ip_end = c_det.get("intersection_pair") or ()
-        new_trims = dict(_chain_trims or {})
-        trimmed_any = False
-        for ch_idx, g_obj in enumerate(groups):
-            g_bad = [p for p in bad_pairs if p.get("group") == g_obj.name]
-            g_ip = [int(wf_i) for g_nm_i, wf_i in ip_end if g_nm_i == g_obj.name]
-            if not g_bad and not g_ip:
-                continue
-            grid_len = len(g_obj.wake_attachment_nodes)
-            if grid_len < 4:
-                continue
-            hit_cols_t: set[int] = set()
-            from .p1_filament_free_wake import structured_wake as _sw_t
-            grid_t = _sw_t(g_obj)
-            v2c_t = {
-                int(grid_t[r_t, c_t]): c_t
-                for c_t in range(grid_t.shape[1])
-                for r_t in range(grid_t.shape[0])
-            }
-            for wf_i in [int(p.get("wake_face", -1)) for p in g_bad] + g_ip:
-                if 0 <= wf_i < len(g_obj.wake_faces):
-                    for nid in g_obj.wake_faces[wf_i]:
-                        if int(nid) in v2c_t:
-                            hit_cols_t.add(v2c_t[int(nid)])
-            if ch_idx in bridges:
-                ivs_c = bridges[ch_idx]
-                if any(fst - 1 <= c <= fst + ln for fst, ln in ivs_c for c in hit_cols_t):
-                    continue
-            if not hit_cols_t:
-                continue
-            end_band = max(2, min(5, grid_len // 6))
-            max_trim = max(3, min(5, grid_len // 5))
-            tl_cur, tr_cur = new_trims.get(ch_idx, (0, 0))
-            if tl_cur + tr_cur >= max_trim:
-                continue
-            near_lo = any(c <= end_band for c in hit_cols_t)
-            near_hi = any(c >= grid_len - 1 - end_band for c in hit_cols_t)
-            all_near_ends = all(c <= end_band or c >= grid_len - 1 - end_band for c in hit_cols_t)
-            if all_near_ends and (near_lo or near_hi):
-                dl = 1 if near_lo else 0
-                dr = 1 if near_hi else 0
-                if grid_len - dl - dr < 3:
-                    continue
-                new_trims[ch_idx] = (tl_cur + dl, tr_cur + dr)
-                trimmed_any = True
-                if partner_sym is not None:
-                    # Mirror trim onto symmetric twin chain if present
-                    ch_a = chains[ch_idx]
-                    p_mir = x[ch_a] * np.array([1.0, -1.0, 1.0])
-                    for j_idx, ch_b in enumerate(chains):
-                        if j_idx == ch_idx or len(ch_b) != len(ch_a):
-                            continue
-                        if np.allclose(p_mir, x[ch_b[::-1]], atol=max(tol, 2e-3 * float(reference_chord)), rtol=0.0):
-                            jt_l, jt_r = new_trims.get(j_idx, (0, 0))
-                            new_trims[j_idx] = (jt_l + dr, jt_r + dl)
-                            break
-        if trimmed_any:
-            return candidate_mesh(
-                vertices, faces,
-                reference_area=reference_area,
-                reference_chord=reporting_chord,
-                reference_point=reference_point,
-                max_wedge_deg=max_wedge_deg,
-                wake_chords=wake_chords,
-                wake_panels=wake_panels,
-                continuous_root=continuous_root,
-                symmetry=symmetry,
-                frozen_groups=frozen_groups,
-                min_downstream=min_downstream,
-                declared_te_polylines=declared_te_polylines,
-                unstructured_auto_te=unstructured_auto_te,
-                _excluded_bridge_ids=_excluded_bridge_ids,
-                _retry_roots=_retry_roots,
-                _chain_trims=new_trims,
-                _check_mirror_bridges=_check_mirror_bridges,
-            )
-    if audit["reason"] or audit["detail"]["contacts"]["pre_existing"]:
-        raise ValueError("Automatic extrusion intersects a wall or wake; provide a conforming cut")
     return mesh
 
 
@@ -2487,7 +1651,7 @@ def freestream_wake(mesh, alpha_deg):
                 targets[_g_o.name] = _ch
         except ValueError:
             pass
-    tilted = replace(with_wake_xyz(mesh, targets), wake_collision_mode="deflect", w1_partition=None)
+    tilted = replace(with_wake_xyz(mesh, targets), wake_collision_mode="straight", w1_partition=None)
     if len(tilted.groups) >= 2 or any(g.contact_pairs is not None for g in tilted.groups):
         gates = GeometryGates(max_step_fraction=float("inf"), max_area_ratio=float("inf"))
         cref = float(tilted.numerical_chord)
@@ -2500,9 +1664,6 @@ def freestream_wake(mesh, alpha_deg):
             allow_inter_group_crossing=True,
         )
         if audit["reason"] or audit["detail"]["contacts"]["pre_existing"]:
-            cleared, aud_c = _deflect_wake_clear_of_walls(tilted, cref, allow_inter_group_crossing=True)
-            if not aud_c["reason"] and not aud_c["detail"]["contacts"]["pre_existing"]:
-                return replace(cleared, wake_collision_mode="deflect", w1_partition=None)
             declared_fw = wake_wall_attachments(mesh, gates.tolerance_fraction * cref)
             mats_fw = {g.name: prepare_wake_material(g) for g in mesh.groups}
             for lam in (0.65, 0.35, 0.15, 0.0):
@@ -2511,7 +1672,7 @@ def freestream_wake(mesh, alpha_deg):
                     b_xyz = (1.0 - lam) * g.wake_xyz + lam * targets[g.name]
                     b_xyz[g.wake_attachment_nodes] = g.wake_xyz[g.wake_attachment_nodes]
                     blend_targets[g.name] = b_xyz
-                cand_fw = replace(with_wake_xyz(mesh, blend_targets), wake_collision_mode="deflect", w1_partition=None)
+                cand_fw = replace(with_wake_xyz(mesh, blend_targets), wake_collision_mode="straight", w1_partition=None)
                 aud_b = geometry_audit(
                     cand_fw,
                     {g.name: g.wake_xyz for g in cand_fw.groups},
@@ -2522,7 +1683,7 @@ def freestream_wake(mesh, alpha_deg):
                 )
                 if not aud_b["reason"] and not aud_b["detail"]["contacts"]["pre_existing"]:
                     return cand_fw
-            return replace(mesh, wake_collision_mode="deflect", w1_partition=None)
+            return replace(mesh, wake_collision_mode="straight", w1_partition=None)
     return tilted
 
 
@@ -2665,8 +1826,14 @@ def fixed_candidate_loads(mesh, wall_xyz, alpha_deg, *, reference_area=None,
                 device=asm_dev, checkpoint_blocks=False,
             ).to(device=work_dev)
             rhs = rhs - rhs_disk
+        from .p1_velocity_recovery import build_smooth_velocity_fans, recover_smooth_face_velocity_torch
         mu = torch.linalg.solve(operator, rhs)
-        velocity = torch.einsum("fi,fij->fj", mu[faces], geometry["basis_gradients"])
+        vel_raw = torch.einsum("fi,fij->fj", mu[faces], geometry["basis_gradients"])
+        fc_cw, nf_cw = build_smooth_velocity_fans(mesh.xyz, mesh.faces, mesh.faces)
+        velocity = recover_smooth_face_velocity_torch(
+            vel_raw, geometry["areas"], geometry["normals"],
+            torch.as_tensor(fc_cw, dtype=torch.long, device=work_dev), nf_cw,
+        )
         if disk_tuple:
             velocity = velocity + v_disk_tan
             pressure = 1. - velocity.square().sum(dim=1) + dcp0_face

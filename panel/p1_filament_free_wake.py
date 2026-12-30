@@ -22,27 +22,34 @@ from .p1_geometry_contact import (
 
 
 def structured_wake(group):
-    """Validate the generated rectangular wing's tensor-product wake topology."""
-    count=len(group.wake_attachment_nodes)
+    """Validate the generated rectangular or periodic-ring tensor-product wake topology."""
+    count = len(group.wake_attachment_nodes)
     if count < 2 or len(group.wake_xyz) % count:
         raise ValueError("filament experiment requires a structured wake")
-    grid=np.arange(len(group.wake_xyz)).reshape(-1,count)
+    grid = np.arange(len(group.wake_xyz)).reshape(-1, count)
     if group.material_station is not None:
         grid[0] = group.wake_attachment_nodes
-    if len(grid)<2 or not np.array_equal(np.sort(group.wake_attachment_nodes),np.arange(count)):
+    if len(grid) < 2 or not np.array_equal(np.sort(group.wake_attachment_nodes), np.arange(count)):
         raise ValueError("filament experiment requires an attached first wake row")
-    expected=[]
-    for k in range(len(grid)-1):
-        for j in range(count-1):
-            a,b,c,d=grid[k,j],grid[k+1,j],grid[k+1,j+1],grid[k,j+1]
-            expected.extend(((a,b,c),(a,c,d)))
+    n_rows_m1 = len(grid) - 1
+    n_faces = len(group.wake_faces)
+    is_periodic = (count >= 3 and n_faces == 2 * n_rows_m1 * count)
+    if not is_periodic and n_faces != 2 * n_rows_m1 * (count - 1):
+        raise ValueError("filament experiment requires the generated structured triangles")
+    n_strips = count if is_periodic else (count - 1)
+    expected = []
+    for k in range(n_rows_m1):
+        for j in range(n_strips):
+            jn = (j + 1) % count if is_periodic else (j + 1)
+            a, b, c, d = grid[k, j], grid[k + 1, j], grid[k + 1, jn], grid[k, jn]
+            expected.extend(((a, b, c), (a, c, d)))
     cells = np.asarray(expected).reshape(-1, 2, 3)
     faces = group.wake_faces.reshape(-1, 2, 3)
-    flipped = cells.reshape(-1,6)[:, [0,1,5,1,2,5]].reshape(-1,2,3)
-    if not np.all(np.all(faces == cells, axis=(1,2)) | np.all(faces == flipped, axis=(1,2))):
+    flipped = cells.reshape(-1, 6)[:, [0, 1, 5, 1, 2, 5]].reshape(-1, 2, 3)
+    if not np.all(np.all(faces == cells, axis=(1, 2)) | np.all(faces == flipped, axis=(1, 2))):
         raise ValueError("filament experiment requires the generated structured triangles")
-    basis=group.gamma_hat[grid]
-    if not np.allclose(basis,basis[0],atol=1e-13,rtol=0):
+    basis = group.gamma_hat[grid]
+    if not np.allclose(basis, basis[0], atol=1e-13, rtol=0):
         raise ValueError("Gamma basis must be constant along material lines")
     return grid
 

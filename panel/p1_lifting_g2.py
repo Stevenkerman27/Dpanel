@@ -64,7 +64,7 @@ class MultiLiftingMesh:
     n_half_faces: int | None = None
     geometry_chord: float | None = None
     face_component_id: np.ndarray | None = None
-    wake_collision_mode: str = "deflect"
+    wake_collision_mode: str = "soft_core_w1"
     w1_partition: object = None
     near_wake_split: dict[str, int] | None = None
 
@@ -702,6 +702,10 @@ def alpha_sensitivity_multi(mesh,alpha_deg=5.,*,operators=None):
     else:
         v=np.einsum('fki,fk->fi',ms.basis_gradients,mu[mesh.dof_face])
         dv=np.einsum('fki,fk->fi',ms.basis_gradients,dmu[mesh.dof_face])
+    from .p1_velocity_recovery import get_mesh_velocity_fans, recover_smooth_face_velocity_np
+    fc_np, nf_val = get_mesh_velocity_fans(mesh)
+    v = recover_smooth_face_velocity_np(v, ms.areas, ms.normals, fc_np, nf_val)
+    dv = recover_smooth_face_velocity_np(dv, ms.areas, ms.normals, fc_np, nf_val)
     w1_v_eff = ops.get('w1_v_tan_eff')
     if w1_v_eff is not None and X.shape[0] > nm:
         w1_np = w1_v_eff.detach().cpu().numpy() if hasattr(w1_v_eff, 'detach') else np.asarray(w1_v_eff, float)
@@ -721,7 +725,8 @@ def alpha_sensitivity_multi(mesh,alpha_deg=5.,*,operators=None):
     group_derivatives={}
     for group in mesh.groups:
         dG=dg[ops['slices'][group.name]]
-        group_derivatives[group.name]=float(2*np.trapezoid(np.r_[0.,dG,0.],group.gamma_y)
+        dG_full=np.r_[dG,dG[:1]] if len(dG)==len(group.gamma_y)-1 else np.r_[0.,dG,0.]
+        group_derivatives[group.name]=float(2*np.trapezoid(dG_full,group.gamma_y)
                                            /mesh.reference_area)
     sensitivity['dCL_gamma_dalpha_rad']=float(sum(group_derivatives.values()))
     sensitivity['dCL_gamma_groups_dalpha_rad']=group_derivatives

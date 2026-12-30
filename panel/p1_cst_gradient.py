@@ -318,10 +318,17 @@ def _exact_ideal_drag(gamma, y, reference_area):
     return -energy / (2 * torch.pi * reference_area)
 
 
-def _face_velocity(state, basis_gradients, dofs, grad=None):
+def _face_velocity(state, basis_gradients, dofs, grad=None, mesh=None):
     if grad is not None:
-        return torch.einsum("fij,j->fi", grad, state[:grad.shape[2]])
-    return torch.einsum("fkj,fk->fj", basis_gradients, state[dofs])
+        v_raw = torch.einsum("fij,j->fi", grad, state[:grad.shape[2]])
+    else:
+        v_raw = torch.einsum("fkj,fk->fj", basis_gradients, state[dofs])
+    vel_rec = None if mesh is None else mesh.get("vel_recovery")
+    if vel_rec is not None:
+        from .p1_velocity_recovery import recover_smooth_face_velocity_torch
+        fc_t, nf_val = vel_rec
+        return recover_smooth_face_velocity_torch(v_raw, mesh["areas"], mesh["normals"], fc_t, nf_val)
+    return v_raw
 
 
 def _linear_kutta_matrix(pairs, basis_gradients, dofs, ndof_mu, ng):
@@ -357,7 +364,7 @@ def _coefficients(state, mesh, reference_area, angle, wing, xyz,
     """Lift/drag coefficients of one reduced solution (explicit in x, quadratic in state)."""
     U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
     lift = torch.stack((-torch.sin(angle), torch.zeros_like(angle), torch.cos(angle)))
-    velocity = _face_velocity(state, mesh["basis_gradients"], mesh["dofs"], grad=grad)
+    velocity = _face_velocity(state, mesh["basis_gradients"], mesh["dofs"], grad=grad, mesh=mesh)
     w1_v_tan = mesh.get("w1_v_tan_full")
     if w1_v_tan is not None and state.numel() > wing.ndof_mu:
         velocity = velocity + torch.einsum("fig,g->fi", w1_v_tan, state[wing.ndof_mu:])
@@ -390,7 +397,7 @@ def _coefficients(state, mesh, reference_area, angle, wing, xyz,
 
 
 def _surface_cp(state, mesh, grad=None, v_disk_tan=None, dcp0_face=None):
-    velocity = _face_velocity(state, mesh["basis_gradients"], mesh["dofs"], grad=grad)
+    velocity = _face_velocity(state, mesh["basis_gradients"], mesh["dofs"], grad=grad, mesh=mesh)
     w1_v_tan = mesh.get("w1_v_tan_full")
     if w1_v_tan is not None:
         ng_w1 = int(w1_v_tan.shape[2])
@@ -502,6 +509,9 @@ def _assemble_whitened_system(meta, xg, wg, disk_g, work_dev, *, save_weak=None,
         wing, xg, wake_xyz=(wg if wg.numel() else None), recompute=meta["recompute"],
         assembly_device=meta["assembly_device"],
         save_weak=save_weak, saved_weak=saved_weak, build_grad=False, half_tests=half_tests)
+    from .p1_velocity_recovery import get_mesh_velocity_fans
+    fc_np, nf_val = get_mesh_velocity_fans(wing)
+    mesh["vel_recovery"] = (torch.as_tensor(fc_np, dtype=torch.long, device=work_dev), nf_val)
     angle = torch.tensor(alpha_deg * np.pi / 180., dtype=xg.dtype, device=work_dev)
     U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
     rhs_disk, v_disk_tan, dcp0_face, vel_bias, dcp0_diff = _disk_coupling_terms(
@@ -873,6 +883,7 @@ class _FixedWakeImplicit(torch.autograd.Function):
                 dofs=mesh["dofs"],
                 areas=mesh["areas"].detach(),
                 normals=mesh["normals"].detach(),
+                vel_recovery=mesh.get("vel_recovery"),
                 w1_v_tan_full=(
                     None if mesh.get("w1_v_tan_full") is None else mesh["w1_v_tan_full"].detach()
                 ),

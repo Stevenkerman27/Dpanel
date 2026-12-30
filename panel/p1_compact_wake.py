@@ -34,6 +34,8 @@ def _compact_group(group, scale):
     straight &= np.all(gamma[:-1] == gamma[-1], axis=(1, 2))
 
     n = grid.shape[1]
+    if len(group.wake_faces) != 2 * (len(grid) - 1) * (n - 1):
+        return group
     cells = group.wake_faces.reshape(len(grid)-1, n-1, 2, 3)
     forward = cells[:, :, 0, 1] == grid[1:, :-1]
     straight &= np.all(forward == forward[-1], axis=1)

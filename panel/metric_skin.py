@@ -136,14 +136,14 @@ def _opposing_skin(x, f, nf, nv, h, sharp_vertex_mask=None):
 
 def _thickness_weight(x, f, nf, nv, h, edges, *, sharp_vertex_mask=None, scale: float = 1.1):
     distance = _opposing_skin(x, f, nf, nv, h, sharp_vertex_mask=sharp_vertex_mask)
-    reach = np.clip(.30*h/np.maximum(distance, 1e-30)-1., 0., 1.35)
+    reach = np.clip(.65*h/np.maximum(distance, 1e-30)-1., 0., 2.2)
     # A closing wedge should not vote for refinement on the basis of one
     # nearly coincident opposing facet.
     a, b = edges.T
     pooled = reach.copy()
     np.minimum.at(pooled, a, reach[b])
     np.minimum.at(pooled, b, reach[a])
-    return 1. + float(scale)*pooled
+    return 1. + float(scale)*pooled, distance
 
 
 def build_contour_sizes(
@@ -195,16 +195,20 @@ def build_contour_sizes(
         sv1[e_b] |= sharp_v[e_a]
         sharp_v = sv1
 
-    weight = _thickness_weight(x, f, nf, nv, h, edges, sharp_vertex_mask=sharp_v, scale=0.30)
+    weight, opp_dist = _thickness_weight(x, f, nf, nv, h, edges, sharp_vertex_mask=sharp_v, scale=0.55)
     kh = np.maximum(curvature[:, 0] * h, 0.0)
     if has_thin_aft:
         # Sub-panel aft blunt-TE bevels/fillets collapse onto a single 1D TE seam; do not spend LE sagitta budget on them.
         kh = np.where(np.asarray(thin_aft_vertex_mask, dtype=bool), 0.0, kh)
     curv_inv2 = (kh / (8.0 * float(hausdorff_fraction)) + float(volume_curv_weight) * np.sqrt(kh)) / (h * h)
     lam1 = weight / (h * h) + curv_inv2
+    cav_coarsen = None
     if cavity_vertex_mask is not None and len(cavity_vertex_mask) == len(x) and np.any(cavity_vertex_mask):
-        # Coarsen enclosed internal flow-through ducts so exterior lifting surfaces keep the budget.
-        lam1 = np.where(cavity_vertex_mask, 0.22 / (h * h), lam1)
+        # Coarsen enclosed internal flow-through ducts only where the liner is thick enough (>= 1.1*h)
+        # so thin nacelle cowls never have oversized inner facets pressing close to outer collocation points.
+        cav_coarsen = np.asarray(cavity_vertex_mask, dtype=bool) & (opp_dist >= 1.1 * h)
+        if np.any(cav_coarsen):
+            lam1 = np.where(cav_coarsen, 0.22 / (h * h), lam1)
 
     raw1 = 1. / np.sqrt(np.maximum(lam1, 1e-30))
     smallest, largest = .16*h, 3.2*h
@@ -241,8 +245,8 @@ def build_contour_sizes(
     if eff_flat > 1.001:
         # Coarsen flat interior panels without over-refining curved ridges beyond their target resolution.
         lam_c = weight / ((eff_flat * h) ** 2) + curv_inv2
-        if cavity_vertex_mask is not None and len(cavity_vertex_mask) == len(x) and np.any(cavity_vertex_mask):
-            lam_c = np.where(cavity_vertex_mask, 0.22 / (h * h), lam_c)
+        if cav_coarsen is not None and np.any(cav_coarsen):
+            lam_c = np.where(cav_coarsen, 0.22 / (h * h), lam_c)
         raw_c = 1. / np.sqrt(np.maximum(lam_c, 1e-30))
         sizes_c = limit_size_gradient(np.clip(np.exp(scale) * raw_c, smallest, largest), edges, lengths, grad_slope)
         comp_c = np.sum(dual / (sizes_c * sizes_c)) / unit_area
@@ -283,7 +287,7 @@ def build_metric(x, f, goal, *, growth=1.2, max_direction_ratio=2.35,
     # Curvature weights are squared inverse lengths from the circular sagitta.
     # The capped thickness weight is a density preference, not a constraint
     # that every edge on a thin wing must be smaller than its skin thickness.
-    weight = _thickness_weight(x, f, nf, nv, h, edges)
+    weight, _ = _thickness_weight(x, f, nf, nv, h, edges)
     lam = (weight[:, None]/h**2 + curvature/(8*tolerance))
     raw = 1/np.sqrt(lam)
     raw[:, 1] = np.minimum(raw[:, 1], max_direction_ratio*raw[:, 0])
@@ -372,71 +376,3 @@ class RemeshRejected(ValueError):
         msg = self.args[0] if self.args else ""
         return (self.__class__, (msg, self.diagnostics))
 
-
-def _upstream_support(x, labels, pitch):
-    """Sample the upstream support curve of each connected wall from the dense skin."""
-    order = np.lexsort((x[:, 0], np.rint(x[:, 1]/pitch), labels))
-    strips = np.rint(x[order, 1]/pitch)
-    keep = np.r_[True, (strips[1:] != strips[:-1]) | (labels[order[1:]] != labels[order[:-1]])]
-    return order[keep]
-
-
-def remesh_skin(x, f, goal, signature, *, executable, scratch, metric_area_fraction=.48,
-                hausdorff_fraction=.035, support_pitch=None, **_):
-    """Run the directional metric engine once; reject an invalid native result."""
-    from .skin_mesh import _adjacency, _measures, _validate, smooth_patches, topology
-
-    exe = shutil.which(executable)
-    if exe is None:
-        raise ValueError(f'MMGS executable unavailable: {executable}')
-    exe = str(Path(exe).resolve())
-    start = time.perf_counter()
-    field = build_metric(x, f, goal, metric_area_fraction=metric_area_fraction,
-                         hausdorff_fraction=hausdorff_fraction)
-    metric_s = time.perf_counter()-start
-    h = field.h_reference
-    support = ()
-    if support_pitch is not None:
-        labels = np.empty(len(x), dtype=np.int64)
-        labels[f] = topology(x, f)[1][:, None]
-        support = _upstream_support(x, labels, support_pitch*h)
-    report = dict(trial_metric_s=metric_s, trial_metric_predicted_faces=field.complexity,
-                  trial_metric_edge_gradient=field.edge_gradient, trial_support_vertices=len(support),
-                  trial_target_faces=goal)
-    with tempfile.TemporaryDirectory(prefix='mmgs-', dir=scratch) as directory:
-        folder = Path(directory)
-        write_medit(folder, x, f, field.tensor, support=support)
-        start = time.perf_counter()
-        proc = subprocess.run([exe, '-in', 'input.mesh', '-sol', 'size.sol', '-out', 'output.mesh',
-                               # The geometry graph has already limited the lengths. Applying
-                               # MMGS's own gradation propagates geometric size floors back
-                               # into the prescribed metric and can double the face count.
-                               '-hgrad', '-1', '-hgradreq', '-1', '-hausd', str(field.hausdorff),
-                               '-hmin', str(field.lengths.min()), '-hmax', str(field.lengths.max()),
-                               '-ar', '45'], cwd=folder, capture_output=True, text=True, timeout=45)
-        report['trial_native_s'] = time.perf_counter()-start
-        if proc.returncode or not (folder / 'output.mesh').is_file():
-            raise RemeshRejected(f'MMGS exit {proc.returncode}: {proc.stdout[-800:]} {proc.stderr[-1100:]}', report)
-        p, g = read_medit(folder / 'output.mesh')
-    report['trial_native_faces'] = len(g)
-    if len(g) > max(1.45*goal, goal+100):
-        raise RemeshRejected(f'MMGS exceeded wall face budget: {len(g)} for target {goal} '
-                             f'(metric prediction {field.complexity:.0f})', report)
-    seam = np.unique(_adjacency(g)[0])
-    drift = float(np.max(np.abs(p[seam, 1]), initial=0.))
-    if drift > field.hausdorff:
-        raise RemeshRejected(f'MMGS boundary left the symmetry plane by {drift/h:.4g} target edges', report)
-    report['trial_seam_drift_over_h'] = drift/h
-    p[seam, 1] = 0.
-    area, volume = _measures(x, f)
-    try:
-        p, g, stats, ratios = _validate(p, g, h, signature, area, volume)
-    except ValueError as exc:
-        raise RemeshRejected(str(exc), report) from exc
-    n, labels = smooth_patches(p, g)
-    return p, g, dict(method='mmgs_directional_metric', face_component_id=labels,
-                      n_components=n, half_model=True, half_stats=stats, watertight=True,
-                      n_faces_half=len(g), n_faces_full=2*len(g), target_faces=goal, h_base=h,
-                      area_ratio=float(ratios[0]), volume_ratio=float(ratios[1]),
-                      rejected_passes=[], thin_base_contractions=0,
-                      **report)

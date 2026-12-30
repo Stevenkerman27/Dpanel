@@ -379,7 +379,11 @@ def extract_panel_outlet_from_state(
     mk_g = mesh_kernel(xyz_g, faces, device=device, dtype=torch.float64)
     dofs = torch.as_tensor(model.dof_face[:f_cnt], dtype=torch.long, device=device)
     mu = torch.as_tensor(state["mu"], dtype=torch.float64, device=device)
-    u_g = torch.einsum("fki,fk->fi", mk_g["basis_gradients"], mu[dofs])
+    from ..p1_velocity_recovery import get_mesh_velocity_fans, recover_smooth_half_velocity_torch
+    fc_np, n_fans_val = get_mesh_velocity_fans(model)
+    fc_t = torch.as_tensor(fc_np, dtype=torch.long, device=device)
+    u_g_raw = torch.einsum("fki,fk->fi", mk_g["basis_gradients"], mu[dofs])
+    u_g = recover_smooth_half_velocity_torch(u_g_raw, mk_g["areas"], mk_g["normals"], fc_t, n_fans_val)
     w1_vel_raw = state.get("w1_v_tan_vel")
     if w1_vel_raw is not None:
         u_g = u_g + torch.as_tensor(w1_vel_raw[:f_cnt], dtype=torch.float64, device=device)
@@ -768,8 +772,12 @@ def differentiable_exact_panel_outlet(
     )
     state_phys = out_vec[2:]  # [mu; gamma] with exact implicit adjoint
 
+    from ..p1_velocity_recovery import get_mesh_velocity_fans, recover_smooth_half_velocity_torch
     mk_g = mesh_kernel(xyz_out_g, faces, device=device, dtype=torch.float64)
-    u_g = torch.einsum("fkj,fk->fj", mk_g["basis_gradients"], state_phys[dofs])
+    fc_np, n_fans_val = get_mesh_velocity_fans(op_mesh_g)
+    fc_t = torch.as_tensor(fc_np, dtype=torch.long, device=device)
+    u_g_raw = torch.einsum("fkj,fk->fj", mk_g["basis_gradients"], state_phys[dofs])
+    u_g = recover_smooth_half_velocity_torch(u_g_raw, mk_g["areas"], mk_g["normals"], fc_t, n_fans_val)
     from ..p1_wake_collision_w1 import eval_w1_far_velocity_torch, get_w1_partition
     w1_part_g = get_w1_partition(op_mesh_g)
     if w1_part_g is not None and w1_part_g.n_soft_faces > 0 and op_mesh_g.groups:
@@ -932,8 +940,12 @@ def compute_exact_panel_load_gradients(
             component_id=comp_id.to(device=work_dev, dtype=torch.long),
             symmetry_factor=sym_fac,
         )
+        from ..p1_velocity_recovery import get_mesh_velocity_fans, recover_smooth_half_velocity_torch
         mk_g = mesh_kernel(xyz_leaf * scale, faces, device=work_dev, dtype=torch.float64)
-        u_g = torch.einsum("fkj,fk->fj", mk_g["basis_gradients"], state_leaf[dofs])
+        fc_np, n_fans_val = get_mesh_velocity_fans(model_g)
+        fc_t = torch.as_tensor(fc_np, dtype=torch.long, device=work_dev)
+        u_g_raw = torch.einsum("fkj,fk->fj", mk_g["basis_gradients"], state_leaf[dofs])
+        u_g = recover_smooth_half_velocity_torch(u_g_raw, mk_g["areas"], mk_g["normals"], fc_t, n_fans_val)
         w1_part_g = get_w1_partition(model_g)
         if w1_part_g is not None and w1_part_g.n_soft_faces > 0 and model_g.groups:
             if is_half_in:

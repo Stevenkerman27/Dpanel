@@ -56,6 +56,9 @@ def material_load_vjp(mesh, alpha, seed=(1., 0.), *, iterations=24):
     """
     if not mesh.groups or any(g.wake_wall_indices is None for g in mesh.groups):
         raise ValueError("Requires automatic extruded sheets")
+    if getattr(mesh, "w1_partition", None) is not None:
+        from .p1_wake_collision_w1 import restore_multirow_wake_for_free_wake
+        mesh = restore_multirow_wake_for_free_wake(mesh)
     result = solve_steady_free_wake(mesh, alpha, iterations=iterations, relaxation=1.,
                                     geometry_tol=1e-9, intersection_guard=True,
                                     stop_at_equilibrium=True)

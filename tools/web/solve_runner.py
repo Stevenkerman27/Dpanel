@@ -21,7 +21,7 @@ from pathlib import Path
 from tools.web.params import plain as _plain
 
 
-def _automatic_wall(data, reference, *, wake_panels, wake_chords=12., wake_collision_mode="deflect"):
+def _automatic_wall(data, reference, *, wake_panels=6, wake_chords=4., wake_collision_mode="soft_core_w1"):
     from panel.automatic_wake import candidate_mesh
 
     return candidate_mesh(data["coordinates"], data["faces"],
@@ -192,6 +192,9 @@ def _attach_track1_neural_fields(out, field, model, state, alpha, mach_val):
         metrics=(ex_b or {}).get("metrics") or {},
         guards=(ex_b or {}).get("guards") or {},
     )
+
+
+def _check_disk_feedback(state):
     prop = state.get("propulsion") or {}
     if prop.get("coupling") == "two_way" and not prop.get("coupling_converged"):
         raise RuntimeError(f"作动盘双向入流未收敛，残差 {prop.get('coupling_residual')}")
@@ -215,7 +218,7 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
     if data.get("schema") == "dpanel.full_wall.v1":
         from panel.automatic_wake import solve_active_wakes
         model = _automatic_wall(
-            data, reference, wake_panels=1, wake_collision_mode=("deflect" if amr else "soft_core_w1")
+            data, reference, wake_panels=1, wake_collision_mode=("straight" if amr else "soft_core_w1")
         )
         extra = {}
         if amr:

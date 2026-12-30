@@ -125,23 +125,42 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
     if len(f_raw) > max(10 * goal, 26000):
         import fast_simplification as fs
 
-        cx, cf = fs.simplify(x_raw * 10.0, f_raw, target_count=ref_target, agg=3)
-        cx = np.asarray(cx, dtype=np.float64) * 0.1
-        cf = cf.astype(np.int64)
-        try:
-            cx, cf = _finish_half(cx, cf, h_est)
-            csig, _, coh = topology(cx, cf)
-            _, cvol = _measures(cx, cf)
-            if (
-                csig == signature
-                and coh
-                and abs(float(cvol.sum()) / v0_sum - 1.0) <= 0.006
-                and len(detect_self_intersecting_faces(cx, cf)) == 0
-            ):
-                xw, fw = cx, cf
-                reduction = 'precoarsened'
-        except ValueError:
-            pass
+        def _try_accept_coarse(cx_in, cf_in, vol_tol: float) -> bool:
+            cx_c = np.asarray(cx_in, dtype=np.float64) * 0.1
+            cf_c = np.asarray(cf_in, dtype=np.int64)
+            try:
+                cx_c, cf_c = _finish_half(cx_c, cf_c, h_est)
+                csig, _, coh = topology(cx_c, cf_c)
+                _, cvol = _measures(cx_c, cf_c)
+                if (
+                    csig == signature
+                    and coh
+                    and abs(float(cvol.sum()) / v0_sum - 1.0) <= vol_tol
+                    and len(detect_self_intersecting_faces(cx_c, cf_c)) == 0
+                ):
+                    nonlocal xw, fw, reduction
+                    xw, fw = cx_c, cf_c
+                    return True
+            except ValueError:
+                pass
+            return False
+
+        # 3-stage deterministic QEM schedule so ultra-dense STLs (300k+ faces) never silently
+        # fall back to raw 'direct' Gmsh meshing (49s+). Final mesh still reprojects onto exact (x_raw, f_raw).
+        x10 = x_raw * 10.0
+        cx1, cf1 = fs.simplify(x10, f_raw, target_count=ref_target, agg=3)
+        if _try_accept_coarse(cx1, cf1, 0.006):
+            reduction = 'precoarsened'
+        else:
+            t2 = min(30000, max(ref_target, len(f_raw) // 2))
+            cx2, cf2 = fs.simplify(x10, f_raw, target_count=t2, agg=1)
+            if _try_accept_coarse(cx2, cf2, 0.008):
+                reduction = 'precoarsened_agg1'
+            elif len(f_raw) > 80000:
+                cx3a, cf3a = fs.simplify(x10, f_raw, target_count=75000, agg=1)
+                cx3b, cf3b = fs.simplify(cx3a, cf3a, target_count=28000, agg=1)
+                if _try_accept_coarse(cx3b, cf3b, 0.008):
+                    reduction = 'precoarsened_cascade'
 
     cav_faces = _fast_cavity_faces(xw, fw)
 

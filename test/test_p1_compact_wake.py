@@ -12,14 +12,14 @@ from panel.p1_lifting_g1 import make_wing
 from panel.skin_mesh import positive_skin
 
 
-def _mesh(wake_collision_mode="deflect"):
+def _mesh(wake_collision_mode="straight"):
     wing = make_wing(chord_panels=5, span_panels=4, span=4.0)
     xyz, faces = positive_skin(wing.xyz, wing.faces)
     return build_panel_mesh(xyz, faces, wake_panels=6, symmetry=True, wake_collision_mode=wake_collision_mode)
 
 
 def test_compression_keeps_a_bent_release_and_rejects_a_warped_tail():
-    mesh = _mesh("deflect")
+    mesh = _mesh("straight")
     g, = mesh.groups
     grid = structured_wake(g)
     points = g.wake_xyz.copy()
@@ -33,7 +33,7 @@ def test_compression_keeps_a_bent_release_and_rejects_a_warped_tail():
 
 
 def test_compact_track1_finite_tail_preserves_features():
-    mesh = _mesh("deflect")
+    mesh = _mesh("straight")
     mesh_w1 = _mesh("soft_core_w1")
     assert structured_wake(mesh_w1.groups[0]).shape[0] == 2
     cache = {}

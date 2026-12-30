@@ -172,7 +172,7 @@ def apply_gothert_loads(physical_mesh, state: dict, mach: float, alpha_deg: floa
         pg = phys_groups[row["name"]]
         g_vals = np.asarray(row["gamma"], float) * inv_beta2
         y_phys = np.asarray(pg.gamma_y, float)
-        full_g = np.concatenate(([0.0], g_vals, [0.0]))
+        full_g = np.concatenate((g_vals, g_vals[:1])) if len(g_vals) == len(y_phys) - 1 else np.concatenate(([0.0], g_vals, [0.0]))
         g_int = float(np.trapezoid(full_g, y_phys))
         g_force = face_forces[pg.face_ids].sum(axis=0)
         intensity = float(np.max(np.abs(g_vals))) / float(pg.chord) if g_vals.size else 0.0
