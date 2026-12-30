@@ -28,6 +28,7 @@ from panel.neural import (
     face_connected_components,
     integrate_surface_loads,
     project_tangential,
+    sanitize_aero_component_id,
     surface_geometry_from_xyz,
     surface_h1_norm,
 )
@@ -920,7 +921,9 @@ class PrecomputedAeroDataset(Dataset):
                 nbr_t = rec["neighbors"].to(torch.long)
                 nmask_t = rec["neighbor_mask"].to(torch.bool)
                 comp_t = (
-                    rec["component_id"].to(torch.long)
+                    sanitize_aero_component_id(
+                        rec["component_id"], nbr_t, nmask_t, rec["xyz"], rec["faces"]
+                    )
                     if "component_id" in rec
                     else face_connected_components(nbr_t, nmask_t)
                 )
@@ -1099,11 +1102,16 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         else:
             nbr_t = item["neighbors"].to(torch.long)
             nmask_t = item["neighbor_mask"].to(torch.bool)
-            comp_t = (
-                item["component_id"].to(torch.long)
-                if "component_id" in item
-                else face_connected_components(nbr_t, nmask_t)
-            )
+            if "_sanitized_cid" in item:
+                comp_t = item["_sanitized_cid"]
+            elif "component_id" in item:
+                comp_t = sanitize_aero_component_id(
+                    item["component_id"], nbr_t, nmask_t, item["xyz"], item["faces"]
+                )
+                item["_sanitized_cid"] = comp_t
+            else:
+                comp_t = face_connected_components(nbr_t, nmask_t)
+                item["_sanitized_cid"] = comp_t
             g1 = surface_geometry_from_xyz(
                 item["xyz"].to(torch.float32),
                 item["faces"].to(torch.long),

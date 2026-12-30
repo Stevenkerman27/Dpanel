@@ -30,6 +30,7 @@ from .features import (
     extract_mesh_wake_seam_meta,
     face_connected_components,
     face_neighbors_k3,
+    sanitize_aero_component_id,
     surface_geometry_from_xyz,
 )
 
@@ -314,7 +315,9 @@ def _resolve_mesh_component_id(
     if src is not None:
         comp_np = np.asarray(src.detach().cpu().numpy() if torch.is_tensor(src) else src, dtype=np.int64).reshape(-1)
         if len(comp_np) >= f_cnt:
-            return torch.from_numpy(comp_np[:f_cnt].copy())
+            raw_cid = torch.from_numpy(comp_np[:f_cnt].copy())
+            v_cnt = int(getattr(model, "n_half_vertices", None) or len(model.xyz))
+            return sanitize_aero_component_id(raw_cid, nbr, nmask, model.xyz[:v_cnt], model.faces[:f_cnt])
     return face_connected_components(nbr, nmask)
 
 

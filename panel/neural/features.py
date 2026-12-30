@@ -185,6 +185,152 @@ def face_connected_components(
     return torch.from_numpy(comp)
 
 
+def sanitize_aero_component_id(
+    component_id: np.ndarray | torch.Tensor,
+    neighbors: np.ndarray | torch.Tensor,
+    neighbor_mask: np.ndarray | torch.Tensor,
+    xyz: np.ndarray | torch.Tensor,
+    faces: np.ndarray | torch.Tensor,
+    *,
+    min_micro_faces: int = 32,
+    min_convex_cap_faces: int = 100,
+) -> torch.Tensor:
+    """Coalesce crease-pocket micro-fragments and unite opposite skins of sharp-LE/TE lifting surfaces.
+
+    Raw 40-deg dihedral ``smooth_patches`` splits TE/junction bevel triangles into dozens of
+    1..25-face pockets (exploding per-component section loops and corrupting local chord/Re_x)
+    and splits sharp-LE wings (e.g. Double-Delta) into separate upper/lower skin IDs. This
+    topological sanitizer:
+      1. Leaves small synthetic test meshes (``N < 100``) and disconnected shells untouched;
+      2. Absorbs ``< min_micro_faces`` pockets into their best normal-aligned edge neighbor;
+      3. Absorbs ``< min_convex_cap_faces`` convex endcaps (wingtip/base caps) while preserving
+         concave-rooted lifting surfaces (horizontal/vertical tails);
+      4. Unites opposite upper/lower skins meeting predominantly across sharp convex LE/TE folds.
+    """
+    out_dev = component_id.device if torch.is_tensor(component_id) else torch.device("cpu")
+    cid = (
+        component_id.detach().cpu().to(torch.long).reshape(-1).clone()
+        if torch.is_tensor(component_id)
+        else torch.as_tensor(component_id, dtype=torch.long).reshape(-1).clone()
+    )
+    f_t = faces.detach().cpu().to(torch.long) if torch.is_tensor(faces) else torch.as_tensor(faces, dtype=torch.long)
+    n_f = int(f_t.shape[0])
+    if n_f < 100 or int(cid.numel()) != n_f:
+        return cid.to(out_dev)
+    if torch.unique(cid).numel() <= 1:
+        return torch.zeros_like(cid, device=out_dev)
+
+    x_t = xyz.detach().cpu().to(torch.float32) if torch.is_tensor(xyz) else torch.as_tensor(xyz, dtype=torch.float32)
+    nbr = (
+        neighbors.detach().cpu().to(torch.long)
+        if torch.is_tensor(neighbors)
+        else torch.as_tensor(neighbors, dtype=torch.long)
+    )
+    nmask = (
+        neighbor_mask.detach().cpu().to(torch.bool)
+        if torch.is_tensor(neighbor_mask)
+        else torch.as_tensor(neighbor_mask, dtype=torch.bool)
+    )
+    v0, v1, v2 = x_t[f_t[:, 0]], x_t[f_t[:, 1]], x_t[f_t[:, 2]]
+    ctr = (v0 + v1 + v2) * (1.0 / 3.0)
+    cross = torch.cross(v1 - v0, v2 - v0, dim=-1)
+    area = 0.5 * cross.norm(dim=-1).clamp_min(1e-12)
+    nrm = cross / (2.0 * area.unsqueeze(-1))
+    idx_f = torch.arange(n_f, dtype=torch.long)
+
+    for min_f, require_convex in ((int(min_micro_faces), False), (int(min_convex_cap_faces), True)):
+        for _ in range(128):
+            vals, cnts = torch.unique(cid, return_counts=True)
+            if vals.numel() <= 1:
+                break
+            sz = {int(v): int(c) for v, c in zip(vals.tolist(), cnts.tolist())}
+            small = [v for v, c in sz.items() if c < min_f]
+            if not small:
+                break
+            merged = False
+            for sc in sorted(small, key=lambda k: sz[k]):
+                m = cid == sc
+                best_t: int | None = None
+                best_w = -1e9
+                conv_sum: dict[int, float] = {}
+                for slot in range(nbr.shape[1]):
+                    em = m & nmask[:, slot] & (nbr[:, slot] != idx_f)
+                    if not bool(em.any()):
+                        continue
+                    nb_f = nbr[em, slot]
+                    nb_c = cid[nb_f]
+                    diff = nb_c != sc
+                    if not bool(diff.any()):
+                        continue
+                    sf = em.nonzero(as_tuple=False).squeeze(-1)[diff]
+                    df = nb_f[diff]
+                    dc = nb_c[diff]
+                    dots = (nrm[sf] * nrm[df]).sum(dim=-1) + 1.1
+                    cv = ((ctr[df] - ctr[sf]) * (nrm[sf] - nrm[df])).sum(dim=-1)
+                    for tc in torch.unique(dc).tolist():
+                        tci = int(tc)
+                        conv_sum[tci] = conv_sum.get(tci, 0.0) + float(cv[dc == tc].sum().item())
+                        score = float(dots[dc == tc].sum().item()) + (10.0 if sz[tci] >= min_f else 0.0)
+                        if score > best_w:
+                            best_w = score
+                            best_t = tci
+                if best_t is not None and (not require_convex or conv_sum.get(best_t, 1.0) <= 0.0):
+                    cid[m] = best_t
+                    merged = True
+                    break
+            if not merged:
+                break
+
+    for _ in range(16):
+        vals = [int(v) for v in torch.unique(cid).tolist()]
+        if len(vals) <= 1:
+            break
+        mean_n: dict[int, torch.Tensor] = {}
+        for v in vals:
+            mv = cid == v
+            wn = (nrm[mv] * area[mv].unsqueeze(-1)).sum(dim=0)
+            mean_n[v] = wn / wn.norm().clamp_min(1e-12)
+        merged = False
+        for v in vals:
+            mv = cid == v
+            shared_cv: dict[int, list[float]] = {}
+            for slot in range(nbr.shape[1]):
+                em = mv & nmask[:, slot] & (nbr[:, slot] != idx_f)
+                if not bool(em.any()):
+                    continue
+                nb_f = nbr[em, slot]
+                nb_c = cid[nb_f]
+                diff = nb_c != v
+                if not bool(diff.any()):
+                    continue
+                sf = em.nonzero(as_tuple=False).squeeze(-1)[diff]
+                df = nb_f[diff]
+                dc = nb_c[diff]
+                cv = ((ctr[df] - ctr[sf]) * (nrm[sf] - nrm[df])).sum(dim=-1)
+                for tc in torch.unique(dc).tolist():
+                    tci = int(tc)
+                    if tci > v:
+                        shared_cv.setdefault(tci, []).extend(cv[dc == tc].tolist())
+            for tci, cvs in shared_cv.items():
+                if (
+                    len(cvs) >= 6
+                    and (sum(1 for c in cvs if c < 0.0) / float(len(cvs))) > 0.75
+                    and float((mean_n[v] * mean_n[tci]).sum().item()) < -0.45
+                ):
+                    cid[cid == tci] = v
+                    merged = True
+                    break
+            if merged:
+                break
+        if not merged:
+            break
+
+    uniq = torch.unique(cid, sorted=True)
+    remap = torch.zeros(int(uniq.max().item()) + 1, dtype=torch.long)
+    remap[uniq] = torch.arange(int(uniq.numel()), dtype=torch.long)
+    return remap[cid].to(out_dev)
+
+
 def _as_batch_1d(value: float | torch.Tensor, batch: int, *, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
     if torch.is_tensor(value):
         t = value.to(dtype=dtype, device=device)
@@ -634,13 +780,13 @@ def approximate_streamwise_reynolds(
     if component_id is None:
         xi_le_face = _run_subset(valid)
     else:
-        n_comp = int(component_id.masked_fill(~valid, 0).max().item()) + 1 if bool(valid.any()) else 1
-        if n_comp <= 1:
+        uniq_cids = torch.unique(component_id[valid]).tolist() if bool(valid.any()) else []
+        if len(uniq_cids) <= 1:
             xi_le_face = _run_subset(valid)
         else:
             xi_le_face = torch.zeros_like(xi)
-            for cid in range(n_comp):
-                cmask = valid & (component_id == cid)
+            for cid in uniq_cids:
+                cmask = valid & (component_id == int(cid))
                 xi_le_c = _run_subset(cmask)
                 xi_le_face = torch.where(cmask, xi_le_c, xi_le_face)
 
@@ -823,13 +969,13 @@ def _spanwise_section_stats_v3(
     if component_id is None:
         out_t = _run_subset(valid)
     else:
-        n_comp = int(component_id.masked_fill(~valid, 0).max().item()) + 1 if bool(valid.any()) else 1
-        if n_comp <= 1:
+        uniq_cids = torch.unique(component_id[valid]).tolist() if bool(valid.any()) else []
+        if len(uniq_cids) <= 1:
             out_t = _run_subset(valid)
         else:
             acc = [torch.zeros((batch, n_faces), dtype=dtype, device=device) for _ in range(14)]
-            for cid in range(n_comp):
-                cmask = valid & (component_id == cid)
+            for cid in uniq_cids:
+                cmask = valid & (component_id == int(cid))
                 sub_t = _run_subset(cmask)
                 for k_i in range(14):
                     acc[k_i] = torch.where(cmask, sub_t[k_i], acc[k_i])
@@ -1264,15 +1410,15 @@ def build_derived_features(
         if geom.component_id is None:
             xi_stag_f, u_peak, xi_m = _stag_peak_subset(geom.valid)
         else:
-            n_comp_p = int(geom.component_id.masked_fill(~geom.valid, 0).max().item()) + 1 if bool(geom.valid.any()) else 1
-            if n_comp_p <= 1:
+            uniq_cids_p = torch.unique(geom.component_id[geom.valid]).tolist() if bool(geom.valid.any()) else []
+            if len(uniq_cids_p) <= 1:
                 xi_stag_f, u_peak, xi_m = _stag_peak_subset(geom.valid)
             else:
                 xi_stag_f = torch.zeros_like(st["xi"])
                 u_peak = torch.zeros_like(u_mag)
                 xi_m = torch.zeros_like(st["xi_hat"])
-                for cid in range(n_comp_p):
-                    cmask = geom.valid & (geom.component_id == cid)
+                for cid in uniq_cids_p:
+                    cmask = geom.valid & (geom.component_id == int(cid))
                     xs_c, up_c, xm_c = _stag_peak_subset(cmask)
                     xi_stag_f = torch.where(cmask, xs_c, xi_stag_f)
                     u_peak = torch.where(cmask, up_c, u_peak)

@@ -61,6 +61,7 @@ from .features import (
     gothert_transform_surface_geometry,
     local_isentropic_mach,
     resolve_symmetry_factor,
+    sanitize_aero_component_id,
     saturate_panel_cp,
     surface_geometry_from_xyz,
     surface_gradient_k3,

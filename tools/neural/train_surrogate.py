@@ -239,13 +239,19 @@ def _surrogate_loss(
     }
 
 
-def evaluate_surrogate(model: PanelSurrogateNet, loader: DataLoader, device: torch.device) -> dict:
+def evaluate_surrogate(
+    model: PanelSurrogateNet,
+    loader: DataLoader,
+    device: torch.device,
+    *,
+    compute_vjp: bool = True,
+) -> dict:
     model.eval()
     cp_rmses, cp_main_rmses, u_rmses, cl_errs, cdp_errs, cm_errs = [], [], [], [], [], []
     vjp_cos_all, vjp_rel_all = [], []
     for raw in loader:
         b = _to_device(raw, device)
-        has_vjp = bool(b["has_vjp"].any())
+        has_vjp = bool(compute_vjp and b["has_vjp"].any())
         if has_vjp:
             with torch.enable_grad():
                 xyz_req = b["xyz"].detach().requires_grad_(True)
@@ -475,6 +481,7 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=2e-3)
     parser.add_argument("--vjp-weight", type=float, default=0.0, help="Sobolev VJP weight on exact DPanel d(CL,CDp,CMy)/dxyz")
     parser.add_argument("--vjp-every", type=int, default=1, help="Apply Sobolev VJP supervision every N train steps (1=every step)")
+    parser.add_argument("--vjp-eval-every", type=int, default=1, help="Evaluate full 3-RHS autograd VJP on val every N epochs (1=every epoch)")
     parser.add_argument("--swap-weight", type=float, default=0.0, help="Frozen-F_a swap-consistency weight (requires --correction-ckpt)")
     parser.add_argument("--max-cases", type=int, default=0)
     parser.add_argument("--split-file", type=str, default="", help="Optional locked JSON with train_geoms/val_geoms")
@@ -646,6 +653,8 @@ def main() -> None:
     best_score = float("inf")
     history = []
     vjp_every = max(int(args.vjp_every), 1)
+    vjp_eval_every = max(int(args.vjp_eval_every), 1)
+    last_vjp_val: dict[str, float] = {}
     for epoch in range(1, args.epochs + 1):
         t0 = time.perf_counter()
         model.train()
@@ -669,7 +678,16 @@ def main() -> None:
             swap_ep.append(float(ld["swap"].detach().cpu()))
         sched.step()
 
-        vm = evaluate_surrogate(model, val_loader, dev)
+        run_vjp_val = (epoch == 1) or (epoch % vjp_eval_every == 0) or (epoch == args.epochs)
+        vm = evaluate_surrogate(model, val_loader, dev, compute_vjp=run_vjp_val)
+        if run_vjp_val and int(vm.get("vjp_count", 0)) > 0:
+            last_vjp_val = {
+                k: vm[k]
+                for k in ("vjp_count", "vjp_cos_CL", "vjp_cos_CDp", "vjp_cos_CMy", "vjp_rel_l2")
+                if k in vm
+            }
+        elif not run_vjp_val and last_vjp_val:
+            vm.update(last_vjp_val)
         swap_val_delta = None
         if frozen_hybrid is not None:
             frozen_hybrid.panel_surrogate = model.eval()
