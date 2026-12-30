@@ -153,28 +153,47 @@ def detect_self_intersecting_faces(
     s_ends = bmax_s[:, sweep_ax] + tol
     stop_idx = np.searchsorted(s_starts, s_ends, side="right")
 
-    ia_chunks: list[np.ndarray] = []
-    ib_chunks: list[np.ndarray] = []
-    for i in range(n_f - 1):
-        hi = int(stop_idx[i])
-        if hi <= i + 1:
-            continue
-        js = np.arange(i + 1, hi, dtype=np.int64)
-        ok = (
-            (bmax_s[i, ax1] >= bmin_s[js, ax1] - tol)
-            & (bmax_s[js, ax1] >= bmin_s[i, ax1] - tol)
-            & (bmax_s[i, ax2] >= bmin_s[js, ax2] - tol)
-            & (bmax_s[js, ax2] >= bmin_s[i, ax2] - tol)
-        )
-        if np.any(ok):
-            js_ok = js[ok]
-            ia_chunks.append(np.full(len(js_ok), order[i], dtype=np.int64))
-            ib_chunks.append(order[js_ok])
-    if not ia_chunks:
+    counts = np.maximum(0, stop_idx[:-1] - np.arange(1, n_f, dtype=np.int64))
+    total_pairs = int(counts.sum())
+    if total_pairs == 0:
         return np.zeros(0, dtype=np.int64)
+    if total_pairs <= 5_000_000:
+        i_rep = np.repeat(np.arange(n_f - 1, dtype=np.int64), counts)
+        offsets = np.cumsum(counts) - counts
+        j_rep = np.arange(total_pairs, dtype=np.int64) - np.repeat(offsets, counts) + i_rep + 1
+        ok = (
+            (bmax_s[i_rep, ax1] >= bmin_s[j_rep, ax1] - tol)
+            & (bmax_s[j_rep, ax1] >= bmin_s[i_rep, ax1] - tol)
+            & (bmax_s[i_rep, ax2] >= bmin_s[j_rep, ax2] - tol)
+            & (bmax_s[j_rep, ax2] >= bmin_s[i_rep, ax2] - tol)
+        )
+        if not np.any(ok):
+            return np.zeros(0, dtype=np.int64)
+        ia = order[i_rep[ok]]
+        ib = order[j_rep[ok]]
+    else:
+        ia_chunks: list[np.ndarray] = []
+        ib_chunks: list[np.ndarray] = []
+        for i in range(n_f - 1):
+            hi = int(stop_idx[i])
+            if hi <= i + 1:
+                continue
+            js = np.arange(i + 1, hi, dtype=np.int64)
+            ok = (
+                (bmax_s[i, ax1] >= bmin_s[js, ax1] - tol)
+                & (bmax_s[js, ax1] >= bmin_s[i, ax1] - tol)
+                & (bmax_s[i, ax2] >= bmin_s[js, ax2] - tol)
+                & (bmax_s[js, ax2] >= bmin_s[i, ax2] - tol)
+            )
+            if np.any(ok):
+                js_ok = js[ok]
+                ia_chunks.append(np.full(len(js_ok), order[i], dtype=np.int64))
+                ib_chunks.append(order[js_ok])
+        if not ia_chunks:
+            return np.zeros(0, dtype=np.int64)
 
-    ia = np.concatenate(ia_chunks)
-    ib = np.concatenate(ib_chunks)
+        ia = np.concatenate(ia_chunks)
+        ib = np.concatenate(ib_chunks)
 
     # Exclude vertex-sharing adjacent triangle pairs (manifold & pinch checks handle adjacency).
     fa = f[ia]

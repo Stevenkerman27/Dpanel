@@ -322,7 +322,7 @@ def test_freeass_s218083240_small_wing_and_le_collar_resolution():
 
     sp = sample_freeass_aircraft_spec("free_random", seed=218083240)
     p, g, meta = mesh_geometry_universal(freeass_spec_to_geometry3d(sp), half_model=True, return_meta=True)
-    assert meta["method"] == "skin_conformal_le", f"Got {meta['method']} (rejected={meta.get('rejected_passes')})"
+    assert meta["method"] == "gmsh_contour_metric", f"Got {meta['method']} (rejected={meta.get('rejected_passes')})"
     assert meta["half_stats"]["watertight"] is True
 
     # Smallest lifting wing (Body 1) must keep multi-row chordwise triangulation (never collapse to 1 triangle).

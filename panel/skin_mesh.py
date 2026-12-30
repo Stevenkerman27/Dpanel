@@ -22,8 +22,55 @@ def _preferred_mesh_device():
     return torch.device("cpu")
 
 
+def _sat_2d_disjoint(poly_a: np.ndarray, poly_b: np.ndarray, margin: float) -> bool:
+    """Return True if two 2D triangles are separated by a line with gap >= ``margin``."""
+    for pa_tri, pb_tri in ((poly_a, poly_b), (poly_b, poly_a)):
+        for k in range(3):
+            edge = pa_tri[(k + 1) % 3] - pa_tri[k]
+            axis_len = math.hypot(float(edge[0]), float(edge[1]))
+            if axis_len <= 1e-30:
+                continue
+            ax = np.array([-edge[1] / axis_len, edge[0] / axis_len], dtype=np.float64)
+            pa = pa_tri @ ax
+            pb = pb_tri @ ax
+            if float(pa.max()) <= float(pb.min()) + margin or float(pb.max()) <= float(pa.min()) + margin:
+                return True
+    return False
+
+
+def _segment_pierces_triangle(p0: np.ndarray, p1: np.ndarray, tri: np.ndarray, *, bary_eps: float = 1e-7) -> bool:
+    """Strict Möller–Trumbore interior segment-triangle piercing test."""
+    v0 = tri[0]
+    e1 = tri[1] - v0
+    e2 = tri[2] - v0
+    d = p1 - p0
+    pvec = np.cross(d, e2)
+    det = float(np.dot(e1, pvec))
+    area2 = float(np.linalg.norm(np.cross(e1, e2)))
+    d_len = float(np.linalg.norm(d))
+    if abs(det) <= 1e-18 * area2 * max(d_len, 1e-30):
+        return False
+    inv_det = 1.0 / det
+    tvec = p0 - v0
+    u = float(np.dot(tvec, pvec)) * inv_det
+    if u < bary_eps or u > 1.0 - bary_eps:
+        return False
+    qvec = np.cross(tvec, e1)
+    v = float(np.dot(d, qvec)) * inv_det
+    if v < bary_eps or u + v > 1.0 - bary_eps:
+        return False
+    t_param = float(np.dot(e2, qvec)) * inv_det
+    return bary_eps <= t_param <= 1.0 - bary_eps
+
+
 def _has_self_intersections(p: np.ndarray, g: np.ndarray) -> bool:
-    """Return True if ``(p, g)`` contains any self-intersecting faces (caller holds ``_REMESH_LOCK``)."""
+    """Return True if ``(p, g)`` contains any genuine self-intersecting faces (caller holds ``_REMESH_LOCK``).
+
+    Cross-checks PyMeshLab's VCG selection with exact FP64 Möller–Trumbore and 2D SAT
+    to reject ``1e-17`` near-coplanar floating-point false positives on flat strips.
+    """
+    from .mesh_quality import detect_self_intersecting_faces
+
     try:
         import pymeshlab as ml
     except UnicodeDecodeError:
@@ -37,7 +84,64 @@ def _has_self_intersections(p: np.ndarray, g: np.ndarray) -> bool:
     ms = ml.MeshSet()
     ms.add_mesh(ml.Mesh(p, g))
     ms.apply_filter("compute_selection_by_self_intersections_per_face")
-    return int(ms.current_mesh().selected_face_number()) > 0
+    if int(ms.current_mesh().selected_face_number()) == 0:
+        return False
+    if len(detect_self_intersecting_faces(p, g)) > 0:
+        return True
+
+    sel = np.flatnonzero(ms.current_mesh().face_selection_array())
+    pts = np.asarray(p, dtype=np.float64)
+    tris = pts[np.asarray(g, dtype=np.int64)]
+    bmin = tris.min(axis=1)
+    bmax = tris.max(axis=1)
+    scale = max(float(np.ptp(pts, axis=0).max()), 1e-12)
+    tol = 1e-9 * scale
+
+    for i in sel.tolist():
+        ov = np.flatnonzero(np.all((bmax[i] >= bmin - tol) & (bmax >= bmin[i] - tol), axis=1))
+        ti = tris[i]
+        ni = np.cross(ti[1] - ti[0], ti[2] - ti[0])
+        ai = float(np.linalg.norm(ni))
+        if ai <= 1e-30:
+            return True
+        ni /= ai
+        ax_drop = int(np.argmax(np.abs(ni)))
+        axes = [k for k in (0, 1, 2) if k != ax_drop]
+        pi2 = ti[:, axes]
+
+        for j in ov.tolist():
+            if j == i:
+                continue
+            tj = tris[j]
+            nj = np.cross(tj[1] - tj[0], tj[2] - tj[0])
+            aj = float(np.linalg.norm(nj))
+            if aj <= 1e-30:
+                return True
+            nj /= aj
+            n_shared = int(np.sum(g[i][:, None] == g[j][None, :]))
+            if n_shared >= 3:
+                return True
+            max_plane_dist = float(np.max(np.abs((tj - ti[0]) @ ni)))
+            if n_shared == 2:
+                if float(np.dot(ni, nj)) < -0.9999 and max_plane_dist <= 1e-6 * scale:
+                    if not _sat_2d_disjoint(pi2, tj[:, axes], margin=1e-7 * scale):
+                        return True
+            elif n_shared == 1:
+                shared_v = np.intersect1d(g[i], g[j])[0]
+                opp_j = tj[g[j] != shared_v]
+                if len(opp_j) == 2 and _segment_pierces_triangle(opp_j[0], opp_j[1], ti):
+                    return True
+                opp_i = ti[g[i] != shared_v]
+                if len(opp_i) == 2 and _segment_pierces_triangle(opp_i[0], opp_i[1], tj):
+                    return True
+                if max_plane_dist <= 1e-5 * scale:
+                    if not _sat_2d_disjoint(pi2, tj[:, axes], margin=1e-7 * scale):
+                        return True
+            else:
+                if max_plane_dist <= 1e-5 * scale:
+                    if not _sat_2d_disjoint(pi2, tj[:, axes], margin=-1e-9 * scale):
+                        return True
+    return False
 
 
 def _otsu_1d(vals: np.ndarray) -> float:
@@ -74,6 +178,25 @@ def canonical_skin(points, faces):
     if not np.all(np.bincount(f.ravel().astype(np.int64, copy=False), minlength=len(x))):
         used, inv = np.unique(f, return_inverse=True)
         x, f = x[used], inv.reshape(f.shape)
+    # O(N) fast-path when vertices and faces are already in canonical order.
+    if not np.any((x == 0.0) & np.signbit(x)):
+        if len(x) <= 1:
+            x_sorted = True
+        else:
+            d0 = x[1:, 0] - x[:-1, 0]
+            eq0 = d0 == 0.0
+            d1 = x[1:, 1] - x[:-1, 1]
+            eq1 = eq0 & (d1 == 0.0)
+            x_sorted = bool(np.all((d0 > 0.0) | (eq0 & (d1 > 0.0)) | (eq1 & (x[1:, 2] > x[:-1, 2]))))
+        if x_sorted and np.all((f[:, 0] < f[:, 1]) & (f[:, 0] < f[:, 2])):
+            if len(f) <= 1:
+                return x.copy(), f.copy()
+            fd0 = f[1:, 0] - f[:-1, 0]
+            feq0 = fd0 == 0
+            fd1 = f[1:, 1] - f[:-1, 1]
+            feq1 = feq0 & (fd1 == 0)
+            if bool(np.all((fd0 > 0) | (feq0 & (fd1 > 0)) | (feq1 & (f[1:, 2] >= f[:-1, 2])))):
+                return x.copy(), f.copy()
     order = np.lexsort(x.T[::-1])
     x = x[order]
     x[x == 0.] = 0.
@@ -417,27 +540,103 @@ def _gpu_reproject_vertices_guarded(p, g, x0, f0, h, *, mask_v=None, outward_onl
     n_ref = cr_ref / np.maximum(np.linalg.norm(cr_ref, axis=1, keepdims=True), 1e-30)
     k_top = min(32, len(t_ref))
 
-    dev = _preferred_mesh_device()
-    with torch.no_grad():
-        bmin = torch.as_tensor(t_ref.min(axis=1), dtype=torch.float32, device=dev)
-        bmax = torch.as_tensor(t_ref.max(axis=1), dtype=torch.float32, device=dev)
-        cref = torch.as_tensor(t_ref.mean(axis=1), dtype=torch.float32, device=dev)
-        nt = torch.as_tensor(n_ref, dtype=torch.float32, device=dev)
-        cand_idx = np.empty((len(q_ids), k_top), dtype=np.int64)
-        cand_ok = np.empty((len(q_ids), k_top), dtype=bool)
-        for s in range(0, len(q_ids), 256):
-            e = min(len(q_ids), s + 256)
-            pq = torch.as_tensor(p_out[q_ids[s:e]], dtype=torch.float32, device=dev)
-            vq = torch.as_tensor(vn[q_ids[s:e]], dtype=torch.float32, device=dev)
-            dl = torch.clamp(bmin[None] - pq[:, None], min=0.0) + torch.clamp(pq[:, None] - bmax[None], min=0.0)
-            d2 = torch.where(
-                (vq @ nt.T) > 0.20,
-                (dl * dl).sum(dim=-1) + 1e-4 * ((pq[:, None] - cref[None]) ** 2).sum(dim=-1),
-                torch.full((e - s, len(t_ref)), 1e10, device=dev),
-            )
-            vals, idx = torch.topk(d2, k=k_top, dim=1, largest=False)
-            cand_idx[s:e] = idx.cpu().numpy()
-            cand_ok[s:e] = (vals < 1e9).cpu().numpy()
+    cand_idx = np.zeros((len(q_ids), k_top), dtype=np.int64)
+    cand_ok = np.zeros((len(q_ids), k_top), dtype=bool)
+    if len(t_ref) > 16384:
+        # Spatial-indexed candidate search avoids dense (B, 350k) GPU tensors on raw STLs.
+        # Gate below strictly rejects best_d2 > (0.28 * h)^2, so any small triangle with
+        # circum-offset r_tri <= 0.45 * h within reach must have centroid within 0.75 * h.
+        from scipy.spatial import cKDTree
+
+        cref_np = t_ref.mean(axis=1)
+        r_tri = np.max(np.linalg.norm(t_ref - cref_np[:, None, :], axis=2), axis=1)
+        max_small_r = 0.45 * float(h)
+        r_search = 0.75 * float(h)
+        small_ids = np.flatnonzero(r_tri <= max_small_r)
+        large_ids = np.flatnonzero(r_tri > max_small_r)
+        p_q_all = p_out[q_ids]
+        v_q_all = vn[q_ids]
+
+        k_sm = min(96, len(small_ids)) if len(small_ids) > 0 else 0
+        if k_sm > 0:
+            tree_sm = cKDTree(cref_np[small_ids])
+            _, sm_pos = tree_sm.query(p_q_all, k=k_sm, distance_upper_bound=r_search, workers=2)
+            if k_sm == 1:
+                sm_pos = sm_pos[:, None]
+            sm_valid = sm_pos < len(small_ids)
+            sm_safe = np.where(sm_valid, sm_pos, 0)
+            sm_tri_ids = small_ids[sm_safe]
+        else:
+            sm_valid = np.zeros((len(q_ids), 0), dtype=bool)
+            sm_tri_ids = np.zeros((len(q_ids), 0), dtype=np.int64)
+
+        bmin_lg = t_ref[large_ids].min(axis=1) if len(large_ids) > 0 else None
+        bmax_lg = t_ref[large_ids].max(axis=1) if len(large_ids) > 0 else None
+        cref_lg = cref_np[large_ids] if len(large_ids) > 0 else None
+        n_lg = n_ref[large_ids] if len(large_ids) > 0 else None
+        bmin_ref = t_ref.min(axis=1)
+        bmax_ref = t_ref.max(axis=1)
+        max_reach_d2 = (0.30 * float(h)) ** 2
+
+        for qi in range(len(q_ids)):
+            pq_i = p_q_all[qi]
+            vq_i = v_q_all[qi]
+            c_list = []
+            d_list = []
+            if k_sm > 0 and np.any(sm_valid[qi]):
+                ids_s = sm_tri_ids[qi, sm_valid[qi]]
+                n_ok = (n_ref[ids_s] @ vq_i) > 0.20
+                if np.any(n_ok):
+                    ids_s = ids_s[n_ok]
+                    dl = np.maximum(bmin_ref[ids_s] - pq_i, 0.0) + np.maximum(pq_i - bmax_ref[ids_s], 0.0)
+                    d2_s = (dl * dl).sum(axis=1)
+                    in_r = d2_s <= max_reach_d2
+                    if np.any(in_r):
+                        ids_s = ids_s[in_r]
+                        c_list.append(ids_s)
+                        d_list.append(d2_s[in_r] + 1e-4 * ((pq_i - cref_np[ids_s]) ** 2).sum(axis=1))
+            if len(large_ids) > 0:
+                n_ok_l = (n_lg @ vq_i) > 0.20
+                if np.any(n_ok_l):
+                    ids_l = large_ids[n_ok_l]
+                    dl_l = np.maximum(bmin_lg[n_ok_l] - pq_i, 0.0) + np.maximum(pq_i - bmax_lg[n_ok_l], 0.0)
+                    d2_l = (dl_l * dl_l).sum(axis=1)
+                    in_rl = d2_l <= max_reach_d2
+                    if np.any(in_rl):
+                        ids_l = ids_l[in_rl]
+                        c_list.append(ids_l)
+                        d_list.append(d2_l[in_rl] + 1e-4 * ((pq_i - cref_lg[n_ok_l][in_rl]) ** 2).sum(axis=1))
+            if not c_list:
+                continue
+            c_all = np.concatenate(c_list) if len(c_list) > 1 else c_list[0]
+            d_all = np.concatenate(d_list) if len(d_list) > 1 else d_list[0]
+            m_take = min(k_top, len(c_all))
+            if len(c_all) > m_take:
+                sel = np.argpartition(d_all, m_take - 1)[:m_take]
+            else:
+                sel = np.arange(len(c_all), dtype=np.int64)
+            cand_idx[qi, :m_take] = c_all[sel]
+            cand_ok[qi, :m_take] = True
+    else:
+        dev = _preferred_mesh_device()
+        with torch.no_grad():
+            bmin = torch.as_tensor(t_ref.min(axis=1), dtype=torch.float32, device=dev)
+            bmax = torch.as_tensor(t_ref.max(axis=1), dtype=torch.float32, device=dev)
+            cref = torch.as_tensor(t_ref.mean(axis=1), dtype=torch.float32, device=dev)
+            nt = torch.as_tensor(n_ref, dtype=torch.float32, device=dev)
+            for s in range(0, len(q_ids), 256):
+                e = min(len(q_ids), s + 256)
+                pq = torch.as_tensor(p_out[q_ids[s:e]], dtype=torch.float32, device=dev)
+                vq = torch.as_tensor(vn[q_ids[s:e]], dtype=torch.float32, device=dev)
+                dl = torch.clamp(bmin[None] - pq[:, None], min=0.0) + torch.clamp(pq[:, None] - bmax[None], min=0.0)
+                d2 = torch.where(
+                    (vq @ nt.T) > 0.20,
+                    (dl * dl).sum(dim=-1) + 1e-4 * ((pq[:, None] - cref[None]) ** 2).sum(dim=-1),
+                    torch.full((e - s, len(t_ref)), 1e10, device=dev),
+                )
+                vals, idx = torch.topk(d2, k=k_top, dim=1, largest=False)
+                cand_idx[s:e] = idx.cpu().numpy()
+                cand_ok[s:e] = (vals < 1e9).cpu().numpy()
 
     # Exact vectorized FP64 closest point on (Q, K) candidate triangles.
     P = p_out[q_ids][:, None, :]

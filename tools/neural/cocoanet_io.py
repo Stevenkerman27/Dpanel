@@ -11,13 +11,13 @@ from pathlib import Path
 import numpy as np
 
 from panel.universal_mesher import mesh_exposed_skin
-from tools.neural.audit_cocoanet import _half_stl, _read_vtp, _stl_vertices
+from tools.neural.audit_cocoanet import _half_stl, _read_vtp, _stl_vertices, stl_meta_cached
 from tools.neural.mesh_cache import (
     dataset_mesh_cache_dir,
     load_cached_mesh,
     save_cached_mesh_atomic,
 )
-from tools.neural.precompute_engine import AeroCaseSpec, file_sha256
+from tools.neural.precompute_engine import AeroCaseSpec
 
 
 def read_cocoanet_catalog(root):
@@ -71,7 +71,7 @@ def _load_wall(path, lower, upper):
 def _mesh_job(job):
     geom, stl, cache, fp = job
     try:
-        src_key = file_sha256(stl)
+        src_key, _, _ = stl_meta_cached(stl)
         if load_cached_mesh(cache, source_key=src_key, meshing_fp=fp) is None:
             points, faces = _half_stl(stl)
             x, f, meta = mesh_exposed_skin(points, faces, half_model=True, return_meta=True)
@@ -108,7 +108,8 @@ def build_cocoanet_specs(root, audit_path, names, fold, meshing_fp, *, pool=None
         by_geom[row["case_id"]].append(row)
     stls = {g: root / f"case_{g}" / f"design_{g}.stl" for g in by_geom}
     cache_dir, eff_fp = dataset_mesh_cache_dir(root.parent, "cocoanet", meshing_fp=meshing_fp)
-    caches = {g: cache_dir / f"{file_sha256(p)}.npz" for g, p in stls.items() if p.is_file()}
+    stl_meta = {g: stl_meta_cached(p) for g, p in stls.items() if p.is_file()}
+    caches = {g: cache_dir / f"{meta[0]}.npz" for g, meta in stl_meta.items()}
     jobs = list({caches[g]: (g, stls[g], caches[g], eff_fp) for g in caches}.values())
     mesh_errors = {caches[g]: error for g, error in (pool.map(_mesh_job, jobs) if pool else []) if error}
     failures, specs = [], []
@@ -120,9 +121,8 @@ def build_cocoanet_specs(root, audit_path, names, fold, meshing_fp, *, pool=None
             failures.append(dict(dataset="cocoanet", geom_name=geom_name, orig_split="raw",
                                  error=mesh_errors.get(cache, "Missing COCOANet source or prepared mesh")))
             continue
-        vertices = _stl_vertices(stls[geom])
         mesh_loader = partial(_cached_mesh, cache)
-        lower, upper = vertices.min(0).astype(float)/1000, vertices.max(0).astype(float)/1000
+        _, lower, upper = stl_meta[geom]
         s_ref, mac = (float((folder / name).read_text()) for name in ("reference_area_m2.txt", "mac.txt"))
         for row in rows:
             name, run = case_name(row), row["run_id"]

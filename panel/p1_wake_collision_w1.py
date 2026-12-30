@@ -475,10 +475,17 @@ def prepare_w1_fixed_wake(
                 wall_tris[np.tile(cand_fs, 2)],
             )
             cp_q = cp_q.reshape(2, len(cand_fs), 3)
-            d_min = float(np.min(np.linalg.norm(cp_q - pts_q[:, None, :], axis=2)))
+            # Only shorten collar for obstacles strictly downstream of the TE node.
+            ds_mask = cp_q[:, :, 0] > (float(p0[j_c, 0]) + 0.015 * c_num)
+            if not np.any(ds_mask):
+                continue
+            diffs_ds = cp_q - pts_q[:, None, :]
+            dists_ds = np.where(ds_mask, np.linalg.norm(diffs_ds, axis=2), np.inf)
+            d_min = float(np.min(dists_ds))
             cur_l = float(step_arr[j_c])
             if d_min < 0.45 * cur_l and cur_l > 0.018 * c_num:
-                d_p0 = float(np.linalg.norm(cp_q.reshape(-1, 3) - p0[j_c], axis=1).min())
+                cp_ds = cp_q[ds_mask]
+                d_p0 = float(np.linalg.norm(cp_ds - p0[j_c], axis=1).min())
                 cand_l = max(0.018 * c_num, min(cur_l, 0.40 * d_p0))
                 if cand_l < 0.95 * cur_l:
                     new_steps[j_c] = cand_l

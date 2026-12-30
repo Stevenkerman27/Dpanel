@@ -3068,6 +3068,8 @@ function openResult(result, opts) {
     state.resultViewMode = el('resultViewMode').value = 'convergence';
   } else if (result?.dataset_case?.case_info?.preview_only) {
     state.resultViewMode = el('resultViewMode').value = result?.field?.cp_rans_true ? 'cp_rans_true' : 'cp';
+  } else if (result?.active_track === 'track2') {
+    state.resultViewMode = el('resultViewMode').value = 'cp';
   } else if (preserveView && result?.dataset_case && prevMode && el('resultViewMode').querySelector('[value="' + prevMode + '"]')) {
     state.resultViewMode = el('resultViewMode').value = prevMode;
   } else if (result?.dataset_case?.case_info?.live_fixed || (result?.field?.cp_rans_head && result?.dataset_case)) {
@@ -3524,6 +3526,15 @@ function renderResult() {
       setResultRow('相邻面积跳变', 'P95 ' + fmt(mq.p95_area_jump, 2) + '× · P99 ' + fmt(mq.p99_area_jump, 2) + '× · 最大 ' + fmt(mq.max_area_jump, 2) + '×');
       setResultRow('RANS / 风洞真值载荷', fmtTri(lds.rans_true) + (ci.has_surface_cp ? '' : '（无壁面 Cp，仅展示网格）'));
       return;
+    } else if (result.active_track === 'track2') {
+      setResultRow('数据集 / 几何 / 算例', (ci.dataset || '-') + ' / ' + (ci.geom_name || '-') + ' / ' + (ci.case_name || '-'));
+      setResultRow('工况 (α / M / Re)', Number(ci.alpha_deg).toFixed(2) + '° / ' + Number(ci.mach).toFixed(3) + ' / ' + Number(ci.reynolds).toExponential(2));
+      setResultRow('无粘 DPanel (Track 2)', fmtTri(lds.panel_inviscid));
+      setResultRow('RANS / 风洞真值载荷', fmtTri(lds.rans_true));
+      const rmse = mts.cp_inviscid_rmse ?? mts.cp_rmse;
+      if (rmse != null && Number.isFinite(Number(rmse))) {
+        setResultRow('壁面 Cp RMSE vs 真值', fmt(rmse, 4));
+      }
     } else {
       const dsRows = window.DPanelQuad
         ? window.DPanelQuad.buildDatasetResultRows(result, state.headInput, fmt)
@@ -3586,7 +3597,7 @@ function setBusy(value) {
     if (el(id)) el(id).disabled = value;
   });
   state.busy = value;
-  ['runHistory', 'newWorkbench', 'mesh', 'solve', 'unlockCase', 'editParts', 'build', 'addWing', 'addBody', 'delPart', 'point'].forEach((id) => {
+  ['runHistory', 'newWorkbench', 'mesh', 'solve', 'unlockCase', 'editParts', 'build', 'addWing', 'addBody', 'delPart', 'point', 'btnTrack1', 'btnTrack2'].forEach((id) => {
     if (el(id)) el(id).disabled = value;
   });
   if (!value) {
@@ -3958,8 +3969,14 @@ function syncTrackSwitch() {
   const canSwitch = Array.isArray(avail) && avail.includes('track1') && avail.includes('track2');
   row.hidden = !canSwitch;
   const active = state.rawResult?.active_track || '';
-  if (el('btnTrack1')) el('btnTrack1').classList.toggle('active', active === 'track1');
-  if (el('btnTrack2')) el('btnTrack2').classList.toggle('active', active === 'track2');
+  if (el('btnTrack1')) {
+    if (!state.busy) el('btnTrack1').textContent = 'Track 1 · 固定尾迹 (+代理/RANS头)';
+    el('btnTrack1').classList.toggle('active', active === 'track1');
+  }
+  if (el('btnTrack2')) {
+    if (!state.busy) el('btnTrack2').textContent = 'Track 2 · 自由尾迹 (W1领口+涡丝+Uhlman)';
+    el('btnTrack2').classList.toggle('active', active === 'track2');
+  }
 }
 
 async function switchActiveTrack(track) {
@@ -3978,6 +3995,13 @@ async function switchActiveTrack(track) {
     if (ci.fold !== null && ci.fold !== undefined) payload.fold = ci.fold;
   }
   setBusy(true);
+  if (el('btnTrack1')) el('btnTrack1').classList.toggle('active', track === 'track1');
+  if (el('btnTrack2')) el('btnTrack2').classList.toggle('active', track === 'track2');
+  const activeBtn = track === 'track2' ? el('btnTrack2') : el('btnTrack1');
+  if (activeBtn) {
+    activeBtn.textContent = track === 'track2' ? 'Track 2 · 自由尾迹求解中…' : 'Track 1 · 切换中…';
+  }
+  logLine('正在求解 ' + (track === 'track2' ? 'Track 2 自由尾迹 (w1_strands)' : 'Track 1 固定尾迹') + '：' + reqId + ' …');
   try {
     const data = await api('/api/benchmark', payload);
     applyRunRecord(data);
@@ -3986,8 +4010,12 @@ async function switchActiveTrack(track) {
       el('wake').value = data.result.options.wake;
     }
     logLine('已切换至 ' + (track === 'track1' ? 'Track 1 · 固定尾迹' : 'Track 2 · 高级白盒自由尾迹') + '：' + reqId);
-  } catch (error) { logLine('[错误] ' + error.message); }
-  finally { setBusy(false); }
+  } catch (error) {
+    logLine('[错误] ' + error.message);
+  } finally {
+    setBusy(false);
+    syncTrackSwitch();
+  }
 }
 
 if (el('btnTrack1')) el('btnTrack1').addEventListener('click', () => switchActiveTrack('track1'));

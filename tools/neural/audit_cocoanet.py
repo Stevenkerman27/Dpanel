@@ -5,10 +5,12 @@ import csv
 import json
 import time
 import zlib
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from concurrent.futures import ProcessPoolExecutor
+import hashlib
 from itertools import combinations
 from pathlib import Path
+import threading
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -67,11 +69,46 @@ def _loads(v):
 
 def _half_stl(path):
     """Positive-y input for the standard mesher; no force, case or flow metadata."""
-    triangles = _stl_vertices(path).reshape(-1, 3, 3).astype(float) * 1.e-3
+    raw_tris = _stl_vertices(path).reshape(-1, 3, 3)
+    pos_mask = raw_tris[:, :, 1].max(axis=1) > 0.0
+    if not np.any(pos_mask):
+        raise ValueError("No positive side of the surface")
+    triangles = raw_tris[pos_mask].astype(np.float64) * 1.e-3
     xyz, faces = clip_exterior(triangles)
     if not len(faces) or (np.diff(np.sort(faces, axis=1), axis=1) == 0).any():
         raise ValueError("Degenerate clipped triangle")
     return xyz, faces
+
+
+_STL_META_LOCK = threading.Lock()
+_STL_META_CACHE: OrderedDict[tuple[str, int, int], tuple[str, np.ndarray, np.ndarray]] = OrderedDict()
+_STL_META_MAX = 256
+
+
+def stl_meta_cached(path: Path) -> tuple[str, np.ndarray, np.ndarray]:
+    """Return ``(sha256_hex, lower_m, upper_m)`` cached by ``(resolved_path, size, mtime_ns)``."""
+    p = Path(path)
+    st = p.stat()
+    key = (str(p.resolve()), int(st.st_size), int(st.st_mtime_ns))
+    with _STL_META_LOCK:
+        hit = _STL_META_CACHE.get(key)
+        if hit is not None:
+            _STL_META_CACHE.move_to_end(key)
+            return hit[0], hit[1].copy(), hit[2].copy()
+    h = hashlib.sha256()
+    with p.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            h.update(chunk)
+    sha = h.hexdigest()
+    verts = _stl_vertices(p)
+    lower = verts.min(axis=0).astype(np.float64) * 1.e-3
+    upper = verts.max(axis=0).astype(np.float64) * 1.e-3
+    with _STL_META_LOCK:
+        _STL_META_CACHE[key] = (sha, lower, upper)
+        _STL_META_CACHE.move_to_end(key)
+        while len(_STL_META_CACHE) > _STL_META_MAX:
+            _STL_META_CACHE.popitem(last=False)
+    return sha, lower.copy(), upper.copy()
 
 
 def _mesh_probe(path):

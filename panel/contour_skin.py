@@ -441,6 +441,53 @@ def _contour_charts(x, f, h, hinges, lengths, *, cav_faces: np.ndarray | None = 
             directed=False,
         )
 
+    # Absorb remaining sub-panel micro-islands across creases (e.g. blunt-TE slivers < 0.85 * h^2).
+    micro_area = 0.85 * float(h) * float(h)
+    for _pass in range(6):
+        if n_comp <= 2:
+            break
+        comp_area = 0.5 * np.bincount(comp, weights=area2, minlength=n_comp)
+        small_ids = np.flatnonzero(comp_area < micro_area)
+        if len(small_ids) == 0:
+            break
+        comp_nrm = np.zeros((n_comp, 3), dtype=np.float64)
+        for ax_i in range(3):
+            comp_nrm[:, ax_i] = np.bincount(comp, weights=normal[:, ax_i], minlength=n_comp)
+        comp_nrm /= np.maximum(np.linalg.norm(comp_nrm, axis=1, keepdims=True), 1e-30)
+        cut_m = comp[a] != comp[b]
+        if not np.any(cut_m):
+            break
+        pair_len = {}
+        for u_c, v_c, l_e in zip(comp[a[cut_m]].tolist(), comp[b[cut_m]].tolist(), len_in[cut_m].tolist()):
+            k1 = (u_c, v_c) if u_c < v_c else (v_c, u_c)
+            pair_len[k1] = pair_len.get(k1, 0.0) + float(l_e)
+        small_set = set(int(s) for s in small_ids)
+        best_nbr = {}
+        for (u_c, v_c), l_tot in pair_len.items():
+            if float(comp_nrm[u_c] @ comp_nrm[v_c]) <= -0.35:
+                continue
+            if u_c in small_set and (u_c not in best_nbr or l_tot > best_nbr[u_c][0]):
+                best_nbr[u_c] = (l_tot, v_c)
+            if v_c in small_set and (v_c not in best_nbr or l_tot > best_nbr[v_c][0]):
+                best_nbr[v_c] = (l_tot, u_c)
+        if not best_nbr:
+            break
+        remap = np.arange(n_comp, dtype=np.int64)
+        merged_any = False
+        for cid_s in sorted(best_nbr, key=lambda c_k: comp_area[c_k]):
+            tgt_c = int(remap[best_nbr[cid_s][1]])
+            if tgt_c != int(remap[cid_s]) and float(np.min(nf[comp == cid_s] @ comp_nrm[tgt_c])) > -0.65:
+                remap[remap == remap[cid_s]] = tgt_c
+                merged_any = True
+        if not merged_any:
+            break
+        comp = remap[comp]
+        join = comp[a] == comp[b]
+        n_comp, comp = connected_components(
+            coo_matrix((np.ones(join.sum(), dtype=np.int8), (a[join], b[join])), shape=(n_f, n_f)).tocsr(),
+            directed=False,
+        )
+
     return n_comp, comp
 
 
@@ -513,8 +560,33 @@ def _polish_contour_slivers(
     signature,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Eliminate artificial chart-seam acute/obtuse slivers while preserving topology and convex volume."""
+    from .mesh_quality import detect_self_intersecting_faces
     from .skin_mesh import _REMESH_LOCK, _finish_half, _gpu_reproject_vertices_guarded, _has_self_intersections, topology
     from .universal_mesher import _collapse_half_slivers_safe, _eliminate_obtuse_half_slivers
+
+    # Relax localized thin-sheet self-intersections along outward normals (y=0 vertices stay on y=0).
+    si_init = detect_self_intersecting_faces(p, g)
+    if len(si_init) > 0:
+        p_u = p.copy()
+        y0_mask = p_u[:, 1] <= 1e-8 * h
+        si_cur = si_init
+        for _it in range(16):
+            if len(si_cur) == 0:
+                break
+            fn = np.cross(p_u[g[:, 1]] - p_u[g[:, 0]], p_u[g[:, 2]] - p_u[g[:, 0]])
+            vn = np.zeros_like(p_u)
+            np.add.at(vn, g[:, 0], fn)
+            np.add.at(vn, g[:, 1], fn)
+            np.add.at(vn, g[:, 2], fn)
+            vn[y0_mask, 1] = 0.0
+            vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-30)
+            v_si = np.unique(g[si_cur].ravel())
+            p_u[v_si] += (0.04 * h) * vn[v_si]
+            p_u[~y0_mask, 1] = np.maximum(p_u[~y0_mask, 1], 1e-7 * h)
+            p_u[y0_mask, 1] = 0.0
+            si_cur = detect_self_intersecting_faces(p_u, g)
+        if len(si_cur) < len(si_init):
+            p = p_u
 
     def _clean_half(px: np.ndarray, gx: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
         try:
@@ -646,7 +718,7 @@ def remesh_contour_skin(
         trial_work_faces=int(len(fw)),
         trial_setup_s=perf_counter() - start,
     )
-    def _run_gmsh_pass(split_angle_rad: float, size_field: np.ndarray = size):
+    def _run_gmsh_pass(split_angle_rad: float, size_field: np.ndarray = size, *, eff_goal: int = goal):
         t_g = perf_counter()
         with _gmsh_isolated_model(gmsh, 'contour_skin'):
             tags = [gmsh.model.addDiscreteEntity(2) for _ in range(n_charts)]
@@ -714,11 +786,17 @@ def remesh_contour_skin(
         g_loc = _cancel_opposed_faces(g_loc)
         report['trial_cancelled_faces'] = report['trial_native_faces'] - len(g_loc)
         min_frac = 0.55 if eff_flat > 1.001 else 0.65
-        if not min_frac * goal <= len(g_loc) <= min(MAX_WALL_FACES, max(1.45 * goal, goal + 100)):
+        max_ok_pass = min(MAX_WALL_FACES, max(1.45 * eff_goal, eff_goal + 100))
+        if not min_frac * goal <= len(g_loc) <= max_ok_pass:
             raise ValueError(f'Wall face budget missed: {len(g_loc)} for target {goal} (hard limit {MAX_WALL_FACES})')
         p_loc, g_loc = _polish_contour_slivers(p_loc, g_loc, sm_loc, x, f, h, signature)
-        if not min_frac * goal <= len(g_loc) <= min(MAX_WALL_FACES, max(1.45 * goal, goal + 100)):
+        if not min_frac * goal <= len(g_loc) <= max_ok_pass:
             raise ValueError(f'Wall face budget missed: {len(g_loc)} for target {goal} (hard limit {MAX_WALL_FACES})')
+        cand_area, cand_vol = _measures(p_loc, g_loc)
+        report['trial_last_ratios'] = (
+            float(cand_area.sum() / max(float(area_ref.sum()), 1e-30)),
+            float(cand_vol.sum() / max(float(vol_ref.sum()), 1e-30)),
+        )
         return _validate(p_loc, g_loc, h, signature, area_ref, vol_ref)
 
     try:
@@ -742,45 +820,41 @@ def remesh_contour_skin(
                     first_exc = rescaled_exc
                 else:
                     msg_first = ''
-            if msg_first and 'Excessive area or volume change' in msg_first and int(round(1.22 * goal)) <= MAX_WALL_FACES:
-                try:
-                    p, g, stats, ratios = _run_gmsh_pass(math.pi, size_field=size / math.sqrt(1.22))
-                except ValueError as second_exc:
-                    msg_first = str(second_exc)
-                    first_exc = second_exc
-                else:
-                    msg_first = ''
+            if msg_first and 'Excessive area or volume change' in msg_first:
+                # O(h^2) chordal sagitta recovery: refine size field proportionally to measured drift, strictly native Gmsh.
+                last_r = report.get('trial_last_ratios')
+                v_err = abs(float(last_r[1]) - 1.0) if last_r is not None else 0.04
+                a_err = abs(float(last_r[0]) - 1.0) if last_r is not None else 0.0
+                factor = max(1.22, v_err / 0.021, a_err / 0.036)
+                factor = min(factor, float(MAX_WALL_FACES) / max(float(goal), 1.0))
+                if factor > 1.05 and int(round(factor * goal)) <= MAX_WALL_FACES:
+                    try:
+                        p, g, stats, ratios = _run_gmsh_pass(
+                            math.pi,
+                            size_field=size / math.sqrt(factor),
+                            eff_goal=min(MAX_WALL_FACES, int(round(factor * goal))),
+                        )
+                    except ValueError as second_exc:
+                        msg_first = str(second_exc)
+                        first_exc = second_exc
+                        if 'Excessive area or volume change' in msg_first and factor < 3.2:
+                            factor2 = min(factor * 1.45, float(MAX_WALL_FACES) / max(float(goal), 1.0))
+                            if factor2 > factor * 1.05:
+                                try:
+                                    p, g, stats, ratios = _run_gmsh_pass(
+                                        math.pi,
+                                        size_field=size / math.sqrt(factor2),
+                                        eff_goal=min(MAX_WALL_FACES, int(round(factor2 * goal))),
+                                    )
+                                except ValueError as third_exc:
+                                    msg_first = str(third_exc)
+                                    first_exc = third_exc
+                                else:
+                                    msg_first = ''
+                    else:
+                        msg_first = ''
             if msg_first:
-                recoverable_tokens = (
-                    'Self-intersection',
-                    'Excessive area or volume change',
-                    'Non-manifold surface edge',
-                    'Invalid half-wall',
-                    'Gmsh left exterior charts unmeshed',
-                ) + (() if explicit_target else ('Wall face budget missed',))
-                if not any(tok in msg_first for tok in recoverable_tokens):
-                    raise first_exc
-                # 2D discrete UV parametrization folded, overshot on fragmented STL seams, or under-resolved slender boom volume;
-                # fall back to pure-geometry R^3 surface remeshing under the exact same _validate gates.
-                from .skin_mesh import remesh_skin
-
-                r3_goal = max(4, min(int(goal), 1850))
-                p_r3, g_r3, meta_r3 = remesh_skin(
-                    x,
-                    f,
-                    r3_goal,
-                    signature,
-                    base_target=max(r3_goal, 2650),
-                    turn_deg=13.0,
-                    flat_coarsen_factor=max(eff_flat, 1.45),
-                    explicit_target=True,
-                )
-                if not 0.50 * r3_goal <= len(g_r3) <= MAX_WALL_FACES:
-                    raise ValueError(
-                        f'Wall face budget missed: {len(g_r3)} for target {goal} (hard limit {MAX_WALL_FACES})'
-                    ) from first_exc
-                p, g, stats, ratios = _validate(p_r3, g_r3, h, signature, area_ref, vol_ref)
-                report['trial_r3_fallback_method'] = meta_r3.get('method', 'r3_explicit')
+                raise first_exc
     except Exception as exc:
         raise RemeshRejected(str(exc), report) from exc
 

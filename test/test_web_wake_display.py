@@ -55,3 +55,20 @@ def test_fixed_wake_overlay_shows_only_short_sharp_te_collar_and_hides_fuselage_
     tri_dx = np.ptp(w_tris[:, :, 0], axis=1)
     assert float(tri_dx.max()) <= 0.30 * float(pm.numerical_chord)
     assert any(ov["soft_wake"])
+
+
+def test_w1_collar_ignores_upstream_airfoil_triangles_on_fine_te_wing():
+    # Fine chordwise delta/swept wing: upstream 3rd-ring faces lie closer than 0.45 * collar_step
+    # from the TE, but must NEVER trigger downstream obstacle collar shortening.
+    xyz, faces = _build_delta_wing_mesh(35.0, "0012", c_root=1.0, b_half=0.8, nc=24, ns_half=14)
+    xyz, faces, _ = compact_surface_mesh(xyz, faces)
+    pm = build_panel_mesh(xyz, faces, ref_area=0.8, ref_chord=0.6, ref_point=(0.25, 0.0, 0.0), symmetry=True)
+
+    ov = extract_wake_display_overlay(pm, is_fixed=True)
+    w_verts = np.asarray(ov["wake_vertices"], dtype=np.float64)
+    w_faces = np.asarray(ov["wake_faces"], dtype=np.int64)
+    assert len(w_faces) > 0
+    n_cols = len(w_verts) // 2
+    dx = w_verts[n_cols:, 0] - w_verts[:n_cols, 0]
+    assert np.all(dx > 0.04 * float(pm.numerical_chord)), f"Unexpected camel-hump drop: min dx={dx.min()}, max dx={dx.max()}"
+    assert float(dx.max() / max(dx.min(), 1e-12)) < 1.25

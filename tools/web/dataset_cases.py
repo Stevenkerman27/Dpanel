@@ -966,9 +966,9 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
         mirror=False,
         half_model=True,
         cp=flds["cp"],
-        cp_rans_head=flds["cp_rans_head"],
-        cp_delta=flds["cp_delta"],
-        cf_head=flds["cf_head"],
+        cp_rans_head=flds.get("cp_rans_head"),
+        cp_delta=flds.get("cp_delta"),
+        cf_head=flds.get("cf_head"),
     )
     for opt_key in (
         "cp_delta_panel",
@@ -1105,7 +1105,18 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
         f"[数据集抽样] {ci['dataset']} / {ci['geom_name']} / {ci['case_name']} ({ci['split_label']}, 来源 {source_host})",
         f"[工况] α={ci['alpha_deg']:.2f}°, M={ci['mach']:.3f}, Re={ci['reynolds']:.2e}, 面元={ci['n_faces']}",
     ]
-    if live:
+    if is_track2_live:
+        logs.append(f"[Track 2 自由尾迹] {note_text}")
+        if inv_loads and inv_loads.get("CL") is not None:
+            cd_cts = None if inv_loads.get("CD") is None else round(float(inv_loads["CD"]) * 1e4, 1)
+            logs.append(
+                f"[无粘 DPanel (w1_strands)] CL={inv_loads['CL']:.4f}, CDp={cd_cts} cts, "
+                f"CMy={inv_loads.get('CM_y')}, CDi={ci.get('CDi')}"
+            )
+        if true_loads and (true_loads.get("CL") is not None or true_loads.get("CD") is not None):
+            t_cd = None if true_loads.get("CD") is None else round(float(true_loads["CD"]) * 1e4, 1)
+            logs.append(f"[RANS/风洞真值] CL={true_loads.get('CL')}, CD={t_cd} cts, CMy={true_loads.get('CM_y')}")
+    elif live:
         logs.append("[固定尾迹] " + note_text)
         for label, info in (("代理", surr_info), ("修正头", mi)):
             if info and info.get("error"):

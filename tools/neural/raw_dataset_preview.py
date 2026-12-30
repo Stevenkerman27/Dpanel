@@ -9,9 +9,8 @@ import numpy as np
 from panel.neural import project_surface_rans_to_panel
 from panel.universal_mesher import Geometry3D
 from tools.neural import cocoanet_io as cocoa
-from tools.neural.audit_cocoanet import _clip_positive, _loads
+from tools.neural.audit_cocoanet import _clip_positive, _loads, stl_meta_cached
 from tools.neural.contour_preview_mesh import from_geometry, load_dataset_mesh, mesh_contour_skin
-from tools.neural.precompute_engine import file_sha256
 
 
 def _uav_airfoil_map(root: Path, cache: dict) -> dict[int, np.ndarray]:
@@ -115,7 +114,7 @@ def _uav_geometry(root, r, cache):
     return Geometry3D.from_sections(y, xx_u, zz_u, xx_l, zz_l)
 
 
-def _cocoa_field(folder, r, xyz, faces, area, chord):
+def _cocoa_field(folder, r, xyz, faces, area, chord, *, bounds_m=None):
     run = r["run_id"]
     results = folder / f"results_{run}"
     if run == "1" and not results.is_dir():
@@ -124,8 +123,11 @@ def _cocoa_field(folder, r, xyz, faces, area, chord):
              if abs(float(p.parents[1].name[6:])-float(r["alpha_deg"])) <= 1e-6]
     if len(paths) != 1:
         raise ValueError("COCOANet wall missing or ambiguous")
-    v = cocoa._stl_vertices(folder / f"design_{r['case_id']}.stl")
-    wall = cocoa._load_wall(paths[0], v.min(0).astype(float)/1000, v.max(0).astype(float)/1000)
+    if bounds_m is None:
+        _, lo_m, hi_m = stl_meta_cached(folder / f"design_{r['case_id']}.stl")
+    else:
+        lo_m, hi_m = bounds_m
+    wall = cocoa._load_wall(paths[0], lo_m, hi_m)
     raw = np.column_stack((wall["points"], wall["cp"], wall["cf"]))
     force, moment, _, _ = _loads(_clip_positive(raw[wall["faces"]]))
     a = np.radians(float(r["alpha_deg"]))
@@ -145,11 +147,13 @@ def sample(root: Path, dataset, rng, geom_name, case_name, cache):
     if not choices or (case_name and len(choices) != 1):
         raise ValueError(f"Unknown or ambiguous {dataset} case: {geom_name} / {case_name}")
     geom, name, row = rng.choice(choices)
+    cocoa_bounds = None
     if cocoa_mode:
         folder = root / f"case_{row['case_id']}"
         stl = folder / f"design_{row['case_id']}.stl"
         area, chord = (float((folder / fn).read_text()) for fn in ("reference_area_m2.txt", "mac.txt"))
-        stl_sha = file_sha256(stl)
+        stl_sha, lo_m, hi_m = stl_meta_cached(stl)
+        cocoa_bounds = (lo_m, hi_m)
         xyz, faces = load_dataset_mesh(
             "cocoanet",
             geom, stl_sha,
@@ -189,7 +193,7 @@ def sample(root: Path, dataset, rng, geom_name, case_name, cache):
         cf_key = (str(folder), str(row["run_id"]), f"{float(row['alpha_deg']):.6f}", stl_sha)
         hit_cf = cf_cache.get(cf_key)
         if hit_cf is None:
-            hit_cf = _cocoa_field(folder, row, xyz, faces, area, chord)
+            hit_cf = _cocoa_field(folder, row, xyz, faces, area, chord, bounds_m=cocoa_bounds)
             if len(cf_cache) >= 8:
                 cf_cache.pop(next(iter(cf_cache)))
             cf_cache[cf_key] = hit_cf
