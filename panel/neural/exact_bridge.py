@@ -518,7 +518,8 @@ def solve_exact_panel_outlet(
                 h.update(str((a.shape, a.dtype.str)).encode())
                 h.update(a.tobytes())
             cache_key = (h.digest(), m_val, str(assembly_device), str(eff_solve_dev),
-                         model.symmetry, model.half_model, fw_cfg.galerkin_order, model.numerical_chord)
+                         model.symmetry, model.half_model, fw_cfg.galerkin_order, model.numerical_chord,
+                         eff_nw_mode, eff_nw_rows)
         cached_ops = operator_cache.get(cache_key) if operator_cache is not None else None
         fw_res = solve_filament_free_wake(
             model,

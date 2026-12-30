@@ -86,7 +86,7 @@ def extract_wake_display_overlay(
       so smooth fuselages never display spurious trailing edges or protruding wake sheets.
     """
     from panel.p1_filament_free_wake import structured_wake
-    from panel.p1_wake_collision_w1 import get_w1_partition
+    from panel.p1_wake_collision_w1 import active_wake_strand_mask, get_w1_partition
 
     c_ref = max(float(getattr(model, "reference_chord", 1.0)), 1e-6)
     only_pos_y = bool(getattr(model, "half_model", False))
@@ -193,7 +193,10 @@ def extract_wake_display_overlay(
             if k_nw is not None and int(k_nw) < n_rows - 1 and n_wf == 2 * (n_rows - 1) * (n_cols - 1):
                 row_mask = np.arange(n_rows - 1) < int(k_nw)
                 keep &= np.repeat(row_mask, 2 * (n_cols - 1))
+                act_s = active_wake_strand_mask(g, n_cols)
                 for j_s in range(n_cols):
+                    if not act_s[j_s]:
+                        continue
                     pts_s = wxyz[grid[int(k_nw) :, j_s]]
                     segs_s = _clip_polyline_pos_y(pts_s) if only_pos_y else [pts_s]
                     for sg_s in segs_s:

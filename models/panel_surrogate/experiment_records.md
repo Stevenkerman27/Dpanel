@@ -1,6 +1,19 @@
 # DPanel 面板代理（$\hat{F}_p$）实验记录
 
-更新：2026-12-29。本目录存放 `PanelSurrogateNet`（复用 `SurfaceOperatorTrunk` 的 No-Token Transolver 及其 $K=3$/梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
+更新：2026-12-30。本目录存放 `PanelSurrogateNet`（复用 `SurfaceOperatorTrunk` 的 No-Token Transolver 及其 $K=3$/梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
+
+## 20261230_overfit_optA_320_v5 · 2×（303 例 / 285 精确 3-RHS VJP）Sobolev VJP + 冻结 $F_a$ Swap 过拟合与 5-Fold 未见缩放
+
+修复 `W1` 批量 Sobolev VJP 显存爆炸（`2a835a8`：`88.9 GB → 7.1–15.5 GB`）后，在 `303/320` L1 准入七库集（`285` 例精确 3-RHS VJP）完成 Stage A 过拟合与 Stage B 5-Fold 严格未见几何缩放：
+
+1. **Stage A 过拟合（`is_oof=False`，`w128, l3, 413k` + `350 ep` VJP + `50 ep` 冻结 $F_a$ swap，`runs/studies/overfit_optA_320_v5/overfit_eval_summary.json`）**：
+   - 无黏出口 vs DPanel：`cp_rmse=0.2202 (main=0.1649) | u_e=0.0657 | CL=0.0223 | CDp=20.09 cts | CMy=0.0476`；
+   - **Sobolev VJP 余弦（`n=285`）**：全集 `0.660 / 0.731 / 0.644 (relL2=0.652)`；6 个单翼/BWB/三角翼库全部 **`0.80–0.98`**（`prowim 0.978/0.946/0.979`、`optiwing3d 0.969/0.954/0.970`、`mf_vortexnet 0.962/0.925/0.937`、`double_delta 0.900/0.885/0.901`、`blendednet 0.899/0.913/0.907`、`uav_aid 0.796/0.827/0.810`）；50 架异构 `COCOANet` 整机（`413k` 参数）为 `0.485 / 0.612 / 0.459 (relL2=0.836)`；
+   - 冻结 $F_a$ `swap` 50 ep 精调后 Fast Mode vs RANS：`CL=0.0230 | CD=30.00 cts (P95 86.61) | CMy=0.0477 | Cp=0.1392 (wake_corridor=0.1016) | Cf=0.00057 | taps=0.1358`。
+2. **Stage B 5-Fold 未见几何缩放（`1× 151 → 2× 303`，`220 ep`/折，`runs/studies/overfit_optA_320_v5/wake_feature_ablation_oof5.json`）**：
+   - 未见 `COCOANet` 无黏 vs DPanel：`CL: 0.0970→0.0616 (-36%)`、`CDp: 81.4→54.5 cts (-33%)`、`CMy: 0.2007→0.1329 (-34%)`、`Cp: 0.3685→0.3168`、`vjp_cos=0.326/0.478/0.298`（全七库 `vjp_cos=0.501/0.582/0.490, relL2=0.806`）；
+   - `Fast_Cascade` 未见：全七库 `CL=0.0722 | CD=129.2 cts (1×: 151.6) | CMy=0.1564 | Cp=0.2033`、`COCOANet` `CL=0.0861 | CD=138.7 cts | Cp=0.1977`（证实 ~40 架训练整机仍欠采样，须依赖全量数千几何库）；
+   - **耗时备忘**：Stage B 总耗时 `2089.4s` 中 **63%（~22 min，`566–729s/折`）** 耗在 5 折二阶 `autograd` VJP 代理重训；后续纯 $F_a$ 特征消融传 `--surrogate-epochs 0` 即可在 `~6 min` 完成。
 
 ## 20261229_overfit_optA_v5 · 151 例跨七库 3 层面板代理与冻结 $F_a$ 切换一致性过拟合验证（`is_oof=False`）
 

@@ -1283,6 +1283,50 @@ def _const_filament_or_ray_basis_eval(
     return out
 
 
+def potential_diaphragm_strip_mask(group, n_cols: int | None = None) -> np.ndarray:
+    """Return boolean mask over spanwise strips kept as static analytic fuselage internal diaphragms.
+
+    Marks ``wall_contact_intervals`` plus 1 adjacent wing-fuselage junction strip on each side
+    (when at least 2 outer physical strips exist) so Green's exterior identity keeps the fuselage
+    cut closed inside ``Omega_int`` while leaving outer lifting-wing wakes free to deform.
+    """
+    if n_cols is None:
+        att = getattr(group, "wake_attachment_nodes", None)
+        n_cols = 0 if att is None else len(att)
+    n_strips = max(int(n_cols) - 1, 0)
+    diaph = np.zeros(n_strips, dtype=bool)
+    if n_strips == 0:
+        return diaph
+    for first, length in (getattr(group, "wall_contact_intervals", None) or ()):
+        f0 = int(first)
+        end = f0 + int(length)
+        i0 = max(0, f0 - (1 if f0 >= 2 else 0))
+        i1 = min(n_strips, end + (1 if end <= n_strips - 2 else 0))
+        if i1 > i0:
+            diaph[i0:i1] = True
+    return diaph
+
+
+def active_wake_strand_mask(group, n_cols: int | None = None) -> np.ndarray:
+    """Return boolean mask over structured wake columns that touch at least one free physical strip.
+
+    Wing-fuselage junction nodes touch one physical strip and stay True (preserving the
+    wing-root vortex), whereas strictly interior smooth-wall diaphragm stations have zero free
+    shed vorticity and return False.
+    """
+    if n_cols is None:
+        att = getattr(group, "wake_attachment_nodes", None)
+        n_cols = 0 if att is None else len(att)
+    nc = int(n_cols)
+    if nc <= 1:
+        return np.ones(max(nc, 0), dtype=bool)
+    is_phys_strip = ~potential_diaphragm_strip_mask(group, nc)
+    active = np.zeros(nc, dtype=bool)
+    active[:-1] |= is_phys_strip
+    active[1:] |= is_phys_strip
+    return active
+
+
 def eval_far_strand_velocity_basis_torch(
     full_mesh,
     split_map: dict[str, int],
@@ -1302,6 +1346,7 @@ def eval_far_strand_velocity_basis_torch(
     device: str | torch.device = "cpu",
     source_chunk: int = 256,
     target_face_chunk: int = 512,
+    frozen_w1_collar: bool = False,
 ) -> tuple[torch.Tensor | None, dict]:
     """Assemble Stokes-consistent 4-subtriangle-averaged wall velocity basis [N_wall, 3, N_gamma_full]
     for independent meshless node-streamline far wakes (k >= k_nw), plus Uhlman segment metadata."""
@@ -1313,6 +1358,8 @@ def eval_far_strand_velocity_basis_torch(
         return None, {}
 
     u_dir_arr = np.asarray(u_dir, dtype=np.float64).reshape(3)
+    c_num = float(full_mesh.numerical_chord)
+    shift_br = 24.0 * c_num * np.array([1.0, 0.0, 0.0], dtype=np.float64)
     face_owners = np.asarray(full_mesh.face_group, dtype=np.int64)
     col_off = 0
     mid_off = 0
@@ -1336,34 +1383,94 @@ def eval_far_strand_velocity_basis_torch(
         H_g[:, col_off : col_off + ng_g] = h_loc
         col_off += ng_g
 
-        # Arc-length along each independent node streamline from TE (row 0)
+        # Collar orientation sign: +1 if (r0->r1) x (c->c+1) aligns with wake_faces[0] normal.
+        f0 = g.wake_faces[0]
+        col_n = np.cross(
+            np.asarray(g.wake_xyz[f0[1]], dtype=np.float64) - np.asarray(g.wake_xyz[f0[0]], dtype=np.float64),
+            np.asarray(g.wake_xyz[f0[2]], dtype=np.float64) - np.asarray(g.wake_xyz[f0[0]], dtype=np.float64),
+        )
+        grid_n = np.cross(xyz[1, 0] - xyz[0, 0], xyz[0, 1] - xyz[0, 0])
+        sgn = 1.0 if float(np.dot(col_n, grid_n)) >= 0.0 else -1.0
+
+        # Arc-length along each independent node streamline: relative to k_nw for frozen W1 collar,
+        # or from TE (row 0) for moving-sheet hybrid modes (obstacle_adaptive / fixed_rows).
         seg_ds = np.linalg.norm(np.diff(xyz, axis=0), axis=2)  # [n_rows - 1, n_cols]
         s_nodes = np.vstack((np.zeros((1, n_cols), dtype=np.float64), np.cumsum(seg_ds, axis=0)))
-        chord = float(full_mesh.numerical_chord) if local_chords is None else np.asarray(local_chords[g.name], dtype=np.float64)
+        s_rel = (s_nodes[k_nw:] - s_nodes[k_nw : k_nw + 1]) if frozen_w1_collar else s_nodes[k_nw:]
+        chord = c_num if local_chords is None else np.asarray(local_chords[g.name], dtype=np.float64)
         r0_nodes = np.broadcast_to(float(core_radius) * chord, (n_cols,)).astype(np.float64)
 
-        # 1) Exact midpoint-closed junction cancellation segments along [xyz[k_nw, j] -> xyz[k_nw, j+1]]
         H_mid = 0.5 * (H_g[:-1] + H_g[1:])  # [n_cols - 1, ng_full]
-        junc_a = xyz[k_nw, :-1]
-        junc_b = xyz[k_nw, 1:]
-        s_junc = 0.5 * (s_nodes[k_nw, :-1] + s_nodes[k_nw, 1:])
-        r0_junc = 0.5 * (r0_nodes[:-1] + r0_nodes[1:])
-        rc_junc = np.sqrt(np.square(r0_junc) + float(diffusion_phys) * s_junc)
+        if frozen_w1_collar:
+            diaph = potential_diaphragm_strip_mask(g, n_cols)
+        else:
+            diaph = np.zeros(max(n_cols - 1, 0), dtype=bool)
+        is_phys = ~diaph
+        H_phys = sgn * np.where(is_phys[:, None], H_mid, 0.0)
+        H_br = sgn * np.where(diaph[:, None], H_mid, 0.0)
 
-        # 2) Independent node-streamline trailing polyline segments [xyz[k, j] -> xyz[k+1, j]], k >= k_nw
+        # 1) Junction cancellation segments along [xyz[k_nw, j] -> xyz[k_nw, j+1]] on physical strips
+        ja = xyz[k_nw, :-1][is_phys]
+        jb = xyz[k_nw, 1:][is_phys]
+        jbas = H_phys[is_phys]
+        if frozen_w1_collar:
+            jrc = np.full(len(ja), 2e-4 * c_num, dtype=np.float64)
+            junc_count = int(len(ja))
+        else:
+            r0_junc = 0.5 * (r0_nodes[:-1] + r0_nodes[1:])[is_phys]
+            s_junc = 0.5 * (s_nodes[k_nw, :-1] + s_nodes[k_nw, 1:])[is_phys]
+            jrc = np.sqrt(np.square(r0_junc) + float(diffusion_phys) * s_junc)
+            junc_count = 0
+
+        # 2) Analytic fuselage diaphragm edge-cancellation segments along [xyz[k_nw, br] -> xyz[k_nw, br] + 24c e_x]
+        G_br = np.zeros((n_cols, ng_full), dtype=np.float64)
+        if np.any(diaph):
+            G_br[0] = -H_br[0]
+            if n_cols > 2:
+                G_br[1:-1] = H_br[:-1] - H_br[1:]
+            G_br[-1] += H_br[-1]
+        br_nodes = np.flatnonzero(np.linalg.norm(G_br, axis=1) > 1e-14)
+        if len(br_nodes) > 0:
+            ba = xyz[k_nw, br_nodes]
+            bb = ba + shift_br[None, :]
+            bbas = -G_br[br_nodes]
+            brc = r0_nodes[br_nodes]
+        else:
+            ba = np.empty((0, 3), dtype=np.float64)
+            bb = np.empty((0, 3), dtype=np.float64)
+            bbas = np.empty((0, ng_full), dtype=np.float64)
+            brc = np.empty((0,), dtype=np.float64)
+
+        # 3) Independent node-streamline trailing polyline segments [xyz[k, j] -> xyz[k+1, j]], k >= k_nw
         #    (ZERO spanwise interpolation across j and j+1 so obstacle bifurcation never cuts solid interiors!)
-        G_node = np.zeros((n_cols, ng_full), dtype=np.float64)
-        G_node[0] = -H_mid[0]
-        if n_cols > 2:
-            G_node[1:-1] = H_mid[:-1] - H_mid[1:]
-        G_node[-1] += H_mid[-1]
+        G_phys = np.zeros((n_cols, ng_full), dtype=np.float64)
+        if np.any(is_phys):
+            G_phys[0] = -H_phys[0]
+            if n_cols > 2:
+                G_phys[1:-1] = H_phys[:-1] - H_phys[1:]
+            G_phys[-1] += H_phys[-1]
+        G_tot = G_phys + G_br
+        act_strands = active_wake_strand_mask(g, n_cols) if frozen_w1_collar else np.ones(n_cols, dtype=bool)
+        if len(br_nodes) > 0:
+            act_strands = act_strands.copy()
+            act_strands[br_nodes] = True
 
         n_far_rows = (n_rows - 1) - k_nw
-        fin_a = xyz[k_nw:-1].reshape(-1, 3)
-        fin_b = xyz[k_nw + 1 :].reshape(-1, 3)
-        fin_bas = np.tile(G_node, (n_far_rows, 1))
-        s_fin_mid = (0.5 * (s_nodes[k_nw:-1] + s_nodes[k_nw + 1 :])).reshape(-1)
-        rc_fin = np.sqrt(np.square(np.tile(r0_nodes, n_far_rows)) + float(diffusion_phys) * s_fin_mid)
+        act_idx = np.flatnonzero(act_strands)
+        if len(act_idx) > 0:
+            fin_a = xyz[k_nw:-1, act_idx].reshape(-1, 3)
+            fin_b = xyz[k_nw + 1 :, act_idx].reshape(-1, 3)
+            fin_bas = np.tile(G_tot[act_idx], (n_far_rows, 1))
+            s_fin_mid = (0.5 * (s_rel[:-1, act_idx] + s_rel[1:, act_idx])).reshape(-1)
+            rc_fin = np.sqrt(np.square(np.tile(r0_nodes[act_idx], n_far_rows)) + float(diffusion_phys) * s_fin_mid)
+            mid_grid = mid_off + (np.arange(k_nw, n_rows - 1)[:, None] * n_cols + act_idx[None, :])
+            mid_indices = mid_grid.reshape(-1).astype(np.int64)
+        else:
+            fin_a = np.empty((0, 3), dtype=np.float64)
+            fin_b = np.empty((0, 3), dtype=np.float64)
+            fin_bas = np.empty((0, ng_full), dtype=np.float64)
+            rc_fin = np.empty((0,), dtype=np.float64)
+            mid_indices = np.empty((0,), dtype=np.int64)
 
         if (
             wall_data is not None
@@ -1383,24 +1490,28 @@ def eval_far_strand_velocity_basis_torch(
                 rc_fin = rc_fin.copy()
                 rc_fin[act_imp] = np.maximum(rc_fin[act_imp], imp_floor)
 
-        # Global midpoint slice indices in solve_filament_free_wake's `midpoints` array
-        mid_start = mid_off + k_nw * n_cols
-        mid_indices = np.arange(mid_start, mid_off + n_mids_g, dtype=np.int64)
         mid_off += n_mids_g
 
-        # 3) Semi-infinite far rays from xyz[-1, :] along u_dir
-        ray_a = xyz[-1]
-        ray_d = np.broadcast_to(u_dir_arr, (n_cols, 3)).copy()
-        ray_bas = G_node
-        rc_ray = np.sqrt(np.square(r0_nodes) + float(diffusion_phys) * s_nodes[-1])
+        # 4) Semi-infinite far rays from xyz[-1, :] along u_dir (active vortex-bearing strands only)
+        if len(act_idx) > 0:
+            ray_a = xyz[-1, act_idx]
+            ray_d = np.broadcast_to(u_dir_arr, (len(act_idx), 3)).copy()
+            ray_bas = G_tot[act_idx]
+            rc_ray = np.sqrt(np.square(r0_nodes[act_idx]) + float(diffusion_phys) * s_rel[-1, act_idx])
+        else:
+            ray_a = np.empty((0, 3), dtype=np.float64)
+            ray_d = np.empty((0, 3), dtype=np.float64)
+            ray_bas = np.empty((0, ng_full), dtype=np.float64)
+            rc_ray = np.empty((0,), dtype=np.float64)
 
-        seg_a_all = np.vstack((junc_a, fin_a))
-        seg_b_all = np.vstack((junc_b, fin_b))
-        seg_bas_all = np.vstack((H_mid, fin_bas))
-        seg_rc_all = np.concatenate((rc_junc, rc_fin))
+        seg_a_all = np.vstack((ja, ba, fin_a))
+        seg_b_all = np.vstack((jb, bb, fin_b))
+        seg_bas_all = np.vstack((jbas, bbas, fin_bas))
+        seg_rc_all = np.concatenate((jrc, brc, rc_fin))
 
         group_entries.append((
             g_idx,
+            junc_count,
             torch.as_tensor(seg_a_all, dtype=DTYPE, device=dev),
             torch.as_tensor(seg_b_all, dtype=DTYPE, device=dev),
             torch.as_tensor(seg_bas_all, dtype=DTYPE, device=dev),
@@ -1425,7 +1536,7 @@ def eval_far_strand_velocity_basis_torch(
     v_wall = torch.zeros((n_wall, 3, ng_full), dtype=DTYPE, device=dev)
 
     with torch.no_grad():
-        for (g_idx, sa, sb, sbas, src, ra, rd, rbas, rrc) in group_entries:
+        for (g_idx, junc_count, sa, sb, sbas, src, ra, rd, rbas, rrc) in group_entries:
             act_c = torch.nonzero(
                 torch.maximum(sbas.abs().amax(dim=0), rbas.abs().amax(dim=0)) > 1e-15,
                 as_tuple=False,
@@ -1443,8 +1554,14 @@ def eval_far_strand_velocity_basis_torch(
                 subsets.append((cross_faces, float(inter_group_core_scale)))
             for f_ids_np, c_scale in subsets:
                 f_ids_t = torch.as_tensor(f_ids_np, dtype=torch.long, device=dev)
-                src_eff = src * c_scale
-                rrc_eff = rrc * c_scale
+                if c_scale == 1.0:
+                    src_eff = src
+                    rrc_eff = rrc
+                else:
+                    src_eff = src.clone()
+                    if junc_count < int(src_eff.numel()):
+                        src_eff[junc_count:] = src_eff[junc_count:] * c_scale
+                    rrc_eff = rrc * c_scale
                 for t0 in range(0, len(f_ids_np), target_face_chunk):
                     t1 = min(len(f_ids_np), t0 + target_face_chunk)
                     sub_f = f_ids_t[t0:t1]
@@ -1529,19 +1646,38 @@ def couple_rotational_wake_basis_to_ops(
             v_tan_eff = v_tan_full
             sigma_ord = sigma_full
 
-        tris_ord_t = torch.as_tensor(tris, dtype=DTYPE, device=asm_dev)
-        n_tgt = len(tris) if targets is None else int(targets)
-        bary_t, qw_t = duffy_rule_torch(int(order), asm_dev)
-        areas_tgt_t = torch.as_tensor(areas[:n_tgt], dtype=DTYPE, device=asm_dev)
-        pts_t = torch.einsum("qk,fkj->fqj", bary_t, tris_ord_t[:n_tgt])
-        wts_t = (2.0 * areas_tgt_t[:, None] * qw_t[None, :])[:, :, None] * bary_t[None, :, :]
-        tdofs_t = torch.as_tensor(dofs[:n_tgt], dtype=torch.long, device=asm_dev)
-        fc, tc = cuda_assembly_chunks(asm_dev, for_grad=False)
-        W_soft_t = weak_source_matrix_torch(
-            tris_ord_t, sigma_ord, pts_t, wts_t, tdofs_t, nm,
-            self_faces=True, target_face_offset=0,
-            face_chunk=fc, target_chunk=tc, device=asm_dev, checkpoint_blocks=False,
-        )
+        s_cache = base_ops.setdefault("_S_wall_cache", {})
+        s_key = (str(asm_dev), int(order), nm, int(len(tris)))
+        S_wall = s_cache.get(s_key)
+        if S_wall is None:
+            tris_ord_t = torch.as_tensor(tris, dtype=DTYPE, device=asm_dev)
+            n_tgt = len(tris) if targets is None else int(targets)
+            n_src = int(tris_ord_t.shape[0])
+            bary_t, qw_t = duffy_rule_torch(int(order), asm_dev)
+            nq = int(qw_t.numel())
+            areas_tgt_t = torch.as_tensor(areas[:n_tgt], dtype=DTYPE, device=asm_dev)
+            pts_t = torch.einsum("qk,fkj->fqj", bary_t, tris_ord_t[:n_tgt])
+            wts_t = (2.0 * areas_tgt_t[:, None] * qw_t[None, :])[:, :, None] * bary_t[None, :, :]
+            tdofs_t = torch.as_tensor(dofs[:n_tgt], dtype=torch.long, device=asm_dev)
+            fc, tc = cuda_assembly_chunks(asm_dev, for_grad=False)
+            eff_fc = max(int(fc), 256)
+            eff_tc = max(int(tc), 1024)
+            S_wall = torch.zeros((nm, n_src), dtype=DTYPE, device=asm_dev)
+            src_ids = torch.arange(n_src, dtype=torch.long, device=asm_dev)
+            for f0 in range(0, n_tgt, eff_tc):
+                f1 = min(n_tgt, f0 + eff_tc)
+                x_flat = pts_t[f0:f1].reshape(-1, 3)
+                t_face_ids = torch.arange(f0, f1, dtype=torch.long, device=asm_dev).repeat_interleave(nq)
+                w_sub = wts_t[f0:f1]
+                td_sub = tdofs_t[f0:f1].reshape(-1)
+                for s0 in range(0, n_src, eff_fc):
+                    s1 = min(n_src, s0 + eff_fc)
+                    mask = t_face_ids[:, None] == src_ids[None, s0:s1]
+                    G_blk = _single_layer_block(tris_ord_t[s0:s1], x_flat, mask).reshape(f1 - f0, nq, s1 - s0)
+                    contrib = torch.einsum("fqk,fqs->fks", w_sub, G_blk).reshape(-1, s1 - s0)
+                    S_wall[:, s0:s1].index_add_(0, td_sub, contrib)
+            s_cache[s_key] = S_wall
+        W_soft_t = S_wall @ sigma_ord
 
     out["W"] = base_ops["W"] + W_soft_t.cpu().numpy()
     prev_cuda = base_ops.get("_cuda_ops")

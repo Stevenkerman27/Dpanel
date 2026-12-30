@@ -388,6 +388,7 @@ def _format_group_rows(final: dict) -> list[dict]:
 def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta=None,
                assembly_device="cpu", sensitivity=False, anderson_m=None, core_radius=None, diffusion=None,
                relaxation=None, amr=None, static_cache=None, solve_device="cpu", disks=(),
+               near_wake_mode=None,
                partial_out: Path | None = None, runner_meta: dict | None = None):
     """Steady free wake: the wake shape and mu/Gamma are solved together."""
     if amr and disks:
@@ -526,6 +527,9 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
             settings["bridge_width"] = 1.5
     if wake_method == "filament":
         solver = solve_filament_free_wake
+        settings["near_wake_mode"] = (
+            scfg.free_wake.near_wake_mode if near_wake_mode is None else str(near_wake_mode)
+        )
     elif wake_method == "sheet":
         solver = solve_steady_free_wake
         if amr or (automatic and data.get("design")):
