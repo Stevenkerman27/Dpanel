@@ -452,3 +452,79 @@ def test_hybrid_with_zero_steering_clearance_still_rejects_far_strand_crossing()
     assert any(v["kind"] == "strand_wall_crossing" for v in h["final_geometry_contacts"]["violations"])
 
 
+def test_w1_strands_collar_bifurcation_and_uhlman_cp():
+    """Track 2 w1_strands freezes the 1-row W1 collar, advects independent strands past a coplanar wing, and recovers Uhlman Cp."""
+    from panel.p1_filament_free_wake import structured_wake
+    from panel.p1_wake_collision_w1 import prepare_w1_fixed_wake
+    from tools.web.wake_display import extract_wake_display_overlay
+
+    w_front = make_wing(chord_panels=4, span_panels=6, span=3.2, chord=0.8, wake_panels=5, wake_length=3.6)
+    w_rear = make_wing(chord_panels=4, span_panels=6, span=4.0, chord=1.0, wake_panels=5, wake_length=3.6)
+    # Coplanar tandem (z_rear = 0.04): front wake impinges directly into rear leading edge at alpha=6 deg.
+    tandem_raw = combine_wings([w_front, w_rear], origins=[(0.0, 0.0, 0.0), (1.35, 0.0, 0.04)], names=["canard", "main"])
+    tandem_w1 = prepare_w1_fixed_wake(tandem_raw)
+    collar_r0_r1 = [g.wake_xyz[structured_wake(g)[:2]].copy() for g in tandem_w1.groups]
+
+    res = solve_filament_free_wake(
+        tandem_w1,
+        6.0,
+        near_wake_mode="w1_strands",
+        iterations=12,
+        relaxation=0.5,
+        stop_at_engineering=True,
+        intersection_guard=True,
+        compute_l2_diagnostics=False,
+    )
+    assert res["status"] == "completed"
+    assert res["converged"] is True
+    assert res["near_wake_split"] == {"canard": 1, "main": 1}
+
+    # 1. Exact 1-row W1 collar coordinates [row 0, row 1] are strictly preserved across all iterations.
+    for g_out, ref_01 in zip(res["mesh"].groups, collar_r0_r1, strict=True):
+        gr_out = structured_wake(g_out)
+        np.testing.assert_allclose(g_out.wake_xyz[gr_out[:2]], ref_01, atol=1e-13, rtol=0.0)
+
+    # 2. Uhlman rotational Bernoulli pressure jump is active, finite, and y-mirror symmetric.
+    dcp_uhl = np.asarray(res["state"]["uhlman_dcp"], dtype=np.float64)
+    assert np.all(np.isfinite(dcp_uhl))
+    assert float(res["state"]["uhlman_dcp_max"]) > 1e-4
+    ctrs = res["mesh"].xyz[res["mesh"].faces].mean(axis=1)
+    for idx_pos in np.flatnonzero(ctrs[:, 1] > 1e-4):
+        p_mir = ctrs[idx_pos] * np.array([1.0, -1.0, 1.0])
+        idx_neg = int(np.argmin(np.linalg.norm(ctrs - p_mir, axis=1)))
+        assert abs(dcp_uhl[idx_pos] - dcp_uhl[idx_neg]) < 1e-10
+
+    # 3. Web wake overlay emits ONLY the 1-row collar as surface triangles and downstream strands as 1D polylines.
+    ov = extract_wake_display_overlay(res["mesh"], is_fixed=False)
+    expected_collar_tris = sum(2 * (structured_wake(g).shape[1] - 1) for g in res["mesh"].groups)
+    assert len(ov["wake_faces"]) == expected_collar_tris
+    assert len(ov["wake_strands"]) == sum(structured_wake(g).shape[1] for g in res["mesh"].groups)
+
+    # 4. True over/under topological bifurcation across a downstream V-tail (inboard strands pass OVER, outboard pass UNDER).
+    rx = w_rear.xyz.copy()
+    rx[:, 2] += 0.18 * np.abs(rx[:, 1])
+    rwx = w_rear.wake_xyz.copy()
+    rwx[:, 2] += 0.18 * np.abs(rwx[:, 1])
+    w_vtail = replace(w_rear, xyz=rx, wake_xyz=rwx)
+    vtail_w1 = prepare_w1_fixed_wake(
+        combine_wings([w_front, w_vtail], origins=[(0.0, 0.0, 0.0), (1.35, 0.0, -0.08)], names=["canard", "vtail"])
+    )
+    res_v = solve_filament_free_wake(
+        vtail_w1,
+        4.0,
+        near_wake_mode="w1_strands",
+        iterations=14,
+        relaxation=0.5,
+        stop_at_engineering=True,
+        intersection_guard=True,
+        compute_l2_diagnostics=False,
+    )
+    assert res_v["converged"] is True
+    g_can = res_v["mesh"].groups[0]
+    wx_can = g_can.wake_xyz[structured_wake(g_can)]
+    dz_v = wx_can[3, :, 2] - (-0.08 + 0.18 * np.abs(wx_can[3, :, 1]))
+    assert dz_v[1] < -0.06 and dz_v[2] > 0.06
+    assert dz_v[5] < -0.06 and dz_v[4] > 0.06
+
+
+

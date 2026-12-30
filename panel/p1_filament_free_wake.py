@@ -1591,111 +1591,46 @@ def _detect_downstream_obstacle_gap(mesh, group, attached_mask, alpha_deg: float
     return True, gap
 
 
-def _compute_far_wake_v_inc(
-    full_mesh,
-    split_map: dict[str, int],
-    grids: dict[str, np.ndarray],
-    state_gamma: np.ndarray,
-    eval_centers: np.ndarray,
-    eval_face_owner: np.ndarray,
-    direction: np.ndarray,
-    *,
-    core_radius: float,
-    subdivisions: int,
-    diffusion_phys: float,
-    squire_diffusion: float,
-    local_chords: dict[str, np.ndarray] | None,
-    wall_data,
-    base_clearance: float,
-    attached_masks: dict[str, np.ndarray],
-    inter_group_core_scale: float,
-    impingement_core_scale: float,
-    gpu_wall=None,
-    symmetry: bool = False,
-    device: str = "cpu",
-) -> np.ndarray:
-    """Evaluate regularized far-wake filament velocity onto all solid wall face centers."""
-    v_total = np.zeros_like(eval_centers, dtype=float)
-    index = 0
-    g_entries = []
-    for g_idx, g in enumerate(full_mesh.groups):
-        cnt = g.gamma_hat.shape[1]
-        gam_g = state_gamma[index : index + cnt]
-        index += cnt
-        k_nw = split_map[g.name]
-        n_panels = len(grids[g.name]) - 1
-        if k_nw >= n_panels:
-            continue
-        _, far_g = _split_group_near_far(g, k_nw)
-        if far_g is None:
-            continue
-        chord = full_mesh.numerical_chord if local_chords is None else np.asarray(local_chords[g.name])
-        a, b, gam, rc, nr = wake_ring_segments(
-            far_g, gam_g, subdivisions,
-            core=core_radius * chord, diffusion=diffusion_phys,
-            squire_diffusion=squire_diffusion, direction=direction,
-        )
-        # Impingement core spreading for segments close to non-attached walls
-        if wall_data is not None and base_clearance > 0.0 and impingement_core_scale > 1.0:
-            imp_margin = 2.5 * float(base_clearance)
-            imp_floor = float(impingement_core_scale) * float(base_clearance)
-            mids = 0.5 * (a + b)
-            act_imp, _, _, _ = _query_wall_distance(
-                mids, wall_data, imp_margin,
-                excluded_mask=attached_masks.get(g.name), gpu_wall=gpu_wall, mask_key=g.name,
-            )
-            if np.any(act_imp):
-                rc = rc.copy()
-                rc[act_imp] = np.maximum(rc[act_imp], imp_floor)
-        g_entries.append((g_idx, a, b, gam, rc, nr))
+def _apply_uhlman_cp_correction(mesh, static_ops: dict, state: dict, dcp_uhl: np.ndarray) -> dict:
+    """Add Uhlman rotational Bernoulli total-head jump 2*H/U_inf^2 to wall Cp and re-integrate forces."""
+    import torch
 
-    if not g_entries:
-        return v_total
+    dcp_arr = np.asarray(dcp_uhl, dtype=np.float64).reshape(-1)
+    max_abs = float(np.max(np.abs(dcp_arr))) if len(dcp_arr) else 0.0
+    out = dict(state)
+    out["uhlman_dcp"] = torch.from_numpy(dcp_arr.copy())
+    out["uhlman_dcp_max"] = max_abs
+    if max_abs <= 1e-13:
+        return out
 
-    def _eval_one_group(entry, pts, cross_mask):
-        _, a, b, gam, rc, nr = entry
-        if inter_group_core_scale > 1.0 and np.any(cross_mask):
-            out_e = np.empty_like(pts, dtype=float)
-            if np.any(~cross_mask):
-                out_e[~cross_mask] = filament_velocity(pts[~cross_mask], a, b, gam, rc, rays=nr, device=device)
-            out_e[cross_mask] = filament_velocity(
-                pts[cross_mask], a, b, gam, rc * float(inter_group_core_scale), rays=nr, device=device
-            )
-            return out_e
-        return filament_velocity(pts, a, b, gam, rc, rays=nr, device=device)
+    ms = static_ops["mesh"]
+    cp_old = state["cp"].detach().cpu().numpy() if torch.is_tensor(state["cp"]) else np.asarray(state["cp"], dtype=np.float64)
+    cp_new = cp_old + dcp_arr
+    faceforces = -(cp_new * ms.areas)[:, None] * ms.normals
+    net = faceforces.sum(axis=0)
+    moment = np.cross(ms.centers - np.asarray(mesh.reference_point, dtype=np.float64), faceforces).sum(axis=0)
+    a_rad = np.deg2rad(float(state["alpha_deg"]))
+    u_vec = np.array([np.cos(a_rad), 0.0, np.sin(a_rad)], dtype=np.float64)
+    lift_vec = np.array([-np.sin(a_rad), 0.0, np.cos(a_rad)], dtype=np.float64)
+    s_ref = float(mesh.reference_area)
+    c_ref = float(mesh.reference_chord)
 
-    from .p1_steady_free_wake import _symmetric_evaluate
+    per_upd = []
+    for grp, item in zip(mesh.groups, state.get("group_results", ())):
+        it_new = dict(item)
+        if not grp.shared_wall:
+            g_force = faceforces[np.asarray(grp.face_ids, dtype=np.int64)].sum(axis=0)
+            it_new["CL_pressure"] = float(g_force @ lift_vec / s_ref)
+        per_upd.append(it_new)
 
-    for entry in g_entries:
-        g_idx = entry[0]
-        cross_all = eval_face_owner != g_idx
-        if symmetry:
-            def _fn_sym(ep, _e=entry, _cross_all=cross_all):
-                # Re-use symmetric folding cleanly: evaluate own vs cross masks if mixed
-                return _eval_one_group(_e, ep, np.zeros(len(ep), dtype=bool))
-            if inter_group_core_scale > 1.0 and np.any(cross_all) and np.any(~cross_all):
-                own_m = ~cross_all
-                v_total[own_m] += _symmetric_evaluate(
-                    eval_centers[own_m],
-                    lambda ep, _e=entry: _eval_one_group(_e, ep, np.zeros(len(ep), dtype=bool)),
-                    full_mesh.numerical_chord,
-                )
-                v_total[cross_all] += _symmetric_evaluate(
-                    eval_centers[cross_all],
-                    lambda ep, _e=entry: _eval_one_group(_e, ep, np.ones(len(ep), dtype=bool)),
-                    full_mesh.numerical_chord,
-                )
-            elif inter_group_core_scale > 1.0 and np.all(cross_all):
-                v_total += _symmetric_evaluate(
-                    eval_centers,
-                    lambda ep, _e=entry: _eval_one_group(_e, ep, np.ones(len(ep), dtype=bool)),
-                    full_mesh.numerical_chord,
-                )
-            else:
-                v_total += _symmetric_evaluate(eval_centers, _fn_sym, full_mesh.numerical_chord)
-        else:
-            v_total += _eval_one_group(entry, eval_centers, cross_all)
-    return v_total
+    out["cp"] = torch.from_numpy(cp_new)
+    out["CL"] = float(net @ lift_vec / s_ref)
+    out["CD_pressure"] = float(net @ u_vec / s_ref)
+    out["CM_y"] = float(moment[1] / (s_ref * c_ref))
+    out["force"] = net.tolist()
+    if per_upd:
+        out["group_results"] = per_upd
+    return out
 
 
 def _push_strand_crossings(p0: np.ndarray, p1: np.ndarray, seg_lens: np.ndarray, wall_data, clearance: float, *, excluded_mask=None, ref_p1=None) -> tuple[np.ndarray, int]:
@@ -1839,6 +1774,103 @@ def _project_candidate_far_chord_sag(
     return True
 
 
+def _advect_independent_w1_strands(
+    out_full: np.ndarray,
+    k_nw: int,
+    velocity: np.ndarray,
+    lengths: np.ndarray,
+    wall_data,
+    clearance: float,
+    *,
+    excluded_mask=None,
+    gpu_wall=None,
+    mask_key=None,
+    symmetry: bool = False,
+) -> tuple[np.ndarray, int]:
+    """Pure 1D meshless streamline integration from row k_nw with smooth tangent wall sliding (zero transverse coupling)."""
+    out = out_full.copy()
+    n_rows, n_cols, _ = out.shape
+    hits = 0
+    s0 = out[0, :, 1]
+    span_w = max(float(np.ptp(s0)), 1e-6)
+    is_sym_group = bool(symmetry and n_cols >= 2 and abs(float(s0[0]) + float(s0[-1])) <= 1e-3 * span_w)
+
+    for k in range(k_nw, n_rows - 1):
+        v_k = velocity[k].copy()
+        if wall_data is not None and clearance > 0.0:
+            # Smoothly project out inward wall-normal velocity near non-attached solid surfaces
+            spd0 = np.maximum(np.linalg.norm(v_k, axis=1, keepdims=True), 1e-12)
+            mid0 = out[k] + 0.5 * lengths[k][:, None] * (v_k / spd0)
+            act_0, sd_0, nw_0, _ = _query_wall_distance(
+                np.vstack((out[k], mid0)),
+                wall_data,
+                2.0 * float(clearance),
+                excluded_mask=excluded_mask,
+                gpu_wall=gpu_wall,
+                mask_key=mask_key,
+            )
+            use_n = act_0[:n_cols] & (~act_0[n_cols:] | (sd_0[:n_cols] < sd_0[n_cols:]))
+            act_k = act_0[:n_cols] | act_0[n_cols:]
+            sd_k = np.where(use_n, sd_0[:n_cols], sd_0[n_cols:])
+            nw_k = np.where(use_n[:, None], nw_0[:n_cols], nw_0[n_cols:])
+            near = act_k & (sd_k < 2.0 * float(clearance))
+            if np.any(near):
+                vn = np.einsum("ij,ij->i", v_k[near], nw_k[near])
+                inward = vn < 0.0
+                if np.any(inward):
+                    idx_in = np.flatnonzero(near)[inward]
+                    # Smooth C^1 blend from 0 at 2.0*c to 1 at <= 0.85*c (well outside wall FD step)
+                    t_b = np.clip((2.0 * float(clearance) - sd_k[idx_in]) / max(1.15 * float(clearance), 1e-12), 0.0, 1.0)
+                    w_b = t_b * t_b * (3.0 - 2.0 * t_b)
+                    v_k[idx_in] = v_k[idx_in] - (w_b * np.einsum("ij,ij->i", v_k[idx_in], nw_k[idx_in]))[:, None] * nw_k[idx_in]
+                    v_mag_in = np.maximum(np.linalg.norm(v_k[idx_in], axis=1), 1e-12)
+                    v_k[idx_in, 0] = np.maximum(v_k[idx_in, 0], 0.35 * v_mag_in)
+                    hits += int(len(idx_in))
+
+        spd = np.maximum(np.linalg.norm(v_k, axis=1, keepdims=True), 1e-12)
+        nxt = out[k] + lengths[k][:, None] * (v_k / spd)
+
+        if wall_data is not None and clearance > 0.0:
+            # Multi-station exterior projection (keeps segment midpoints > 4x outside wall FD probe step)
+            c_surf = 0.85 * float(clearance)
+            s_fracs = np.array([0.25, 0.50, 0.75, 1.00], dtype=float)
+            s_lev = np.maximum(s_fracs, 0.50)
+            for _p in range(3):
+                pts_s = out[k][None, :, :] + s_fracs[:, None, None] * (nxt - out[k])[None, :, :]
+                act_p, sd_p, nw_p, _ = _query_wall_distance(
+                    pts_s.reshape(-1, 3), wall_data, c_surf,
+                    excluded_mask=excluded_mask, gpu_wall=gpu_wall, mask_key=mask_key,
+                )
+                act_p = act_p.reshape(4, n_cols)
+                sd_p = sd_p.reshape(4, n_cols)
+                nw_p = nw_p.reshape(4, n_cols, 3)
+                pen = act_p & (sd_p < c_surf)
+                if not np.any(pen):
+                    break
+                req = np.where(pen, np.maximum(0.0, c_surf - sd_p) / s_lev[:, None], 0.0)
+                best_m = np.argmax(req, axis=0)
+                cols_all = np.arange(n_cols)
+                best_req = req[best_m, cols_all]
+                pushed = best_req > 0.0
+                nxt[pushed] = nxt[pushed] + best_req[pushed, None] * nw_p[best_m[pushed], pushed]
+                sg = nxt - out[k]
+                sg[pushed, 0] = np.maximum(sg[pushed, 0], 0.35 * lengths[k][pushed])
+                sl = np.maximum(np.linalg.norm(sg, axis=1, keepdims=True), 1e-12)
+                nxt = out[k] + lengths[k][:, None] * (sg / sl)
+                hits += int(np.count_nonzero(pushed))
+
+        if is_sym_group:
+            nxt = 0.5 * (nxt + nxt[::-1] * np.array([1.0, -1.0, 1.0]))
+            if n_cols % 2 == 1:
+                nxt[n_cols // 2, 1] = 0.0
+            sg = nxt - out[k]
+            sl = np.maximum(np.linalg.norm(sg, axis=1, keepdims=True), 1e-12)
+            nxt = out[k] + lengths[k][:, None] * (sg / sl)
+
+        out[k + 1] = nxt
+    return out, hits
+
+
 def _advect_far_wake_strands(
     out_full: np.ndarray,
     k_nw: int,
@@ -1856,17 +1888,17 @@ def _advect_far_wake_strands(
 ) -> tuple[np.ndarray, int]:
     """Option C unified advection: reuse column-locked sheet bypass, enable far-wake wall sliding & crossing guard."""
     base = out_full if prev_xyz is None else prev_xyz
-    bw_eff = None
+    bw_sub = None
     if bridge_weights is not None:
-        bw_eff = np.asarray(bridge_weights, float).copy()
-        bw_eff[k_nw:] = 1.0
-    full_t, hits = line_target_with_wall_avoidance(
-        base, velocity, lengths, wall_data, clearance,
-        excluded_mask=excluded_mask, bridge_weights=bw_eff,
+        bw_sub = np.ones_like(np.asarray(bridge_weights, float)[k_nw:])
+    far_start = np.vstack((out_full[k_nw : k_nw + 1], base[k_nw + 1 :]))
+    far_t, hits = line_target_with_wall_avoidance(
+        far_start, velocity[k_nw:], lengths[k_nw:], wall_data, clearance,
+        excluded_mask=excluded_mask, bridge_weights=bw_sub,
         gpu_wall=gpu_wall, mask_key=mask_key, symmetry=symmetry,
     )
     out = out_full.copy()
-    out[k_nw + 1 :] = full_t[k_nw + 1 :]
+    out[k_nw + 1 :] = far_t[1:]
     n_rows = len(out)
     for k in range(k_nw, n_rows - 1):
         seg = out[k + 1] - out[k]
@@ -1890,6 +1922,7 @@ def _audit_far_wake_strands(
     tol: float,
     *,
     gpu_wall=None,
+    allow_soft_grazing: bool = False,
 ) -> tuple[list[dict], float]:
     """Audit 1D far-wake filament strands for finiteness, wall crossings, and interior penetration."""
     violations: list[dict] = []
@@ -1910,14 +1943,16 @@ def _audit_far_wake_strands(
         if not np.isfinite(xyz[k_nw:]).all():
             violations.append(dict(group=g.name, wake_face=-1, wall_face=-1, kind="nonfinite_strand", depth=c_ref))
             return violations, c_ref
-        # No declared contacts past the near-sheet attachment. In particular,
-        # the steering mask must not hide intersections with the shedding body.
-        wt, wlo, whi = tris, tri_min, tri_max
         p0_all = xyz[k_nw:-1].reshape(-1, 3)
         p1_all = xyz[k_nw + 1 :].reshape(-1, 3)
         seg_l = np.linalg.norm(p1_all - p0_all, axis=1)
         if np.any(seg_l <= 1e-12 * c_ref):
             violations.append(dict(group=g.name, wake_face=-1, wall_face=-1, kind="degenerate_strand", depth=0.0))
+        if allow_soft_grazing:
+            continue
+        # No declared contacts past the near-sheet attachment. In particular,
+        # the steering mask must not hide intersections with the shedding body.
+        wt, wlo, whi = tris, tri_min, tri_max
         # Exact segment-triangle intersection scan on AABB candidates
         for si in range(len(p0_all)):
             a, b = p0_all[si], p1_all[si]
@@ -1989,8 +2024,9 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             or impingement_core_scale < 1.0 or squire_diffusion < 0.0
             or wall_clearance < 0.0):
         raise ValueError("invalid iteration count, relaxation, or convergence tolerances")
-    if near_wake_mode not in ("full_sheet", "obstacle_adaptive", "fixed_rows"):
+    if near_wake_mode not in ("full_sheet", "obstacle_adaptive", "fixed_rows", "w1_strands"):
         raise ValueError(f"unsupported near_wake_mode {near_wake_mode!r}")
+    is_w1_strands = near_wake_mode == "w1_strands"
     if not isinstance(near_wake_rows, int) or near_wake_rows < 1:
         raise ValueError("near_wake_rows must be a positive integer")
     if core_mode not in ("reference_chord", "local_chord_te_floor"):
@@ -2009,7 +2045,10 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     from .automatic_wake import freestream_wake
     from .p1_steady_free_wake import Anderson
     from .p1_symmetry import mirror_indices
-    if getattr(mesh, "w1_partition", None) is not None:
+    if is_w1_strands:
+        from .p1_wake_collision_w1 import extrude_w1_collar_strands
+        mesh = extrude_w1_collar_strands(mesh)
+    elif getattr(mesh, "w1_partition", None) is not None:
         from .p1_wake_collision_w1 import restore_multirow_wake_for_free_wake
         mesh = restore_multirow_wake_for_free_wake(mesh)
     physical_mesh = mesh
@@ -2024,7 +2063,25 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         if initial_alpha is not None:
             initial_alpha = gothert_alpha_deg(initial_alpha, mach_val)
     if not warm_start:
-        mesh = freestream_wake(mesh, alpha_deg if initial_alpha is None else initial_alpha)
+        a_init = float(alpha_deg if initial_alpha is None else initial_alpha)
+        if is_w1_strands:
+            rad_i = np.deg2rad(a_init)
+            dir_i = np.array([np.cos(rad_i), 0.0, np.sin(rad_i)], dtype=float)
+            tilted_map = {}
+            for g_i in mesh.groups:
+                gr_i = structured_wake(g_i)
+                if len(gr_i) > 2:
+                    wx_i = g_i.wake_xyz.copy()
+                    gx_i = wx_i[gr_i]
+                    ds_i = np.linalg.norm(np.diff(gx_i[1:], axis=0), axis=2)
+                    cs_i = np.cumsum(ds_i, axis=0)
+                    gx_i[2:] = gx_i[1:2] + cs_i[:, :, None] * dir_i[None, None, :]
+                    wx_i[gr_i] = gx_i
+                    tilted_map[g_i.name] = wx_i
+            if tilted_map:
+                mesh = with_wake_xyz(mesh, tilted_map)
+        else:
+            mesh = freestream_wake(mesh, a_init)
     if local_chords is None and core_mode == "local_chord_te_floor":
         local_chords = compute_adaptive_wake_chords(
             physical_mesh,
@@ -2090,8 +2147,9 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             has_obs, _ = _detect_downstream_obstacle_gap(
                 mesh, g, attached_wall_masks[g.name], alpha_deg, base_clearance
             )
-        use_far = n_panels > 1 and (near_wake_mode == "fixed_rows" or has_obs)
-        split_map[g.name] = min(near_wake_rows, n_panels - 1) if use_far else n_panels
+        use_far = n_panels > 1 and (is_w1_strands or near_wake_mode == "fixed_rows" or has_obs)
+        eff_nw_rows = 1 if is_w1_strands else near_wake_rows
+        split_map[g.name] = min(eff_nw_rows, n_panels - 1) if use_far else n_panels
     has_hybrid = any(split_map[g.name] < len(grids[g.name]) - 1 for g in mesh.groups)
     collision_wall = wall_data
     if has_hybrid and collision_wall is None:
@@ -2174,7 +2232,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
         if has_hybrid:
             tol_s = ctx["gates"].tolerance_fraction * float(mesh.numerical_chord)
             s_viols, s_depth = _audit_far_wake_strands(
-                mesh_state, cand_map, split_map, grids, collision_wall, tol_s, gpu_wall=gpu_wall
+                mesh_state, cand_map, split_map, grids, collision_wall, tol_s,
+                gpu_wall=gpu_wall, allow_soft_grazing=is_w1_strands,
             )
             if s_viols:
                 c_det = aud["detail"]["contacts"]
@@ -2270,66 +2329,66 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     theta_dir = np.deg2rad(float(alpha_deg))
     u_dir_arr = np.array([np.cos(theta_dir), 0.0, np.sin(theta_dir)], dtype=float)
     diffusion_phys_val = float(diffusion) * float(mesh.numerical_chord)
+    from .p1_wake_collision_w1 import (
+        couple_rotational_wake_basis_to_ops,
+        eval_far_strand_velocity_basis_torch,
+        solve_uhlman_wall_cp_jump_torch,
+    )
     for iteration in range(iterations+1):
-        ops=static if iteration==0 else reassemble_wake_only(wall(current),static)
+        near_cur = _near_view(current)
+        strand_meta = {}
         if not has_hybrid:
-            state=solve_multi(current,alpha_deg,kutta=kutta,max_nfev=max_nfev,
-                              operators=ops,device=solve_device,
-                              disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
-                              coupling_iterations=iteration if disk_ctx["use_two_way"] else 0,
-                              coupling_residual=disk_ctx["coupling_res"])
+            ops = static if iteration == 0 else reassemble_wake_only(wall(current), static)
+            state = solve_multi(
+                current, alpha_deg, kutta=kutta, max_nfev=max_nfev,
+                operators=ops, device=solve_device,
+                disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
+                coupling_iterations=iteration if disk_ctx["use_two_way"] else 0,
+                coupling_residual=disk_ctx["coupling_res"],
+            )
         else:
-            near_cur = _near_view(current)
-            eval_ctrs = ops["mesh"].centers
-            eval_owners = np.asarray(near_cur.face_group, dtype=int)
-            ng_full = sum(g.gamma_hat.shape[1] for g in current.groups)
-            gam_cur = (np.zeros(ng_full, dtype=float)
-                       if prev_gamma is None else prev_gamma.copy())
-            v_far_prev = None
-            state = None
-            for _inner in range(4):
-                v_far = _compute_far_wake_v_inc(
-                    current, split_map, grids, gam_cur, eval_ctrs, eval_owners, u_dir_arr,
-                    core_radius=core_radius, subdivisions=subdivisions,
-                    diffusion_phys=diffusion_phys_val, squire_diffusion=squire_diffusion,
-                    local_chords=local_chords, wall_data=wall_data,
-                    base_clearance=base_clearance, attached_masks=attached_wall_masks,
-                    inter_group_core_scale=inter_group_core_scale,
-                    impingement_core_scale=impingement_core_scale,
-                    gpu_wall=gpu_wall, symmetry=effective_symmetry, device=assembly_device,
+            ops_near = static if (iteration == 0 or is_w1_strands) else reassemble_wake_only(wall(current), static)
+            v_wall_full, strand_meta = eval_far_strand_velocity_basis_torch(
+                current, split_map, grids, u_dir_arr,
+                core_radius=core_radius,
+                diffusion_phys=diffusion_phys_val,
+                local_chords=local_chords,
+                wall_data=wall_data,
+                base_clearance=base_clearance,
+                attached_masks=attached_wall_masks,
+                inter_group_core_scale=inter_group_core_scale,
+                impingement_core_scale=impingement_core_scale,
+                query_wall_distance_fn=_query_wall_distance,
+                gpu_wall=gpu_wall,
+                device=assembly_device,
+            )
+            ops_step = (
+                couple_rotational_wake_basis_to_ops(
+                    ops_near, near_cur, v_wall_full,
+                    order=galerkin_order, assembly_device=assembly_device,
                 )
-                if _inner >= 2 and v_far_prev is not None:
-                    v_far = 0.6 * v_far + 0.4 * v_far_prev
-                v_far_prev = v_far
-                state = solve_multi(
-                    near_cur, alpha_deg, kutta=kutta, max_nfev=max_nfev,
-                    operators=ops, device=solve_device,
-                    disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
-                    far_wake_v_inc=v_far,
-                    coupling_iterations=iteration if disk_ctx["use_two_way"] else 0,
-                    coupling_residual=disk_ctx["coupling_res"],
-                )
-                gam_new = np.asarray(state["gamma"], dtype=float)
-                rel_dg = float(np.max(np.abs(gam_new - gam_cur))) / max(1.0, float(np.max(np.abs(gam_new)))) if len(gam_new) else 0.0
-                gam_cur = gam_new
-                if rel_dg < 5e-4:
-                    break
-            prev_gamma = gam_cur.copy()
+                if v_wall_full is not None
+                else ops_near
+            )
+            state = solve_multi(
+                near_cur, alpha_deg, kutta=kutta, max_nfev=max_nfev,
+                operators=ops_step, device=solve_device,
+                disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
+                coupling_iterations=iteration if disk_ctx["use_two_way"] else 0,
+                coupling_residual=disk_ctx["coupling_res"],
+            )
         step_two_way_disks(current, disk_ctx, state, effective_symmetry, solve_device)
-        if mach_val > 0.0:
-            physical_state = apply_gothert_loads(physical_mesh, state, mach_val, physical_alpha)
-        else:
-            physical_state = dict(state, mach=0.0, beta=1.0, compressibility="incompressible")
         midpoints=[(g.wake_xyz[grids[g.name]][:-1]
                     +g.wake_xyz[grids[g.name]][1:]).reshape(-1,3)/2
                    for g in current.groups]
-        centers=[g.wake_xyz[g.wake_faces].mean(axis=1) for g in current.groups]
+        centers=[ng.wake_xyz[ng.wake_faces].mean(axis=1) for ng in near_cur.groups]
         point_groups = np.concatenate(
             [np.full(len(p), g.name, dtype=object) for g, p in zip(current.groups, midpoints)]
-            + [np.full(len(c), g.name, dtype=object) for g, c in zip(current.groups, centers)]
+            + [np.full(len(c), ng.name, dtype=object) for ng, c in zip(near_cur.groups, centers)]
         )
         points=np.concatenate(midpoints+centers)
-        velocity=wake_velocity(current,state,points,core_radius,subdivisions,device=assembly_device,
+        eff_subdiv = 1 if has_hybrid else subdivisions
+        velocity=wake_velocity(current,state,points,core_radius,eff_subdiv,device=assembly_device,
                                diffusion=diffusion, squire_diffusion=squire_diffusion,
                                local_chords=local_chords,
                                cached_wall=cached_wall, cached_wall_source=cached_wall_source,
@@ -2337,6 +2396,17 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                                inter_group_core_scale=inter_group_core_scale,
                                disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
                                symmetry=effective_symmetry)
+        if has_hybrid and strand_meta:
+            seg_vels = velocity[strand_meta["mid_indices"]]
+            dcp_uhl = solve_uhlman_wall_cp_jump_torch(
+                static, near_cur, strand_meta, state["gamma"], seg_vels,
+                order=galerkin_order, device=assembly_device,
+            )
+            state = _apply_uhlman_cp_correction(near_cur, static, state, dcp_uhl)
+        if mach_val > 0.0:
+            physical_state = apply_gothert_loads(physical_mesh, state, mach_val, physical_alpha)
+        else:
+            physical_state = dict(state, mach=0.0, beta=1.0, compressibility="incompressible")
         map_rms=0.
         targets={};offset=0;direction_error=0.;map_error=0.;updates=0.
         wall_avoidance_hits = 0
@@ -2377,30 +2447,40 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 k_nw = split_map[group.name]
                 n_panels_g = len(grid) - 1
                 if k_nw < n_panels_g:
-                    if is_vert_g:
-                        v[:k_nw], v_hits = avoid_wall_velocity(
-                            midpoints[g_idx].reshape(len(grid)-1, grid.shape[1], 3)[:k_nw], v[:k_nw], wall_data, c_g,
+                    if is_w1_strands:
+                        target = xyz.copy()
+                        target, tf_hits = _advect_independent_w1_strands(
+                            target, k_nw, v, lengths[group.name], wall_data, c_g,
                             excluded_mask=attached_wall_masks[group.name],
-                            protect_mask=None if prot is None else prot[:k_nw],
                             gpu_wall=gpu_wall, mask_key=group.name,
+                            symmetry=effective_symmetry,
                         )
-                        wall_avoidance_hits += v_hits
-                    t_near, tn_hits = line_target_with_wall_avoidance(
-                        xyz[: k_nw + 1], v[:k_nw], lengths[group.name][:k_nw], wall_data, c_g,
-                        excluded_mask=attached_wall_masks[group.name],
-                        bridge_weights=None if bridge_w is None else bridge_w[:k_nw],
-                        gpu_wall=gpu_wall, mask_key=group.name, symmetry=effective_symmetry,
-                    )
-                    wall_avoidance_hits += tn_hits
-                    target = xyz.copy()
-                    target[: k_nw + 1] = t_near
-                    target, tf_hits = _advect_far_wake_strands(
-                        target, k_nw, v, lengths[group.name], wall_data, c_g,
-                        excluded_mask=attached_wall_masks[group.name],
-                        bridge_weights=bridge_w, gpu_wall=gpu_wall, mask_key=group.name,
-                        symmetry=effective_symmetry, prev_xyz=xyz,
-                    )
-                    wall_avoidance_hits += tf_hits
+                        wall_avoidance_hits += tf_hits
+                    else:
+                        if is_vert_g:
+                            v[:k_nw], v_hits = avoid_wall_velocity(
+                                midpoints[g_idx].reshape(len(grid)-1, grid.shape[1], 3)[:k_nw], v[:k_nw], wall_data, c_g,
+                                excluded_mask=attached_wall_masks[group.name],
+                                protect_mask=None if prot is None else prot[:k_nw],
+                                gpu_wall=gpu_wall, mask_key=group.name,
+                            )
+                            wall_avoidance_hits += v_hits
+                        t_near, tn_hits = line_target_with_wall_avoidance(
+                            xyz[: k_nw + 1], v[:k_nw], lengths[group.name][:k_nw], wall_data, c_g,
+                            excluded_mask=attached_wall_masks[group.name],
+                            bridge_weights=None if bridge_w is None else bridge_w[:k_nw],
+                            gpu_wall=gpu_wall, mask_key=group.name, symmetry=effective_symmetry,
+                        )
+                        wall_avoidance_hits += tn_hits
+                        target = xyz.copy()
+                        target[: k_nw + 1] = t_near
+                        target, tf_hits = _advect_far_wake_strands(
+                            target, k_nw, v, lengths[group.name], wall_data, c_g,
+                            excluded_mask=attached_wall_masks[group.name],
+                            bridge_weights=bridge_w, gpu_wall=gpu_wall, mask_key=group.name,
+                            symmetry=effective_symmetry, prev_xyz=xyz,
+                        )
+                        wall_avoidance_hits += tf_hits
                 else:
                     if is_vert_g:
                         v, v_hits = avoid_wall_velocity(
@@ -2419,19 +2499,29 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                     np.linalg.norm(target - flow_target, axis=2).max() / mesh.numerical_chord))
             else:
                 target=line_target(xyz,v,lengths[group.name])
+                if is_w1_strands and split_map[group.name] < len(grid) - 1:
+                    k_fix = split_map[group.name]
+                    target[: k_fix + 1] = xyz[: k_fix + 1]
+                    for rk_f in range(k_fix, len(grid) - 1):
+                        sg_f = target[rk_f + 1] - target[rk_f]
+                        sl_f = np.maximum(np.linalg.norm(sg_f, axis=1), 1e-12)
+                        target[rk_f + 1] = target[rk_f] + (lengths[group.name][rk_f] / sl_f)[:, None] * sg_f
             full_t = group.wake_xyz.copy()
             full_t[grid] = target
             full_t[grid[0]] = group.wake_xyz[grid[0]]
+            if is_w1_strands and split_map[group.name] < len(grid) - 1:
+                full_t[grid[1]] = group.wake_xyz[grid[1]]
             raw_targets[group.name] = full_t
-            tri=group.wake_xyz[group.wake_faces]
+            near_grp = near_cur.groups[g_idx]
+            tri=near_grp.wake_xyz[near_grp.wake_faces]
             cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
             area=np.linalg.norm(cross,axis=1)
             normal=cross/area[:,None]
             face_velocity=velocity[face_offset:face_offset+len(tri)]
             face_offset+=len(tri)
             slips.extend(np.einsum("fi,fi->f",normal,face_velocity).tolist())
-            original=next(g for g in mesh.groups if g.name==group.name)
-            ref=original.wake_xyz[group.wake_faces]
+            orig_near = _near_view(mesh).groups[g_idx]
+            ref=orig_near.wake_xyz[orig_near.wake_faces]
             ref_n=np.cross(ref[:,1]-ref[:,0],ref[:,2]-ref[:,0])
             min_area=min(min_area,float(np.min(area/np.linalg.norm(ref_n,axis=1))))
             min_projection=min(min_projection,float(np.min(
@@ -2443,6 +2533,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             st_raw = 0.5 * (st_raw + st_raw[mirror] * np.array([1.0, -1.0, 1.0]))
             for g_obj, chunk in zip(current.groups, np.split(st_raw, g_spl)):
                 chunk[g_obj.wake_attachment_nodes] = g_obj.wake_xyz[g_obj.wake_attachment_nodes]
+                if is_w1_strands and split_map[g_obj.name] < len(grids[g_obj.name]) - 1:
+                    chunk[grids[g_obj.name][1]] = g_obj.wake_xyz[grids[g_obj.name][1]]
                 raw_targets[g_obj.name] = chunk
         for group in current.groups:
             grid = grids[group.name]
@@ -2454,6 +2546,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
             new=group.wake_xyz.copy()
             new[grid]=(1-relaxation)*xyz+relaxation*target
             new[grid[0]]=group.wake_xyz[grid[0]]
+            if is_w1_strands and split_map[group.name] < len(grid) - 1:
+                new[grid[1]] = group.wake_xyz[grid[1]]
             updates=max(updates,float(np.linalg.norm(new-group.wake_xyz,axis=1).max()/mesh.numerical_chord))
             targets[group.name]=new
         slip_rms=float(np.sqrt(np.mean(np.asarray(slips)**2)))
@@ -2535,6 +2629,8 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 xyz=group.wake_xyz+factor*(targets[group.name]-group.wake_xyz)
                 anchors = group.wake_attachment_nodes
                 xyz[anchors] = group.wake_xyz[anchors]
+                if is_w1_strands and split_map[group.name] < len(grids[group.name]) - 1:
+                    xyz[grids[group.name][1]] = group.wake_xyz[grids[group.name][1]]
                 if has_hybrid and split_map[group.name] < len(grids[group.name]) - 1:
                     ng_old, _ = _split_group_near_far(group, split_map[group.name])
                     near_ids = grids[group.name][: split_map[group.name] + 1].ravel()
@@ -2548,7 +2644,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                 valid &= bool(np.all(np.linalg.norm(new_n,axis=1)>1e-12*mesh.numerical_chord**2)
                               and np.all(np.einsum("fi,fi->f",old_n,new_n)>0))
                 candidate[group.name]=xyz
-            if has_hybrid and wall_data is not None and base_clearance > 0.0:
+            if has_hybrid and not is_w1_strands and wall_data is not None and base_clearance > 0.0:
                 _project_candidate_far_chord_sag(
                     current, candidate, split_map, grids, lengths,
                     wall_data, base_clearance, attached_wall_masks,
@@ -2798,7 +2894,7 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
                    and direction_error < direction_tol and slip_rms < slip_tol)
     if compute_l2_diagnostics:
         from .p1_steady_free_wake import mean_wake_velocity
-        _, wakes = mean_wake_velocity(current,state,device=assembly_device,
+        _, wakes = mean_wake_velocity(_near_view(current),state,device=assembly_device,
             core_radius=core_radius, diffusion=diffusion,
             disks=disk_ctx["disks"], disk_inflows=disk_ctx["inflows"],
             symmetry=effective_symmetry)
@@ -2835,7 +2931,11 @@ def solve_filament_free_wake(mesh, alpha_deg=4., *, iterations=16, relaxation=.2
     record.update(wakes=wakes, engineering_checks=eng_checks,
                   balance_diagnostics=balance, balance_checks=balance_checks,
                   equilibrium_checks=checks)
-    current = replace(_to_physical_mesh(current), wake_operator_mode="free_filament")
+    current = replace(
+        _to_physical_mesh(current),
+        wake_operator_mode="free_filament",
+        near_wake_split=dict(split_map) if has_hybrid else None,
+    )
     state = physical_state
     return dict(mesh=current,state=state,history=history,status=status,
                 iterations=len(history)-1,

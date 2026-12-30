@@ -116,7 +116,7 @@ panel/p1_solve_torch.solve_multi_torch            (PyTorch 前向求解)
 
 ### 自由尾迹选路
 
-无下游裁切的规则材料线调用 solve_filament_free_wake，core_radius=0.035 为参考弦比例，可传 local_chords={组名: 各附着站弦长数组}，diffusion=0 关闭弥散。多流体区间或机身裁切保留原拓扑，用 solve_steady_free_wake(transport="nodal", core_radius=.035)；结构化面片可选 transport="arclength"。anderson_m=0 关闭加速。
+无下游裁切的规则材料线调用 `solve_filament_free_wake`（`core_radius=0.035` 为参考弦比例，可传 `local_chords={组名: 各附着站弦长数组}`，`diffusion=0` 关闭弥散）；多部件下游碰壁/跨尾翼切割构型推荐设 `near_wake_mode="w1_strands"`（冻结单排 `W1` 解析领口 + 下游无横向连边独立流线涡丝 + 隐式单层弱源壁面耦合 + Uhlman 有旋压力恢复 `state["uhlman_dcp"]`，Web 显示层自动输出单排领口三角面与下游一维 `wake_strands` 折线）。多流体区间或机身显式面片裁切用 `solve_steady_free_wake(transport="nodal", core_radius=.035)`；结构化面片可选 `transport="arclength"`。`anderson_m=0` 关闭加速。
 
 ### 固定尾迹批量极曲线、亚声速压缩性与阻力口径
 

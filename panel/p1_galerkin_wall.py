@@ -242,67 +242,8 @@ def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64,
             targets=targets)
     else:
         raise ValueError("assembly_device must be cpu or cuda")
-    w1_v_tan_full = None
-    w1_v_tan_eff = None
-    if w1_part is not None and w1_part.n_soft_faces > 0 and H.shape[1] > 0:
-        from .p1_assembly_torch import cuda_assembly_chunks
-        asm_dev = torch.device(assembly_device)
-        with torch.no_grad():
-            wxyz_t = torch.as_tensor(wake_xyz_all, dtype=torch.float64, device=asm_dev)
-            h_full_t = torch.as_tensor(H_full, dtype=torch.float64, device=asm_dev)
-            full_tris_t = torch.as_tensor(ms.triangles, dtype=torch.float64, device=asm_dev)
-            normals_t = torch.as_tensor(ms.normals, dtype=torch.float64, device=asm_dev)
-            v_wall_full = eval_w1_far_velocity_torch(
-                w1_part, float(mesh.numerical_chord), wxyz_t, h_full_t, full_tris_t,
-                checkpoint_blocks=False,
-            )
-            sigma_full = (v_wall_full * normals_t[:, :, None]).sum(dim=1)
-            w1_v_tan_full = v_wall_full - normals_t[:, :, None] * sigma_full[:, None, :]
-            if "symmetry" in base:
-                _, G_sym = base["symmetry"]
-                G_t = torch.as_tensor(G_sym, dtype=torch.float64, device=asm_dev)
-                sigma_eff = sigma_full @ G_t
-                w1_v_tan_eff = torch.einsum("fig,ge->fie", w1_v_tan_full, G_t)
-                sigma_ord = sigma_eff[torch.as_tensor(order_ids, dtype=torch.long, device=asm_dev)]
-            else:
-                sigma_eff = sigma_full
-                w1_v_tan_eff = w1_v_tan_full
-                sigma_ord = sigma_eff
-            tris_ord_t = torch.as_tensor(tris, dtype=torch.float64, device=asm_dev)
-            n_tgt = len(tris) if targets is None else int(targets)
-            bary_t = torch.as_tensor(bary, dtype=torch.float64, device=asm_dev)
-            qw_t = torch.as_tensor(qweights, dtype=torch.float64, device=asm_dev)
-            areas_tgt_t = torch.as_tensor(areas[:n_tgt], dtype=torch.float64, device=asm_dev)
-            pts_t = torch.einsum("qk,fkj->fqj", bary_t, tris_ord_t[:n_tgt])
-            wts_t = (2.0 * areas_tgt_t[:, None] * qw_t[None, :])[:, :, None] * bary_t[None, :, :]
-            tdofs_t = torch.as_tensor(dofs[:n_tgt], dtype=torch.long, device=asm_dev)
-            fc, tc = cuda_assembly_chunks(asm_dev, for_grad=False)
-            W_soft_t = weak_source_matrix_torch(
-                tris_ord_t, sigma_ord, pts_t, wts_t, tdofs_t, nm,
-                self_faces=True, target_face_offset=0,
-                face_chunk=fc, target_chunk=tc, device=asm_dev, checkpoint_blocks=False,
-            )
-            W = W + W_soft_t.cpu().numpy()
-            if cuda_ops is not None:
-                cuda_ops["W"] = cuda_ops["W"] + W_soft_t
-    result=dict(base)
-    if w1_v_tan_eff is not None:
-        v_eff_np = w1_v_tan_eff.cpu().numpy()
-        K_upd = result["K"].copy()
-        row_s = 0
-        for grp_pairs in result["te_face_pairs"]:
-            for top_f, bot_f in grp_pairs:
-                top_a = np.asarray(top_f, dtype=int)
-                bot_a = np.asarray(bot_f, dtype=int)
-                if len(top_a):
-                    K_upd[row_s, nm:] += v_eff_np[top_a, 0, :].mean(axis=0)
-                if len(bot_a):
-                    K_upd[row_s, nm:] -= v_eff_np[bot_a, 0, :].mean(axis=0)
-                row_s += 1
-        result["K"] = K_upd
-        result["w1_v_tan_full"] = w1_v_tan_full
-        result["w1_v_tan_eff"] = w1_v_tan_eff
-    result["W"]=W
+    result = dict(base)
+    result["W"] = W
     if cuda_quad is not None:
         result["_cuda_wall_quad"] = cuda_quad
         prev_ops = {} if static is None else dict(static.get("_cuda_ops") or {})
@@ -310,6 +251,20 @@ def assemble_galerkin_multi(mesh, *, order=3, block=2048, target_face_batch=64,
             prev_ops = {}
         prev_ops.update(cuda_ops)
         result["_cuda_ops"] = prev_ops
+    if w1_part is not None and w1_part.n_soft_faces > 0 and H.shape[1] > 0:
+        from .p1_wake_collision_w1 import couple_rotational_wake_basis_to_ops
+        asm_dev = torch.device(assembly_device)
+        with torch.no_grad():
+            wxyz_t = torch.as_tensor(wake_xyz_all, dtype=torch.float64, device=asm_dev)
+            h_full_t = torch.as_tensor(H_full, dtype=torch.float64, device=asm_dev)
+            full_tris_t = torch.as_tensor(ms.triangles, dtype=torch.float64, device=asm_dev)
+            v_wall_full = eval_w1_far_velocity_torch(
+                w1_part, float(mesh.numerical_chord), wxyz_t, h_full_t, full_tris_t,
+                checkpoint_blocks=False,
+            )
+        result = couple_rotational_wake_basis_to_ops(
+            result, mesh, v_wall_full, order=order, assembly_device=assembly_device
+        )
     if static is None:
         if M_cuda is not None:
             M = M_cuda

@@ -91,7 +91,7 @@ def _fast_qr_or_lstsq(BM, rhs, device):
 
 def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
                       max_nfev=80, operators=None, device="cpu", pressure_recovery="area",
-                      disks=(), disk_inflows=None, disk_field=None, far_wake_v_inc=None,
+                      disks=(), disk_inflows=None, disk_field=None,
                       coupling_iterations=0, coupling_residual=0.0):
     """Solve wall P1 mu and all independent wake Gamma, on torch."""
     if kutta not in ("pressure", "signed_speed", "potential_jump"):
@@ -154,8 +154,16 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             group_face_ids=group_face_ids, group_gamma_y=group_gamma_y,
             w1_v_tan_full=None if w1_full_raw is None else _t(w1_full_raw, device),
             w1_v_tan_eff=None if w1_eff_raw is None else _t(w1_eff_raw, device),
+            _rot_wake_token=operators.get("_rot_wake_token"),
         )
         dev_cache_map[dev_key] = dstatic
+    elif dstatic.get("_rot_wake_token") != operators.get("_rot_wake_token"):
+        w1_full_raw = operators.get("w1_v_tan_full")
+        w1_eff_raw = operators.get("w1_v_tan_eff")
+        dstatic["K"] = _t(operators["K"], device)
+        dstatic["w1_v_tan_full"] = None if w1_full_raw is None else _t(w1_full_raw, device)
+        dstatic["w1_v_tan_eff"] = None if w1_eff_raw is None else _t(w1_eff_raw, device)
+        dstatic["_rot_wake_token"] = operators.get("_rot_wake_token")
     A = dstatic["A"]
     W = cuda_ops["W"] if (cuda_match and "W" in cuda_ops) else _t(operators["W"], device)
     J = dstatic["J"]
@@ -192,8 +200,7 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         sym_err = disks_symmetry_error(disk_tuple)
         if sym_err is not None:
             raise ValueError(sym_err)
-    has_far = far_wake_v_inc is not None
-    has_disk = bool(disk_tuple) or (disk_field is not None) or has_far
+    has_disk = bool(disk_tuple) or (disk_field is not None)
     v_disk_tan = None
     dcp0_face = None
     if has_disk:
@@ -208,8 +215,6 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         else:
             v_disk_face = torch.zeros_like(centers)
             dcp0_face = torch.zeros((centers.shape[0],), dtype=DTYPE, device=device)
-        if has_far:
-            v_disk_face = v_disk_face + torch.as_tensor(far_wake_v_inc, dtype=DTYPE, device=device)
         sigma_disk = (v_disk_face * normals).sum(dim=1)
         v_disk_tan = v_disk_face - sigma_disk[:, None] * normals
         asm_dev_raw = (
@@ -343,16 +348,20 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
         rank = int(solved.rank)
         singular = solved.singular
     from .p1_te_recovery import matched_te_face_weights, matched_te_velocity_maps
+    rot_tok = operators.get("_rot_wake_token")
     if not ng:
         recovery_receipt = []
         model = None
-    elif cached is None:
-        top, bottom, recovery_receipt = matched_te_velocity_maps(
-            mesh, device=device, method=pressure_recovery)
-        if symmetry is not None:
-            top, bottom = (op.new_zeros((*op.shape[:2], nm)).index_add_(2, mirror_index, op)
-                           for op in (top, bottom))
-        top, bottom = top * L_ref, bottom * L_ref
+    elif cached is None or (rot_tok is not None and dstatic.get("_model_rot_tok") != rot_tok):
+        te_mu_Key = ("_te_mu_maps", pressure_recovery)
+        if te_mu_Key not in dstatic:
+            top_mu, bot_mu, rec_r = matched_te_velocity_maps(
+                mesh, device=device, method=pressure_recovery)
+            if symmetry is not None:
+                top_mu, bot_mu = (op.new_zeros((*op.shape[:2], nm)).index_add_(2, mirror_index, op)
+                                  for op in (top_mu, bot_mu))
+            dstatic[te_mu_Key] = (top_mu * L_ref, bot_mu * L_ref, rec_r)
+        top, bottom, recovery_receipt = dstatic[te_mu_Key]
         w1_v_eff_t = dstatic.get("w1_v_tan_eff")
         if w1_v_eff_t is not None:
             te_w = dstatic.get("_te_face_weights")
@@ -367,8 +376,12 @@ def solve_multi_torch(mesh, alpha_deg=5., *, kutta="pressure", kut_weight=5.,
             top = torch.cat((top, v_top_g * L_ref), dim=2)
             bottom = torch.cat((bottom, v_bot_g * L_ref), dim=2)
         model = TorchPressureModel((top, bottom), nm+ng, device=device, forward_branch=True)
+        dstatic["_model_rot_tok"] = rot_tok
         if cache is not None and polar is None:
-            cache[key] = L, B[:, :nm], basis, model, recovery_receipt, None, None
+            if cached is None:
+                cache[key] = L, B[:, :nm], basis, model, recovery_receipt, None, None
+            else:
+                cache[key] = L, B[:, :nm], basis, model, recovery_receipt, cached_reduction, last_x
     if model is not None:
         if has_disk:
             te_w = dstatic.get("_te_face_weights")

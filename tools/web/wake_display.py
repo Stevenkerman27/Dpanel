@@ -98,12 +98,14 @@ def extract_wake_display_overlay(
 
     trailing_edges: list[dict] = []
     bridge_cuts: list[dict] = []
+    wake_strands: list[dict] = []
     wake_vertices: list[list[float]] = []
     wake_faces: list[list[int]] = []
     soft_wake: list[bool] = []
     total_wake_panels = 0
     active_display_groups = 0
     groups = tuple(getattr(model, "groups", ()) or ())
+    nw_split = getattr(model, "near_wake_split", None) or {}
 
     for g in groups:
         g_name = str(getattr(g, "name", "group"))
@@ -185,9 +187,19 @@ def extract_wake_display_overlay(
             wxyz = wxyz_raw.copy()
 
         keep = np.ones(n_wf, dtype=bool)
-        if not preserve_topology and grid is not None and contact_edges:
+        if not preserve_topology and grid is not None:
             n_rows, n_cols = grid.shape
-            if n_wf == 2 * (n_rows - 1) * (n_cols - 1):
+            k_nw = nw_split.get(g_name)
+            if k_nw is not None and int(k_nw) < n_rows - 1 and n_wf == 2 * (n_rows - 1) * (n_cols - 1):
+                row_mask = np.arange(n_rows - 1) < int(k_nw)
+                keep &= np.repeat(row_mask, 2 * (n_cols - 1))
+                for j_s in range(n_cols):
+                    pts_s = wxyz[grid[int(k_nw) :, j_s]]
+                    segs_s = _clip_polyline_pos_y(pts_s) if only_pos_y else [pts_s]
+                    for sg_s in segs_s:
+                        if len(sg_s) >= 2:
+                            wake_strands.append({"group": g_name, "points": np.round(sg_s, 5).tolist()})
+            if contact_edges and n_wf == 2 * (n_rows - 1) * (n_cols - 1):
                 col_phys = np.ones(n_cols - 1, dtype=bool)
                 for ce in contact_edges:
                     if 0 <= ce < n_cols - 1:
@@ -218,6 +230,7 @@ def extract_wake_display_overlay(
     return {
         "wake_vertices": wake_vertices,
         "wake_faces": wake_faces,
+        "wake_strands": wake_strands,
         "soft_wake": soft_wake,
         "trailing_edges": trailing_edges,
         "bridge_cuts": bridge_cuts,

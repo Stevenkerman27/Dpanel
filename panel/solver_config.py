@@ -20,7 +20,7 @@ DEFAULT_SOLVER_CONFIG_PATH = Path(__file__).resolve().parent / "configs" / "dpan
 _VALID_WAKE_MODES = ("free_filament", "fixed", "free_sheet")
 _VALID_KUTTA_MODES = ("pressure", "potential_jump", "signed_speed")
 _VALID_CORE_MODES = ("reference_chord", "local_chord_te_floor")
-_VALID_NEAR_WAKE_MODES = ("full_sheet", "obstacle_adaptive", "fixed_rows")
+_VALID_NEAR_WAKE_MODES = ("full_sheet", "obstacle_adaptive", "fixed_rows", "w1_strands")
 
 DPANEL_SOLVER_JSON_SCHEMA: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

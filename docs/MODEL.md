@@ -123,7 +123,10 @@ $$(x', y', z') = (x, \beta y, \beta z), \qquad \tan\alpha' = \beta\tan\alpha, \q
    - **无遮挡分量 $(1 - w_{\mathrm{hit}, j})$**：直接在算子层装配虚拟解析 P1 远场闭合四边形 $[\mathbf{p}_1, \mathbf{p}_1 + \Delta x_{\mathrm{far}}\hat{\mathbf{e}}_x]$（不存入 `wake_faces`），使无碰壁升力面与原全长解析尾迹在载荷、$C_p$、`v5` 特征与冻结尾迹隐式伴随上保持机器精度（$< 10^{-12}$）等价；
    - **擦碰/穿体分量 $w_{\mathrm{hit}, j}$**：由自封闭 Stokes 半无限弥散涡片（领口交接边采用紧核 $\sigma_{\mathrm{junc}} = 2\times 10^{-4}c_{\mathrm{ref}}$ 精确抵消 $\mathbf{p}_1$ 人工截断线涡，下游侧边射线与 4 点 Gauss 面内展向斜率涡射线的核半径随障碍平滑膨胀至 $\sigma_{\mathrm{far}} \le 0.16\,c_{\mathrm{ref}}$ 并满足条带宽度重叠下界）预装配单位环量速度基 $\mathbf{V}_{\mathrm{wall}}^{(w)}$，按与作动盘同源的 Green 内势为零恒等式线性耦合入壁面方程与表面切速：
    $$A\boldsymbol{\mu} + \bigl(W_{\mathrm{near}} + W_{\mathrm{pot,far}}^{(1-w)} + S_{\mathrm{weak}}(\mathbf{V}_{\mathrm{wall}}^{(w)}\cdot\mathbf{n})\bigr)\boldsymbol{\Gamma} = \mathbf{b}_{xyz}\mathbf{U}, \qquad \mathbf{u}_{\mathrm{tan}} = G\boldsymbol{\mu} + \mathbf{V}_{\mathrm{tan}}^{(w)}\boldsymbol{\Gamma}$$
-   碰撞尾迹的黏性耗散、涡破碎与分离交由下游 `panel/neural/` 修正头 $F_a$（结合因果跨部件尾迹冲刷特征 `phys_features[..., 10:12]`）修正。Track 2 自由尾迹（`solve_filament_free_wake` / `solve_steady_free_wake` / `freestream_wake`）在入口自动恢复多排结构化尾迹网格并继续使用 `wake_collision_mode="deflect"` 几何避障推进。
+   碰撞尾迹的黏性耗散、涡破碎与分离交由下游 `panel/neural/` 修正头 $F_a$（结合因果跨部件尾迹冲刷特征 `phys_features[..., 10:12]` 与 Uhlman/动压走廊特征 `phys_features[..., 13:15]`）修正。
+3. **Track 2 单排领口 + 无横向连边独立涡丝与 Uhlman 泊松压力恢复（`near_wake_mode="w1_strands"`，与 Track 1 同源 DRY）**：
+   - `solve_filament_free_wake(..., near_wake_mode="w1_strands")` 直接冻结并复用上述单排 `W1` 解析偶极领口（`row 0 -> row 1`），在 `row 1` 下游解除全部横向网格连边与三角剖分，仅推进一维独立节点流线涡丝 $G_j = \bar{H}_{j-1} - \bar{H}_j$（相邻涡丝可分别从下游机翼/V 尾上、下表面独立分叉滑移而无拓扑撕裂）；
+   - 远端有旋涡丝与 Track 1 `W1` 共用同一算子 `couple_rotational_wake_basis_to_ops`（隐式单步耦合入 $W_{\mathrm{total}} = W_{\mathrm{collar}} + S_{\mathrm{weak}}(\mathbf{V}_{\mathrm{wall}}\cdot\mathbf{n})$ 与 $\mathbf{u}_{\mathrm{tan}} = G\boldsymbol{\mu} + \mathbf{V}_{\mathrm{tan}}\boldsymbol{\Gamma}$，无需滞后 Picard 外迭代），并在每步通过折叠连续几何顶点投影算子 $P^T A P \mathbf{h}_v = P^T \mathbf{r}_{\mathrm{Uhlman}}$ 求解 Uhlman (1992) / DUST 有旋总压跃升边界积分方程 $D^-[H](\mathbf{x}) = \int (\boldsymbol{\omega}\times\mathbf{U})\cdot\nabla_y G\,dV$，将有旋 Bernoulli 压力修正 $\Delta C_{p,\mathrm{Uhlman}} = 2H/U_\infty^2$ 恢复至壁面 $C_p$ 与气动载荷。未指定 `w1_strands` 时，自由尾迹入口按原契约恢复多排结构化尾迹网格。
 
 ### 固定尾迹的隐式直条带与自由尾迹交接
 
