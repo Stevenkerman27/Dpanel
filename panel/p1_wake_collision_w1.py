@@ -454,7 +454,12 @@ def prepare_w1_fixed_wake(
                 p1 = 0.5 * (p1 + p1[::-1] * np.array([1.0, -1.0, 1.0]))
                 p1[np.abs(p0[:, 1]) <= tol_sym, 1] = 0.0
 
-        # Shorten collar smoothly if any non-2-ring wall face sits closer than 0.45 * step.
+        # Shorten collar smoothly only when a non-self wall face obstructs the forward ray tube.
+        non_br_v = [int(v) for v in att_wall_v[~bridge_node]]
+        te_1r_f = set().union(*(v_to_f[vk] for vk in non_br_v)) if non_br_v else set()
+        te_1r_v = set(wall_f[list(te_1r_f)].ravel().tolist()) if te_1r_f else set()
+        sharp_te_2r = set().union(*(v_to_f[vk] for vk in te_1r_v)) if te_1r_v else set()
+
         k_near = min(16, len(wall_f))
         _, near_r0 = wall_tree.query(0.5 * (p0 + p1), k=k_near)
         if k_near == 1:
@@ -466,30 +471,36 @@ def prepare_w1_fixed_wake(
             f_1r = v_to_f[v0_id]
             v_1r = set(wall_f[list(f_1r)].ravel().tolist()) if f_1r else {v0_id}
             f_2r = set().union(*(v_to_f[v_k] for v_k in v_1r))
-            cand_fs = [int(fi) for fi in near_r0[j_c] if int(fi) not in f_2r]
+            v_2r = set(wall_f[list(f_2r)].ravel().tolist()) if f_2r else v_1r
+            f_3r = set().union(*(v_to_f[v_k] for v_k in v_2r))
+            excl_fs = f_3r | sharp_te_2r
+            cand_fs = [int(fi) for fi in near_r0[j_c] if int(fi) not in excl_fs]
             if not cand_fs:
                 continue
-            pts_q = np.stack((0.5 * (p0[j_c] + p1[j_c]), p1[j_c]), axis=0)
+            u_vec = p1[j_c] - p0[j_c]
+            cur_l = float(np.linalg.norm(u_vec))
+            if cur_l <= 0.018 * c_num:
+                continue
+            u_hat = u_vec / cur_l
+            pts_q = p0[j_c][None, :] + np.array([[0.40], [0.70], [1.00]], dtype=np.float64) * u_vec[None, :]
             cp_q, _ = _closest_points_on_triangles(
                 np.repeat(pts_q, len(cand_fs), axis=0),
-                wall_tris[np.tile(cand_fs, 2)],
+                wall_tris[np.tile(cand_fs, 3)],
             )
-            cp_q = cp_q.reshape(2, len(cand_fs), 3)
-            # Only shorten collar for obstacles strictly downstream of the TE node.
-            ds_mask = cp_q[:, :, 0] > (float(p0[j_c, 0]) + 0.015 * c_num)
-            if not np.any(ds_mask):
+            cp_q = cp_q.reshape(3, len(cand_fs), 3)
+            rel = cp_q - p0[j_c][None, None, :]
+            s_par = np.einsum("qfi,i->qf", rel, u_hat)
+            s_clip = np.clip(s_par, 0.0, cur_l)
+            d_perp = np.linalg.norm(rel - s_clip[:, :, None] * u_hat[None, None, :], axis=2)
+            r_tube = min(0.20 * cur_l, 0.025 * c_num)
+            hit_m = (s_par > max(0.015 * c_num, 0.18 * cur_l)) & (d_perp < r_tube)
+            if not np.any(hit_m):
                 continue
-            diffs_ds = cp_q - pts_q[:, None, :]
-            dists_ds = np.where(ds_mask, np.linalg.norm(diffs_ds, axis=2), np.inf)
-            d_min = float(np.min(dists_ds))
-            cur_l = float(step_arr[j_c])
-            if d_min < 0.45 * cur_l and cur_l > 0.018 * c_num:
-                cp_ds = cp_q[ds_mask]
-                d_p0 = float(np.linalg.norm(cp_ds - p0[j_c], axis=1).min())
-                cand_l = max(0.018 * c_num, min(cur_l, 0.40 * d_p0))
-                if cand_l < 0.95 * cur_l:
-                    new_steps[j_c] = cand_l
-                    shortened = True
+            s_min = float(s_par[hit_m].min())
+            cand_l = max(0.018 * c_num, min(cur_l, 0.40 * s_min))
+            if cand_l < 0.95 * cur_l:
+                new_steps[j_c] = cand_l
+                shortened = True
         if shortened:
             for _ in range(2):
                 if n_cols >= 3:
