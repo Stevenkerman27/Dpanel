@@ -47,15 +47,16 @@ print(json.dumps([match['ssh'], match['repo'], match['id']]))
     $hostName, $remoteProject, $resolvedId = ($info | ConvertFrom-Json)
     $remoteGit = (ToPosix ([System.IO.Path]::GetDirectoryName($remoteProject))) + '/dpanel.git'
 
-    $sshArgs = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8')
+    $sshArgs = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ControlMaster=no', '-o', 'ControlPath=none')
     if ($Key) {
         if (-not (Test-Path -LiteralPath $Key -PathType Leaf)) {
             throw "SSH key is missing: $Key"
         }
         $sshArgs += @('-i', $Key, '-o', 'IdentitiesOnly=yes')
-        $env:GIT_SSH_COMMAND = 'ssh -i "' + (ToPosix $Key) + '" -o IdentitiesOnly=yes'
+        $env:GIT_SSH_COMMAND = 'ssh -o ControlMaster=no -o ControlPath=none -i "' + (ToPosix $Key) + '" -o IdentitiesOnly=yes'
     }
     else {
+        $env:GIT_SSH_COMMAND = 'ssh -o ControlMaster=no -o ControlPath=none'
         # Prefer default SSH config when BatchMode auth succeeds; fall back to ai-deploy_ed25519.
         & ssh @sshArgs $hostName true 2>$null
         if ($LASTEXITCODE -ne 0) {
@@ -63,7 +64,7 @@ print(json.dumps([match['ssh'], match['repo'], match['id']]))
             if (Test-Path -LiteralPath $candidate -PathType Leaf) {
                 $Key = $candidate
                 $sshArgs += @('-i', $Key, '-o', 'IdentitiesOnly=yes')
-                $env:GIT_SSH_COMMAND = 'ssh -i "' + (ToPosix $Key) + '" -o IdentitiesOnly=yes'
+                $env:GIT_SSH_COMMAND = 'ssh -o ControlMaster=no -o ControlPath=none -i "' + (ToPosix $Key) + '" -o IdentitiesOnly=yes'
             }
         }
     }
