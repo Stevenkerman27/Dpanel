@@ -65,6 +65,7 @@ def load_run(run_id):
             data["mesh"] = dict(coordinates=data["mesh"].get("coordinates") or [],
                                 faces=data["mesh"].get("faces") or [],
                                 wake_faces=data["mesh"].get("wake_faces") or [],
+                                wake_strands=data["mesh"].get("wake_strands") or [],
                                 wake_panels=len(data["mesh"].get("wake_faces") or []),
                                 trailing_edges=data["mesh"].get("trailing_edges") or [],
                                 mirror=data["mesh"].get("mirror", True),
@@ -341,7 +342,7 @@ def _spawn(job, command, log_path):
 def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
           ncpu=SOLVE_THREADS, kutta="production", assembly_device="cpu", sensitivity=False,
           alphas=None, anderson_m=4, core_radius=.035, diffusion=.04, amr=None, mach=0.0,
-          disks=None, solve_subdir="solve"):
+          disks=None, near_wake_mode=None, solve_subdir="solve"):
     """Run the solve in a local child process or on a remote SSH GPU server.
 
     Isolation keeps the HTTP server alive when a native dependency crashes.
@@ -386,6 +387,8 @@ def solve(job, surface, wake, alpha, iterations, reference, attempts=6,
         if wake != "fixed":
             command.extend(["--anderson-m", str(anderson_m), "--core-radius", str(core_radius),
                             "--diffusion", str(diffusion)])
+            if wake == "free_filament" and near_wake_mode:
+                command.extend(["--near-wake-mode", str(near_wake_mode)])
         if amr:
             command.extend(["--amr", json.dumps(amr)])
         if sensitivity:
@@ -912,6 +915,9 @@ def run_job(job, options):
         m = options.get("anderson_m", 4)
         radius = float(options.get("core_radius", .035))
         diffusion = float(options.get("diffusion", .04))
+        near_wake_mode = options.get("near_wake_mode")
+        if wake == "free_filament" and not near_wake_mode:
+            near_wake_mode = "w1_strands"
         if type(m) is not int or not 0 <= m <= 12 or not 0 < radius <= 1 or not 0 <= diffusion <= 1:
             raise ValueError("请检查 Anderson 窗口、涡核半径与弥散系数")
         amr = options.get("amr")
@@ -1013,7 +1019,7 @@ def run_job(job, options):
             result = solve(job, surface, wake, alpha, iterations, reference, ncpu=ncpu, amr=amr,
                            alphas=alphas, anderson_m=m, core_radius=radius, diffusion=diffusion,
                            kutta=kutta, assembly_device=device, sensitivity=options.get("sensitivity", False),
-                           mach=mach, disks=disks_cfg)
+                           mach=mach, disks=disks_cfg, near_wake_mode=near_wake_mode)
             result = _plain(result)
             if refs:
                 result["references"] = refs
@@ -1040,7 +1046,7 @@ def run_job(job, options):
                 res = solve(job, sub_surf, wake, alpha, iterations, reference, ncpu=ncpu, amr=amr,
                             alphas=alphas, anderson_m=m, core_radius=radius, diffusion=diffusion,
                             kutta=kutta, assembly_device=device, sensitivity=False, mach=mach,
-                            disks=disks_cfg, solve_subdir=active_subdir)
+                            disks=disks_cfg, near_wake_mode=near_wake_mode, solve_subdir=active_subdir)
                 res = _plain(res)
                 finest_result = res
                 if alphas:

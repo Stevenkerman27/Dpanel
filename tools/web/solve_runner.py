@@ -39,7 +39,7 @@ def _full_field(model, cp, refinement=None, *, is_fixed=True):
     overlay = extract_wake_display_overlay(
         model,
         is_fixed=is_fixed,
-        preserve_topology=(refinement is not None or not is_fixed),
+        preserve_topology=(refinement is not None),
     )
     w_offset = len(vertices)
     vertices.extend(overlay["wake_vertices"])
@@ -49,6 +49,7 @@ def _full_field(model, cp, refinement=None, *, is_fixed=True):
         faces=model.faces.tolist(),
         cp=cp.tolist(),
         wake_faces=wakes,
+        wake_strands=overlay.get("wake_strands") or [],
         soft_wake=overlay.get("soft_wake") or [],
         trailing_edges=overlay["trailing_edges"],
         mirror=False,
@@ -142,7 +143,55 @@ def _adaptive(model, alpha, mode, device, amr, solve_device="cpu", **settings):
     return value
 
 
-def _check_disk_feedback(state):
+def _attach_track1_neural_fields(out, field, model, state, alpha, mach_val):
+    """Optionally attach paired surrogate + RANS head dual-mode bundles on Track 1 fixed wake."""
+    try:
+        from tools.neural.sample_dataset_case import predict_rans_head_on_surface
+        rans_pred = predict_rans_head_on_surface(model, state, float(alpha), mach=float(mach_val), reynolds=3.0e6)
+    except Exception:
+        return
+    if not rans_pred:
+        return
+    ex_b = rans_pred.get("exact_bundle")
+    fa_b = rans_pred.get("fast_bundle")
+    n_f = len(field["faces"])
+    if ex_b and isinstance(ex_b.get("fields"), dict):
+        for k, v in ex_b["fields"].items():
+            if k not in ("cp", "taps_3d") and isinstance(v, list) and len(v) == n_f:
+                field[k] = v
+    else:
+        field["cp_rans_head"] = rans_pred["cp_rans_head"][:n_f]
+        field["cp_delta"] = rans_pred["cp_delta"][:n_f]
+        field["cf_head"] = rans_pred["cf_head"][:n_f]
+    out["rans_head"] = dict(
+        ckpt_name=rans_pred.get("ckpt_name"),
+        feature_version=rans_pred.get("feature_version"),
+        is_oof=rans_pred.get("is_oof"),
+        loads_head=rans_pred.get("loads_head"),
+    )
+    out["dataset_case"] = dict(
+        case_info=dict(
+            dataset="benchmark_track1",
+            geom_name=str(out.get("benchmark_id") or "custom"),
+            case_name=f"a{float(alpha):.1f}_m{float(mach_val):.2f}",
+            alpha_deg=float(alpha),
+            mach=float(mach_val),
+            reynolds=3.0e6,
+            n_faces=n_f,
+            wake_groups=len(getattr(model, "groups", ()) or ()),
+            half_model=bool(getattr(model, "half_model", False)),
+            preview_only=False,
+            live_fixed=False,
+            has_surface_cp=False,
+        ),
+        model_info=rans_pred.get("model_info") or {},
+        surrogate_info=rans_pred.get("surrogate_info") or {},
+        available_head_inputs=rans_pred.get("available_head_inputs") or ["exact"],
+        mode_outputs=dict(exact=ex_b, fast=fa_b),
+        loads=(ex_b or {}).get("loads") or {},
+        metrics=(ex_b or {}).get("metrics") or {},
+        guards=(ex_b or {}).get("guards") or {},
+    )
     prop = state.get("propulsion") or {}
     if prop.get("coupling") == "two_way" and not prop.get("coupling_converged"):
         raise RuntimeError(f"作动盘双向入流未收敛，残差 {prop.get('coupling_residual')}")
@@ -206,6 +255,8 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
                     field=field, **extra)
         if state.get("propulsion"):
             out["propulsion"] = state["propulsion"]
+        elif not amr and not sensitivity and not disk_tuple:
+            _attach_track1_neural_fields(out, field, model, state, alpha, mach_val)
         return out
     if amr:
         raise ValueError("自适应加密需要对称自动挤出尾迹")
@@ -322,6 +373,8 @@ def solve_fixed(surface, alpha, reference, kutta=None, assembly_device="cpu", se
                 group_rows=rows, history=None, field=field)
     if state.get("propulsion"):
         out["propulsion"] = state["propulsion"]
+    elif not amr and not sensitivity and not disk_tuple:
+        _attach_track1_neural_fields(out, field, model, state, alpha, mach_val)
     return out
 
 
@@ -527,9 +580,11 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
             settings["bridge_width"] = 1.5
     if wake_method == "filament":
         solver = solve_filament_free_wake
-        settings["near_wake_mode"] = (
-            scfg.free_wake.near_wake_mode if near_wake_mode is None else str(near_wake_mode)
+        eff_nw_mode = (
+            "full_sheet" if amr
+            else ("w1_strands" if near_wake_mode is None else str(near_wake_mode))
         )
+        settings["near_wake_mode"] = eff_nw_mode
     elif wake_method == "sheet":
         solver = solve_steady_free_wake
         if amr or (automatic and data.get("design")):
@@ -565,6 +620,7 @@ def solve_free(surface, alpha, iterations, reference, wake_method="sheet", kutta
     last = history[-1] if history else {}
     from panel.wake_far_field import EXTENSION
     out = dict(mode="free", extension_chords=EXTENSION, wake_method=wake_method, wake_method_requested=requested_method,
+                near_wake_mode=settings.get("near_wake_mode"),
                 wall_vertices=len(value["mesh"].xyz),
                 levels=value.get("levels"), panels=len(value["mesh"].faces),
                 geometry_tol=value.get("engineering_tolerances", {}).get("geometry_tol"),
@@ -748,6 +804,8 @@ def main(argv=None):
     parser.add_argument("--surface", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--wake", default="fixed", choices=["fixed", "free", "free_filament"])
+    parser.add_argument("--near-wake-mode", default=None,
+                        choices=["w1_strands", "full_sheet", "obstacle_adaptive", "fixed_rows"])
     parser.add_argument("--wall-formulation", default="galerkin", choices=["galerkin"],
                         help="P1 Galerkin weak wall form (sole supported formulation)")
     parser.add_argument("--alpha", type=float, default=4.0)
@@ -830,6 +888,7 @@ def main(argv=None):
                             json.loads(args.reference), amr=args.amr,
                             core_radius=args.core_radius, diffusion=args.diffusion, anderson_m=args.anderson_m,
                             wake_method="filament" if args.wake=="free_filament" else "sheet",
+                            near_wake_mode=args.near_wake_mode,
                             kutta=kutta, assembly_device=args.assembly_device,
                             solve_device=args.solve_device, sensitivity=args.sensitivity,
                             static_cache=free_static_cache, disks=disk_tuple,

@@ -118,10 +118,13 @@ def _probe_sampler_fingerprints(*, include_ckpt_tag: bool = False) -> dict[str, 
         else:
             sig_items.append((rel, -1, -1))
     models_root = ROOT / "models" / "rans_head"
-    if include_ckpt_tag and models_root.is_dir():
-        for p in sorted(models_root.rglob("best.pt")):
-            st = p.stat()
-            sig_items.append((str(p.relative_to(ROOT)), st.st_mtime_ns, st.st_size))
+    surr_root = ROOT / "models" / "panel_surrogate"
+    if include_ckpt_tag:
+        for mr in (models_root, surr_root):
+            if mr.is_dir():
+                for p in sorted(mr.rglob("best.pt")):
+                    st = p.stat()
+                    sig_items.append((str(p.relative_to(ROOT)), st.st_mtime_ns, st.st_size))
     sig = (bool(include_ckpt_tag), tuple(sig_items))
     if _SAMPLER_FP_CACHE is not None and _SAMPLER_FP_CACHE[0] == sig:
         return _SAMPLER_FP_CACHE[1]
@@ -133,8 +136,8 @@ def _probe_sampler_fingerprints(*, include_ckpt_tag: bool = False) -> dict[str, 
     )
     if include_ckpt_tag:
         script += (
-            "from tools.neural.sample_dataset_case import latest_rans_checkpoint_tag\n"
-            "out['ckpt_tag'] = latest_rans_checkpoint_tag()\n"
+            "from tools.neural.sample_dataset_case import latest_neural_checkpoint_tags\n"
+            "out['ckpt_tag'] = latest_neural_checkpoint_tags()\n"
         )
     else:
         script += "out['ckpt_tag'] = 'na'\n"
@@ -250,6 +253,7 @@ def _load_freeass_cache_payload(
         "symmetry=True, solver_config=scfg, component_id=meta.get('face_component_id'))\n"
         "final_cm, st_fw, _, out_fw = solve_exact_panel_outlet(\n"
         "    active_cm, 4.0, wake_mode=wake_mode_used, compute_l2_diagnostics=False,\n"
+        "    near_wake_mode=('w1_strands' if wake_mode_used == 'free_filament' else None),\n"
         "    compact_fixed_tail=(track == 'track1'),\n"
         "    assembly_device=dev, solve_device=solve_dev, solver_config=scfg,\n"
         ")\n"
@@ -282,6 +286,7 @@ def _load_freeass_cache_payload(
         "overlay = extract_wake_display_overlay(final_cm, is_fixed=(wake_mode_used == 'fixed'))\n"
         "wake_verts = overlay['wake_vertices']\n"
         "wake_faces = [[int(v) + int(len(xyz_h)) for v in tri] for tri in overlay['wake_faces']]\n"
+        "wake_strands = overlay.get('wake_strands') or []\n"
         "soft_wake = overlay.get('soft_wake') or []\n"
         "trailing_edges = overlay['trailing_edges']\n"
         "hist_rows = [_format_history_row(r) for r in (res.get('history') or [])] if wake_mode_used == 'free_filament' else None\n"
@@ -302,6 +307,7 @@ def _load_freeass_cache_payload(
         "    faces=faces_h.tolist(),\n"
         "    wake_vertices=wake_verts,\n"
         "    wake_faces=wake_faces,\n"
+        "    wake_strands=wake_strands,\n"
         "    soft_wake=soft_wake,\n"
         "    trailing_edges=trailing_edges,\n"
         "    wake_panels=int(len(wake_faces)),\n"
@@ -407,6 +413,7 @@ def _load_freeass_case_record(
     faces = payload["faces"]
     wake_verts = list(payload.get("wake_vertices") or [])
     wake_faces = list(payload.get("wake_faces") or [])
+    wake_strands = list(payload.get("wake_strands") or [])
     soft_wake = list(payload.get("soft_wake") or [])
     te_lines = list(payload.get("trailing_edges") or [])
     combined_coords = coords + wake_verts
@@ -444,6 +451,7 @@ def _load_freeass_case_record(
         coordinates=combined_coords,
         faces=faces,
         wake_faces=wake_faces,
+        wake_strands=wake_strands,
         soft_wake=soft_wake,
         trailing_edges=te_lines,
         mirror=False,
@@ -456,6 +464,7 @@ def _load_freeass_case_record(
         vertices=combined_coords,
         faces=faces,
         wake_faces=wake_faces,
+        wake_strands=wake_strands,
         soft_wake=soft_wake,
         trailing_edges=te_lines,
         chord=ref_chord,
@@ -463,10 +472,23 @@ def _load_freeass_case_record(
         half_model=True,
         cp=cp_vals,
     )
+    exact_bundle = None
+    fast_bundle = None
+    surr_info = None
+    avail_head_inputs = ["exact"] if rans_pred else []
     if rans_pred:
-        field_dict["cp_rans_head"] = rans_pred["cp_rans_head"][: len(faces)]
-        field_dict["cp_delta"] = rans_pred["cp_delta"][: len(faces)]
-        field_dict["cf_head"] = rans_pred["cf_head"][: len(faces)]
+        exact_bundle = rans_pred.get("exact_bundle")
+        fast_bundle = rans_pred.get("fast_bundle")
+        surr_info = rans_pred.get("surrogate_info")
+        avail_head_inputs = list(rans_pred.get("available_head_inputs") or ["exact"])
+        if exact_bundle and isinstance(exact_bundle.get("fields"), dict):
+            for k, v in exact_bundle["fields"].items():
+                if k not in ("cp", "taps_3d") and isinstance(v, list) and len(v) == len(faces):
+                    field_dict[k] = v
+        else:
+            field_dict["cp_rans_head"] = rans_pred["cp_rans_head"][: len(faces)]
+            field_dict["cp_delta"] = rans_pred["cp_delta"][: len(faces)]
+            field_dict["cf_head"] = rans_pred["cf_head"][: len(faces)]
     track_tag = "Track 1 固定尾迹" if eff_track == "track1" else f"Track 2 高级白盒自由尾迹({fw_iters}步,L1={fw_conv})"
     if rans_pred:
         track_tag += f" + RANS头({rans_pred['ckpt_name']})"
@@ -488,12 +510,16 @@ def _load_freeass_case_record(
         counts=counts,
         scale_m=payload.get("scale_m"),
     )
-    mi = dict(
-        ckpt_rel=(f"RANS头 {rans_pred['ckpt_name']}" if rans_pred else f"DPanel {track_tag}"),
-        feature_version=(rans_pred.get("feature_version", mesher_ver) if rans_pred else mesher_ver),
-        cv_fold=-1,
-        best_epoch=0,
-        is_oof=bool(rans_pred.get("is_oof", False)) if rans_pred else False,
+    mi = (
+        dict(rans_pred["model_info"])
+        if (rans_pred and isinstance(rans_pred.get("model_info"), dict))
+        else dict(
+            ckpt_rel=(f"RANS头 {rans_pred['ckpt_name']}" if rans_pred else f"DPanel {track_tag}"),
+            feature_version=(rans_pred.get("feature_version", mesher_ver) if rans_pred else mesher_ver),
+            cv_fold=-1,
+            best_epoch=0,
+            is_oof=bool(rans_pred.get("is_oof", False)) if rans_pred else False,
+        )
     )
     comp_summary = (
         f"机身={counts.get('fuselages', '-')} / 翼面={counts.get('wings', '-')} / 推进={counts.get('propulsors', '-')}"
@@ -551,18 +577,25 @@ def _load_freeass_case_record(
         dataset_case=dict(
             case_info=ci,
             model_info=mi,
+            surrogate_info=surr_info,
+            available_head_inputs=avail_head_inputs,
+            mode_outputs=dict(exact=exact_bundle, fast=fast_bundle) if rans_pred else {},
             geom_cases=[],
-            loads=dict(
-                panel_inviscid=load_trip,
-                panel_baseline=load_trip,
-                rans_head=head_trip,
-                rans_true=dict(CL=None, CD=None, CM_y=None),
+            loads=(
+                exact_bundle["loads"]
+                if (exact_bundle and isinstance(exact_bundle.get("loads"), dict))
+                else dict(
+                    panel_inviscid=load_trip,
+                    panel_baseline=load_trip,
+                    rans_head=head_trip,
+                    rans_true=dict(CL=None, CD=None, CM_y=None),
+                )
             ),
-            metrics={},
-            guards={},
+            metrics=(exact_bundle.get("metrics") or {}) if exact_bundle else {},
+            guards=(exact_bundle.get("guards") or {}) if exact_bundle else {},
             source_host=source_host,
             elapsed_seconds=float(payload.get("seconds") or 0.0),
-            inference_ms=0.0,
+            inference_ms=(float((rans_pred or {}).get("model_info", {}).get("inference_ms") or 0.0)),
         ),
         options=dict(
             alpha=round(alpha_deg, 3),
@@ -596,6 +629,7 @@ def _load_freeass_case_record(
         coordinates=combined_coords,
         faces=faces,
         wake_faces=wake_faces,
+        wake_strands=wake_strands,
         trailing_edges=te_lines,
         mirror=False,
         half_model=True,
@@ -781,8 +815,11 @@ def _invoke_sampler(
     case_name: str | None = None,
     geom_name: str | None = None,
     fold: int | None = None,
+    track: str | None = None,
 ) -> tuple[dict, str]:
     req: dict[str, object] = {"cmd": "sample", "dataset": dataset_key, "mode": str(mode)}
+    if track:
+        req["track"] = str(track)
     if seed is not None:
         req["seed"] = int(seed)
     if geom_name:
@@ -870,8 +907,11 @@ def load_dataset_case_record(
     if sampler_mode not in ("live_fixed", "preview_v4", "preview_v5"):
         raise ValueError(f"未知的数据集视图模式：{sampler_mode!r}")
 
+    eff_track = "track1" if track in (None, "") else str(track).strip().lower()
+    if eff_track not in ("track1", "track2"):
+        raise ValueError(f"未知的求解路径 track={track!r}")
     payload, source_host = _invoke_sampler(
-        ds_key, mode=sampler_mode, seed=seed, case_name=case_name, geom_name=geom_name, fold=fold
+        ds_key, mode=sampler_mode, seed=seed, case_name=case_name, geom_name=geom_name, fold=fold, track=eff_track
     )
     return _format_dataset_case(bench_id, payload, source_host)
 
@@ -893,6 +933,7 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
     faces = mesh_raw["faces"]
     wake_verts = list(mesh_raw.get("wake_vertices") or [])
     raw_wf = list(mesh_raw.get("wake_faces") or [])
+    wake_strands = list(mesh_raw.get("wake_strands") or [])
     soft_wf = list(mesh_raw.get("soft_wake") or [])
     offset_wf = [[int(v) + len(coords) for v in tri] for tri in raw_wf]
     combined_coords = coords + wake_verts
@@ -906,6 +947,7 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
         coordinates=combined_coords,
         faces=faces,
         wake_faces=offset_wf,
+        wake_strands=wake_strands,
         soft_wake=soft_wf,
         trailing_edges=te_lines,
         mirror=False,
@@ -918,6 +960,7 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
         vertices=combined_coords,
         faces=faces,
         wake_faces=offset_wf,
+        wake_strands=wake_strands,
         soft_wake=soft_wf,
         trailing_edges=te_lines,
         mirror=False,
@@ -956,7 +999,9 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
     ds_label = DATASET_LABELS.get(ci["dataset"], ci["dataset"])
     preview_only = bool(ci.get("preview_only"))
     live = bool(ci.get("live_fixed"))
-    if live or preview_only:
+    active_track = str(payload.get("active_track") or ("track2" if str(ci.get("wake_mode", "")).startswith("free") else "track1"))
+    is_track2_live = (active_track == "track2" and not preview_only)
+    if live or preview_only or is_track2_live:
         avail_head_inputs = payload.get("available_head_inputs", [])
     cfg_ver_default, _ = _current_mesh_versions()
     mesh_ver = str(ci.get("mesh_version") or cfg_ver_default)
@@ -967,7 +1012,12 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
     inv_loads = lds["panel_inviscid"]
     mq = ci.get("mesh_quality") or {}
 
-    if live:
+    if is_track2_live:
+        fw_conv = bool(payload.get("converged"))
+        fw_iters = int(payload.get("iterations") or 0)
+        oof_tag = f"Track 2 自由尾迹 (w1_strands, {fw_iters}步, L1={fw_conv})"
+        note_text = f"{mesh_ver} · {ci.get('solve_error') or oof_tag} · {ci['n_faces']} 三角面元 · {len(wake_strands)} 条流线涡丝"
+    elif live:
         oof_tag = "固定尾迹 · " + ("缓存" if ci["cache_hit"] else "实时")
         note_text = f"{mesh_ver} · {ci.get('solve_error') or oof_tag} · {ci['n_faces']} 三角面元"
     elif preview_only:
@@ -989,9 +1039,21 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
             + "。"
         )
 
-    primary = (inv_loads or {}) if live else (true_loads if preview_only else head_loads)
+    primary = (inv_loads or {}) if (live or is_track2_live) else (true_loads if preview_only else head_loads)
     result_dict = dict(
-        mode="preview" if preview_only else str(ci.get("wake_mode") or "unknown"),
+        mode="preview" if preview_only else ("free" if is_track2_live else str(ci.get("wake_mode") or "unknown")),
+        wake_method=("filament" if is_track2_live else None),
+        near_wake_mode=(ci.get("near_wake_mode") if is_track2_live else None),
+        active_track=active_track,
+        available_tracks=([] if preview_only else list(payload.get("available_tracks") or ["track1", "track2"])),
+        converged=(bool(payload.get("converged")) if is_track2_live else True),
+        engineering_converged=(bool(payload.get("converged")) if is_track2_live else True),
+        status=(str(payload.get("status") or ci.get("free_wake_status") or "") if is_track2_live else None),
+        iterations=(int(payload.get("iterations") or 0) if is_track2_live else None),
+        history=(payload.get("history") if is_track2_live else None),
+        group_rows=(payload.get("group_rows") if is_track2_live else None),
+        balance_diagnostics=(payload.get("balance_diagnostics") if is_track2_live else None),
+        physical_equilibrium=(payload.get("physical_equilibrium") if is_track2_live else None),
         benchmark_id=bench_id,
         benchmark_title=f"{ds_label} · {ci['geom_name']} ({ci['split_label']})",
         readonly=True,
@@ -1002,7 +1064,7 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
         wake_panels=int(len(offset_wf)),
         wake_groups=int(ci.get("wake_groups", 0)),
         reference_area=ref_area,
-        seconds=payload["elapsed_seconds"] if live else float(payload.get("inference_ms", 0.0)) / 1000.0,
+        seconds=payload["elapsed_seconds"] if (live or is_track2_live) else float(payload.get("inference_ms", 0.0)) / 1000.0,
         device_label=source_host,
         size_label=f"{ci['n_faces']} 三角面元 · {oof_tag}",
         field=field_dict,
@@ -1116,6 +1178,7 @@ def _format_dataset_case(bench_id: str, payload: dict, source_host: str):
         coordinates=combined_coords,
         faces=faces,
         wake_faces=offset_wf,
+        wake_strands=wake_strands,
         trailing_edges=te_lines,
         mirror=False,
         half_model=True,

@@ -83,21 +83,44 @@ def find_latest_checkpoint(
     if not models_root.is_dir():
         raise FileNotFoundError(f"{label} models directory not found: {models_root}")
 
+    def _run_sort_key(p: Path) -> tuple[int, str]:
+        direct = p / "best.pt"
+        mtime_ns = direct.stat().st_mtime_ns if direct.is_file() else p.stat().st_mtime_ns
+        return (int(mtime_ns), p.name)
+
     run_dirs = sorted(
         (p for p in models_root.iterdir() if p.is_dir()),
-        key=lambda p: (p.name, p.stat().st_mtime),
+        key=_run_sort_key,
         reverse=True,
     )
     target_fold = 0 if fold is None else int(fold)
     header_cache: dict[Path, dict[str, Any] | None] = {}
+    compat_cache: dict[Path, bool] = {}
 
     def _hdr(p: Path) -> dict[str, Any] | None:
         if p not in header_cache:
             header_cache[p] = _load_ckpt_header(p)
         return header_cache[p]
 
+    def _state_dict_compatible(p: Path) -> bool:
+        if p not in compat_cache:
+            h = _hdr(p)
+            ok = False
+            if h is not None and isinstance(h.get("model_config"), dict):
+                try:
+                    if "correction_head" in h:
+                        build_rans_hybrid(h, torch.device("cpu"))
+                        ok = True
+                    elif "panel_surrogate" in h:
+                        build_surrogate_model(h, torch.device("cpu"))
+                        ok = True
+                except Exception:
+                    ok = False
+            compat_cache[p] = ok
+        return compat_cache[p]
+
     def _valid_fv(p: Path) -> bool:
-        return _matches_feature_version(_hdr(p), required_feature_version)
+        return _matches_feature_version(_hdr(p), required_feature_version) and _state_dict_compatible(p)
 
     def _valid_dfp(p: Path, dfp: str) -> bool:
         h = _hdr(p)

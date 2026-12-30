@@ -14,7 +14,7 @@ const state = {
 const SECTION_FIELDS = ['leading_edge_xyz', 'chord', 'twist_radians', 'cst'];
 const READONLY_LOCK_IDS = [
   'device', 'refreshDevices', 'kutta', 'ncpu', 'alpha', 'size', 'presetSizes',
-  'wake', 'mach', 'iterations', 'anderson_m', 'core_radius', 'diffusion',
+  'wake', 'nearWakeMode', 'mach', 'iterations', 'anderson_m', 'core_radius', 'diffusion',
   'amr', 'objective', 'rounds', 'wall_growth', 'wake_insert_rows', 'sensitivity',
   'mesh', 'solve', 'build', 'addWing', 'addBody', 'delPart', 'addDisk',
 ];
@@ -816,6 +816,14 @@ function toHalfModelScene(scene) {
     wake: halfWake,
     refinedWake: halfRefinedWake,
     softWake: halfSoftWake,
+    wakeStrands: Array.isArray(scene.wakeStrands)
+      ? scene.wakeStrands
+          .map((st) => ({
+            ...st,
+            points: Array.isArray(st.points) ? st.points.filter((pt) => (pt?.[1] ?? 0) >= -1e-5) : [],
+          }))
+          .filter((st) => st.points.length >= 2)
+      : scene.wakeStrands,
     trailingEdges: Array.isArray(scene.trailingEdges)
       ? scene.trailingEdges
           .map((te) => ({
@@ -838,6 +846,7 @@ function sceneMesh() {
   if (!state.mesh) return null;
   return toHalfModelScene({ vertices: state.mesh.coordinates, faces: state.mesh.faces,
            wake: state.mesh.wake_faces || [],
+           wakeStrands: state.mesh.wake_strands || [],
            softWake: state.mesh.soft_wake || [],
            trailingEdges: state.mesh.trailing_edges || [],
            mode: 'mesh', mirror: false, fitFacesOnly: true });
@@ -859,6 +868,7 @@ function solveControls() {
   el('sensitivity').disabled = batch || multiMesh || !!amr;
   el('kutta').disabled = !!amr;
   if (amr) el('kutta').value = 'pressure';
+  if (el('nearWakeModeSetting')) el('nearWakeModeSetting').hidden = wake !== 'free_filament' || !!amr;
   for (const id of ['iterations','anderson_m','core_radius','diffusion']) {
     el(id).parentElement.hidden = wake === 'fixed'
       || (id === 'anderson_m' && wake === 'free' && !state.build?.design);
@@ -1336,6 +1346,7 @@ function sceneField() {
         vertices: field.vertices,
         faces: field.faces,
         wake: field.wake_faces || [],
+        wakeStrands: field.wake_strands || [],
         softWake: field.soft_wake || [],
         trailingEdges: field.trailing_edges || [],
         mode: 'mesh',
@@ -1352,6 +1363,7 @@ function sceneField() {
       isCf: false,
       fieldKey: 'cp_rans_true',
       wake: field.wake_faces || [],
+      wakeStrands: field.wake_strands || [],
       softWake: field.soft_wake || [],
       trailingEdges: field.trailing_edges || [],
       mode: 'cp',
@@ -1383,6 +1395,7 @@ function sceneField() {
     refined: key === 'cp' && field.refined,
     refinedWake: key === 'cp' && field.refined_wake,
     wake: showWakeOnSingle ? (field.wake_faces || []) : [],
+    wakeStrands: showWakeOnSingle ? (field.wake_strands || []) : [],
     softWake: showWakeOnSingle ? (field.soft_wake || []) : [],
     trailingEdges: showWakeOnSingle ? (field.trailing_edges || []) : [],
     mode: 'cp',
@@ -2756,8 +2769,29 @@ function renderScene(scene, width, height, targetOptions) {
       faces.push({ face: wf, offset: offset, depth: depth, normal: norms[f], index: f, isWake: true, skipEdge: skipEdge });
     }
   };
+  const pushStrands = (strands, mirror) => {
+    if (!Array.isArray(strands) || !strands.length) return;
+    for (let s = 0; s < strands.length; s += 1) {
+      const pts = strands[s]?.points;
+      if (!Array.isArray(pts) || pts.length < 2) continue;
+      const denom = Math.max(pts.length - 1, 1);
+      for (let k = 0; k < pts.length - 1; k += 1) {
+        const aRaw = pts[k], bRaw = pts[k + 1];
+        const pa = project(mirror ? [aRaw[0], -aRaw[1], aRaw[2]] : aRaw);
+        const pb = project(mirror ? [bRaw[0], -bRaw[1], bRaw[2]] : bRaw);
+        faces.push({
+          isStrand: true,
+          p0: pa,
+          p1: pb,
+          depth: 0.5 * (pa.depth + pb.depth),
+          frac: k / denom,
+        });
+      }
+    }
+  };
   push(vertices, scene.faces, 0, false);
   pushWake(vertices, scene.wake, 0, false);
+  pushStrands(scene.wakeStrands, false);
   let mirrored = null;
   if (scene.mirror) {
     mirrored = vertices.map((p) => [p[0], -p[1], p[2]]);
@@ -2765,6 +2799,7 @@ function renderScene(scene, width, height, targetOptions) {
     for (let i = 0; i < count; i += 1) projected.push(project(mirrored[i]));
     push(mirrored, scene.faces, offset, true);
     pushWake(mirrored, scene.wake, offset, true);
+    pushStrands(scene.wakeStrands, true);
   }
   faces.sort((a, b) => b.depth - a.depth);
 
@@ -2807,6 +2842,23 @@ function renderScene(scene, width, height, targetOptions) {
 
   for (let i = 0; i < faces.length; i += 1) {
     const item = faces[i];
+    if (item.isStrand) {
+      const s0 = toScreen(item.p0), s1 = toScreen(item.p1);
+      const alpha = (0.88 - 0.30 * item.frac).toFixed(3);
+      target.save();
+      target.lineCap = 'round';
+      target.beginPath();
+      target.moveTo(s0[0], s0[1]);
+      target.lineTo(s1[0], s1[1]);
+      target.strokeStyle = 'rgba(8, 15, 26, 0.65)';
+      target.lineWidth = 2.6;
+      target.stroke();
+      target.strokeStyle = 'rgba(72, 220, 255, ' + alpha + ')';
+      target.lineWidth = 1.45;
+      target.stroke();
+      target.restore();
+      continue;
+    }
     const pts = item.face.map((index) => toScreen(projected[item.offset + index]));
     if (item.isWake) {
       const isRef = Boolean(scene.refinedWake?.[item.index]);
@@ -3424,7 +3476,13 @@ function renderResult() {
   if (result.size_label || result.tag) {
     setResultRow('网格挡位 / 大小', (result.tag ? result.tag + ' · ' : '') + (result.size_label || ''));
   }
-  setResultRow('壁面 / 尾迹面板', result.panels === undefined ? '-' : (String(result.panels) + (result.wake_panels != null ? ' / ' + result.wake_panels : '')));
+  const nStrands = (result.field?.wake_strands || []).length;
+  const wakePanelTxt = result.wake_panels != null
+    ? (nStrands > 0
+      ? (' / ' + result.wake_panels + ' 领口面 + ' + nStrands + ' 条流线涡丝')
+      : (' / ' + result.wake_panels))
+    : '';
+  setResultRow('壁面 / 尾迹面板', result.panels === undefined ? '-' : (String(result.panels) + wakePanelTxt));
   setResultRow('未知量', result.unknowns === undefined ? '-' : String(result.unknowns));
   setResultRow('残差', result.residual === undefined || result.residual === null ? '-' : Number(result.residual).toExponential(2));
   setResultRow('求解耗时', formatDurationWithDevice(solveSeconds, devLabel));
@@ -3646,6 +3704,9 @@ async function doSolve() {
       if (mVal > 0) body.mach = mVal;
     }
     if (body.wake !== 'fixed') {
+      if (body.wake === 'free_filament' && el('nearWakeMode')) {
+        body.near_wake_mode = el('nearWakeMode').value || 'w1_strands';
+      }
       for (const id of ['iterations','anderson_m','core_radius','diffusion']) {
         if (el(id).parentElement.hidden) continue;
         if (!el(id).value || !el(id).reportValidity()) throw Error('请检查自由尾迹参数');
@@ -3909,6 +3970,11 @@ async function switchActiveTrack(track) {
   const payload = { id: reqId, track };
   if (reqId.startsWith('freeass:') && Number.isFinite(Number(state.rawResult?.source_seed))) {
     payload.seed = Number(state.rawResult.source_seed);
+  } else if (reqId.startsWith('dataset:')) {
+    const ci = state.rawResult?.dataset_case?.case_info || {};
+    if (ci.case_name) payload.case_name = ci.case_name;
+    if (ci.geom_name) payload.geom_name = ci.geom_name;
+    if (ci.fold !== null && ci.fold !== undefined) payload.fold = ci.fold;
   }
   setBusy(true);
   try {

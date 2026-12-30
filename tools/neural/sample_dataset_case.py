@@ -86,13 +86,68 @@ def _move_to_device(obj, device: torch.device):
 
 
 def latest_rans_checkpoint_tag(models_root: Path = DEFAULT_MODELS_ROOT) -> str:
-    """Short cache tag identifying the newest local RANS head checkpoint (or 'none')."""
+    """Short cache tag identifying the newest compatible local RANS head checkpoint (or 'none')."""
     try:
         ckpt_path, _ = _find_latest_rans_checkpoint(models_root, fold=None, allow_one_fold=True)
         st = ckpt_path.stat()
         return f"{ckpt_path.parent.name}_{int(st.st_mtime)}"
     except Exception:
         return "none"
+
+
+def latest_neural_checkpoint_tags(
+    models_root: Path = DEFAULT_MODELS_ROOT,
+    surrogate_root: Path = DEFAULT_SURROGATE_MODELS_ROOT,
+) -> str:
+    """Combined short cache tag covering both latest RANS head and panel surrogate checkpoints."""
+    r_tag = latest_rans_checkpoint_tag(models_root)
+    s_tag = "none"
+    try:
+        sp, _ = find_optional_surrogate_checkpoint(surrogate_root, fold=None)
+        if sp is not None and sp.is_file():
+            st = sp.stat()
+            s_tag = f"{sp.parent.name}_{int(st.st_mtime)}"
+    except Exception:
+        s_tag = "none"
+    if r_tag == "none" and s_tag == "none":
+        return "none"
+    import hashlib
+    h = hashlib.sha256(f"{r_tag}|{s_tag}".encode("utf-8")).hexdigest()[:12]
+    return f"{h}"
+
+
+def _mirror_face_values(
+    half_arr: np.ndarray,
+    pos_idx: np.ndarray,
+    neg_idx: np.ndarray,
+    nn_map: np.ndarray,
+    n_full: int,
+) -> np.ndarray:
+    full = np.empty(n_full, dtype=np.float64)
+    full[pos_idx] = half_arr
+    if len(neg_idx) > 0:
+        full[neg_idx] = half_arr[nn_map]
+    return full
+
+
+def _mirror_bundle_fields(
+    bundle: dict,
+    pos_idx: np.ndarray,
+    neg_idx: np.ndarray,
+    nn_map: np.ndarray,
+    n_full: int,
+    n_half: int,
+) -> dict:
+    """Expand half-model per-face field lists back to full bilateral mesh length."""
+    f_in = bundle.get("fields") or {}
+    f_out = dict(f_in)
+    for k, v in f_in.items():
+        if k == "taps_3d" or not isinstance(v, list) or len(v) != n_half:
+            continue
+        arr = np.asarray(v, dtype=np.float64)
+        digits = 6 if k.startswith("cf") else (4 if k.startswith("mach") else 5)
+        f_out[k] = _round_list(_mirror_face_values(arr, pos_idx, neg_idx, nn_map, n_full), digits)
+    return dict(bundle, fields=f_out)
 
 
 def predict_rans_head_on_surface(
@@ -104,24 +159,28 @@ def predict_rans_head_on_surface(
     reynolds: float = 3.0e6,
     component_id: np.ndarray | None = None,
     models_root: Path = DEFAULT_MODELS_ROOT,
+    surrogate_models_root: Path = DEFAULT_SURROGATE_MODELS_ROOT,
     ckpt_path: Path | None = None,
+    surrogate_ckpt_path: Path | None = None,
 ) -> dict | None:
-    """Run the latest local RANS correction head on CPU over a solved Track 1 fixed-wake state.
+    """Run the latest local RANS correction head + paired panel surrogate over a Track 1 state.
 
     Strictly feeds a ``y >= 0`` symmetric half-model (``symmetry_factor = 2.0``) into
-    ``HybridAeroModel`` per project policy; when the caller passes a legacy bilateral
-    full-span mesh, slices ``y >= 0`` before inference and mirrors predictions back onto
-    ``y < 0`` faces via 6D normal-aware KDTree matching.
+    ``HybridAeroModel`` and ``PanelSurrogateNet`` per project policy; when the caller passes
+    a legacy bilateral full-span mesh, slices ``y >= 0`` before inference and mirrors per-face
+    predictions back onto ``y < 0`` faces via 6D normal-aware KDTree matching.
     """
     from panel.neural import (
         PanelOutlet,
         compact_surface_mesh,
         extract_mesh_wake_seam_meta,
         extract_panel_outlet_from_state,
+        integrate_surface_loads,
         surface_geometry_from_xyz,
     )
 
     try:
+        repo_root = Path(__file__).resolve().parents[2]
         is_oof = False
         if ckpt_path is None:
             ckpt_path, is_oof = _find_latest_rans_checkpoint(models_root, fold=None, allow_one_fold=True)
@@ -136,19 +195,23 @@ def predict_rans_head_on_surface(
         c_ref = float(geom.ref_chord[0].item())
         ctrs_np = geom.centers[0].cpu().numpy()
         nrms_np = geom.normals[0].cpu().numpy()
+        n_full = int(len(ctrs_np))
         is_full_bilateral = (
             float(geom.symmetry_factor[0].item()) < 1.5
             and float(ctrs_np[:, 1].min()) < -1e-4 * max(c_ref, 1e-6)
         )
+        pos_idx = None
+        neg_idx = None
+        nn_map = None
+        xyz_eval = np.asarray(mesh.xyz, dtype=np.float64)
+        faces_eval = np.asarray(mesh.faces[:n_full], dtype=np.int64)
         if is_full_bilateral:
             pos_mask = ctrs_np[:, 1] >= -1e-7 * max(c_ref, 1e-6)
             if not np.any(pos_mask):
                 return None
             pos_idx = np.flatnonzero(pos_mask)
-            n_full = int(len(ctrs_np))
-            faces_full = np.asarray(mesh.faces[:n_full], dtype=np.int64)
-            xyz_full = np.asarray(mesh.xyz, dtype=np.float64)
-            xyz_pos, faces_pos, _ = compact_surface_mesh(xyz_full, faces_full[pos_idx])
+            neg_idx = np.flatnonzero(~pos_mask)
+            xyz_pos, faces_pos, _ = compact_surface_mesh(xyz_eval, faces_eval[pos_idx])
             nbr_p, nmask_p = face_neighbors_k3(faces_pos, xyz_pos)
             if geom.component_id is not None:
                 comp_p = geom.component_id[0, pos_idx].cpu().numpy().astype(np.int64)
@@ -182,31 +245,10 @@ def predict_rans_head_on_surface(
                 wa = geom_in.areas
                 phi_p = phi_raw - (phi_raw * wa).sum(dim=1, keepdim=True) / wa.sum(dim=1, keepdim=True).clamp_min(1e-12)
             outlet_in = PanelOutlet(cp=cp_p, u_e=ue_p, phi=phi_p)
-        else:
-            pos_idx = None
-            geom_in = geom
-            outlet_in = outlet
-
-        with torch.no_grad():
-            out = model(geom_in, float(alpha_deg), float(mach), float(reynolds), panel_outlet=outlet_in)
-        cp_h_half = out["cp"][0].detach().cpu().numpy()
-        dcp_half = out["delta_cp"][0].detach().cpu().numpy()
-        cf_h_half = torch.linalg.norm(out["cf"][0], dim=-1).detach().cpu().numpy()
-        if not (np.all(np.isfinite(cp_h_half)) and np.all(np.isfinite(dcp_half)) and np.all(np.isfinite(cf_h_half))):
-            return None
-
-        if is_full_bilateral and pos_idx is not None:
-            from scipy.spatial import cKDTree
-
-            n_full = int(len(ctrs_np))
-            cp_head = np.empty(n_full, dtype=np.float64)
-            dcp = np.empty(n_full, dtype=np.float64)
-            cf_mag = np.empty(n_full, dtype=np.float64)
-            cp_head[pos_idx] = cp_h_half
-            dcp[pos_idx] = dcp_half
-            cf_mag[pos_idx] = cf_h_half
-            neg_idx = np.flatnonzero(~pos_mask)
+            xyz_eval = xyz_pos
+            faces_eval = faces_pos
             if len(neg_idx) > 0:
+                from scipy.spatial import cKDTree
                 nw = 0.1 * max(c_ref, 1e-6)
                 k_pos = np.column_stack((
                     ctrs_np[pos_idx, 0], ctrs_np[pos_idx, 1], ctrs_np[pos_idx, 2],
@@ -216,27 +258,133 @@ def predict_rans_head_on_surface(
                     ctrs_np[neg_idx, 0], np.abs(ctrs_np[neg_idx, 1]), ctrs_np[neg_idx, 2],
                     nw * nrms_np[neg_idx, 0], nw * np.abs(nrms_np[neg_idx, 1]), nw * nrms_np[neg_idx, 2],
                 ))
-                _, nn = cKDTree(k_pos).query(q_neg, k=1)
-                cp_head[neg_idx] = cp_h_half[nn]
-                dcp[neg_idx] = dcp_half[nn]
-                cf_mag[neg_idx] = cf_h_half[nn]
+                _, nn_map = cKDTree(k_pos).query(q_neg, k=1)
         else:
-            cp_head, dcp, cf_mag = cp_h_half, dcp_half, cf_h_half
+            geom_in = geom
+            outlet_in = outlet
+
+        alpha_t = torch.tensor([float(alpha_deg)], dtype=torch.float32, device=dev)
+        mach_t = torch.tensor([float(mach)], dtype=torch.float32, device=dev)
+        re_t = torch.tensor([float(reynolds)], dtype=torch.float32, device=dev)
+        targets = {
+            "has_surface_cp": torch.tensor([False], device=dev),
+            "has_surface_cf": torch.tensor([False], device=dev),
+            "tap_mask": torch.zeros((1, 0), dtype=torch.bool, device=dev),
+            "integral_mask": torch.zeros((1, 3), dtype=torch.bool, device=dev),
+            "integral_loads": torch.zeros((1, 3), dtype=torch.float32, device=dev),
+        }
+        batch = {"geom": geom_in, "alpha_deg": alpha_t, "mach": mach_t, "reynolds": re_t, "targets": targets}
+        ci_ctx = {"alpha_deg": float(alpha_deg), "mach": float(mach), "reynolds": float(reynolds)}
+        ctx = build_case_eval_context(batch, xyz_eval, faces_eval, ci_ctx, ckpt)
+
+        t_ex0 = time.perf_counter()
+        with torch.no_grad():
+            out = model(geom_in, alpha_t, mach_t, re_t, panel_outlet=outlet_in)
+        exact_ms = (time.perf_counter() - t_ex0) * 1000.0
+        exact_bundle = evaluate_hybrid_mode(out, batch, ctx, inference_ms=exact_ms)
+        exact_bundle["loads"]["panel_inviscid"] = {
+            "CL": _opt_float(float(state["CL"])),
+            "CD": _opt_float(float(state.get("CD_pressure", 0.0))),
+            "CM_y": _opt_float(float(state.get("CM_y", 0.0))),
+        }
+
+        cp_h_half = out["cp"][0].detach().cpu().numpy()
+        dcp_half = out["delta_cp"][0].detach().cpu().numpy()
+        cf_h_half = torch.linalg.norm(out["cf"][0], dim=-1).detach().cpu().numpy()
+        if not (np.all(np.isfinite(cp_h_half)) and np.all(np.isfinite(dcp_half)) and np.all(np.isfinite(cf_h_half))):
+            return None
+
+        n_half = int(len(cp_h_half))
+        model_info = checkpoint_info_dict(
+            Path(ckpt_path), ckpt, repo_root=repo_root,
+            is_oof=bool(is_oof and ckpt.get("cv_mode") == "five_fold"),
+            fold_idx=ckpt.get("cv_fold"), inference_ms=exact_ms,
+        )
+
+        # Evaluate paired panel surrogate F_hat_p (if compatible) for 4-view + Exact/Fast switch.
+        fast_bundle = None
+        surr_info: dict = {"error": "没有兼容的代理权重"}
+        avail_inputs = ["exact"]
+        try:
+            s_path = surrogate_ckpt_path
+            s_oof = False
+            if s_path is None:
+                s_path, s_oof = find_optional_surrogate_checkpoint(
+                    surrogate_models_root,
+                    fold=ckpt.get("cv_fold") if ckpt.get("cv_mode") == "five_fold" else None,
+                    required_feature_version=str(ckpt.get("model_config", {}).get("feature_version", "v5")),
+                    required_dataset_fingerprint=ckpt.get("dataset_fingerprint"),
+                )
+            if s_path is not None and Path(s_path).is_file():
+                s_ckpt, surr = _DEFAULT_STATE.load_surrogate(Path(s_path), dev)
+                use_incomp = bool(
+                    s_ckpt.get("model_config", {}).get("incompressible_prior")
+                    or s_ckpt.get("fixed_teacher_field_policy") == "incompressible_prior_v2"
+                )
+                proxy_mach = torch.zeros_like(mach_t) if use_incomp else mach_t
+                t_fa0 = time.perf_counter()
+                with torch.no_grad():
+                    pred_out = surr(geom_in, alpha_t, proxy_mach)
+                if not torch.isfinite(pred_out.cp).all():
+                    raise ValueError("代理压力非有限")
+                surr_info = checkpoint_info_dict(
+                    Path(s_path), s_ckpt, repo_root=repo_root,
+                    is_oof=bool(s_oof and s_ckpt.get("cv_mode") == "five_fold"),
+                    fold_idx=s_ckpt.get("cv_fold"),
+                    inference_ms=(time.perf_counter() - t_fa0) * 1000.0,
+                )
+                if (
+                    s_ckpt.get("model_config", {}).get("feature_version") == ckpt.get("model_config", {}).get("feature_version")
+                    and all(s_ckpt.get(k) == ckpt.get(k) for k in ("dataset_fingerprint", "split_hash", "cv_fold"))
+                ):
+                    with torch.no_grad():
+                        out_f = model(geom_in, alpha_t, mach_t, re_t, panel_outlet=pred_out)
+                    fast_ms = (time.perf_counter() - t_fa0) * 1000.0
+                    fast_bundle = evaluate_hybrid_mode(out_f, batch, ctx, inference_ms=fast_ms)
+                    wa_np = geom_in.areas[0, :n_half].detach().cpu().numpy().astype(np.float64)
+                    wa_n = wa_np / max(float(wa_np.sum()), 1e-12)
+                    cp_ex = outlet_in.cp[0, :n_half].detach().cpu().numpy().astype(np.float64)
+                    cp_fa = pred_out.cp[0, :n_half].detach().cpu().numpy().astype(np.float64)
+                    rmse_vs_p = float(np.sqrt(np.sum(wa_n * (cp_fa - cp_ex) ** 2)))
+                    swap_dcd = (
+                        float(fast_bundle["loads"]["rans_head"]["CD"])
+                        - float(exact_bundle["loads"]["rans_head"]["CD"])
+                    ) * 1e4
+                    surr_info["vs_panel"] = {
+                        "cp_rmse_vs_panel": round(rmse_vs_p, 4),
+                        "swap_CD_counts_delta": round(swap_dcd, 2),
+                    }
+                    avail_inputs.append("fast")
+                else:
+                    s_loads = integrate_surface_loads(pred_out.cp, torch.zeros_like(pred_out.u_e), geom_in, alpha_t)
+                    fast_bundle = {
+                        "fields": {"cp": _round_list(pred_out.cp[0, :n_half].detach().cpu().numpy(), 5)},
+                        "loads": {"panel_inviscid": {k: _opt_float(float(s_loads[k][0])) for k in ("CL", "CD", "CM_y")}},
+                        "metrics": {},
+                        "guards": {},
+                    }
+                    surr_info["pair_error"] = "代理与修正头的特征或训练分折不一致"
+        except Exception as s_exc:
+            surr_info = {"error": str(s_exc)}
+
+        if is_full_bilateral and pos_idx is not None and neg_idx is not None and nn_map is not None:
+            exact_bundle = _mirror_bundle_fields(exact_bundle, pos_idx, neg_idx, nn_map, n_full, n_half)
+            if fast_bundle is not None:
+                fast_bundle = _mirror_bundle_fields(fast_bundle, pos_idx, neg_idx, nn_map, n_full, n_half)
 
         return {
-            "cp_rans_head": [round(float(v), 5) for v in cp_head],
-            "cp_delta": [round(float(v), 5) for v in dcp],
-            "cf_head": [round(float(v), 6) for v in cf_mag],
-            "loads_head": {
-                "CL": float(out["CL"][0].item()),
-                "CD": float(out["CD"][0].item()),
-                "CD_pressure": float(out["CD_pressure"][0].item()),
-                "CD_friction": float(out["CD_friction"][0].item()),
-                "CM_y": float(out["CM_y"][0].item()),
-            },
+            "cp_rans_head": exact_bundle["fields"]["cp_rans_head"],
+            "cp_delta": exact_bundle["fields"]["cp_delta"],
+            "cf_head": exact_bundle["fields"]["cf_head"],
+            "loads_head": exact_bundle["loads"]["rans_head"],
             "ckpt_name": str(Path(ckpt_path).parent.name),
             "feature_version": str(ckpt.get("model_config", {}).get("feature_version", "unknown")),
             "is_oof": bool(is_oof and ckpt.get("cv_mode") == "five_fold"),
+            "model_info": model_info,
+            "surrogate_info": surr_info,
+            "available_head_inputs": avail_inputs,
+            "exact_bundle": exact_bundle,
+            "fast_bundle": fast_bundle,
         }
     except Exception:
         return None
@@ -1587,6 +1735,7 @@ def sample_case_payload(
     geom_name: str = "",
     case_name: str = "",
     seed: int = -1,
+    track: str = "track1",
     state: _SamplerState | None = None,
 ) -> dict:
     """Execute one sampling request using optional persistent in-process caches."""
@@ -1608,13 +1757,14 @@ def sample_case_payload(
     t0 = time.perf_counter()
     rng = random.SystemRandom() if args.seed < 0 else random.Random(int(args.seed))
     repo_root = Path(__file__).resolve().parents[2]
+    eff_track = "track2" if str(track or "track1").strip().lower() == "track2" else "track1"
     if args.mode in ("preview_v4", "preview_v5", "live_fixed"):
         payload = _run_preview_v4(args, rng, repo_root, t0, state=st, include_wake=args.mode != "live_fixed")
         native = payload.pop("_native")
         if args.mode == "live_fixed":
             from tools.neural.live_fixed_preview import evaluate
             return evaluate(payload, native, st, repo_root / args.models_root,
-                            repo_root / args.surrogate_models_root, t0)
+                            repo_root / args.surrogate_models_root, t0, track=eff_track)
         return payload
     manifest_path = Path(args.manifest)
     if not manifest_path.is_absolute():
@@ -1799,6 +1949,7 @@ def _serve_loop() -> None:
                 geom_name=str(req.get("geom_name") or ""),
                 case_name=str(req.get("case_name") or ""),
                 seed=(-1 if req.get("seed") is None else int(req["seed"])),
+                track=str(req.get("track") or "track1"),
                 state=state,
             )
             _emit_rpc({"ok": True, "payload": payload})

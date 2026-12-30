@@ -34,7 +34,7 @@ def solve_benchmark_track_in_process(
         preferred_solve_device,
         solve_exact_panel_outlet,
     )
-    from tools.neural.sample_dataset_case import latest_rans_checkpoint_tag, predict_rans_head_on_surface
+    from tools.neural.sample_dataset_case import latest_neural_checkpoint_tags, predict_rans_head_on_surface
     from tools.web.benchmarks import _expanded_disk_dicts
     from tools.web.solve_runner import _format_group_rows, _format_history_row
     from tools.web.wake_display import extract_wake_display_overlay
@@ -42,7 +42,7 @@ def solve_benchmark_track_in_process(
     scfg = load_dpanel_solver_config()
     solver_fp = scfg.fingerprint()
     has_disks = bool(meta.get("default_disks"))
-    ckpt_tag = latest_rans_checkpoint_tag() if (track == "track1" and not has_disks) else "none"
+    ckpt_tag = latest_neural_checkpoint_tags() if (track == "track1" and not has_disks) else "none"
 
     wake_mode = "fixed" if track == "track1" else "free_filament"
     dev = "cuda" if torch.cuda.is_available() else "cpu"
@@ -74,6 +74,7 @@ def solve_benchmark_track_in_process(
                 relaxation=0.4,
                 stop_at_engineering=True,
                 intersection_guard=True,
+                near_wake_mode="w1_strands",
                 assembly_device=dev,
                 solve_device=solve_dev,
                 disks=disks,
@@ -95,6 +96,7 @@ def solve_benchmark_track_in_process(
             float(alpha_deg),
             mach=float(mach),
             wake_mode=wake_mode,
+            near_wake_mode=("w1_strands" if wake_mode == "free_filament" else None),
             compute_l2_diagnostics=False,
             assembly_device=dev,
             solve_device=solve_dev,
@@ -127,6 +129,7 @@ def solve_benchmark_track_in_process(
         vertices=w_xyz + wake_verts,
         faces=w_faces,
         wake_faces=wake_faces,
+        wake_strands=overlay.get("wake_strands") or [],
         soft_wake=overlay.get("soft_wake") or [],
         trailing_edges=overlay["trailing_edges"],
         cp=[round(float(v), 5) for v in cp_arr],
@@ -136,18 +139,52 @@ def solve_benchmark_track_in_process(
     if has_disks:
         field_dict["disks"] = _expanded_disk_dicts(meta["default_disks"])
     rans_pred = None
+    dataset_case = None
     if track == "track1" and not has_disks and conv:
         rans_pred = predict_rans_head_on_surface(
             final_mesh, state_cp, float(alpha_deg), mach=float(mach), reynolds=3.0e6
         )
         if rans_pred:
-            field_dict["cp_rans_head"] = rans_pred["cp_rans_head"][: len(w_faces)]
-            field_dict["cp_delta"] = rans_pred["cp_delta"][: len(w_faces)]
-            field_dict["cf_head"] = rans_pred["cf_head"][: len(w_faces)]
+            ex_b = rans_pred.get("exact_bundle")
+            fa_b = rans_pred.get("fast_bundle")
+            n_wf = len(w_faces)
+            if ex_b and isinstance(ex_b.get("fields"), dict):
+                for k, v in ex_b["fields"].items():
+                    if k not in ("cp", "taps_3d") and isinstance(v, list) and len(v) == n_wf:
+                        field_dict[k] = v
+            else:
+                field_dict["cp_rans_head"] = rans_pred["cp_rans_head"][:n_wf]
+                field_dict["cp_delta"] = rans_pred["cp_delta"][:n_wf]
+                field_dict["cf_head"] = rans_pred["cf_head"][:n_wf]
+            dataset_case = dict(
+                case_info=dict(
+                    dataset="benchmark_track1",
+                    geom_name=str(bench_id),
+                    case_name=f"{bench_id}_a{float(alpha_deg):.1f}",
+                    split_label="Track 1 白盒固定尾迹 + 代理/RANS头",
+                    alpha_deg=float(alpha_deg),
+                    mach=float(mach),
+                    reynolds=3.0e6,
+                    n_faces=n_wf,
+                    wake_groups=int(overlay.get("wake_groups", len(final_mesh.groups))),
+                    half_model=bool(getattr(final_mesh, "half_model", False)),
+                    preview_only=False,
+                    live_fixed=False,
+                    has_surface_cp=False,
+                ),
+                model_info=rans_pred.get("model_info") or {},
+                surrogate_info=rans_pred.get("surrogate_info") or {},
+                available_head_inputs=rans_pred.get("available_head_inputs") or ["exact"],
+                mode_outputs=dict(exact=ex_b, fast=fa_b),
+                loads=(ex_b or {}).get("loads") or {},
+                metrics=(ex_b or {}).get("metrics") or {},
+                guards=(ex_b or {}).get("guards") or {},
+            )
 
     payload = dict(
         active_track=track,
         wake_mode=wake_mode,
+        near_wake_mode=("w1_strands" if wake_mode == "free_filament" else None),
         solver_fingerprint=solver_fp,
         solver_version=scfg.solver_code_version,
         ckpt_tag=ckpt_tag,
@@ -171,7 +208,17 @@ def solve_benchmark_track_in_process(
         physical_equilibrium=state.get("physical_equilibrium"),
         propulsion=state.get("propulsion"),
         field=field_dict,
-        rans_pred=rans_pred,
+        rans_pred=(
+            dict(
+                ckpt_name=rans_pred.get("ckpt_name"),
+                feature_version=rans_pred.get("feature_version"),
+                is_oof=rans_pred.get("is_oof"),
+                loads_head=rans_pred.get("loads_head"),
+            )
+            if rans_pred
+            else None
+        ),
+        dataset_case=dataset_case,
     )
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = cache_path.with_name(f"{cache_path.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")

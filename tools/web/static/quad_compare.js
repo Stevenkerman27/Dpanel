@@ -204,6 +204,7 @@
       vertices: baseField.vertices,
       faces: baseField.faces,
       wake: baseField.wake_faces || [],
+      wakeStrands: baseField.wake_strands || [],
       softWake: baseField.soft_wake || [],
       trailingEdges: baseField.trailing_edges || [],
       mode: 'quad_compare',
@@ -367,6 +368,7 @@
             mirror: Boolean(scene.mirror),
             sensitivity: Boolean(opts.signed),
             wake: opts.showWake ? (scene.wake || []) : [],
+            wakeStrands: opts.showWake ? (scene.wakeStrands || []) : [],
             softWake: opts.showWake ? (scene.softWake || []) : [],
             trailingEdges: opts.showWake ? (scene.trailingEdges || []) : [],
           }
@@ -377,6 +379,7 @@
             mirror: Boolean(scene.mirror),
             sensitivity: false,
             wake: opts.showWake ? (scene.wake || []) : [],
+            wakeStrands: opts.showWake ? (scene.wakeStrands || []) : [],
             softWake: opts.showWake ? (scene.softWake || []) : [],
             trailingEdges: opts.showWake ? (scene.trailingEdges || []) : [],
           };
@@ -421,7 +424,7 @@
       _drawPlaceholder(ctx, halfW, 0, halfW, halfH, '暂无可用 DPanel 代理 (F̂p)', [errTxt.slice(0, 44)], '#94a3b8');
     }
 
-    if (isIntegralOnly) {
+    if (isIntegralOnly && ci.dataset !== 'benchmark_track1') {
       const lt = b.loads.rans_true || {};
       const lh = b.loads.rans_head || {};
       const fmt = (v, d) => (v == null || !Number.isFinite(Number(v)) ? '-' : Number(v).toFixed(d));
@@ -437,6 +440,15 @@
         'ΔCD = ' + (dcd == null ? '-' : (dcd >= 0 ? '+' : '') + dcd.toFixed(1) + ' cts'),
         '来源 = ' + cvBadgeText(b.modelInfo),
       ], '#ef4444');
+    } else if (isIntegralOnly && ci.dataset === 'benchmark_track1') {
+      const li = b.loads.panel_inviscid || {};
+      const lh = b.loads.rans_head || {};
+      const fmt = (v, d) => (v == null || !Number.isFinite(Number(v)) ? '-' : Number(v).toFixed(d));
+      deps.drawIntegralCard(ctx, 14, halfH + 54, Math.min(280, halfW - 28), 88, '无真值（白盒基准 · 仅对比预测）', [
+        'DPanel CL  = ' + fmt(li.CL, 4),
+        'RANS头 CL  = ' + fmt(lh.CL, 4),
+        'RANS头 CD  = ' + (lh.CD == null ? '-' : (Number(lh.CD) * 1e4).toFixed(1) + ' cts'),
+      ], '#64748b');
     }
 
     // Subtle accent border around active BR combined quadrant
@@ -470,7 +482,9 @@
 
     drawHeader(0, 0, spec.tlTitle + (b.caseInfo.live_fixed ? ' · 固定尾迹' : ''), subs.tl.join(' · '));
     drawHeader(halfW, 0, spec.trTitle + surrBadge, subs.tr.join(' · '), '#7dd3fc');
-    const sourceTitle = isIntegralOnly ? '左下 · 数据集载荷' : isTapOnly ? spec.blTitle + ' (测压点)'
+    const isBenchT1 = ci.dataset === 'benchmark_track1';
+    const sourceTitle = isBenchT1 ? '左下 · 无 RANS 真值（白盒基准）'
+      : isIntegralOnly ? '左下 · 数据集载荷' : isTapOnly ? spec.blTitle + ' (测压点)'
       : b.caseInfo.interpolated_cp && scene.quadKey === 'quad_cp' ? '左下 · 测点插值 Cp' : spec.blTitle;
     drawHeader(0, halfH, sourceTitle, subs.bl.join(' · '), '#fbbf24');
     drawHeader(halfW, halfH, brTitle, subs.br.join(' · '), b.isFast ? '#7dd3fc' : '#6ee7b7');
@@ -510,6 +524,7 @@
       ['工况 (α / M / Re)', Number(ci.alpha_deg).toFixed(2) + '° / ' + Number(ci.mach).toFixed(3) + ' / ' + Number(ci.reynolds).toExponential(2), false],
       ['RANS 头检查点', (mi.ckpt_rel || '-') + ' (' + (mi.feature_version || '-') + ', ep=' + (mi.best_epoch ?? '-') + ', ' + cvBadgeText(mi) + ')', !mi.is_oof],
     ];
+    const isBenchT1 = ci.dataset === 'benchmark_track1';
     if (ci.live_fixed) {
       rows.push(['固定尾迹', ci.solve_error || (ci.cache_hit ? '缓存命中' : '实时求解'), Boolean(ci.solve_error)]);
       rows.push(['网格 / 来源', ci.n_faces + ' 面 · ' + ci.export_mode, false]);
@@ -533,7 +548,7 @@
     rows.push(['DPanel + 平板 Cf 基线', fmtTri(exL.panel_baseline), false]);
     rows.push(['DPanel + RANS 头', fmtTri(exL.rans_head), false]);
     if (b.hasFast) rows.push(['DPanel代理 + RANS 头', fmtTri(faL.rans_head), false]);
-    rows.push(['RANS / 风洞真值', fmtTri(exL.rans_true), false]);
+    if (!isBenchT1) rows.push(['RANS / 风洞真值', fmtTri(exL.rans_true), false]);
 
     if (exM.cp_rmse_head != null) {
       const tail = b.hasFast && faM.cp_rmse_head != null ? (' ｜ 代理+头 ' + fmt(faM.cp_rmse_head, 4)) : '';

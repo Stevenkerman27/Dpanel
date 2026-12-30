@@ -197,7 +197,8 @@ def extrude_w1_collar_strands(mesh, *, wake_panels: int | None = None):
     if part is None:
         return replace(mesh, wake_collision_mode="deflect", w1_partition=None)
 
-    wp = max(int(wake_panels if wake_panels is not None else part.orig_wake_panels), 2)
+    default_wp = int(part.orig_wake_panels) if int(part.orig_wake_panels) >= 2 else 6
+    wp = max(int(wake_panels if wake_panels is not None else default_wp), 2)
     if len(part.orig_wake_end_x) != len(mesh.groups):
         return replace(mesh, wake_collision_mode="deflect", w1_partition=None)
 

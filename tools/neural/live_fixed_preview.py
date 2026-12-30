@@ -169,18 +169,67 @@ def _predict(payload, native, st, heads, proxies, geom, outlet):
         si["pair_error"] = "代理与修正头的特征或训练分折不一致"
         return
     try:
-        payload["mode_outputs"]["fast"] = corrected(pred)
+        fast_bundle = corrected(pred)
+        wa = geom_d.areas[0].detach().cpu().numpy().astype(np.float64)
+        wa_n = wa / max(float(wa.sum()), 1e-12)
+        cp_ex = outlet_d.cp[0].detach().cpu().numpy().astype(np.float64)
+        cp_fa = pred.cp[0].detach().cpu().numpy().astype(np.float64)
+        rmse_vs_p = float(np.sqrt(np.sum(wa_n * (cp_fa - cp_ex) ** 2)))
+        swap_dcd = None
+        ex_cd = (payload.get("loads") or {}).get("rans_head", {}).get("CD")
+        fa_cd = (fast_bundle.get("loads") or {}).get("rans_head", {}).get("CD")
+        if ex_cd is not None and fa_cd is not None:
+            swap_dcd = round((float(fa_cd) - float(ex_cd)) * 1e4, 2)
+        si["vs_panel"] = {
+            "cp_rmse_vs_panel": round(rmse_vs_p, 4),
+            "swap_CD_counts_delta": swap_dcd,
+        }
+        payload["mode_outputs"]["fast"] = fast_bundle
         payload["available_head_inputs"].append("fast")
     except Exception as exc:
         si["pair_error"] = str(exc)
 
 
+def _solve_free_w1_strands(st, xyz, faces, mesh, ci):
+    cfg = load_dpanel_solver_config()
+    _, labels = smooth_patches(xyz, faces)
+    model = build_panel_mesh(
+        xyz, faces,
+        ref_area=mesh["reference_area"],
+        ref_chord=mesh["reference_chord"],
+        ref_point=tuple(mesh["reference_point"]),
+        component_id=labels,
+        solver_config=cfg,
+    )
+    if not model.half_model or not model.groups:
+        raise ValueError("未识别到有效半模升力面")
+    a = float(ci["alpha_deg"])
+    device = _preview_device_str()
+    ci["solve_device"] = device
+    ci["panel_mach"] = 0.0
+    final_model, state, geom, outlet = solve_exact_panel_outlet(
+        model, a, mach=0.0, wake_mode="free_filament", near_wake_mode="w1_strands",
+        compute_l2_diagnostics=False,
+        solver_config=cfg, dtype=torch.float32, assembly_device=device, solve_device=device,
+    )
+    ok, status, _ = panel_state_acceptance(state, "free_filament")
+    overlay = extract_wake_display_overlay(final_model, is_fixed=False)
+    return geom, outlet, state, ok, status, overlay
+
+
 @torch.no_grad()
-def evaluate(payload, native, st, heads, proxies, t0):
+def evaluate(payload, native, st, heads, proxies, t0, *, track: str = "track1"):
+    from tools.web.solve_runner import _format_group_rows, _format_history_row
+
     ci = payload["case_info"]
     xyz, faces, cp, cf = native
+    eff_track = "track2" if str(track or "track1").strip().lower() == "track2" else "track1"
+    payload["active_track"] = eff_track
+    payload["available_tracks"] = ["track1", "track2"]
     ci["interpolated_cp"] = ci["dataset"] in ("optiwing3d", "mf_vortexnet")
-    ci.update(preview_only=False, live_fixed=True, wake_mode="fixed", has_surface_cf=cf is not None,
+    ci.update(preview_only=False, live_fixed=(eff_track == "track1"),
+              wake_mode=("free_filament" if eff_track == "track2" else "fixed"),
+              has_surface_cf=cf is not None,
               free_wake_status="not_solved", has_surrogate=False, cache_hit=False)
     payload.update(model_info={}, surrogate_info={}, available_head_inputs=[], mode_outputs={})
     payload["loads"] = dict(panel_inviscid=None, panel_baseline=None, rans_head=None,
@@ -188,6 +237,45 @@ def evaluate(payload, native, st, heads, proxies, t0):
     payload["fields"]["cp"] = None
     if cf is not None:
         payload["fields"]["cf_true"] = round_list(np.linalg.norm(cf, axis=-1), 6)
+    if eff_track == "track2":
+        try:
+            geom, outlet, state, ok, status, overlay = _solve_free_w1_strands(st, xyz, faces, payload["mesh"], ci)
+        except Exception as exc:
+            ci["solve_error"] = str(exc)
+        else:
+            payload["mesh"]["wake_vertices"] = overlay["wake_vertices"]
+            payload["mesh"]["wake_faces"] = overlay["wake_faces"]
+            payload["mesh"]["wake_strands"] = overlay.get("wake_strands") or []
+            payload["mesh"]["soft_wake"] = overlay.get("soft_wake") or []
+            payload["mesh"]["trailing_edges"] = overlay["trailing_edges"]
+            cp_arr = outlet.cp[0].detach().cpu().numpy()
+            ci.update(
+                free_wake_status=str(status),
+                converged=bool(ok),
+                near_wake_mode="w1_strands",
+                wake_groups=int(overlay["wake_groups"]),
+                wake_panels=int(len(overlay["wake_faces"])),
+                wake_strands_count=int(len(overlay.get("wake_strands") or [])),
+            )
+            payload["fields"]["cp"] = round_list(cp_arr, 5)
+            payload["loads"]["panel_inviscid"] = dict(
+                CL=float(state["CL"]),
+                CD=float(state.get("CD_pressure", 0.0)),
+                CM_y=float(state.get("CM_y", 0.0)),
+            )
+            payload["converged"] = bool(ok)
+            payload["status"] = str(status)
+            payload["iterations"] = int(state.get("free_wake_iterations", 0))
+            payload["history"] = [_format_history_row(r) for r in (state.get("history") or [])]
+            payload["group_rows"] = _format_group_rows(state)
+            payload["balance_diagnostics"] = state.get("balance_diagnostics")
+            payload["physical_equilibrium"] = state.get("physical_equilibrium")
+            if cp is not None:
+                payload["metrics"]["cp_rmse_panel"] = float(np.sqrt(np.average(
+                    (cp_arr - cp) ** 2, weights=geom.areas[0].detach().cpu().numpy())))
+        payload["elapsed_seconds"] = round(time.perf_counter() - t0, 3)
+        return payload
+
     try:
         (geom, outlet, loads, cdi, overlay), cached = _solve(st, xyz, faces, payload["mesh"], ci)
     except Exception as exc:
@@ -195,6 +283,7 @@ def evaluate(payload, native, st, heads, proxies, t0):
     else:
         payload["mesh"]["wake_vertices"] = overlay["wake_vertices"]
         payload["mesh"]["wake_faces"] = overlay["wake_faces"]
+        payload["mesh"]["wake_strands"] = overlay.get("wake_strands") or []
         payload["mesh"]["soft_wake"] = overlay.get("soft_wake") or []
         payload["mesh"]["trailing_edges"] = overlay["trailing_edges"]
         ci.update(

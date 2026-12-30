@@ -246,6 +246,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, dict(coordinates=data.get("coordinates") or [],
                                  faces=data.get("faces") or [],
                                  wake_faces=data.get("wake_faces") or [],
+                                 wake_strands=data.get("wake_strands") or [],
                                  wake_panels=len(data.get("wake_faces") or []),
                                  trailing_edges=data.get("trailing_edges") or [],
                                  mirror=data.get("mirror", True),

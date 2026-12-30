@@ -92,8 +92,8 @@
         <button id="loadBenchmark" class="primary" disabled>加载</button>
       </div>
       <div class="row track-switch-row" id="trackSwitchRow" hidden>
-        <button id="btnTrack1" type="button" class="track-btn">Track 1 · 固定尾迹 (+RANS头)</button>
-        <button id="btnTrack2" type="button" class="track-btn">Track 2 · 高级白盒自由尾迹</button>
+        <button id="btnTrack1" type="button" class="track-btn">Track 1 · 固定尾迹 (+代理/RANS头)</button>
+        <button id="btnTrack2" type="button" class="track-btn">Track 2 · 自由尾迹 (W1领口+涡丝+Uhlman)</button>
       </div>
       <div class="row" id="caseActions" hidden>
         <button id="resampleDataset" type="button" class="primary" hidden>随机挑几何</button>
@@ -148,7 +148,14 @@
           <span class="size-legend muted">screen 粗(6×10 / 0.55m) · design 中(9×16 / 0.35m) · check 细(12×22 / 0.22m)</span>
         </label>
         <label>尾迹
-          <select id="wake"><option value="fixed">Track 1 · 固定尾迹</option><option value="free_filament">Track 2 · 高级白盒自由尾迹（涡线）</option><option value="free">Track 2 · 自由尾迹（面元片）</option></select>
+          <select id="wake"><option value="fixed">Track 1 · 固定尾迹</option><option value="free_filament">Track 2 · 自由尾迹（涡丝）</option><option value="free">Track 2 · 自由尾迹（面元片）</option></select>
+        </label>
+        <label id="nearWakeModeSetting" class="wide">自由尾迹模型
+          <select id="nearWakeMode">
+            <option value="w1_strands" selected>w1_strands（单排W1领口 + 无网格涡丝 + Uhlman）</option>
+            <option value="full_sheet">full_sheet（传统全连接涡格片）</option>
+            <option value="obstacle_adaptive">obstacle_adaptive（自适应局部切分）</option>
+          </select>
         </label>
         <label id="machSetting" class="wide">马赫数 M（固定尾迹 0–0.7 · Prandtl-Glauert/Gothert）<input id="mach" type="number" min="0" max="0.7" step="0.05" value="0"></label>
         <div class="wide muted" id="route"></div>

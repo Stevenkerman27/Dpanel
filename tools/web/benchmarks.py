@@ -1702,30 +1702,31 @@ _RANS_TAG_CACHE: dict[str, tuple[tuple, str]] = {}
 
 
 def _fast_rans_checkpoint_tag(models_root: Path | None = None) -> str:
-    """Resolve latest RANS head tag without importing torch into the HTTP server."""
+    """Resolve latest compatible RANS+surrogate tag without importing torch into the HTTP server."""
     import subprocess
     import sys
 
-    root = (ROOT / "models" / "rans_head") if models_root is None else Path(models_root)
-    if not root.is_dir():
-        return "none"
+    rans_root = (ROOT / "models" / "rans_head") if models_root is None else Path(models_root)
+    surr_root = ROOT / "models" / "panel_surrogate"
     sig = tuple(
         sorted(
-            (str(p.relative_to(root)), st.st_mtime_ns, st.st_size)
-            for p in root.rglob("best.pt")
+            (str(p.relative_to(ROOT)), st.st_mtime_ns, st.st_size)
+            for mr in (rans_root, surr_root)
+            if mr.is_dir()
+            for p in mr.rglob("best.pt")
             if (st := p.stat()) is not None
         )
     )
     if not sig:
         return "none"
-    cache_key = str(root.resolve())
+    cache_key = str(rans_root.resolve()) + "|" + str(surr_root.resolve())
     cached = _RANS_TAG_CACHE.get(cache_key)
     if cached is not None and cached[0] == sig:
         return cached[1]
     script = (
         "from pathlib import Path; "
-        "from tools.neural.sample_dataset_case import latest_rans_checkpoint_tag; "
-        f"print(latest_rans_checkpoint_tag(Path({str(root)!r})))"
+        "from tools.neural.sample_dataset_case import latest_neural_checkpoint_tags; "
+        f"print(latest_neural_checkpoint_tags(Path({str(rans_root)!r}), Path({str(surr_root)!r})))"
     )
     tag = "none"
     try:
@@ -1769,7 +1770,8 @@ def _solve_benchmark_track_live(
     solver_fp = scfg.fingerprint()
     has_disks = bool(meta.get("default_disks"))
     ckpt_tag = _fast_rans_checkpoint_tag() if (track == "track1" and not has_disks) else "none"
-    cache_path = TRACK_CACHE_DIR / f"{bench_id}_{track}_{solver_fp}_{ckpt_tag}.json"
+    track_tag = "track2_w1s" if track == "track2" else "track1"
+    cache_path = TRACK_CACHE_DIR / f"{bench_id}_{track_tag}_{solver_fp}_{ckpt_tag}.json"
     if cache_path.is_file():
         return json.loads(cache_path.read_text(encoding="utf-8"))
 
@@ -1844,8 +1846,9 @@ def load_benchmark_record(bench_id: str, *, track: str | None = None) -> tuple[M
     result["active_track"] = eff_track
     result["solver_fingerprint"] = scfg.fingerprint()
 
-    if track is not None:
-        need_live = (eff_track != default_track) or (
+    want_live = (track is not None) or (canon_id.startswith("design_") and not meta.get("default_disks"))
+    if want_live:
+        need_live = (eff_track != default_track) or (eff_track == "track2") or (
             eff_track == "track1" and not meta.get("default_disks") and _fast_rans_checkpoint_tag() != "none"
         )
         if need_live:
@@ -1854,6 +1857,7 @@ def load_benchmark_record(bench_id: str, *, track: str | None = None) -> tuple[M
             live = _solve_benchmark_track_live(bench_id, mesh, meta, eff_track, alpha_deg=alpha_val, mach=mach_val)
             result["mode"] = "fixed" if eff_track == "track1" else "free"
             result["wake_method"] = None if eff_track == "track1" else "filament"
+            result["near_wake_mode"] = live.get("near_wake_mode")
             result["field"] = live["field"]
             result["CL"] = live["CL"]
             result["CL_gamma"] = live.get("CL_gamma")
@@ -1872,10 +1876,14 @@ def load_benchmark_record(bench_id: str, *, track: str | None = None) -> tuple[M
             result["physical_equilibrium"] = live.get("physical_equilibrium")
             if live.get("propulsion") is not None:
                 result["propulsion"] = live["propulsion"]
+            if eff_track == "track1" and live.get("dataset_case"):
+                result["dataset_case"] = live["dataset_case"]
+            else:
+                result.pop("dataset_case", None)
             if live.get("rans_pred"):
                 result["rans_head"] = live["rans_pred"]
                 logs.append(
-                    f"[Track 1 RANS 头] ckpt={live['rans_pred']['ckpt_name']} "
+                    f"[Track 1 代理/RANS 头] ckpt={live['rans_pred']['ckpt_name']} "
                     f"({live['rans_pred'].get('feature_version')}), "
                     f"CL={live['rans_pred']['loads_head']['CL']:.4f}, "
                     f"CD={live['rans_pred']['loads_head']['CD']*1e4:.1f} cts"
