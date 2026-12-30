@@ -2132,6 +2132,7 @@ def _mesh_canonical_skin(
         reverse = volumes[labels] < 0
         f[reverse] = f[reverse][:, [0, 2, 1]]
         x_u, f = canonical_skin(x_u, f)
+        signature, labels, _ = topology(x_u, f)
 
     del min_half_thickness_ratio
     eff_turn = float(cfg.curvature_turn_deg if curvature_turn_deg is None else curvature_turn_deg)

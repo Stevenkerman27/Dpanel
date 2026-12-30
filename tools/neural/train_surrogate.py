@@ -456,7 +456,7 @@ def verify_dual_mode_swap(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Route D1 panel surrogate F_hat_p.")
     parser.add_argument("--unified-manifest", type=str, default="", help="Unified 5-fold RANS manifest JSON (preferred)")
-    parser.add_argument("--cv-mode", choices=("five_fold", "one_fold_overfit"), default="five_fold")
+    parser.add_argument("--cv-mode", choices=("five_fold", "one_fold_split", "one_fold_overfit"), default="five_fold")
     parser.add_argument("--fold", type=int, choices=range(5), default=0)
     parser.add_argument("--analysis-only-dataset", type=str, default="", help="Explicit single-dataset diagnostic filter")
     parser.add_argument("--allow-legacy-single-dataset", action="store_true", help="Allow legacy --precomputed/--dataset-manifest")

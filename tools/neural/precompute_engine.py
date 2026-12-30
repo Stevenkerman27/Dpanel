@@ -520,9 +520,23 @@ def precompute_cases(
     mesh_sha_cache: dict[str, tuple] = {}
     mesh_rejections: dict[str, str] = {}
     op_cache_by_geom: OrderedDict[str, OrderedDict[tuple, object]] = OrderedDict()
+    adj_op_cache_by_geom: OrderedDict[str, dict] = OrderedDict()
 
     def _geom_key(spec: AeroCaseSpec) -> str:
         return f"{spec.geom_name}|{spec.ref_area!r}|{spec.ref_chord!r}|{spec.ref_point}|{spec.symmetry}|{id(spec.mesh_loader)}"
+
+    def _get_adj_op_cache(spec: AeroCaseSpec) -> dict:
+        key = f"{_geom_key(spec)}|{_effective_panel_mach(spec, eff_wake_mode)!r}"
+        if eff_wake_mode == "fixed" and key not in adj_op_cache_by_geom:
+            adj_op_cache_by_geom.clear()
+        if key in adj_op_cache_by_geom:
+            adj_op_cache_by_geom.move_to_end(key)
+            return adj_op_cache_by_geom[key]
+        inner: dict = {}
+        adj_op_cache_by_geom[key] = inner
+        while len(adj_op_cache_by_geom) > max(1, int(max_op_geoms)):
+            adj_op_cache_by_geom.popitem(last=False)
+        return inner
 
     def _get_op_cache(spec: AeroCaseSpec) -> dict:
         key = _geom_key(spec)
@@ -691,6 +705,7 @@ def precompute_cases(
                         solve_device="auto",
                         forward_state=st_bf,
                         solver_config=scfg,
+                        operator_cache=_get_adj_op_cache(spec),
                     )
                     if bool(torch.isfinite(g_xyz.float()).all()):
                         if tuple(g_xyz.shape) != (3, len(rec["xyz"]), 3):
@@ -937,6 +952,7 @@ def precompute_cases(
                         solve_device="auto",
                         forward_state=st,
                         solver_config=scfg,
+                        operator_cache=_get_adj_op_cache(c),
                     )
                     vjp_s = time.perf_counter() - t_vjp
                     if bool(torch.isfinite(g_xyz.float()).all()):

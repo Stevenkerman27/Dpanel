@@ -125,7 +125,7 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
     if len(f_raw) > max(10 * goal, 26000):
         import fast_simplification as fs
 
-        def _try_accept_coarse(cx_in, cf_in, vol_tol: float, max_faces: int = 42000) -> bool:
+        def _try_accept_coarse(cx_in, cf_in, vol_tol: float, max_faces: int = 45000) -> bool:
             if len(cf_in) > max_faces:
                 return False
             cx_c = np.asarray(cx_in, dtype=np.float64) * 0.1
@@ -133,13 +133,38 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
             try:
                 cx_c, cf_c = _finish_half(cx_c, cf_c, h_est)
                 csig, _, coh = topology(cx_c, cf_c)
+                if csig != signature or not coh:
+                    return False
                 _, cvol = _measures(cx_c, cf_c)
-                if (
-                    csig == signature
-                    and coh
-                    and abs(float(cvol.sum()) / v0_sum - 1.0) <= vol_tol
-                    and len(detect_self_intersecting_faces(cx_c, cf_c)) == 0
-                ):
+                if abs(float(cvol.sum()) / v0_sum - 1.0) > vol_tol:
+                    return False
+                si_c = detect_self_intersecting_faces(cx_c, cf_c)
+                if 0 < len(si_c) <= 24:
+                    y0_m = cx_c[:, 1] <= 1e-8 * h_est
+                    cx_u = cx_c.copy()
+                    for _ in range(6):
+                        fn_c = np.cross(cx_u[cf_c[:, 1]] - cx_u[cf_c[:, 0]], cx_u[cf_c[:, 2]] - cx_u[cf_c[:, 0]])
+                        vn_c = np.zeros_like(cx_u)
+                        np.add.at(vn_c, cf_c[:, 0], fn_c)
+                        np.add.at(vn_c, cf_c[:, 1], fn_c)
+                        np.add.at(vn_c, cf_c[:, 2], fn_c)
+                        vn_c[y0_m, 1] = 0.0
+                        vn_c /= np.maximum(np.linalg.norm(vn_c, axis=1, keepdims=True), 1e-30)
+                        v_si = np.unique(cf_c[si_c].ravel())
+                        cx_u[v_si] += (0.015 * h_est) * vn_c[v_si]
+                        cx_u[~y0_m, 1] = np.maximum(cx_u[~y0_m, 1], 1e-7 * h_est)
+                        cx_u[y0_m, 1] = 0.0
+                        si_c = detect_self_intersecting_faces(cx_u, cf_c)
+                        if len(si_c) == 0:
+                            break
+                    if len(si_c) == 0:
+                        _, cvol_u = _measures(cx_u, cf_c)
+                        csig_u, _, coh_u = topology(cx_u, cf_c)
+                        if csig_u == signature and coh_u and abs(float(cvol_u.sum()) / v0_sum - 1.0) <= vol_tol:
+                            cx_c = cx_u
+                        else:
+                            return False
+                if len(si_c) == 0:
                     nonlocal xw, fw, reduction
                     xw, fw = cx_c, cf_c
                     return True
@@ -151,7 +176,7 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
         # fall back to raw 'direct' or 98k-face Gmsh meshing. Final mesh reprojects onto exact (x_raw, f_raw).
         x10 = x_raw * 10.0
         cx1, cf1 = fs.simplify(x10, f_raw, target_count=ref_target, agg=3)
-        if _try_accept_coarse(cx1, cf1, 0.006, max_faces=32000):
+        if _try_accept_coarse(cx1, cf1, 0.006, max_faces=36000):
             reduction = 'precoarsened'
         else:
             cx2, cf2 = x10, f_raw
@@ -159,15 +184,20 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
                 if len(cf2) <= 26000:
                     break
                 cx2, cf2 = fs.simplify(cx2, cf2, target_count=ref_target, agg=2)
-            if _try_accept_coarse(cx2, cf2, 0.008, max_faces=42000):
+            if _try_accept_coarse(cx2, cf2, 0.008, max_faces=45000):
                 reduction = 'precoarsened_agg2'
             elif len(f_raw) > 48000:
                 cx3, cf3 = x10, f_raw
-                for tgt in (75000, 32000):
+                for tgt in (75000, 48000, 32000, ref_target):
                     if len(cf3) > tgt:
                         cx3, cf3 = fs.simplify(cx3, cf3, target_count=tgt, agg=1)
-                if _try_accept_coarse(cx3, cf3, 0.008, max_faces=48000):
+                if _try_accept_coarse(cx3, cf3, 0.010, max_faces=55000):
                     reduction = 'precoarsened_agg1'
+    if reduction == 'direct' and len(f_raw) > 60000:
+        raise ValueError(
+            f'Pre-coarsening failed on ultra-dense input ({len(f_raw)} faces > 60000 hard limit); '
+            'refusing silent direct Gmsh fallback'
+        )
 
     cav_faces = _fast_cavity_faces(xw, fw)
 
@@ -613,6 +643,43 @@ def _polish_contour_slivers(
             si_cur = detect_self_intersecting_faces(p_u, g)
         if len(si_cur) < len(si_init):
             p = p_u
+            si_rem = si_cur
+        else:
+            si_rem = si_init
+        # Concave-junction fallback: tangential umbrella relaxation + slight inward normal release.
+        if len(si_rem) > 0:
+            p_t = p.copy()
+            e_src = np.concatenate([g[:, 0], g[:, 1], g[:, 1], g[:, 2], g[:, 2], g[:, 0]])
+            e_dst = np.concatenate([g[:, 1], g[:, 0], g[:, 2], g[:, 1], g[:, 0], g[:, 2]])
+            deg = np.bincount(e_src, minlength=len(p_t)).astype(np.float64)
+            deg_safe = np.maximum(deg, 1.0)[:, None]
+            si_t = si_rem
+            best_len = len(si_rem)
+            best_p = None
+            for _it in range(16):
+                if len(si_t) == 0:
+                    break
+                fn = np.cross(p_t[g[:, 1]] - p_t[g[:, 0]], p_t[g[:, 2]] - p_t[g[:, 0]])
+                vn = np.zeros_like(p_t)
+                np.add.at(vn, g[:, 0], fn)
+                np.add.at(vn, g[:, 1], fn)
+                np.add.at(vn, g[:, 2], fn)
+                vn[y0_mask, 1] = 0.0
+                vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-30)
+                p_sum = np.zeros_like(p_t)
+                np.add.at(p_sum, e_src, p_t[e_dst])
+                disp = (p_sum / deg_safe) - p_t
+                disp_tan = disp - np.sum(disp * vn, axis=1, keepdims=True) * vn
+                v_bad = np.unique(g[si_t].ravel())
+                p_t[v_bad] += 0.35 * disp_tan[v_bad] - (0.015 * h) * vn[v_bad]
+                p_t[~y0_mask, 1] = np.maximum(p_t[~y0_mask, 1], 1e-7 * h)
+                p_t[y0_mask, 1] = 0.0
+                si_t = detect_self_intersecting_faces(p_t, g)
+                if len(si_t) < best_len:
+                    best_len = len(si_t)
+                    best_p = p_t.copy()
+            if best_p is not None:
+                p = best_p
 
     def _clean_half(px: np.ndarray, gx: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
         try:
@@ -851,38 +918,50 @@ def remesh_contour_skin(
                     msg_first = ''
                     break
             if msg_first and 'Excessive area or volume change' in msg_first:
-                # O(h^2) chordal sagitta recovery: refine size field proportionally to measured drift, strictly native Gmsh.
+                # Curvature-focused, budget-capped O(h^2) chordal sagitta recovery (strictly native Gmsh).
                 last_r = report.get('trial_last_ratios')
                 v_err = abs(float(last_r[1]) - 1.0) if last_r is not None else 0.04
                 a_err = abs(float(last_r[0]) - 1.0) if last_r is not None else 0.0
+                n_nat_prev = float(report.get('trial_native_faces') or goal)
+                w_curv = np.clip((0.95 * h - size) / max(0.35 * h, 1e-30), 0.0, 1.0)
+
+                def _run_vol_recovery(fac_in: float) -> tuple[str, Exception | None]:
+                    f_curv = min(fac_in, 2.4)
+                    f_flat = min(fac_in, max(1.0, 0.93 * MAX_WALL_FACES / max(n_nat_prev, 1.0)))
+                    cand_size = size / np.sqrt(np.maximum(f_flat + w_curv * np.maximum(f_curv - f_flat, 0.0), 1.0))
+                    eff_g = min(MAX_WALL_FACES, int(round(fac_in * goal)))
+                    try:
+                        nonlocal p, g, stats, ratios
+                        p, g, stats, ratios = _run_gmsh_pass(math.pi, size_field=cand_size, eff_goal=eff_g)
+                        return '', None
+                    except ValueError as v_exc:
+                        v_msg = str(v_exc)
+                        n_over = float(report.get('trial_native_faces') or 0)
+                        if 'Wall face budget missed' in v_msg and n_over > MAX_WALL_FACES:
+                            rescale = math.sqrt(n_over / (0.93 * MAX_WALL_FACES))
+                            try:
+                                p, g, stats, ratios = _run_gmsh_pass(
+                                    math.pi,
+                                    size_field=cand_size * rescale,
+                                    eff_goal=MAX_WALL_FACES,
+                                )
+                                return '', None
+                            except ValueError as r_exc:
+                                return str(r_exc), r_exc
+                        return v_msg, v_exc
+
                 factor = max(1.22, v_err / 0.021, a_err / 0.036)
                 factor = min(factor, float(MAX_WALL_FACES) / max(float(goal), 1.0))
                 if factor > 1.05 and int(round(factor * goal)) <= MAX_WALL_FACES:
-                    try:
-                        p, g, stats, ratios = _run_gmsh_pass(
-                            math.pi,
-                            size_field=size / math.sqrt(factor),
-                            eff_goal=min(MAX_WALL_FACES, int(round(factor * goal))),
-                        )
-                    except ValueError as second_exc:
-                        msg_first = str(second_exc)
-                        first_exc = second_exc
-                        if 'Excessive area or volume change' in msg_first and factor < 3.2:
-                            factor2 = min(factor * 1.45, float(MAX_WALL_FACES) / max(float(goal), 1.0))
-                            if factor2 > factor * 1.05:
-                                try:
-                                    p, g, stats, ratios = _run_gmsh_pass(
-                                        math.pi,
-                                        size_field=size / math.sqrt(factor2),
-                                        eff_goal=min(MAX_WALL_FACES, int(round(factor2 * goal))),
-                                    )
-                                except ValueError as third_exc:
-                                    msg_first = str(third_exc)
-                                    first_exc = third_exc
-                                else:
-                                    msg_first = ''
-                    else:
-                        msg_first = ''
+                    msg_first, exc_try = _run_vol_recovery(factor)
+                    if exc_try is not None:
+                        first_exc = exc_try
+                    if msg_first and 'Excessive area or volume change' in msg_first and factor < 3.2:
+                        factor2 = min(factor * 1.45, float(MAX_WALL_FACES) / max(float(goal), 1.0))
+                        if factor2 > factor * 1.05:
+                            msg_first, exc_try2 = _run_vol_recovery(factor2)
+                            if exc_try2 is not None:
+                                first_exc = exc_try2
             if msg_first:
                 raise first_exc
     except Exception as exc:

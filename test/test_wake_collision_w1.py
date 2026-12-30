@@ -482,3 +482,26 @@ def test_podded_annular_nacelle_periodic_ring_wake():
         )
 
 
+def test_w1_multi_alpha_adjoint_cache_bit_identical():
+    """Shared static_adjoint_cache must hit across alphas and match uncached VJPs to < 1e-13."""
+    xyz_full, faces_full = _closed_tandem_full(dz_rear=0.0)
+    hx, hf = _half_from_full(xyz_full, faces_full)
+    m_half = build_panel_mesh(hx, hf, ref_area=4.4, ref_chord=1.0, wake_panels=5, wake_collision_mode="soft_core_w1")
+    assert get_w1_partition(m_half) is not None
+
+    op_cache = {}
+    for idx, alpha in enumerate((0.0, 3.0, 6.0)):
+        _, st_fwd, _, _ = solve_exact_panel_outlet(m_half, alpha, mach=0.35, wake_mode="fixed")
+        loads_c, grads_c, _ = compute_exact_panel_load_gradients(
+            m_half, alpha, mach=0.35, wake_mode="fixed", forward_state=st_fwd, operator_cache=op_cache,
+        )
+        loads_u, grads_u, _ = compute_exact_panel_load_gradients(
+            m_half, alpha, mach=0.35, wake_mode="fixed", forward_state=st_fwd, operator_cache=None,
+        )
+        assert float((loads_c - loads_u).abs().max()) < 1e-13, f"loads mismatch at alpha={alpha}"
+        assert float((grads_c - grads_u).abs().max()) < 1e-13, f"grads mismatch at alpha={alpha}"
+        assert op_cache.get("__static_adjoint_hits__", 0) == idx, (
+            f"Expected {idx} cache hits after alpha={alpha}, got {op_cache.get('__static_adjoint_hits__', 0)}"
+        )
+
+

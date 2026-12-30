@@ -500,7 +500,10 @@ def _work_device(meta, xyz):
     return torch.device(solve_dev)
 
 
-def _assemble_whitened_system(meta, xg, wg, disk_g, work_dev, *, save_weak=None, saved_weak=None):
+def _assemble_whitened_system(
+    meta, xg, wg, disk_g, work_dev, *,
+    save_weak=None, saved_weak=None, return_whitening_factors: bool = False,
+):
     """Shared Galerkin + disk coupling + Cholesky whitening for implicit adjoint forward/backward."""
     wing = meta["wing"]
     alpha_deg = float(meta["alpha_deg"])
@@ -536,6 +539,8 @@ def _assemble_whitened_system(meta, xg, wg, disk_g, work_dev, *, save_weak=None,
         model, xg, B.shape[1], meta["pressure_recovery"],
         velocity_bias=vel_bias, dcp0_diff=dcp0_diff, length_scale=L_ref,
         w1_v_tan_full=mesh.get("w1_v_tan_full"))
+    if return_whitening_factors:
+        return base, mesh, A, W, angle, B, rhs, pressure, v_disk_tan, dcp0_face, L, b
     return base, mesh, A, W, angle, B, rhs, pressure, v_disk_tan, dcp0_face
 
 
@@ -612,12 +617,99 @@ class _FixedWakeImplicit(torch.autograd.Function):
         area_w = reference_area.detach().to(device=work_dev)
         disk_w = tuple(t.detach().to(device=work_dev) for t in disk_tensors)
         saved_weak = []
+        static_cache = meta.get("static_adjoint_cache")
+        use_static_cache = (static_cache is not None) and (not disk_w) and (recompute is None)
         with torch.no_grad():
-            base, mesh, A, W, angle, B, rhs, pressure, v_disk_tan, dcp0_face = _assemble_whitened_system(
-                meta, xyz_w, wake_w, disk_w, work_dev,
-                save_weak=saved_weak if recompute is None else None)
-            J = torch.as_tensor(base["J"], dtype=xyz_w.dtype, device=work_dev)
-            reduction = _feasible_basis(base, J, work_dev) if "even_basis" in base else None
+            cache_hit = False
+            if use_static_cache:
+                half_tests = bool(getattr(wing, "half_model", False) and wing.symmetry)
+                dof_face_t = torch.as_tensor(wing.dof_face, dtype=torch.long, device=work_dev)
+                from .p1_wake_collision_w1 import get_w1_partition
+                w1_p = get_w1_partition(wing)
+                w1_key = None if w1_p is None else (
+                    w1_p.clean_wake_mask.tobytes(),
+                    w1_p.soft_wake_mask.tobytes(),
+                    w1_p.w_hit.tobytes(),
+                    int(w1_p.n_soft_faces),
+                    int(w1_p.n_pot_strips),
+                )
+                scalar_key = (
+                    str(work_dev),
+                    str(meta["assembly_device"]),
+                    str(meta["pressure_recovery"]),
+                    float(_length_scale(wing)),
+                    int(wing.ndof_mu),
+                    int(len(wing.faces)),
+                    half_tests,
+                    w1_key,
+                )
+                entry = static_cache.get("__static_adjoint__")
+                if (
+                    entry is not None
+                    and entry["scalar_key"] == scalar_key
+                    and entry["xyz_w"].shape == xyz_w.shape
+                    and entry["xyz_w"].dtype == xyz_w.dtype
+                    and entry["xyz_w"].device == xyz_w.device
+                    and entry["wake_w"].shape == wake_w.shape
+                    and entry["wake_w"].dtype == wake_w.dtype
+                    and entry["wake_w"].device == wake_w.device
+                    and entry["dof_face"].shape == dof_face_t.shape
+                    and torch.equal(entry["xyz_w"], xyz_w)
+                    and torch.equal(entry["wake_w"], wake_w)
+                    and torch.equal(entry["dof_face"], dof_face_t)
+                ):
+                    saved_weak = list(entry["saved_weak"])
+                    base = entry["base"]
+                    mesh = entry["mesh"]
+                    A = entry["A"]
+                    W = entry["W"]
+                    B = entry["B"]
+                    pressure = entry["pressure"]
+                    J = entry["J"]
+                    reduction = entry["reduction_full"]
+                    L_chol = entry["L_chol"]
+                    b_mat = entry["b_mat"]
+                    L_ref_c = _length_scale(wing)
+                    inv_L2_c = 1.0 / (L_ref_c * L_ref_c)
+                    angle = torch.tensor(float(meta["alpha_deg"]) * np.pi / 180., dtype=xyz_w.dtype, device=work_dev)
+                    U = torch.stack((torch.cos(angle), torch.zeros_like(angle), torch.sin(angle)))
+                    rhs = torch.linalg.solve_triangular(L_chol, (b_mat @ U)[:, None], upper=False)[:, 0] * inv_L2_c
+                    v_disk_tan = None
+                    dcp0_face = None
+                    cache_hit = True
+                    static_cache["__static_adjoint_hits__"] = int(static_cache.get("__static_adjoint_hits__", 0)) + 1
+            if not cache_hit:
+                if use_static_cache:
+                    (base, mesh, A, W, angle, B, rhs, pressure,
+                     v_disk_tan, dcp0_face, L_chol, b_mat) = _assemble_whitened_system(
+                        meta, xyz_w, wake_w, disk_w, work_dev,
+                        save_weak=saved_weak if recompute is None else None,
+                        return_whitening_factors=True)
+                    J = torch.as_tensor(base["J"], dtype=xyz_w.dtype, device=work_dev)
+                    reduction = _feasible_basis(base, J, work_dev) if "even_basis" in base else None
+                    static_cache["__static_adjoint__"] = {
+                        "scalar_key": scalar_key,
+                        "xyz_w": xyz_w.detach().clone(),
+                        "wake_w": wake_w.detach().clone(),
+                        "dof_face": dof_face_t.detach().clone(),
+                        "saved_weak": tuple(t.detach() for t in saved_weak),
+                        "base": base,
+                        "mesh": mesh,
+                        "A": A,
+                        "W": W,
+                        "B": B,
+                        "pressure": pressure,
+                        "J": J,
+                        "reduction_full": reduction,
+                        "L_chol": L_chol,
+                        "b_mat": b_mat,
+                    }
+                else:
+                    base, mesh, A, W, angle, B, rhs, pressure, v_disk_tan, dcp0_face = _assemble_whitened_system(
+                        meta, xyz_w, wake_w, disk_w, work_dev,
+                        save_weak=saved_weak if recompute is None else None)
+                    J = torch.as_tensor(base["J"], dtype=xyz_w.dtype, device=work_dev)
+                    reduction = _feasible_basis(base, J, work_dev) if "even_basis" in base else None
             start = None
             init_state_raw = meta.get("initial_state")
             if init_state_raw is not None:
@@ -1256,7 +1348,8 @@ def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
                         pressure_recovery="area", assembly_device=None, capture_cp=False,
                         include_state=False, solve_device=None,
                         disks=(), disk_params=None, disk_inflows=None,
-                        initial_state=None, capture_adjoint_ctx=False):
+                        initial_state=None, capture_adjoint_ctx=False,
+                        static_adjoint_cache=None):
     """Kutta-closed coefficients and the implicit gradient, at the cost of one assembly.
 
     kutta=None takes the production closure (PRODUCTION_KUTTA); pass
@@ -1319,6 +1412,7 @@ def fixed_wake_geometry(wing, xyz, wake, reference_area, alpha_deg, max_nfev,
                 solve_device=solve_device,
                 capture_cp=bool(capture_cp), include_state=include_state,
                 capture_adjoint_ctx=bool(capture_adjoint_ctx),
+                static_adjoint_cache=static_adjoint_cache,
                 disks=disk_tuple, disk_param_keys=tuple(disk_param_keys),
                 disk_inflows=inflows_t, initial_state=initial_state)
     if kutta == "potential_jump":

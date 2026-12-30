@@ -655,13 +655,14 @@ def load_unified_cv_records(
 
     Modes:
       - ``"five_fold"``: ``train = union(fold_j for j != fold)``, ``val = fold_k``.
+      - ``"one_fold_split"``: deterministic 80/20 geometry-entity split per dataset inside ``fold_k`` (zero leakage).
       - ``"one_fold_overfit"``: ``train = val = fold_k`` (capacity / sanity check on 1/5 multi-dataset slice).
 
     Each fold must contain all sources assigned to it. Older manifests without
     per-fold plans require all sources in both train and validation.
     """
-    if cv_mode not in ("five_fold", "one_fold_overfit"):
-        raise ValueError(f"Unsupported cv_mode {cv_mode!r}; expected 'five_fold' or 'one_fold_overfit'")
+    if cv_mode not in ("five_fold", "one_fold_split", "one_fold_overfit"):
+        raise ValueError(f"Unsupported cv_mode {cv_mode!r}; expected 'five_fold', 'one_fold_split', or 'one_fold_overfit'")
     mp = Path(manifest_path)
     manifest_sha = file_sha256(mp)
     manifest = json.loads(mp.read_text(encoding="utf-8"))
@@ -725,6 +726,34 @@ def load_unified_cv_records(
         train_recs = fold_recs
         val_recs = fold_recs
         load_stats[f"fold_{f_idx}"] = fold_st
+    elif cv_mode == "one_fold_split":
+        fold_recs, fold_st = _load_one_fold(f_idx)
+        load_stats[f"fold_{f_idx}"] = fold_st
+        by_ds_ent: dict[str, dict[str, list[dict]]] = {}
+        for r in fold_recs:
+            ds_name = str(r.get("dataset", ""))
+            ent_name = str(r.get("geometry_entity") or r.get("geom_name", ""))
+            by_ds_ent.setdefault(ds_name, {}).setdefault(ent_name, []).append(r)
+        train_recs = []
+        val_recs = []
+        for ds_name in sorted(by_ds_ent):
+            ent_map = by_ds_ent[ds_name]
+            ents = sorted(
+                ent_map.keys(),
+                key=lambda e: hashlib.sha256(f"one_fold_split:f{f_idx}:{ds_name}:{e}".encode("utf-8")).hexdigest(),
+            )
+            if len(ents) >= 2:
+                n_val = max(1, int(round(0.20 * len(ents))))
+                n_val = min(n_val, len(ents) - 1)
+                val_ents = set(ents[:n_val])
+            else:
+                val_ents = set()
+            for e in ents:
+                if e in val_ents:
+                    val_recs.extend(ent_map[e])
+                else:
+                    train_recs.extend(ent_map[e])
+        _check_geometry_entity_isolation(train_recs, val_recs, [])
     else:
         train_recs = []
         val_recs = []

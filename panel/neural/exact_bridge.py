@@ -634,6 +634,7 @@ def differentiable_exact_panel_outlet(
     component_id: np.ndarray | torch.Tensor | None = None,
     solver_config: DPanelSolverConfig | None = None,
     capture_adjoint_ctx: bool = False,
+    operator_cache: dict | None = None,
 ) -> tuple[SurfaceGeometry, PanelOutlet, dict]:
     """Differentiable Exact-Mode bridge ``xyz [V, 3] -> (SurfaceGeometry, PanelOutlet, info)``.
 
@@ -769,6 +770,7 @@ def differentiable_exact_panel_outlet(
         disks=disks,
         disk_inflows=inflows,
         capture_adjoint_ctx=bool(capture_adjoint_ctx),
+        static_adjoint_cache=operator_cache,
     )
     state_phys = out_vec[2:]  # [mu; gamma] with exact implicit adjoint
 
@@ -850,6 +852,7 @@ def compute_exact_panel_load_gradients(
     forward_state: dict | None = None,
     component_id: np.ndarray | torch.Tensor | None = None,
     solver_config: DPanelSolverConfig | None = None,
+    operator_cache: dict | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, dict]:
     """Compute exact frozen-wake DPanel geometry gradients ``d(CL, CDp, CMy)/dxyz``.
 
@@ -889,7 +892,7 @@ def compute_exact_panel_load_gradients(
                 model, xyz_in, alpha_deg, mach=m_val, wake_mode=wake_mode,
                 max_nfev=eff_max_nfev, assembly_device=assembly_device,
                 solve_device=eff_solve_dev, forward_state=forward_state,
-                component_id=component_id, solver_config=scfg)
+                component_id=component_id, solver_config=scfg, operator_cache=operator_cache)
             loads = integrate_surface_loads(outlet.cp, torch.zeros_like(outlet.u_e), geom, alpha_deg)["loads"][0]
             reference = loads.new_tensor([forward_state[k] for k in ("CL", "CD_pressure", "CM_y")])
             if not torch.allclose(loads.detach(), reference, atol=1e-5, rtol=1e-4):
@@ -912,6 +915,7 @@ def compute_exact_panel_load_gradients(
             component_id=component_id,
             solver_config=scfg,
             capture_adjoint_ctx=True,
+            operator_cache=operator_cache,
         )
     adj_ctx = info.pop("_adjoint_ctx")
     model_g = adj_ctx["meta"]["wing"]
