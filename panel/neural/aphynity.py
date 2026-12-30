@@ -7,6 +7,7 @@ from torch.nn import functional as F
 
 from .backbones import AphynityCorrectionNet, PanelSurrogateNet
 from .features import (
+    DerivedPanelFeatures,
     PanelOutlet,
     SurfaceGeometry,
     _gather_neighbors,
@@ -257,38 +258,43 @@ class HybridAeroModel(nn.Module):
         reynolds: float | torch.Tensor,
         *,
         panel_outlet: PanelOutlet | None = None,
+        precomputed_derived: DerivedPanelFeatures | None = None,
         symmetry_factor: float | torch.Tensor | None = None,
         return_balance: bool = False,
     ) -> dict[str, object]:
         surrogate_balance = None
         fv = self.feature_version
-        geom_feat, global_cond, s_tilde, re_x, st_reuse = build_geometry_features(
-            geom, alpha_deg, mach, reynolds, feature_version=fv, return_section_stats=True
-        )
-        precomputed_geom = (geom_feat, global_cond, s_tilde, re_x)
-        if panel_outlet is None:
-            if self.panel_surrogate is None:
-                raise ValueError("Fast Mode requires panel_surrogate, or supply exact panel_outlet")
-            mode = "fast"
-            surr_fv = str(getattr(self.panel_surrogate, "feature_version", fv)).lower()
-            surr_pre = precomputed_geom if surr_fv == fv else None
-            if return_balance:
-                panel_outlet, surrogate_balance = self.panel_surrogate(
-                    geom, alpha_deg, mach, precomputed_geom=surr_pre, return_balance=True
-                )
-            else:
-                panel_outlet = self.panel_surrogate(
-                    geom, alpha_deg, mach, precomputed_geom=surr_pre, return_balance=False
-                )
-        else:
+        if panel_outlet is not None and precomputed_derived is not None:
             mode = "exact"
+            derived = precomputed_derived
+        else:
+            geom_feat, global_cond, s_tilde, re_x, st_reuse = build_geometry_features(
+                geom, alpha_deg, mach, reynolds, feature_version=fv, return_section_stats=True
+            )
+            precomputed_geom = (geom_feat, global_cond, s_tilde, re_x)
+            if panel_outlet is None:
+                if self.panel_surrogate is None:
+                    raise ValueError("Fast Mode requires panel_surrogate, or supply exact panel_outlet")
+                mode = "fast"
+                surr_fv = str(getattr(self.panel_surrogate, "feature_version", fv)).lower()
+                surr_pre = precomputed_geom if surr_fv == fv else None
+                if return_balance:
+                    panel_outlet, surrogate_balance = self.panel_surrogate(
+                        geom, alpha_deg, mach, precomputed_geom=surr_pre, return_balance=True
+                    )
+                else:
+                    panel_outlet = self.panel_surrogate(
+                        geom, alpha_deg, mach, precomputed_geom=surr_pre, return_balance=False
+                    )
+            else:
+                mode = "exact"
 
-        derived = build_derived_features(
-            geom, panel_outlet, alpha_deg, mach, reynolds,
-            precomputed_geom=precomputed_geom,
-            section_stats=st_reuse,
-            feature_version=fv,
-        )
+            derived = build_derived_features(
+                geom, panel_outlet, alpha_deg, mach, reynolds,
+                precomputed_geom=precomputed_geom,
+                section_stats=st_reuse,
+                feature_version=fv,
+            )
         if return_balance:
             delta_cp, delta_cf, corr_balance = self.correction_head(geom, derived, return_balance=True)
         else:

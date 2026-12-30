@@ -98,8 +98,12 @@ def _fit_normalizers_and_trust(
     for raw in train_loader:
         b = _to_device(raw, device)
         bsz = int(b["alpha_deg"].shape[0])
-        d = build_derived_features(
-            b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
+        d = (
+            b["derived"]
+            if b.get("derived") is not None
+            else build_derived_features(
+                b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version=fv
+            )
         )
         valid = b["geom"].valid
         cond_exp = d.global_cond[:, None, :].expand(-1, d.geom_features.shape[1], -1)
@@ -256,6 +260,14 @@ def main() -> None:
         train_recs, integral_only_geoms=int_geoms, taps_only_geoms=tap_geoms, seed=args.seed
     )
     val_ds = PrecomputedAeroDataset(val_recs, seed=args.seed + 2)
+    test_ds = PrecomputedAeroDataset(test_recs, seed=args.seed + 3) if test_recs else None
+    train_ds.precompute_exact_derived(dev, feature_version=args.feature_version, batch_size=args.batch)
+    if val_recs is train_recs:
+        val_ds._derived_cache = train_ds._derived_cache
+    else:
+        val_ds.precompute_exact_derived(dev, feature_version=args.feature_version, batch_size=args.batch)
+    if test_ds is not None:
+        test_ds.precompute_exact_derived(dev, feature_version=args.feature_version, batch_size=args.batch)
     train_sampler = build_balanced_sampler(train_recs, temperature=args.balance_temp,
                                            balance_geometry=args.balance_geometry, seed=args.seed)
     fit_loader = DataLoader(train_ds, batch_size=args.batch, shuffle=False, collate_fn=_collate_cases)
@@ -268,8 +280,8 @@ def main() -> None:
     )
     val_loader = DataLoader(val_ds, batch_size=args.batch, shuffle=False, collate_fn=_collate_cases)
     test_loader = (
-        DataLoader(PrecomputedAeroDataset(test_recs, seed=args.seed + 3), batch_size=args.batch, shuffle=False, collate_fn=_collate_cases)
-        if test_recs
+        DataLoader(test_ds, batch_size=args.batch, shuffle=False, collate_fn=_collate_cases)
+        if test_ds is not None
         else None
     )
 
@@ -334,7 +346,7 @@ def main() -> None:
             opt.zero_grad()
             out = model(
                 b["geom"], b["alpha_deg"], b["mach"], b["reynolds"],
-                panel_outlet=b["outlet"], return_balance=True,
+                panel_outlet=b["outlet"], precomputed_derived=b.get("derived"), return_balance=True,
             )
             sens = sensors.evaluate(out["cp"], out["cf"], b["geom"], b["alpha_deg"], b["targets"],
                                     return_integral_parts=probe_now)

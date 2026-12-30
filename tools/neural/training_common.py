@@ -19,6 +19,7 @@ from torch.utils.data import Dataset, WeightedRandomSampler
 
 from panel.neural import (
     AphynityAugmentedLagrangian,
+    DerivedPanelFeatures,
     HybridAeroModel,
     PanelOutlet,
     SurfaceGeometry,
@@ -904,6 +905,7 @@ class PrecomputedAeroDataset(Dataset):
         self.n_taps = int(n_taps)
         rng = np.random.default_rng(seed)
         self._geom_cache: dict[tuple[str, str, str], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+        self._derived_cache: dict[int, dict[str, object]] = {}
         self.geom_tap_indices: dict[tuple[str, str, str], np.ndarray] = {}
         self._mesh_hashes: list[str] = []
 
@@ -966,7 +968,7 @@ class PrecomputedAeroDataset(Dataset):
         elif gname in self.taps_only or ns_gname in self.taps_only:
             mode = "taps_only"
         centers, normals, areas, comp_id, sym_fac = self._geom_cache[gkey]
-        return {
+        out_item = {
             **rec,
             "sensor_mode": mode,
             "tap_idx": self.geom_tap_indices[gkey],
@@ -976,6 +978,48 @@ class PrecomputedAeroDataset(Dataset):
             "_component_id": comp_id,
             "_symmetry_factor": sym_fac,
         }
+        if idx in self._derived_cache:
+            out_item["_derived"] = self._derived_cache[idx]
+        return out_item
+
+    @torch.no_grad()
+    def precompute_exact_derived(
+        self,
+        device: torch.device,
+        *,
+        feature_version: str = "v5",
+        batch_size: int = 16,
+    ) -> None:
+        """Cache static Exact-Mode ``DerivedPanelFeatures`` once on CPU across all records."""
+        self._derived_cache.clear()
+        n_tot = len(self.records)
+        if n_tot == 0:
+            return
+        for s0 in range(0, n_tot, max(1, int(batch_size))):
+            s1 = min(n_tot, s0 + max(1, int(batch_size)))
+            items = [self[i] for i in range(s0, s1)]
+            b = _to_device(_collate_cases(items), device)
+            d = build_derived_features(
+                b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version=feature_version
+            )
+            for k_i, idx in enumerate(range(s0, s1)):
+                nf = int(self.records[idx]["faces"].shape[0])
+                self._derived_cache[idx] = {
+                    "geom_features": d.geom_features[k_i, :nf].detach().cpu(),
+                    "phys_features": d.phys_features[k_i, :nf].detach().cpu(),
+                    "global_cond": d.global_cond[k_i].detach().cpu(),
+                    "cp_panel": d.cp_panel[k_i, :nf].detach().cpu(),
+                    "u_e_tan": d.u_e_tan[k_i, :nf].detach().cpu(),
+                    "grad_cp": d.grad_cp[k_i, :nf].detach().cpu(),
+                    "m_loc": d.m_loc[k_i, :nf].detach().cpu(),
+                    "re_x": d.re_x[k_i, :nf].detach().cpu(),
+                    "cf_base": d.cf_base[k_i, :nf].detach().cpu(),
+                    "max_local_mach": d.max_local_mach[k_i].detach().cpu(),
+                    "s1_hat": d.s1_hat[k_i, :nf].detach().cpu() if d.s1_hat is not None else None,
+                    "t2_hat": d.t2_hat[k_i, :nf].detach().cpu() if d.t2_hat is not None else None,
+                    "phi_panel": d.phi_panel[k_i, :nf].detach().cpu() if d.phi_panel is not None else None,
+                    "feature_version": str(d.feature_version),
+                }
 
 
 def _extract_real_taps(item: dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None:
@@ -1251,8 +1295,63 @@ def _collate_cases(batch: list[dict]) -> dict[str, object]:
         "integral_loads": integral_loads,
         "integral_mask": integral_mask,
     }
+    derived_pad: DerivedPanelFeatures | None = None
+    if bsz > 0 and all("_derived" in it for it in batch):
+        d0 = batch[0]["_derived"]
+        dg = int(d0["geom_features"].shape[-1])
+        dp = int(d0["phys_features"].shape[-1])
+        dc = int(d0["global_cond"].shape[-1])
+        gf_p = torch.zeros((bsz, n_max, dg), dtype=torch.float32)
+        pf_p = torch.zeros((bsz, n_max, dp), dtype=torch.float32)
+        gc_p = torch.zeros((bsz, dc), dtype=torch.float32)
+        cpp_p = torch.zeros((bsz, n_max), dtype=torch.float32)
+        uet_p = torch.zeros((bsz, n_max, 3), dtype=torch.float32)
+        gcp_p = torch.zeros((bsz, n_max, 3), dtype=torch.float32)
+        ml_p = torch.zeros((bsz, n_max), dtype=torch.float32)
+        rex_p = torch.full((bsz, n_max), 1e3, dtype=torch.float32)
+        cfb_p = torch.zeros((bsz, n_max, 3), dtype=torch.float32)
+        mlm_p = torch.zeros((bsz,), dtype=torch.float32)
+        s1_p = torch.zeros((bsz, n_max, 3), dtype=torch.float32) if d0["s1_hat"] is not None else None
+        t2_p = torch.zeros((bsz, n_max, 3), dtype=torch.float32) if d0["t2_hat"] is not None else None
+        ph_p = torch.zeros((bsz, n_max), dtype=torch.float32) if d0["phi_panel"] is not None else None
+        for bi, it in enumerate(batch):
+            dd = it["_derived"]
+            nf_i = int(dd["geom_features"].shape[0])
+            gf_p[bi, :nf_i] = dd["geom_features"]
+            pf_p[bi, :nf_i] = dd["phys_features"]
+            gc_p[bi] = dd["global_cond"]
+            cpp_p[bi, :nf_i] = dd["cp_panel"]
+            uet_p[bi, :nf_i] = dd["u_e_tan"]
+            gcp_p[bi, :nf_i] = dd["grad_cp"]
+            ml_p[bi, :nf_i] = dd["m_loc"]
+            rex_p[bi, :nf_i] = dd["re_x"]
+            cfb_p[bi, :nf_i] = dd["cf_base"]
+            mlm_p[bi] = dd["max_local_mach"]
+            if s1_p is not None and dd["s1_hat"] is not None:
+                s1_p[bi, :nf_i] = dd["s1_hat"]
+            if t2_p is not None and dd["t2_hat"] is not None:
+                t2_p[bi, :nf_i] = dd["t2_hat"]
+            if ph_p is not None and dd["phi_panel"] is not None:
+                ph_p[bi, :nf_i] = dd["phi_panel"]
+        derived_pad = DerivedPanelFeatures(
+            geom_features=gf_p,
+            phys_features=pf_p,
+            global_cond=gc_p,
+            cp_panel=cpp_p,
+            u_e_tan=uet_p,
+            grad_cp=gcp_p,
+            m_loc=ml_p,
+            re_x=rex_p,
+            cf_base=cfb_p,
+            max_local_mach=mlm_p,
+            s1_hat=s1_p,
+            t2_hat=t2_p,
+            phi_panel=ph_p,
+            feature_version=str(d0["feature_version"]),
+        )
     return {
         "geom": geom,
+        "derived": derived_pad,
         "xyz": xyz_pad,
         "faces": faces_pad,
         "vert_valid": vert_valid,
@@ -1301,9 +1400,31 @@ def _to_device(batch: dict, device: torch.device) -> dict:
         u_e=o.u_e.to(device),
         phi=o.phi.to(device) if o.phi is not None else None,
     )
+    d_in = batch.get("derived")
+    derived_d = (
+        DerivedPanelFeatures(
+            geom_features=d_in.geom_features.to(device),
+            phys_features=d_in.phys_features.to(device),
+            global_cond=d_in.global_cond.to(device),
+            cp_panel=d_in.cp_panel.to(device),
+            u_e_tan=d_in.u_e_tan.to(device),
+            grad_cp=d_in.grad_cp.to(device),
+            m_loc=d_in.m_loc.to(device),
+            re_x=d_in.re_x.to(device),
+            cf_base=d_in.cf_base.to(device),
+            max_local_mach=d_in.max_local_mach.to(device),
+            s1_hat=d_in.s1_hat.to(device) if d_in.s1_hat is not None else None,
+            t2_hat=d_in.t2_hat.to(device) if d_in.t2_hat is not None else None,
+            phi_panel=d_in.phi_panel.to(device) if d_in.phi_panel is not None else None,
+            feature_version=d_in.feature_version,
+        )
+        if d_in is not None
+        else None
+    )
     targets_d = {k: v.to(device) for k, v in batch["targets"].items()}
     return {
         "geom": geom_d,
+        "derived": derived_d,
         "xyz": batch["xyz"].to(device),
         "faces": batch["faces"].to(device),
         "vert_valid": batch["vert_valid"].to(device),
@@ -1443,6 +1564,7 @@ def fit_calibrated_risk_monitor(
             b["mach"],
             b["reynolds"],
             panel_outlet=None if use_fast_mode else b["outlet"],
+            precomputed_derived=None if use_fast_mode else b.get("derived"),
         )
         maha_d = out["guards"].get("mahalanobis_distance")
         r_sum = build_risk_summary(
