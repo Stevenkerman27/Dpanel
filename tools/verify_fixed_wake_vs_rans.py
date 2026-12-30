@@ -57,8 +57,8 @@ FREEASS_FAMILIES = (
 )
 
 
-def _count_smooth_cp_flips(mesh, cp_half: np.ndarray, *, ndot_min: float = 0.90, dcp_min: float = 0.35) -> int:
-    """Count adjacent smooth half-model face pairs sharing the same potential DOF with sign-flipping Cp jump."""
+def _count_smooth_cp_flips(mesh, cp_half: np.ndarray, *, ndot_min: float = 0.90, dcp_min: float = 0.35) -> tuple[int, int]:
+    """Return ``(smooth_flips, checkerboard_faces)`` on smooth same-DOF half-model interior edges."""
     f_h = int(getattr(mesh, "n_half_faces", None) or len(mesh.faces))
     tri = mesh.xyz[mesh.faces[:f_h]]
     av = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
@@ -75,6 +75,8 @@ def _count_smooth_cp_flips(mesh, cp_half: np.ndarray, *, ndot_min: float = 0.90,
             else:
                 emap[(gv, gu)].append((fi, gv, dv, gu, du))
     flips = 0
+    smooth_deg = np.zeros(f_h, dtype=np.int32)
+    opp_deg = np.zeros(f_h, dtype=np.int32)
     for entries in emap.values():
         if len(entries) != 2:
             continue
@@ -84,10 +86,15 @@ def _count_smooth_cp_flips(mesh, cp_half: np.ndarray, *, ndot_min: float = 0.90,
             continue
         if float(nrm[fa, 0] * nrm[fb, 0] + nrm[fa, 1] * nrm[fb, 1] + nrm[fa, 2] * nrm[fb, 2]) <= ndot_min:
             continue
+        smooth_deg[fa] += 1
+        smooth_deg[fb] += 1
         ca, cb = float(cp_half[fa]), float(cp_half[fb])
         if ca * cb < 0.0 and abs(ca - cb) > dcp_min:
             flips += 1
-    return flips
+            opp_deg[fa] += 1
+            opp_deg[fb] += 1
+    checker = int(np.count_nonzero((smooth_deg >= 2) & (opp_deg == smooth_deg)))
+    return flips, checker
 
 
 def _area_weighted_cp_rmse(xyz: np.ndarray, faces: np.ndarray, cp_a: np.ndarray, cp_b: np.ndarray) -> float | None:
@@ -289,14 +296,14 @@ def _pick_candidates(data_root: Path, seed: int, counts: dict[str, int]) -> list
                     continue
                 alpha = float(r["alpha_deg"])
                 mach = float(r["mach"])
-                if abs(alpha) <= 10.0 and mach <= 0.75:
+                if abs(alpha) <= 15.0 and mach <= 0.75:
                     gn = f"dd_{r['geom_name']}"
                     cn = f"dd_{canon_sp}_{r['case_name']}"
                     by_g_dd[gn].append((alpha, cn))
         g_list = sorted(by_g_dd)
         rng.shuffle(g_list)
         for k, gn in enumerate(g_list[: counts["double_delta"]]):
-            target_a = (0.0, 2.0, 4.0, 6.0, 8.0, 10.0)[k % 6]
+            target_a = (11.0, 12.0, 13.0, 14.0, 15.0)[k % 5]
             _, cn = sorted(by_g_dd[gn], key=lambda t: abs(t[0] - target_a))[0]
             picks.append(("double_delta", gn, cn))
 
@@ -334,6 +341,7 @@ def _summary_stats(rows: list[dict]) -> dict:
     solve_secs = [float(r["solve_seconds"]) for r in solve_ok if r.get("solve_seconds") is not None]
     mesh_secs = [float(r["mesh_seconds"]) for r in mesh_ok if r.get("mesh_seconds") is not None]
     flips = [int(r["smooth_flips"]) for r in solve_ok if r.get("smooth_flips") is not None]
+    checkers = [int(r["checkerboard_faces"]) for r in solve_ok if r.get("checkerboard_faces") is not None]
     cp_rmses = [float(r["cp_rmse_vs_rans"]) for r in solve_ok if r.get("cp_rmse_vs_rans") is not None]
     paired = [
         (float(r["cl_dpanel"]), float(r["cl_rans"]))
@@ -355,6 +363,8 @@ def _summary_stats(rows: list[dict]) -> dict:
         "flips_median": float(np.median(flips)) if flips else None,
         "flips_max": int(max(flips)) if flips else None,
         "flips_zero_count": int(sum(1 for x in flips if x == 0)) if flips else 0,
+        "checkerboard_total": int(sum(checkers)) if checkers else 0,
+        "checkerboard_zero_count": int(sum(1 for x in checkers if x == 0)) if checkers else 0,
         "cp_rmse_median": round(float(np.median(cp_rmses)), 4) if cp_rmses else None,
         "failed_cases": [
             {
@@ -441,7 +451,7 @@ def _run_freeass_local(out_path: Path, device: str) -> None:
             dt_s = time.perf_counter() - t_s0
             ok, status, _ = panel_state_acceptance(st, "fixed")
             cp_h = out.cp[0].detach().cpu().numpy()
-            flips = _count_smooth_cp_flips(final_m, cp_h)
+            flips, checker = _count_smooth_cp_flips(final_m, cp_h)
             per_g = sum(1 for g in final_m.groups if len(g.gamma_y) == g.gamma_hat.shape[1] + 1)
             rec.update(
                 solve_ok=bool(ok),
@@ -454,10 +464,11 @@ def _run_freeass_local(out_path: Path, device: str) -> None:
                 cp_min=round(float(np.min(cp_h)), 3),
                 cp_max=round(float(np.max(cp_h)), 3),
                 smooth_flips=int(flips),
+                checkerboard_faces=int(checker),
             )
             print(
                 f"[{idx:02d}/{len(cases_spec)}] {geom_id} ok={ok}({status}) wg={len(final_m.groups)}(p={per_g}) "
-                f"flips={flips} CL={rec['cl_dpanel']:+.4f} CLg={rec['cl_gamma']:+.4f} "
+                f"flips={flips}(chk={checker}) CL={rec['cl_dpanel']:+.4f} CLg={rec['cl_gamma']:+.4f} "
                 f"mesh={rec['mesh_seconds']:.2f}s solve={dt_s:.2f}s",
                 flush=True,
             )
@@ -469,13 +480,13 @@ def _run_freeass_local(out_path: Path, device: str) -> None:
 
     # Benchmark persistent freeass_live_worker RPC latency (cold first call vs warm second call)
     t_rpc1 = time.perf_counter()
-    p1 = _load_freeass_cache_payload("track1", family="canard_layout", seed=42)
+    p1, _ = _load_freeass_cache_payload("canard_layout", seed=42, track="track1")
     rpc_cold_s = round(time.perf_counter() - t_rpc1, 3)
     t_rpc2 = time.perf_counter()
-    p2 = _load_freeass_cache_payload("track1", family="canard_layout", seed=42)
+    p2, _ = _load_freeass_cache_payload("canard_layout", seed=42, track="track1")
     rpc_warm_s = round(time.perf_counter() - t_rpc2, 3)
     t_rpc3 = time.perf_counter()
-    p3 = _load_freeass_cache_payload("track1", family="v_tail_layout", seed=43)
+    p3, _ = _load_freeass_cache_payload("v_tail_layout", seed=43, track="track1")
     rpc_warm_new_s = round(time.perf_counter() - t_rpc3, 3)
     print(
         f"[freeass_rpc] cold={rpc_cold_s:.2f}s warm_same={rpc_warm_s:.2f}s warm_new={rpc_warm_new_s:.2f}s "
@@ -492,6 +503,8 @@ def _run_freeass_local(out_path: Path, device: str) -> None:
         "solve_pass": sum(1 for r in rows if r.get("solve_ok")),
         "flips_total": int(sum(int(r["smooth_flips"]) for r in rows if r.get("solve_ok"))),
         "flips_zero_count": int(sum(1 for r in rows if r.get("solve_ok") and r.get("smooth_flips") == 0)),
+        "checkerboard_total": int(sum(int(r["checkerboard_faces"]) for r in rows if r.get("solve_ok"))),
+        "checkerboard_zero_count": int(sum(1 for r in rows if r.get("solve_ok") and r.get("checkerboard_faces") == 0)),
         "rpc_latency": {
             "cold_first_call_s": rpc_cold_s,
             "warm_same_seed_s": rpc_warm_s,
@@ -603,7 +616,7 @@ def main() -> None:
             dt_s = time.perf_counter() - t_s0
             ok, status, _ = panel_state_acceptance(st, "fixed")
             cp_h = out.cp[0].detach().cpu().numpy()
-            flips = _count_smooth_cp_flips(final_m, cp_h)
+            flips, checker = _count_smooth_cp_flips(final_m, cp_h)
             per_g = sum(1 for g in final_m.groups if len(g.gamma_y) == g.gamma_hat.shape[1] + 1)
             cp_rmse = (
                 _area_weighted_cp_rmse(xyz, faces, cp_h, cp_true)
@@ -622,11 +635,12 @@ def main() -> None:
                 cp_max=round(float(np.max(cp_h)), 3),
                 cp_rmse_vs_rans=None if cp_rmse is None else round(cp_rmse, 4),
                 smooth_flips=int(flips),
+                checkerboard_faces=int(checker),
             )
             dcl = (rec["cl_dpanel"] - rec["cl_rans"]) if rec["cl_rans"] is not None else float("nan")
             print(
                 f"[{idx:02d}/{len(prepared)}] {rec['dataset']}/{rec['geom_name']} a={rec['alpha_deg']:+.1f} "
-                f"M={rec['mach']:.2f} ok={ok}({status}) wg={len(final_m.groups)}(p={per_g}) flips={flips} "
+                f"M={rec['mach']:.2f} ok={ok}({status}) wg={len(final_m.groups)}(p={per_g}) flips={flips}(chk={checker}) "
                 f"CL={rec['cl_dpanel']:+.3f} vs RANS={rec['cl_rans'] if rec['cl_rans'] is not None else 'NA'} "
                 f"(d={dcl:+.3f}) solve={dt_s:.2f}s",
                 flush=True,

@@ -136,14 +136,14 @@ def _opposing_skin(x, f, nf, nv, h, sharp_vertex_mask=None):
 
 def _thickness_weight(x, f, nf, nv, h, edges, *, sharp_vertex_mask=None, scale: float = 1.1):
     distance = _opposing_skin(x, f, nf, nv, h, sharp_vertex_mask=sharp_vertex_mask)
-    reach = np.clip(.65*h/np.maximum(distance, 1e-30)-1., 0., 2.2)
+    reach = np.clip(.30*h/np.maximum(distance, 1e-30)-1., 0., 1.35)
     # A closing wedge should not vote for refinement on the basis of one
     # nearly coincident opposing facet.
     a, b = edges.T
     pooled = reach.copy()
     np.minimum.at(pooled, a, reach[b])
     np.minimum.at(pooled, b, reach[a])
-    return 1. + float(scale)*pooled, distance
+    return 1. + float(scale)*pooled
 
 
 def build_contour_sizes(
@@ -195,20 +195,16 @@ def build_contour_sizes(
         sv1[e_b] |= sharp_v[e_a]
         sharp_v = sv1
 
-    weight, opp_dist = _thickness_weight(x, f, nf, nv, h, edges, sharp_vertex_mask=sharp_v, scale=0.55)
+    weight = _thickness_weight(x, f, nf, nv, h, edges, sharp_vertex_mask=sharp_v, scale=0.30)
     kh = np.maximum(curvature[:, 0] * h, 0.0)
     if has_thin_aft:
         # Sub-panel aft blunt-TE bevels/fillets collapse onto a single 1D TE seam; do not spend LE sagitta budget on them.
         kh = np.where(np.asarray(thin_aft_vertex_mask, dtype=bool), 0.0, kh)
     curv_inv2 = (kh / (8.0 * float(hausdorff_fraction)) + float(volume_curv_weight) * np.sqrt(kh)) / (h * h)
     lam1 = weight / (h * h) + curv_inv2
-    cav_coarsen = None
     if cavity_vertex_mask is not None and len(cavity_vertex_mask) == len(x) and np.any(cavity_vertex_mask):
-        # Coarsen enclosed internal flow-through ducts only where the liner is thick enough (>= 1.1*h)
-        # so thin nacelle cowls never have oversized inner facets pressing close to outer collocation points.
-        cav_coarsen = np.asarray(cavity_vertex_mask, dtype=bool) & (opp_dist >= 1.1 * h)
-        if np.any(cav_coarsen):
-            lam1 = np.where(cav_coarsen, 0.22 / (h * h), lam1)
+        # Coarsen enclosed internal flow-through ducts so exterior lifting surfaces keep the budget.
+        lam1 = np.where(cavity_vertex_mask, 0.22 / (h * h), lam1)
 
     raw1 = 1. / np.sqrt(np.maximum(lam1, 1e-30))
     smallest, largest = .16*h, 3.2*h
@@ -245,8 +241,8 @@ def build_contour_sizes(
     if eff_flat > 1.001:
         # Coarsen flat interior panels without over-refining curved ridges beyond their target resolution.
         lam_c = weight / ((eff_flat * h) ** 2) + curv_inv2
-        if cav_coarsen is not None and np.any(cav_coarsen):
-            lam_c = np.where(cav_coarsen, 0.22 / (h * h), lam_c)
+        if cavity_vertex_mask is not None and len(cavity_vertex_mask) == len(x) and np.any(cavity_vertex_mask):
+            lam_c = np.where(cavity_vertex_mask, 0.22 / (h * h), lam_c)
         raw_c = 1. / np.sqrt(np.maximum(lam_c, 1e-30))
         sizes_c = limit_size_gradient(np.clip(np.exp(scale) * raw_c, smallest, largest), edges, lengths, grad_slope)
         comp_c = np.sum(dual / (sizes_c * sizes_c)) / unit_area
@@ -287,7 +283,7 @@ def build_metric(x, f, goal, *, growth=1.2, max_direction_ratio=2.35,
     # Curvature weights are squared inverse lengths from the circular sagitta.
     # The capped thickness weight is a density preference, not a constraint
     # that every edge on a thin wing must be smaller than its skin thickness.
-    weight, _ = _thickness_weight(x, f, nf, nv, h, edges)
+    weight = _thickness_weight(x, f, nf, nv, h, edges)
     lam = (weight[:, None]/h**2 + curvature/(8*tolerance))
     raw = 1/np.sqrt(lam)
     raw[:, 1] = np.minimum(raw[:, 1], max_direction_ratio*raw[:, 0])

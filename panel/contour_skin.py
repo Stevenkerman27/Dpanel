@@ -125,7 +125,9 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
     if len(f_raw) > max(10 * goal, 26000):
         import fast_simplification as fs
 
-        def _try_accept_coarse(cx_in, cf_in, vol_tol: float) -> bool:
+        def _try_accept_coarse(cx_in, cf_in, vol_tol: float, max_faces: int = 42000) -> bool:
+            if len(cf_in) > max_faces:
+                return False
             cx_c = np.asarray(cx_in, dtype=np.float64) * 0.1
             cf_c = np.asarray(cf_in, dtype=np.int64)
             try:
@@ -146,21 +148,26 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
             return False
 
         # 3-stage deterministic QEM schedule so ultra-dense STLs (300k+ faces) never silently
-        # fall back to raw 'direct' Gmsh meshing (49s+). Final mesh still reprojects onto exact (x_raw, f_raw).
+        # fall back to raw 'direct' or 98k-face Gmsh meshing. Final mesh reprojects onto exact (x_raw, f_raw).
         x10 = x_raw * 10.0
         cx1, cf1 = fs.simplify(x10, f_raw, target_count=ref_target, agg=3)
-        if _try_accept_coarse(cx1, cf1, 0.006):
+        if _try_accept_coarse(cx1, cf1, 0.006, max_faces=32000):
             reduction = 'precoarsened'
         else:
-            t2 = min(30000, max(ref_target, len(f_raw) // 2))
-            cx2, cf2 = fs.simplify(x10, f_raw, target_count=t2, agg=1)
-            if _try_accept_coarse(cx2, cf2, 0.008):
-                reduction = 'precoarsened_agg1'
-            elif len(f_raw) > 80000:
-                cx3a, cf3a = fs.simplify(x10, f_raw, target_count=75000, agg=1)
-                cx3b, cf3b = fs.simplify(cx3a, cf3a, target_count=28000, agg=1)
-                if _try_accept_coarse(cx3b, cf3b, 0.008):
-                    reduction = 'precoarsened_cascade'
+            cx2, cf2 = x10, f_raw
+            for _ in range(3):
+                if len(cf2) <= 26000:
+                    break
+                cx2, cf2 = fs.simplify(cx2, cf2, target_count=ref_target, agg=2)
+            if _try_accept_coarse(cx2, cf2, 0.008, max_faces=42000):
+                reduction = 'precoarsened_agg2'
+            elif len(f_raw) > 48000:
+                cx3, cf3 = x10, f_raw
+                for tgt in (75000, 32000):
+                    if len(cf3) > tgt:
+                        cx3, cf3 = fs.simplify(cx3, cf3, target_count=tgt, agg=1)
+                if _try_accept_coarse(cx3, cf3, 0.008, max_faces=48000):
+                    reduction = 'precoarsened_agg1'
 
     cav_faces = _fast_cavity_faces(xw, fw)
 
@@ -823,22 +830,26 @@ def remesh_contour_skin(
             p, g, stats, ratios = _run_gmsh_pass(math.pi)
         except ValueError as first_exc:
             msg_first = str(first_exc)
-            if (not explicit_target) and 'Wall face budget missed' in msg_first and report.get('trial_native_faces', 0) > 0:
+            cur_size = size
+            for retry_i in range(2):
+                if not ((not explicit_target) and 'Wall face budget missed' in msg_first and report.get('trial_native_faces', 0) > 0):
+                    break
                 n_nat = float(report['trial_native_faces'])
                 max_ok = float(min(MAX_WALL_FACES, max(1.45 * goal, goal + 100)))
                 min_frac_retry = 0.55 if eff_flat > 1.001 else 0.65
                 if n_nat > max_ok:
-                    aim = 0.90 * max_ok
+                    aim = (0.90 if retry_i == 0 else 0.82) * max_ok
                 else:
-                    aim = max(1.12 * min_frac_retry * float(goal), 0.85 * min(float(goal), max_ok))
-                scale_sz = math.sqrt(n_nat / max(aim, 4.0))
+                    aim = max((1.12 if retry_i == 0 else 1.24) * min_frac_retry * float(goal), 0.85 * min(float(goal), max_ok))
+                cur_size = cur_size * math.sqrt(n_nat / max(aim, 4.0))
                 try:
-                    p, g, stats, ratios = _run_gmsh_pass(math.pi, size_field=size * scale_sz)
+                    p, g, stats, ratios = _run_gmsh_pass(math.pi, size_field=cur_size)
                 except ValueError as rescaled_exc:
                     msg_first = str(rescaled_exc)
                     first_exc = rescaled_exc
                 else:
                     msg_first = ''
+                    break
             if msg_first and 'Excessive area or volume change' in msg_first:
                 # O(h^2) chordal sagitta recovery: refine size field proportionally to measured drift, strictly native Gmsh.
                 last_r = report.get('trial_last_ratios')
