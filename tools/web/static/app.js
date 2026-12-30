@@ -3143,6 +3143,7 @@ async function selectDatasetCase(item) {
   setBusy(true);
   try {
     const payload = { id: benchId, case_name: item.case_name, mode: isMeshPreview() ? 'preview_v4' : 'full' };
+    if (state.activeTrack) payload.track = state.activeTrack;
     if (item.fold !== null && item.fold !== undefined) payload.fold = item.fold;
     if (item.geom_name) payload.geom_name = item.geom_name;
     const data = await api('/api/benchmark', payload);

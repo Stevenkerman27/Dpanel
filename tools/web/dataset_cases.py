@@ -201,7 +201,7 @@ def _load_freeass_cache_payload(
     need_ckpt = bool(track == "track1" and not mesh_only)
     fps = _probe_sampler_fingerprints(include_ckpt_tag=need_ckpt)
     ckpt_tag = fps["ckpt_tag"] if need_ckpt else "na"
-    sampler_fp = fps["web_fp"] + "_" + fps["contour_fp"]
+    sampler_fp = fps["web_fp"] + "_" + fps["contour_fp"] + "_w1v2"
     _ensure_latest_cache_dir_pure(FREEASS_CACHE_DIR, sampler_fp)
     mode_tag = "mesh" if mesh_only else track
     cache_path = FREEASS_CACHE_DIR / f"{family}_s{used_seed}_{sampler_fp}_{mode_tag}_{ckpt_tag}.json"
@@ -274,8 +274,7 @@ def _load_freeass_cache_payload(
         "    except Exception:\n"
         "        pass\n"
         "rans_pred = None\n"
-        "has_disks = any(int(c.get('type', 0)) == 2 for c in (spec.get('components') or []))\n"
-        "if track == 'track1' and not has_disks and fw_conv:\n"
+        "if track == 'track1' and fw_conv:\n"
         "    from tools.neural.sample_dataset_case import predict_rans_head_on_surface\n"
         "    rans_pred = predict_rans_head_on_surface(final_cm, res, 4.0, mach=0.0, reynolds=3.0e6, component_id=meta.get('face_component_id'))\n"
         "n_hv = int(final_cm.n_half_vertices) if getattr(final_cm, 'half_model', False) and final_cm.n_half_vertices else len(xyz)\n"
@@ -851,14 +850,15 @@ def _invoke_sampler(
         req["data_root"] = remote_repo + "/data"
         req["models_root"] = remote_repo + "/models/rans_head"
         req["surrogate_models_root"] = remote_repo + "/models/panel_surrogate"
-    # Prefer GPU with util < 95% and >4 GB free VRAM; otherwise pick GPU with most free VRAM >4 GB.
+    # Prefer GPU with >4 GB free VRAM and lowest GPU utilization (tie-broken by most free VRAM).
     cmd_str = (
         f"cd {shlex.quote(remote_repo)} || exit 1; "
         "gpu=$(nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.free "
         "--format=csv,noheader,nounits 2>/dev/null | awk -F, "
-        "'$4+0>4096 {if (!any || $4+0>any_free) {any=1; any_free=$4+0; any_idx=$1+0} "
-        "if ($2+0<95 && (!found || $4+0>best_free)) {found=1; best_free=$4+0; best=$1+0}} "
-        "END {if (found) print best; else if (any) print any_idx}'); "
+        "'$4+0>4096 {u=$2+0; f=$4+0; "
+        "if (!found || u<best_u || (u==best_u && f>best_free)) "
+        "{found=1; best_u=u; best_free=f; best=$1+0}} "
+        "END {if (found) print best}'); "
         f"if [ -n \"$gpu\" ]; then "
         f"PYTHONPATH={shlex.quote(remote_repo)} "
         'CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$gpu" DPANEL_WEB_GPU=1 '

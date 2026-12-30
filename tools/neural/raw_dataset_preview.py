@@ -185,7 +185,15 @@ def sample(root: Path, dataset, rng, geom_name, case_name, cache):
                           reynolds=float(re)))
     current = next(c for c in cases if c["case_name"] == name)
     if cocoa_mode:
-        cp, cf, loads = _cocoa_field(folder, row, xyz, faces, area, chord)
+        cf_cache = cache.setdefault("cocoa_fields", {})
+        cf_key = (str(folder), str(row["run_id"]), f"{float(row['alpha_deg']):.6f}", stl_sha)
+        hit_cf = cf_cache.get(cf_key)
+        if hit_cf is None:
+            hit_cf = _cocoa_field(folder, row, xyz, faces, area, chord)
+            if len(cf_cache) >= 8:
+                cf_cache.pop(next(iter(cf_cache)))
+            cf_cache[cf_key] = hit_cf
+        cp, cf, loads = hit_cf
         note = "原始 RANS 壁面 · 力矩参考 STL 原点"
     else:
         cm_raw = row.get("Cm_0", "")

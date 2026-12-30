@@ -192,17 +192,28 @@ def _predict(payload, native, st, heads, proxies, geom, outlet):
 
 def _solve_free_w1_strands(st, xyz, faces, mesh, ci):
     cfg = load_dpanel_solver_config()
-    _, labels = smooth_patches(xyz, faces)
-    model = build_panel_mesh(
-        xyz, faces,
-        ref_area=mesh["reference_area"],
-        ref_chord=mesh["reference_chord"],
-        ref_point=tuple(mesh["reference_point"]),
-        component_id=labels,
-        solver_config=cfg,
-    )
-    if not model.half_model or not model.groups:
-        raise ValueError("未识别到有效半模升力面")
+    digest = hashlib.sha256()
+    for arr in (xyz, faces):
+        digest.update(np.ascontiguousarray(arr).tobytes())
+    key = (digest.digest(), cfg.fingerprint(), mesh["reference_area"], mesh["reference_chord"],
+           tuple(mesh["reference_point"]), 0.0)
+    if getattr(st, "polar_key", None) == key and getattr(st, "polar", None) is not None:
+        model = st.polar[0]
+    else:
+        _, labels = smooth_patches(xyz, faces)
+        model = build_panel_mesh(
+            xyz, faces,
+            ref_area=mesh["reference_area"],
+            ref_chord=mesh["reference_chord"],
+            ref_point=tuple(mesh["reference_point"]),
+            component_id=labels,
+            solver_config=cfg,
+        )
+        if not model.half_model or not model.groups:
+            raise ValueError("未识别到有效半模升力面")
+        st.polar = (model, {})
+        st.polar_key = key
+        st.solved = {}
     a = float(ci["alpha_deg"])
     device = _preview_device_str()
     ci["solve_device"] = device

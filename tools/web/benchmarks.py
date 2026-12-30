@@ -1874,6 +1874,18 @@ def load_benchmark_record(bench_id: str, *, track: str | None = None) -> tuple[M
             result["group_rows"] = live.get("group_rows") or result.get("group_rows")
             result["balance_diagnostics"] = live.get("balance_diagnostics")
             result["physical_equilibrium"] = live.get("physical_equilibrium")
+            # Clear stale multi-density archive rows so the UI displays the live
+            # Track 1 W1 / Track 2 w1_strands mesh and neural fields instead of old check-tier sheets.
+            result.pop("density_rows", None)
+            result.pop("convergence", None)
+            result.pop("reference_polars", None)
+            n_st = len((live.get("field") or {}).get("wake_strands") or [])
+            result["tag"] = f"{eff_track} (live)"
+            result["size_label"] = (
+                f"{live['panels']} 壁面 / {live['wake_panels']} 领口面 + {n_st} 条流线涡丝 · w1_strands"
+                if (eff_track == "track2" and n_st > 0)
+                else f"{live['panels']} 壁面 / {live['wake_panels']} 尾迹 · {eff_track}"
+            )
             if live.get("propulsion") is not None:
                 result["propulsion"] = live["propulsion"]
             if eff_track == "track1" and live.get("dataset_case"):

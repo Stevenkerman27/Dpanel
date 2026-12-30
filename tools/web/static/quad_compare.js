@@ -424,6 +424,7 @@
       _drawPlaceholder(ctx, halfW, 0, halfW, halfH, '暂无可用 DPanel 代理 (F̂p)', [errTxt.slice(0, 44)], '#94a3b8');
     }
 
+    const ci = b.caseInfo || {};
     if (isIntegralOnly && ci.dataset !== 'benchmark_track1') {
       const lt = b.loads.rans_true || {};
       const lh = b.loads.rans_head || {};
