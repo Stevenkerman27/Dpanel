@@ -54,8 +54,10 @@ from panel.neural.features import _rosenhead_ray_vel, trailing_edge_jump
 from tools.neural.training_common import (
     PrecomputedAeroDataset,
     _asinh_mse,
+    _build_diff_geom,
     _collate_cases,
     _to_device,
+    _vjp_gradient_metrics,
     build_balanced_sampler,
     load_unified_cv_records,
 )
@@ -438,6 +440,7 @@ class CachedSplitPool:
     def get_subbatch(self, idx: torch.Tensor, arm: str | None = None) -> dict[str, object]:
         g_all = self.batch["geom"]
         f_lim = max(int(g_all.valid[idx].sum(dim=1).max().item()), 1)
+        v_lim = max(int(self.batch["vert_valid"][idx].sum(dim=1).max().item()), 1)
         g_sub = _slice_geom(g_all, idx, f_lim)
         tgt_sub = _slice_targets(self.batch["targets"], idx, f_lim)
         out_sub = PanelOutlet(
@@ -448,6 +451,11 @@ class CachedSplitPool:
         res: dict[str, object] = {
             "idx": idx,
             "geom": g_sub,
+            "xyz": self.batch["xyz"][idx, :v_lim],
+            "faces": self.batch["faces"][idx, :f_lim].clamp_max(max(v_lim - 1, 0)),
+            "vert_valid": self.batch["vert_valid"][idx, :v_lim],
+            "has_vjp": self.batch["has_vjp"][idx],
+            "load_grad_xyz": self.batch["load_grad_xyz"][idx, :, :v_lim],
             "outlet": out_sub,
             "targets": tgt_sub,
             "alpha_deg": self.batch["alpha_deg"][idx],
@@ -1012,9 +1020,10 @@ def train_one_fa_arm_fold(
 
 
 @torch.no_grad()
-def _eval_cached_surrogate(surr: PanelSurrogateNet, pool: CachedSplitPool, *, cocoa_only: bool = False) -> dict[str, float]:
+def _eval_cached_surrogate(surr: PanelSurrogateNet, pool: CachedSplitPool, *, cocoa_only: bool = False, eval_vjp: bool = False) -> dict[str, float]:
     surr.eval()
     cp_r, cpm_r, ue_r, cl_e, cd_e, cm_e = [], [], [], [], [], []
+    vjp_cos_l, vjp_rel_l = [], []
     for s0 in range(0, pool.n_cases, 16):
         s1 = min(pool.n_cases, s0 + 16)
         raw_idx = [
@@ -1027,21 +1036,36 @@ def _eval_cached_surrogate(surr: PanelSurrogateNet, pool: CachedSplitPool, *, co
         sb = pool.get_subbatch(idx)
         g = sb["geom"]
         tgt = sb["outlet"]
-        pred = surr(g, sb["alpha_deg"], sb["panel_mach"], precomputed_geom=sb["precomputed_geom"], return_balance=False)
-        w = g.areas * g.valid.float()
-        wn = w / w.sum(dim=1, keepdim=True).clamp_min(1e-12)
-        cp_r.append(torch.sqrt(((pred.cp - tgt.cp).square() * wn).sum(dim=1)).cpu())
-        wm = g.areas * (g.valid & (tgt.cp.abs() <= 10.0)).float()
-        wnm = wm / wm.sum(dim=1, keepdim=True).clamp_min(1e-12)
-        cpm_r.append(torch.sqrt(((pred.cp - tgt.cp).square() * wnm).sum(dim=1)).cpu())
-        ue_r.append(torch.sqrt(((pred.u_e - tgt.u_e).square().mean(dim=-1) * wn).sum(dim=1)).cpu())
-        zc = torch.zeros_like(pred.u_e)
-        pl = integrate_surface_loads(pred.cp, zc, g, sb["alpha_deg"])
-        tl = integrate_surface_loads(tgt.cp, zc, g, sb["alpha_deg"])
-        cl_e.append((pl["CL"] - tl["CL"]).abs().cpu())
-        cd_e.append(((pl["CD"] - tl["CD"]).abs() * 1e4).cpu())
-        cm_e.append((pl["CM_y"] - tl["CM_y"]).abs().cpu())
-    return {
+        if eval_vjp and bool(sb["has_vjp"].any()):
+            with torch.enable_grad():
+                xyz_req = sb["xyz"].detach().requires_grad_(True)
+                g_d = _build_diff_geom(sb, xyz_req)
+                pred_d = surr(g_d, sb["alpha_deg"], sb["panel_mach"], return_balance=False)
+                zc_d = torch.zeros_like(pred_d.u_e)
+                pl_d = integrate_surface_loads(pred_d.cp, zc_d, g_d, sb["alpha_deg"])
+                g_list = []
+                for k_l in range(3):
+                    (gk,) = torch.autograd.grad(pl_d["loads"][:, k_l].sum(), xyz_req, retain_graph=(k_l < 2))
+                    g_list.append(gk.detach())
+                vm_g = _vjp_gradient_metrics(torch.stack(g_list, dim=1), sb["load_grad_xyz"], sb["vert_valid"], sb["has_vjp"])
+                vjp_cos_l.append(vm_g["cos"].detach().cpu())
+                vjp_rel_l.append(vm_g["rel_l2"].detach().cpu())
+        with torch.no_grad():
+            pred = surr(g, sb["alpha_deg"], sb["panel_mach"], precomputed_geom=sb["precomputed_geom"], return_balance=False)
+            w = g.areas * g.valid.float()
+            wn = w / w.sum(dim=1, keepdim=True).clamp_min(1e-12)
+            cp_r.append(torch.sqrt(((pred.cp - tgt.cp).square() * wn).sum(dim=1)).cpu())
+            wm = g.areas * (g.valid & (tgt.cp.abs() <= 10.0)).float()
+            wnm = wm / wm.sum(dim=1, keepdim=True).clamp_min(1e-12)
+            cpm_r.append(torch.sqrt(((pred.cp - tgt.cp).square() * wnm).sum(dim=1)).cpu())
+            ue_r.append(torch.sqrt(((pred.u_e - tgt.u_e).square().mean(dim=-1) * wn).sum(dim=1)).cpu())
+            zc = torch.zeros_like(pred.u_e)
+            pl = integrate_surface_loads(pred.cp, zc, g, sb["alpha_deg"])
+            tl = integrate_surface_loads(tgt.cp, zc, g, sb["alpha_deg"])
+            cl_e.append((pl["CL"] - tl["CL"]).abs().cpu())
+            cd_e.append(((pl["CD"] - tl["CD"]).abs() * 1e4).cpu())
+            cm_e.append((pl["CM_y"] - tl["CM_y"]).abs().cpu())
+    out = {
         "cp_rmse": float(torch.cat(cp_r).mean()),
         "cp_main_rmse": float(torch.cat(cpm_r).mean()),
         "u_e_rmse": float(torch.cat(ue_r).mean()),
@@ -1049,6 +1073,15 @@ def _eval_cached_surrogate(surr: PanelSurrogateNet, pool: CachedSplitPool, *, co
         "CDp_counts_mae": float(torch.cat(cd_e).mean()),
         "CMy_mae": float(torch.cat(cm_e).mean()),
     }
+    if vjp_cos_l:
+        vc = torch.cat(vjp_cos_l, dim=0)
+        vr = torch.cat(vjp_rel_l, dim=0)
+        out["vjp_count"] = int(len(vr))
+        out["vjp_cos_CL"] = float(vc[:, 0].mean())
+        out["vjp_cos_CDp"] = float(vc[:, 1].mean())
+        out["vjp_cos_CMy"] = float(vc[:, 2].mean())
+        out["vjp_rel_l2"] = float(vr.mean())
+    return out
 
 
 def train_surrogate_fold(
@@ -1111,18 +1144,26 @@ def train_surrogate_fold(
 
     best_sc = float("inf")
     best_st = None
+    has_any_vjp = bool(tr_pool.batch["has_vjp"].any())
     for ep in range(1, epochs + 1):
         surr.train()
         perm = list(sampler) if sampler is not None else torch.randperm(tr_pool.n_cases).tolist()
-        for b0 in range(0, len(perm), batch_size):
+        for step_i, b0 in enumerate(range(0, len(perm), batch_size)):
             idx = torch.tensor(perm[b0 : b0 + batch_size], dtype=torch.long, device=dev)
             sb = tr_pool.get_subbatch(idx)
-            g = sb["geom"]
             tgt = sb["outlet"]
             opt.zero_grad()
-            pred, bal = surr(
-                g, sb["alpha_deg"], sb["panel_mach"], precomputed_geom=sb["precomputed_geom"], return_balance=True
-            )
+            do_vjp = has_any_vjp and (step_i % 2 == 0) and bool(sb["has_vjp"].any())
+            if do_vjp:
+                xyz_req = sb["xyz"].detach().requires_grad_(True)
+                g = _build_diff_geom(sb, xyz_req)
+                pred, bal = surr(g, sb["alpha_deg"], sb["panel_mach"], return_balance=True)
+            else:
+                xyz_req = None
+                g = sb["geom"]
+                pred, bal = surr(
+                    g, sb["alpha_deg"], sb["panel_mach"], precomputed_geom=sb["precomputed_geom"], return_balance=True
+                )
             w = g.areas * g.valid.float()
             wn = w / w.sum(dim=1, keepdim=True).clamp_min(1e-12)
             cp_loss = (_asinh_mse(pred.cp, tgt.cp, scale=1.0) * wn).sum(dim=1).mean()
@@ -1141,7 +1182,18 @@ def train_surrogate_fold(
             pl = integrate_surface_loads(pred.cp, zc, g, sb["alpha_deg"])["loads"]
             tl = integrate_surface_loads(tgt.cp, zc, g, sb["alpha_deg"])["loads"]
             load_loss = ((pl - tl) / tl.abs().clamp_min(floors)).square().mean()
-            tot = cp_loss + u_loss + 0.5 * phi_loss + 2.0 * gamma_loss + 0.15 * grad_loss + 0.25 * load_loss + 2e-3 * bal
+            vjp_loss = cp_loss.new_zeros(())
+            if do_vjp and xyz_req is not None:
+                g_preds = []
+                for k_l in range(3):
+                    (gk,) = torch.autograd.grad(pl[:, k_l].sum(), xyz_req, create_graph=True)
+                    g_preds.append(gk)
+                gp_xyz = torch.stack(g_preds, dim=1)
+                vm_mask = sb["has_vjp"][:, None, None, None] & sb["vert_valid"][:, None, :, None]
+                gt_xyz = sb["load_grad_xyz"]
+                t_norm = torch.sqrt((gt_xyz.square() * vm_mask.float()).sum(dim=(2, 3), keepdim=True).clamp_min(1e-8))
+                vjp_loss = (((gp_xyz - gt_xyz) / t_norm).square() * vm_mask.float()).sum(dim=(2, 3))[sb["has_vjp"]].mean()
+            tot = cp_loss + u_loss + 0.5 * phi_loss + 2.0 * gamma_loss + 0.15 * grad_loss + 0.25 * load_loss + 0.15 * vjp_loss + 2e-3 * bal
             tot.backward()
             torch.nn.utils.clip_grad_norm_(surr.parameters(), 2.0)
             opt.step()
@@ -1155,10 +1207,10 @@ def train_surrogate_fold(
 
     if best_st is not None:
         surr.load_state_dict(best_st)
-    surr_val_all = _eval_cached_surrogate(surr, va_pool, cocoa_only=False)
-    surr_val_cocoa = _eval_cached_surrogate(surr, va_pool, cocoa_only=True)
+    surr_val_all = _eval_cached_surrogate(surr, va_pool, cocoa_only=False, eval_vjp=True)
+    surr_val_cocoa = _eval_cached_surrogate(surr, va_pool, cocoa_only=True, eval_vjp=True)
     fast_oof_rows = collect_pool_predictions(
-        frozen_fa_v5, "v5_current_h1_1", va_pool, batch_size=batch_size, surrogate=surr
+        frozen_fa_v5, "v5_uhlman_corridor_h1_1", va_pool, batch_size=batch_size, surrogate=surr
     )
     print(
         f"[fold_{fold_idx}:surrogate_fast     ] {time.perf_counter()-t_s:5.1f}s cocoa_inviscid_CDp={surr_val_cocoa['CDp_counts_mae']:.1f}cts "
@@ -1218,7 +1270,7 @@ def run_worker_fold(
         )
         arm_best[arm] = oof_b
         arm_final[arm] = oof_f
-        if arm == "v5_current_h1_1":
+        if arm == "v5_uhlman_corridor_h1_1":
             v5_h1_net = net
 
     surr_metrics = None
@@ -1377,14 +1429,16 @@ def main() -> None:
     if surr_folds:
         cocoa_vals = [sf["cocoa_val"] for sf in surr_folds]
         all_vals = [sf["all_val"] for sf in surr_folds]
+        base_keys = ["cp_rmse", "cp_main_rmse", "u_e_rmse", "CL_mae", "CDp_counts_mae", "CMy_mae"]
+        vjp_keys = ["vjp_cos_CL", "vjp_cos_CDp", "vjp_cos_CMy", "vjp_rel_l2"]
         surr_summary = {
             "all_7_datasets_inviscid_vs_dpanel": {
-                k: float(np.mean([x[k] for x in all_vals]))
-                for k in ("cp_rmse", "cp_main_rmse", "u_e_rmse", "CL_mae", "CDp_counts_mae", "CMy_mae")
+                **{k: float(np.mean([x[k] for x in all_vals])) for k in base_keys},
+                **{k: float(np.mean([x[k] for x in all_vals if k in x])) for k in vjp_keys if any(k in x for x in all_vals)},
             },
             "cocoanet_unseen_inviscid_vs_dpanel": {
-                k: float(np.mean([x[k] for x in cocoa_vals]))
-                for k in ("cp_rmse", "cp_main_rmse", "u_e_rmse", "CL_mae", "CDp_counts_mae", "CMy_mae")
+                **{k: float(np.mean([x[k] for x in cocoa_vals])) for k in base_keys},
+                **{k: float(np.mean([x[k] for x in cocoa_vals if k in x])) for k in vjp_keys if any(k in x for x in cocoa_vals)},
             },
             "fast_cascade_oof": summarize_oof_rows(fast_all) if fast_all else None,
         }
