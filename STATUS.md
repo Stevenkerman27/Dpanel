@@ -10,6 +10,11 @@
 
 ## 当前能力快照
 
+### 删除来流 `M<=0.70` 准入限制、统一局部马赫数 `< 0.98` 门禁与六库计划刷新（2026-12-31，`1e561ed`，待用户批准后再开跑）
+- **统一单一真值 `DEFAULT_SHOCK_MACH_THRESHOLD = 0.98`（`panel/neural/guards.py`）**：全仓移除数据集侧来流 `M <= 0.70 / 0.75 / 0.78` 硬上限与 `*_subsonic_m070.npz` 静默回退（白盒 `panel/compressibility.py::MAX_SUBSONIC_MACH = 0.7` 仅用于显式 3D Göthert 变换，未动）；新增 `external_adapters.py --prepare-optiwing3d`、`cocoanet_io.py` 壁面局部马赫数运行时拦截与并行扫描、`unified_db.py --refresh-quarantine` 一键刷新以及 `build_track1_cv5.py` 的 `optiwing3d_manifest_sha256` / `quarantine_sha256` 指纹。
+- **`.58` 实盘元数据刷新（未启动任何建网/求解/训练）**：`OptiWing3D` 全马赫表（`M <= 0.70` 与原表 `1e-7` 一致；`M > 0.70` 共 `555` 行中 **`0`** 行满足 `max_M < 0.98`）在 `M_loc in [0.95, 0.98)` 找回 `+49` 去重样本（`838 → 887`，`fold_0: 168 → 178`）；**`COCOANet` 3,513 个壁面 `.vtp` 首次扫描抓出 `86` 例（`2.45%`）真跨声速激波样本**（来流仅 `0.424–0.570`，但壁面 `q99_M = 0.982–1.494`、超声速湿壁占比 `0.86%–3.59%`）。刷新后 `runs/cv5_prod_6ds_v5/precompute/fold_plan.json` 总洁净计划 **`25,864` 例**（`fold_0 = 5,167` 例 / `612` 实体），`Gemini Carbon (High)` 独立三轮审查 **PASS**。
+- **Fold 0 须重跑**：旧 `runs/fold0_prod_v5`（`3,324` 例）系旧网格指纹 `818e4ddea5afa70a` 且不含 `UAV-AID`；现役纯几何网格器指纹为 `e34b68a6cc20f9db` 且样本清单已刷新。待用户拍板后再启动新 Fold 0 或全五折。
+
 ### 纯几何表面网格器清理、无锁 FP64 自交统一与六向输入不变性闭环（2026-12-31，待用户批准后再开跑数据集）
 - **彻底清理死代码与外部锁**：在 `3cb4efb` 删除 `panel/skin_mesh.py` `-1,757` 行退役代码与 `tools/_mmgs_skin_trial.py` 基础上，进一步全仓移除 `pymeshlab`、`_REMESH_LOCK`、`remesh_skin`、`_deflect_wake_clear_of_walls` 及所有悬空引用（覆盖 `panel/`、`tools/verify_*.py`、`panel/requirements.txt` 与 `docs/VALIDATION.md`）。
 - **根因级纯几何算子与单一自交真值**：① `panel/metric_skin.py` 采用折痕分割角加权 Rusinkiewicz 形状算子 `_triangle_shape_operator` + 欧氏球平滑/池化（`0.14h`/`0.08h`）+ 1D 折痕管（`0.55h`），消除 `UAV-AID` `3,500:1` 扭转三角形伪高曲率；② `panel/skin_mesh.py::estimate_convergence_face_budget` 改用规范质心排序 + 固定 `4,000` 低差异内点云 `pts_sub` + 法向垂距 `t_perp`（`3%` 薄高展弦比机翼粗/乱序/4 级细分均 `752 / 752 / 752`）；③ `panel/mesh_quality.py::detect_self_intersecting_faces` 统一无锁 FP64 检出全部邻接态（含顶点扇形折返、T 型擦边与薄刃后缘免误报）；④ `panel/contour_skin.py` 严格对齐 G5 `explicit_cap = max(ceil(1.25*goal), goal+120)` 并以对偶面积加权 + 复杂度保真 `0.2`-Lipschitz 梯度限制做体积恢复；⑤ `panel/universal_mesher.py` 将钝角劈裂后短边坍缩移入轮次内并给重投影加长宽比保护。
