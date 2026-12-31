@@ -10,7 +10,15 @@
 
 ## 当前能力快照
 
-### 删除来流 `M<=0.70` 准入限制、统一局部马赫数 `< 0.98` 门禁与六库计划刷新（2026-12-31，`1e561ed`，待用户批准后再开跑）
+### 剔除 `UAV-AID`、重建库几何 1:1 上游对齐与五库计划刷新（2026-12-31，`4565c80` / `e2ff558`，待用户批准后再开跑）
+- **彻底剔除 `UAV-AID`**：从 `build_track1_cv5.py`、`study_overfit_optA.py`、`raw_dataset_preview.py`、`sample_dataset_case.py`、`fetch_rans_sources.py`、`tools/web/dataset_cases.py` 全面移除（无死 fallback），Web UI（`127.0.0.1:8811`）已重启同步。
+- **全部保留库几何核查与三处根因修复**：`BlendedNet` / `COCOANet` / `Double-Delta` 直接使用原生 3D CFD 壁面三角网，无需重建；三套非原生网格库已严格 1:1 对齐上游定义并增设 `dataset_effective_meshing_fp` / `dpanel_track1_fold_plan_v3` / `external_adapters_v2` 失效保护：
+  - **`OptiWing3D`**：补齐 `apply_optiwing3d_te_shifts`（`coords_3d = coords + te_shifts`）、去除 `np.interp` 改用几何条件过滤 ADflow 钝后缘重复块接缝点（真实 `final` 翼拓扑 `61/61` 通过；最难 `row 753, max|te|=0.01923` 翼尖测压点到壁面中位距离 **`1.91e-2 → 1.84e-4`**），Web 预览改用 192 节点放样截面展向线性插值与 2D 外法向投影（消除 9 条 Voronoi 条带，`Cp=y` 误差 `4.44e-16`）。
+  - **`MF-VortexNet`**：`naca4_section` 有弯度翼型改用精确法向偏移横坐标插值，19 份 `.pkl` 全量核对最大误差 **`7.34e-5–3.02e-4`**，并确认 `NACA 4416` 零迎角 `cfd_cl = +0.2545` 为正弯度。
+  - **`TUD-PROWIM-CAMB`（外部风洞零样本标模）**：新增 [panel/naca6_series.py](panel/naca6_series.py)（逐位一致 NASA TM X-3069 / OpenVSP `PHEP64A`·`PHPS64A` 251 点表、`a=0.8` 修正中弧线与负 `cli` 镜像修复），替换原 NACA 4 位近似（与 OpenVSP 3.57.1 `SixSeries` 偏差 `< 2.8e-5 c`，真实翼 `3,139` 面通过）。
+- **`.58` 五库计划与验证（未启动任何批量建网/求解/训练）**：`runs/cv5_prod_5ds_v5/precompute/fold_plan.json` 共 **`16,710`** 洁净样本（`BlendedNet: 9,429`, `COCOANet: 3,427`, `Double-Delta: 2,359`, `OptiWing3D: 887`, `MF-VortexNet: 608`；`fold_0 = 3,337` 例 / `437` 实体）；已清理无 `shards/` 的旧 `cv5_prod_6ds_v5`。`test_neural_external_adapters.py` / `test_track1_cv5_builder.py` / `test_exposed_skin.py` **`27/27`** 通过（另 1 项既有无关失败 `test_neural_external_training.py:45` `cocoa.file_sha256` 未动）；`Gemini Carbon (High)` 独立审查 **PASS**。
+
+### 删除来流 `M<=0.70` 准入限制、统一局部马赫数 `< 0.98` 门禁（2026-12-31，`1e561ed`）
 - **统一单一真值 `DEFAULT_SHOCK_MACH_THRESHOLD = 0.98`（`panel/neural/guards.py`）**：全仓移除数据集侧来流 `M <= 0.70 / 0.75 / 0.78` 硬上限与 `*_subsonic_m070.npz` 静默回退（白盒 `panel/compressibility.py::MAX_SUBSONIC_MACH = 0.7` 仅用于显式 3D Göthert 变换，未动）；新增 `external_adapters.py --prepare-optiwing3d`、`cocoanet_io.py` 壁面局部马赫数运行时拦截与并行扫描、`unified_db.py --refresh-quarantine` 一键刷新以及 `build_track1_cv5.py` 的 `optiwing3d_manifest_sha256` / `quarantine_sha256` 指纹。
 - **`.58` 实盘元数据刷新（未启动任何建网/求解/训练）**：`OptiWing3D` 全马赫表（`M <= 0.70` 与原表 `1e-7` 一致；`M > 0.70` 共 `555` 行中 **`0`** 行满足 `max_M < 0.98`）在 `M_loc in [0.95, 0.98)` 找回 `+49` 去重样本（`838 → 887`，`fold_0: 168 → 178`）；**`COCOANet` 3,513 个壁面 `.vtp` 首次扫描抓出 `86` 例（`2.45%`）真跨声速激波样本**（来流仅 `0.424–0.570`，但壁面 `q99_M = 0.982–1.494`、超声速湿壁占比 `0.86%–3.59%`）。刷新后 `runs/cv5_prod_6ds_v5/precompute/fold_plan.json` 总洁净计划 **`25,864` 例**（`fold_0 = 5,167` 例 / `612` 实体），`Gemini Carbon (High)` 独立三轮审查 **PASS**。
 - **Fold 0 须重跑**：旧 `runs/fold0_prod_v5`（`3,324` 例）系旧网格指纹 `818e4ddea5afa70a` 且不含 `UAV-AID`；现役纯几何网格器指纹为 `e34b68a6cc20f9db` 且样本清单已刷新。待用户拍板后再启动新 Fold 0 或全五折。
