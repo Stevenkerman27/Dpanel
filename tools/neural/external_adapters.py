@@ -413,12 +413,24 @@ def optiwing3d_geometry(
     if ys[0] <= 0.0 or np.any(np.diff(ys) <= 0.0) or b_half <= ys[-1]:
         raise ValueError(f"Expected 0 < span_stations strictly increasing < half_span ({b_half}), got {ys}")
 
-    # Preserve exact 96-point ADflow upper (95->0) and lower (96->191) curves without np.interp
-    # so FFD-sheared nose wraparound stations remain geometrically exact.
-    xu_9 = co_3d[:, 95::-1, 0]
-    zu_9 = co_3d[:, 95::-1, 1]
-    xl_9 = co_3d[:, 96:, 0]
-    zl_9 = co_3d[:, 96:, 1]
+    # Preserve exact ADflow upper (95->0) and lower (96->191) curves without np.interp
+    # so FFD-sheared nose wraparound stations remain geometrically exact, while dropping
+    # consecutive duplicate / collinear vertical blunt-TE corner seam nodes (x == x_TE)
+    # that would otherwise yield zero-area tip-cap end triangles at x = 1.0.
+    up_raw = co_3d[:, 95::-1, :]  # [S, 96, 2], LE (0) -> TE midpoint (95)
+    lo_raw = co_3d[:, 96:, :]     # [S, 96, 2], LE (0) -> TE midpoint (95)
+    keep = np.ones(up_raw.shape[1], dtype=bool)
+    for k in range(1, up_raw.shape[1] - 1):
+        du = float(np.min(np.linalg.norm(up_raw[:, k, :] - up_raw[:, k - 1, :], axis=1)))
+        dl = float(np.min(np.linalg.norm(lo_raw[:, k, :] - lo_raw[:, k - 1, :], axis=1)))
+        dxu_te = float(np.max(np.abs(up_raw[:, k, 0] - up_raw[:, -1, 0])))
+        dxl_te = float(np.max(np.abs(lo_raw[:, k, 0] - lo_raw[:, -1, 0])))
+        if du <= 1e-11 or dl <= 1e-11 or dxu_te <= 1e-11 or dxl_te <= 1e-11:
+            keep[k] = False
+    xu_9 = up_raw[:, keep, 0]
+    zu_9 = up_raw[:, keep, 1]
+    xl_9 = lo_raw[:, keep, 0]
+    zl_9 = lo_raw[:, keep, 1]
 
     y_grid = np.concatenate(([0.0], ys, [float(b_half)]))
     xu_all = np.vstack([xu_9[:1], xu_9, xu_9[-1:]])

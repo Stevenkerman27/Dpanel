@@ -424,6 +424,11 @@ def test_optiwing3d_te_shifts_restores_3d_twist_and_preserves_nose_wraparound():
         coords[s, :96, 1] = zu[::-1] + te_shifts[s] * (u_cos[::-1] - 1.0)
         coords[s, 96:, 0] = u_cos
         coords[s, 96:, 1] = zl + te_shifts[s] * (u_cos - 1.0)
+        # Inject real ADflow 4-block blunt-TE duplicate corner seam nodes (idx 1==2, 189==190 at x=1.0).
+        coords[s, 1] = [1.0, 7.26e-4]
+        coords[s, 2] = [1.0, 7.26e-4]
+        coords[s, 189] = [1.0, -9.68e-4]
+        coords[s, 190] = [1.0, -9.68e-4]
     assert np.allclose(coords[:, 0, 1], 0.0, atol=1e-12)
     # Force slight nose wraparound at tip station lower surface (idx 97 slightly behind idx 96 in x).
     coords[8, 96, 0] = 0.0005
