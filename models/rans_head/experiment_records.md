@@ -1,6 +1,24 @@
 # Panel → RANS 修正头（$F_a$）实验记录
 
-更新：2026-12-30。本目录存放 `AphynityCorrectionNet` 与对照基线 `DirectAeroNet` 的所有训练实验权重（`best.pt`）、指标（`metrics.json`）、日志（`train.log`）与可视化图表（`*.png`）。
+更新：2026-12-31。本目录存放 `AphynityCorrectionNet` 与对照基线 `DirectAeroNet` 的所有训练实验权重（`best.pt`）、指标（`metrics.json`）、日志（`train.log`）与可视化图表（`*.png`）。
+
+## 20261230_fold0_prod_v5 · Fold 0 五库全量生产管线（`3,238/3,344` L1，`3,100` 精确 VJP，`one_fold_split` 零泄漏验证）
+
+在完成 `dbf9f39`（融合 FP64 Triton `triton_weak_source_bwd` 相对误差 `7.4e-16~5.5e-15`、渐进 `agg=1` 预粗化与 `>60k` 硬门控、静态伴随算子缓存）与 `db254c1`（`one_fold_split` 按 `_record_geom_entity` + 网格哈希 union-find 聚类零泄漏切分）后，在 `.58` 执行 Fold 0 端到端四阶段流水线（`runs/fold0_prod_v5/`，总计制标 `8,105.7s` + 3 阶段训练，零崩溃）：
+
+1. **Stage 1 制标分母（`build_track1_cv5`, GPU 1, 3 workers, 27 shards）**：
+   - 计划 **`3,344`**（5 库）→ 建网落盘 **`3,324`**（隔离 `2` 个不可建网原始 COCOANet 几何：`cocoa_718`, `cocoa_2244`）→ **严格 L1 收敛 `3,238/3,344 (96.83%)`** → **有效 3-RHS 精确 VJP `3,100/3,344 (92.70%)`**（`77` 例 `fixed_nonlinear_failed`、`9` 例 `invalid_teacher_outlet`、`0` 运行时失败）。
+   - 分集：`blendednet` `1874/1887 (VJP 1776)`、`cocoanet` `621/703 (建网 683, VJP 599)`、`double_delta` `461/472 (VJP 443)`、`optiwing3d` `168/168 (VJP 168)`、`mf_vortexnet` `114/114 (VJP 114)`。
+2. **Stage 2 Exact Mode $F_a$（`20261230_fold0_prod_v5`, `hybrid_k3, w64, l2, h1=0.2, 120 ep`, `train=2,551 / val=687`, `split=ff1281b05c10c0b6`, GPU 0）**：
+   - `post_calibration_val_metrics`（未见几何，零泄漏）：**`CL=0.0132`（基线 `0.0555`, `4.2×`）｜`CD=25.34 cts (P95 87.9, p=25.2/f=3.6, 基线 212.8, 8.4×)`｜`CMy=0.0203`（基线 `0.0889`）｜`Cp=0.0878`｜`Cf=0.00054`｜`taps=0.1522`**；`ood=4.4%`, `risk=39.0%`, `comb=41.0%`, `oob_r2_log_cd=0.432`。
+   - | 数据集（`val=687`） | `count` | `CL` MAE | `CD` MAE (P95, cts) | 基线 `CD` | `CMy` MAE | `Cp` RMSE | `taps` RMSE |
+     |---|---:|---:|---:|---:|---:|---:|---:|
+     | `blendednet` | 374 | 0.0055 | 13.07 (52.4) | 82.6 | 0.0023 | 0.0593 | — |
+     | **`cocoanet`** | 127 | **0.0301** | **34.35 (92.5)** | 150.3 | **0.0708** | **0.0983** | — |
+     | `double_delta` | 116 | 0.0180 | 57.41 (179.0) | 741.7 | 0.0283 | 0.1683 | — |
+     | `mf_vortexnet` | 40 | 0.0178 | 13.86 (51.9) | 172.0 | 0.0048 | — | 0.1925 |
+     | `optiwing3d` | 30 | 0.0129 | 31.37 (55.8) | 110.8 | — | — | 0.0759 |
+   - **产物**：`models/rans_head/20261230_fold0_prod_v5/{best.pt, metrics.json}`（已回传本地）。
 
 ## 20261230_overfit_optA_320_v5 · 2×（320 候选 / 303 L1）跨七库过拟合与 5-Fold 未见几何扩展消融
 

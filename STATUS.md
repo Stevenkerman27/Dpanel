@@ -1,6 +1,6 @@
 # 项目状态
 
-更新：2026-12-30（分支：`master`，唯一状态入口；历史演变见 `git log`）。
+更新：2026-12-31（分支：`master`，唯一状态入口；历史演变见 `git log`）。
 
 **主线与基线口径（唯一定义表见 [docs/README.md](docs/README.md)）**：
 - **Track 1（白盒固定尾迹）**：默认主线，也是**唯一锁定的 P3 训练与制标物理基线**（拒收自由尾迹分片、旧贴盘分片与来源不明权重）。
@@ -9,6 +9,13 @@
 - **范围冻结与单一环境**：见 [AGENTS.md](AGENTS.md)。
 
 ## 当前能力快照
+
+### Fold 0 五库全量制标与双模神经训练闭环已达成（2026-12-31，`16b253c` / `dbf9f39` / `db254c1`）
+- **批量求解与建网门控收口**：新增融合 FP64 Triton `triton_weak_source_bwd` 核函数（CUDA 相对误差 `7.4e-16 ~ 5.5e-15`）、多迎角静态伴随算子缓存（`cocoa_1469` 4 迎角热 VJP `8.95 → 5.13s`，`geom_233` `1.83 → 1.33s`）、`>60k` 拒绝静默 `'direct'` 回退的渐进 `agg=1` QEM 预粗化（`cocoa_1496` `321k` 面 `18.24s`、`cocoa_2267` `8.88s` 均通过）及零泄漏 `one_fold_split`（按 `_record_geom_entity` + 网格哈希聚类）。`freeAss` 2 例程序化特例（`twin_boom_bridge_s105` `3836<=4000` 但 `vol_r=0.96675`，`box_joined_wing_s101` `si=16`）仍延后待修。
+- **Stage 1 Fold 0 制标（`build_track1_cv5`, 27 shards, `8,105.7s`）**：计划 `3,344` → 建网落盘 `3,324`（仅隔离 `cocoa_718`, `cocoa_2244`）→ **严格 L1 收敛 `3,238/3,344 (96.83%)`** → **有效 3-RHS VJP `3,100/3,344 (92.70%)`**，`0` 崩溃（`77` `fixed_nonlinear_failed`, `9` `invalid_teacher_outlet`）。
+- **Stage 2–4 零泄漏未见几何验证（`train=2,551 / val=687`，权重与 `metrics.json` 已回传本地 `models/*/20261230_fold0_prod_v5*`）**：
+  - **Exact Mode $F_a$（`hybrid_k3, h1=0.2, 120 ep`）**：**`CL=0.0132`（基线 `0.0555`）｜`CD=25.34 cts (P95 87.9, 基线 212.8)`｜`CMy=0.0203`｜`Cp=0.0878`｜`Cf=0.00054`**；未见 `COCOANet`（127 例）达 **`CL=0.0301 | CD=34.35 cts (P95 92.5) | Cp=0.0983`**。
+  - **Fast Mode 级联 $\hat{F}_p + F_a$（`w128, l3, 150 ep VJP + 40 ep Swap`）**：`vjp_cos=0.872/0.875/0.856 (relL2=0.435)`，切换偏差 **`CL=0.0095 | CD=15.74 cts (P95 65.8) | Cp=0.0587`**；端到端 Fast Mode **`CL=0.0149 | CD=28.75 cts (P95 112.2) | Cp=0.1004`**。唯一短板：Fold 0 仅含 `3` 个 `mf_vortexnet` 几何（2 训 1 验），Fast `CD=77.74 cts`（Exact `13.86 cts`），`cocoanet` Fast `Cp=0.1550`（Exact `0.0983`）。
 
 ### 退役代码清理、全锐后缘周期 `W1`、黎曼 ZZ 速度恢复与 92 几何全量验证（2026-12-30，`9ec8049` / `95bcb95`）
 - **清理 >1,000 行退役旧代码与静默回退**：删除 `panel/skin_mesh.py` 与 `panel/metric_skin.py` 退役的 `remesh_skin` QEM/`mmgs` 路径、移除 `panel/automatic_wake.py` `_deflect_wake_clear_of_walls` 与 `"deflect"` 尾迹偏转启发式（仅保留 `"soft_core_w1"` / `"straight"`），清理模糊后缘剔除逻辑；新增闭环周期环形尾迹支持（含 `panel/compressibility.py` 周期 `trapezoid` 与 `panel/p1_solve_torch.py` `status==0` 驻点验收修复）及常驻 `tools/neural/freeass_live_worker.py` RPC worker。

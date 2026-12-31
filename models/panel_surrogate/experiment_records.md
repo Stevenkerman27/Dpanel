@@ -1,6 +1,27 @@
 # DPanel 面板代理（$\hat{F}_p$）实验记录
 
-更新：2026-12-30。本目录存放 `PanelSurrogateNet`（复用 `SurfaceOperatorTrunk` 的 No-Token Transolver 及其 $K=3$/梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
+更新：2026-12-31。本目录存放 `PanelSurrogateNet`（复用 `SurfaceOperatorTrunk` 的 No-Token Transolver 及其 $K=3$/梯度/切换一致性增强变体）的所有训练权重（`best.pt`）、指标（`metrics.json`）、日志与可视化图表。
+
+## 20261230_fold0_prod_v5 · Fold 0 五库全量生产级 VJP 代理与冻结 $F_a$ Swap 级联验证（`one_fold_split` 零泄漏）
+
+共用 `runs/fold0_prod_v5` 的 Fold 0 固定尾迹分片（`train=2,551 (vjp=2,441) / val=687 (vjp=659)`, `split=ff1281b05c10c0b6`），配对冻结 `models/rans_head/20261230_fold0_prod_v5/best.pt`：
+
+1. **Stage 3 VJP 预训（`20261230_fold0_prod_v5_vjp`, `w128, l3, 392,737` 参数, `k3=False, vjp_w=0.20, 150 ep`, GPU 0 `~22s/ep`）**：
+   - 未见几何末轮（`ep 150/150`）：`cp=0.1071 (main=0.0957) | u_e=0.0330 | CL=0.0150 | CDp=22.29 cts | CMy=0.0241`；
+   - **3-RHS 精确 VJP 对齐（`n=659` 未见几何）**：**`vjp_cos(CL/CDp/CMy) = 0.875 / 0.876 / 0.860 | relL2 = 0.431`**（较 `2×` 303 例试点 `0.501 / 0.582 / 0.490` 大幅跃升）。
+2. **Stage 4 Swap 一致性微调（`20261230_fold0_prod_v5_swap`, `swap_w=0.35, vjp_w=0.15, lr=5e-4, 40 ep`, GPU 0 `~93s/ep`）**：
+   - 未见几何末轮（`ep 040/40`）：**`cp=0.1054 (main=0.0938) | u_e=0.0328 | CL=0.0132 | CDp=23.70 cts | CMy=0.0228 | vjp_cos=0.872 / 0.875 / 0.856 | relL2=0.435`**；
+   - **Exact→Fast 切换偏差（`val=687`）**：**`CL=0.0095 | CD=15.74 cts (P95 65.76) | CMy=0.0161 | Cp=0.0587 | Cf=0.000129`**（`fast_risk oob_r2_log_cd=0.436`）；
+   - **端到端 Fast Mode（$\hat{F}_p + F_a$，零运行时 DPanel）vs RANS**：总体 **`CL=0.0149 | CD=28.75 cts (P95 112.2) | CMy=0.0234 | Cp=0.1004 | Cf=0.00055 | taps=0.1996`**（紧贴 Exact Mode `25.34 cts`）。
+   - | 数据集（`val=687`） | `count` | Fast `CL` | Fast `CD` (P95, cts) | Exact `CD` | Fast `Cp` | Exact `Cp` | Fast `taps` |
+     |---|---:|---:|---:|---:|---:|---:|---:|
+     | `blendednet` | 374 | 0.0058 | **12.85 (47.1)** | 13.07 | 0.0606 | 0.0593 | — |
+     | `cocoanet` | 127 | 0.0401 | **34.37 (96.2)** | 34.35 | 0.1550 | 0.0983 | — |
+     | `double_delta` | 116 | 0.0168 | **56.68 (185.2)** | 57.41 | 0.1692 | 0.1683 | — |
+     | `mf_vortexnet` | 40 | 0.0129 | **77.74 (217.5)** | 13.86 | — | — | 0.2540 |
+     | `optiwing3d` | 30 | 0.0157 | **29.76 (51.2)** | 31.37 | — | — | 0.0941 |
+   - **诚实局限**：`mf_vortexnet` 在 Fold 0 仅含 `3` 个几何（`2` 训练 / `1` 验证），纯几何代理对其未见阻力误差退化至 `77.74 cts`（对比 Exact `13.86 cts`），`cocoanet` 表面 `Cp` 亦尚有 `0.1550 vs 0.0983` 差距，需靠全量 Folds 1–4 扩容训练几何数解决。
+   - **产物**：`models/panel_surrogate/20261230_fold0_prod_v5_{vjp,swap}/{best.pt, metrics.json}`（已回传本地）。
 
 ## 20261230_overfit_optA_320_v5 · 2×（303 例 / 285 精确 3-RHS VJP）Sobolev VJP + 冻结 $F_a$ Swap 过拟合与 5-Fold 未见缩放
 
