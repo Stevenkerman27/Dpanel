@@ -8,7 +8,7 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import breadth_first_order, connected_components, maximum_flow
 
-from .metric_skin import RemeshRejected, _hinges, build_contour_sizes
+from .metric_skin import RemeshRejected, _hinges, build_contour_sizes, limit_size_gradient
 
 MAX_WALL_FACES = 4000
 # The live preview and solve share an automatic resolution floor. An explicit
@@ -704,7 +704,7 @@ def _polish_contour_slivers(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Eliminate artificial chart-seam acute/obtuse slivers while preserving topology and convex volume."""
     from .mesh_quality import detect_self_intersecting_faces
-    from .skin_mesh import _REMESH_LOCK, _finish_half, _gpu_reproject_vertices_guarded, _has_self_intersections, topology
+    from .skin_mesh import _finish_half, _gpu_reproject_vertices_guarded, _has_self_intersections, topology
     from .universal_mesher import _collapse_half_slivers_safe, _eliminate_obtuse_half_slivers
 
     # Relax localized thin-sheet self-intersections along outward normals (y=0 vertices stay on y=0).
@@ -715,9 +715,8 @@ def _polish_contour_slivers(
             px2, gx2 = _finish_half(px, gx, h)
             if topology(px2, gx2)[0] != signature:
                 return None
-            with _REMESH_LOCK:
-                if _has_self_intersections(px2, gx2):
-                    return None
+            if _has_self_intersections(px2, gx2):
+                return None
             return px2, gx2
         except ValueError:
             return None
@@ -840,6 +839,8 @@ def remesh_contour_skin(
         trial_work_faces=int(len(fw)),
         trial_setup_s=perf_counter() - start,
     )
+    explicit_cap = min(MAX_WALL_FACES, max(int(math.ceil(1.25 * float(goal))), int(goal) + 120))
+
     def _run_gmsh_pass(split_angle_rad: float, size_field: np.ndarray = size, *, eff_goal: int = goal):
         t_g = perf_counter()
         with _gmsh_isolated_model(gmsh, 'contour_skin'):
@@ -908,7 +909,11 @@ def remesh_contour_skin(
         g_loc = _cancel_opposed_faces(g_loc)
         report['trial_cancelled_faces'] = report['trial_native_faces'] - len(g_loc)
         min_frac = 0.55 if eff_flat > 1.001 else 0.65
-        max_ok_pass = min(MAX_WALL_FACES, max(1.45 * eff_goal, eff_goal + 100))
+        max_ok_pass = (
+            explicit_cap
+            if explicit_target
+            else min(MAX_WALL_FACES, max(int(round(1.45 * eff_goal)), eff_goal + 100))
+        )
         if not min_frac * goal <= len(g_loc) <= max_ok_pass:
             raise ValueError(f'Wall face budget missed: {len(g_loc)} for target {goal} (hard limit {MAX_WALL_FACES})')
         p_loc, g_loc = _polish_contour_slivers(p_loc, g_loc, sm_loc, x, f, h, signature)
@@ -947,48 +952,72 @@ def remesh_contour_skin(
                     msg_first = ''
                     break
             if msg_first and 'Excessive area or volume change' in msg_first:
-                # Curvature-focused, budget-capped O(h^2) chordal sagitta recovery (strictly native Gmsh).
+                # Dual-area-weighted, budget-capped O(h^2) chordal sagitta recovery (strictly native Gmsh).
                 last_r = report.get('trial_last_ratios')
                 v_err = abs(float(last_r[1]) - 1.0) if last_r is not None else 0.04
                 a_err = abs(float(last_r[0]) - 1.0) if last_r is not None else 0.0
                 n_nat_prev = float(report.get('trial_native_faces') or goal)
-                w_curv = np.clip((0.95 * h - size) / max(0.35 * h, 1e-30), 0.0, 1.0)
+                base_s = cur_size
+                aw_f, _ = _measures(xw, fw)
+                dual_w = np.zeros(len(xw), dtype=np.float64)
+                for c_i in range(3):
+                    np.add.at(dual_w, fw[:, c_i], aw_f / 3.0)
+                ord_s = np.argsort(base_s)
+                cum_d = np.cumsum(dual_w[ord_s]) / max(float(dual_w.sum()), 1e-30)
+                s_flat = max(float(base_s[ord_s[min(len(base_s) - 1, int(np.searchsorted(cum_d, 0.82)))]]), 1.05 * h)
+                w_curv = np.clip(((s_flat / np.maximum(base_s, 1e-12)) ** 2 - 1.0) / 1.35, 0.0, 1.0)
+                max_rec_faces = explicit_cap if explicit_target else MAX_WALL_FACES
 
                 def _run_vol_recovery(fac_in: float) -> tuple[str, Exception | None]:
-                    f_curv = min(fac_in, 2.4)
-                    f_flat = min(fac_in, max(1.0, 0.93 * MAX_WALL_FACES / max(n_nat_prev, 1.0)))
-                    cand_size = size / np.sqrt(np.maximum(f_flat + w_curv * np.maximum(f_curv - f_flat, 0.0), 1.0))
-                    eff_g = min(MAX_WALL_FACES, int(round(fac_in * goal)))
+                    f_curv = min(float(fac_in), 2.6)
+                    f_flat = min(float(fac_in), max(1.0, 0.88 * float(max_rec_faces) / max(n_nat_prev, 1.0)))
+                    raw_cand = base_s / np.sqrt(np.maximum(f_flat + w_curv * np.maximum(f_curv - f_flat, 0.0), 1.0))
+                    comp_aim = float(np.sum(dual_w / np.maximum(raw_cand * raw_cand, 1e-30)))
+                    cand_size = limit_size_gradient(raw_cand, edges, lengths, 0.2)
+                    for _ in range(2):
+                        comp_got = float(np.sum(dual_w / np.maximum(cand_size * cand_size, 1e-30)))
+                        if comp_got <= 1.005 * comp_aim:
+                            break
+                        raw_cand = raw_cand * math.sqrt(comp_got / max(comp_aim, 1e-30))
+                        cand_size = limit_size_gradient(raw_cand, edges, lengths, 0.2)
+                    eff_g = min(max_rec_faces, max(int(round(float(fac_in) * goal)), goal))
                     try:
                         nonlocal p, g, stats, ratios
                         p, g, stats, ratios = _run_gmsh_pass(math.pi, size_field=cand_size, eff_goal=eff_g)
                         return '', None
                     except ValueError as v_exc:
                         v_msg = str(v_exc)
-                        n_over = float(report.get('trial_native_faces') or 0)
-                        if 'Wall face budget missed' in v_msg and n_over > MAX_WALL_FACES:
-                            rescale = math.sqrt(n_over / (0.93 * MAX_WALL_FACES))
+                        cur_cand = cand_size
+                        last_exc: Exception = v_exc
+                        for rs_i in range(2):
+                            n_over = float(report.get('trial_native_faces') or 0)
+                            if not ('Wall face budget missed' in v_msg and n_over > max_rec_faces):
+                                break
+                            aim_f = (0.86 if rs_i == 0 else 0.78) * float(max_rec_faces)
+                            cur_cand = limit_size_gradient(
+                                cur_cand * math.sqrt(n_over / max(aim_f, 4.0)), edges, lengths, 0.2
+                            )
                             try:
                                 p, g, stats, ratios = _run_gmsh_pass(
                                     math.pi,
-                                    size_field=cand_size * rescale,
-                                    eff_goal=MAX_WALL_FACES,
+                                    size_field=cur_cand,
+                                    eff_goal=max_rec_faces,
                                 )
                                 return '', None
                             except ValueError as r_exc:
-                                return str(r_exc), r_exc
-                        return v_msg, v_exc
+                                v_msg = str(r_exc)
+                                last_exc = r_exc
+                        return v_msg, last_exc
 
-                factor = max(1.22, v_err / 0.021, a_err / 0.036)
-                factor = min(factor, float(MAX_WALL_FACES) / max(float(goal), 1.0))
-                if factor > 1.05 and int(round(factor * goal)) <= MAX_WALL_FACES:
-                    msg_first, exc_try = _run_vol_recovery(factor)
+                if n_nat_prev < 0.98 * float(max_rec_faces):
+                    f_req = min(3.0, max(1.40, v_err / 0.019, a_err / 0.034))
+                    msg_first, exc_try = _run_vol_recovery(f_req)
                     if exc_try is not None:
                         first_exc = exc_try
-                    if msg_first and 'Excessive area or volume change' in msg_first and factor < 3.2:
-                        factor2 = min(factor * 1.45, float(MAX_WALL_FACES) / max(float(goal), 1.0))
-                        if factor2 > factor * 1.05:
-                            msg_first, exc_try2 = _run_vol_recovery(factor2)
+                    if msg_first and 'Excessive area or volume change' in msg_first and f_req < 2.9:
+                        f_req2 = min(3.2, f_req * 1.45)
+                        if f_req2 > f_req * 1.05:
+                            msg_first, exc_try2 = _run_vol_recovery(f_req2)
                             if exc_try2 is not None:
                                 first_exc = exc_try2
             if msg_first:

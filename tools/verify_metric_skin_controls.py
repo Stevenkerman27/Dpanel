@@ -3,11 +3,9 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
-from functools import partial
 import json
 from pathlib import Path
 from time import perf_counter
-from unittest.mock import patch
 
 import numpy as np
 
@@ -51,62 +49,52 @@ def _surface(case):
 
 def _run(task):
     from panel.mesh_quality import compute_mesh_quality_metrics
-    from panel.metric_skin import RemeshRejected, remesh_skin
+    from panel.metric_skin import RemeshRejected
     from panel.neural import build_panel_mesh
     from panel.universal_mesher import mesh_exposed_skin
 
-    name, exe, scratch = task
+    name = task
     x, f = _surface(name)
     goal = 3200 if name == 'two-wings' else 1850
     ys = x[:, 1].max()*np.linspace(.02, .97, 120)
     ref = _section_bounds(x, f, ys)
     report = {'case': name}
-    for method in ('production', 'directional', 'directional_support'):
-        reply = {}
-        report[method] = reply
-        start = perf_counter()
-        try:
-            options = dict(target_faces=goal, half_model=True)
-            if method == 'production':
-                p, g = mesh_exposed_skin(x, f, **options)
-            else:
-                trial = partial(remesh_skin, executable=exe, scratch=scratch,
-                                support_pitch=.24 if method == 'directional_support' else None)
-                with patch('panel.skin_mesh.remesh_skin', trial):
-                    p, g = mesh_exposed_skin(x, f, **options)
-            fit = _section_bounds(p, g, ys)
-            quality = compute_mesh_quality_metrics(p, g)
-            err = (fit[:, 0]-ref[:, 0])/(ref[:, 1]-ref[:, 0])
-            reply.update(mesh_s=perf_counter()-start, faces=len(g),
-                         ar_p95=quality['p95_ar'], leading_p95_pct=100*float(np.percentile(abs(err), 95)),
-                         leading_roughness_p95_pct=100*float(np.percentile(abs(np.diff(err, n=2)), 95)))
-        except (ValueError, RuntimeError) as exc:
-            reply['mesh_error'] = str(exc)
-            if isinstance(exc, RemeshRejected):
-                reply.update(exc.diagnostics)
-            continue
-        start = perf_counter()
-        try:
-            mesh = build_panel_mesh(p, g)
-            reply['positive_side_groups'] = sum(bool(np.any(group.te_xyz[:, 1] > 0)) for group in mesh.groups)
-        except (ValueError, RuntimeError) as exc:
-            reply['wake_error'] = str(exc)
-        reply['wake_s'] = perf_counter()-start
+    reply = {}
+    report['production'] = reply
+    start = perf_counter()
+    try:
+        p, g = mesh_exposed_skin(x, f, target_faces=goal, half_model=True)
+        fit = _section_bounds(p, g, ys)
+        quality = compute_mesh_quality_metrics(p, g)
+        err = (fit[:, 0]-ref[:, 0])/(ref[:, 1]-ref[:, 0])
+        reply.update(mesh_s=perf_counter()-start, faces=len(g),
+                     ar_p95=quality['p95_ar'], leading_p95_pct=100*float(np.percentile(abs(err), 95)),
+                     leading_roughness_p95_pct=100*float(np.percentile(abs(np.diff(err, n=2)), 95)))
+    except (ValueError, RuntimeError) as exc:
+        reply['mesh_error'] = str(exc)
+        if isinstance(exc, RemeshRejected):
+            reply.update(exc.diagnostics)
+        return report
+    start = perf_counter()
+    try:
+        mesh = build_panel_mesh(p, g)
+        reply['positive_side_groups'] = sum(bool(np.any(group.te_xyz[:, 1] > 0)) for group in mesh.groups)
+    except (ValueError, RuntimeError) as exc:
+        reply['wake_error'] = str(exc)
+    reply['wake_s'] = perf_counter()-start
     return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--mmgs', required=True)
     parser.add_argument('--workers', default=3, type=int)
     parser.add_argument('--case', nargs='+', choices=('swept-thin', 'rounded', 'two-wings'),
                         default=['swept-thin', 'rounded', 'two-wings'])
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    jobs = [(name, args.mmgs, args.out.parent.resolve()) for name in args.case]
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
-        report = json.dumps(list(pool.map(_run, jobs)), allow_nan=False, indent=2)
+        report = json.dumps(list(pool.map(_run, args.case)), allow_nan=False, indent=2)
     args.out.write_text(report+'\n', encoding='utf-8')
     print(report, flush=True)
 

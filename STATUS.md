@@ -10,6 +10,11 @@
 
 ## 当前能力快照
 
+### 纯几何表面网格器清理、无锁 FP64 自交统一与六向输入不变性闭环（2026-12-31，待用户批准后再开跑数据集）
+- **彻底清理死代码与外部锁**：在 `3cb4efb` 删除 `panel/skin_mesh.py` `-1,757` 行退役代码与 `tools/_mmgs_skin_trial.py` 基础上，进一步全仓移除 `pymeshlab`、`_REMESH_LOCK`、`remesh_skin`、`_deflect_wake_clear_of_walls` 及所有悬空引用（覆盖 `panel/`、`tools/verify_*.py`、`panel/requirements.txt` 与 `docs/VALIDATION.md`）。
+- **根因级纯几何算子与单一自交真值**：① `panel/metric_skin.py` 采用折痕分割角加权 Rusinkiewicz 形状算子 `_triangle_shape_operator` + 欧氏球平滑/池化（`0.14h`/`0.08h`）+ 1D 折痕管（`0.55h`），消除 `UAV-AID` `3,500:1` 扭转三角形伪高曲率；② `panel/skin_mesh.py::estimate_convergence_face_budget` 改用规范质心排序 + 固定 `4,000` 低差异内点云 `pts_sub` + 法向垂距 `t_perp`（`3%` 薄高展弦比机翼粗/乱序/4 级细分均 `752 / 752 / 752`）；③ `panel/mesh_quality.py::detect_self_intersecting_faces` 统一无锁 FP64 检出全部邻接态（含顶点扇形折返、T 型擦边与薄刃后缘免误报）；④ `panel/contour_skin.py` 严格对齐 G5 `explicit_cap = max(ceil(1.25*goal), goal+120)` 并以对偶面积加权 + 复杂度保真 `0.2`-Lipschitz 梯度限制做体积恢复；⑤ `panel/universal_mesher.py` 将钝角劈裂后短边坍缩移入轮次内并给重投影加长宽比保护。
+- **验证与独立审查**：本地非宏观单元与六向几何不变性套件 **`69/69`** 全过（`test_geometry_invariance.py` 含无截断 `1.02 < c < 1.29` 与 `trial_field_faces <= 2.5%` 硬断言）；`freeAss` 6 族展示构型 **`5/6`** 通过（`p95_ar = 2.00–2.14`、`V = 0.983–0.987`；`twin_boom_bridge` 7 体含 `27:1` 细长超椭圆尾撑在 `<= 4,000` 各向同性面下诚实拒收于 `V = 0.9624 < 0.970`，不放宽门禁）；`Gemini Carbon (High)` 独立反补丁复审给出 **PASS**。**批量数据集任务已全部停机**，待用户审阅确认后方可重启五折制标。
+
 ### Fold 0 五库全量制标与双模神经训练闭环已达成（2026-12-31，`16b253c` / `dbf9f39` / `db254c1`）
 - **批量求解与建网门控收口**：新增融合 FP64 Triton `triton_weak_source_bwd` 核函数（CUDA 相对误差 `7.4e-16 ~ 5.5e-15`）、多迎角静态伴随算子缓存（`cocoa_1469` 4 迎角热 VJP `8.95 → 5.13s`，`geom_233` `1.83 → 1.33s`）、`>60k` 拒绝静默 `'direct'` 回退的渐进 `agg=1` QEM 预粗化（`cocoa_1496` `321k` 面 `18.24s`、`cocoa_2267` `8.88s` 均通过）及零泄漏 `one_fold_split`（按 `_record_geom_entity` + 网格哈希聚类）。`freeAss` 2 例程序化特例（`twin_boom_bridge_s105` `3836<=4000` 但 `vol_r=0.96675`，`box_joined_wing_s101` `si=16`）仍延后待修。
 - **Stage 1 Fold 0 制标（`build_track1_cv5`, 27 shards, `8,105.7s`）**：计划 `3,344` → 建网落盘 `3,324`（仅隔离 `cocoa_718`, `cocoa_2244`）→ **严格 L1 收敛 `3,238/3,344 (96.83%)`** → **有效 3-RHS VJP `3,100/3,344 (92.70%)`**，`0` 崩溃（`77` `fixed_nonlinear_failed`, `9` `invalid_teacher_outlet`）。

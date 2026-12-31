@@ -86,10 +86,9 @@ def _run(task):
     from panel.universal_mesher import mesh_exposed_skin
     from tools.neural.blendednet_io import read_blendednet_vtk
 
-    case, device, stage_limit, mmgs, mmgs_metric, scratch, face_target, no_bridge, track1, support_pitch = task
+    (case, device, stage_limit, face_target,
+     no_bridge, track1, inspection_dir) = task
     result = dict(geometry=case.geom_name, case=case.case_name, alpha=case.alpha_deg, mach=case.mach)
-    repairs = []
-    original_deflect = wake._deflect_wake_clear_of_walls
     original_audit = contact.geometry_audit
 
     def trace_audit(mesh, *args, **kwargs):
@@ -114,17 +113,6 @@ def _run(task):
                                            hit_locations=locations)
         return audit
 
-    def trace_deflect(mesh, chord, **options):
-        start = time.perf_counter()
-        repaired, audit = original_deflect(mesh, chord, **options)
-        repairs.append(dict(
-            seconds=time.perf_counter()-start,
-            accepted=not audit['reason'] and not audit['detail']['contacts']['pre_existing'],
-            max_shift_over_chord=max((float(np.max(np.linalg.norm(a.wake_xyz-b.wake_xyz, axis=1)))
-                                      / chord for a, b in zip(mesh.groups, repaired.groups, strict=True)), default=0.),
-        ))
-        return repaired, audit
-
     stage = 'read'
     try:
         start = time.perf_counter()
@@ -133,14 +121,7 @@ def _run(task):
         stage = 'mesh'
         start = time.perf_counter()
         settings = dict(half_model=True, return_meta=True, target_faces=face_target)
-        if mmgs:
-            from tools._mmgs_skin_trial import remesh_skin
-            trial = partial(remesh_skin, executable=mmgs, scratch=scratch, metric=mmgs_metric,
-                            support_pitch=support_pitch)
-            with patch('panel.skin_mesh.remesh_skin', trial):
-                x, f, meta = mesh_exposed_skin(surf['points'], surf['faces'], **settings)
-        else:
-            x, f, meta = mesh_exposed_skin(surf['points'], surf['faces'], **settings)
+        x, f, meta = mesh_exposed_skin(surf['points'], surf['faces'], **settings)
         result['mesh_s'] = time.perf_counter() - start
         quality = compute_mesh_quality_metrics(x, f)
         stations = x[:, 1].max() * np.linspace(.02, .98, 100)
@@ -153,10 +134,17 @@ def _run(task):
                       le_error_max_pct=100*float(np.max(le_delta)),
                       thin_base_contractions=meta['thin_base_contractions'], rejected=meta['rejected_passes'])
         result.update({key: value for key, value in meta.items() if key.startswith('trial_')})
+        if inspection_dir is not None:
+            method = 'production'
+            destination = inspection_dir / f'{case.geom_name}_{case.case_name}_{method}.json'
+            destination.write_text(json.dumps(dict(
+                schema='dpanel.mesh_inspection.v1', geometry=f'{case.geom_name}/{case.case_name}',
+                method=method, half_model=True, coordinates=x.tolist(), faces=f.tolist(),
+            ), allow_nan=False), encoding='utf-8')
+            result['inspection_file'] = str(destination)
         if stage_limit == 'surface':
             return result
         stage = 'wake'
-        wake._deflect_wake_clear_of_walls = trace_deflect
         start = time.perf_counter()
         options = dict(ref_area=1., ref_chord=1., symmetry=True, component_id=meta['face_component_id'])
         with patch.object(contact, 'geometry_audit', trace_audit):
@@ -187,9 +175,6 @@ def _run(task):
         if isinstance(exc, RemeshRejected):
             result.update(exc.diagnostics, mesh_s=time.perf_counter()-start)
         result.update(error_stage=stage, error=f'{type(exc).__name__}: {exc}')
-    finally:
-        wake._deflect_wake_clear_of_walls = original_deflect
-    result['repairs'] = repairs
     return result
 
 
@@ -198,22 +183,16 @@ def main():
     parser.add_argument('--data-root', type=Path, default=Path('data'))
     parser.add_argument('--case', nargs='+', default=['geom_000', 'geom_500', 'geom_949'])
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--inspection-dir', type=Path, help='Export validated half-wall meshes for Web UI inspection')
     parser.add_argument('--workers', type=int, default=3)
     parser.add_argument('--device', default='cuda')
     stage = parser.add_mutually_exclusive_group()
     stage.add_argument('--mesh-only', action='store_true', help='Stop after wake initialization')
     stage.add_argument('--surface-only', action='store_true', help='Stop after surface mesh quality checks')
-    parser.add_argument('--mmgs', help='Path to an MMGS executable for the offline trial')
-    parser.add_argument('--mmgs-metric', choices=('directional', 'scalar', 'native-aniso'), default='directional')
-    parser.add_argument('--directional-support-pitch', type=float,
-                        help='Audit required front-wall samples spaced in units of the nominal panel length')
     parser.add_argument('--no-root-bridge', action='store_true', help='Disable root bridge inference for this audit')
     parser.add_argument('--track1-features', action='store_true', help='Audit the v5 inputs on accepted fixed solves')
     parser.add_argument('--face-reference', type=Path, help='Use the measured face counts of this comparison report as targets')
     args = parser.parse_args()
-    if args.directional_support_pitch is not None and (
-            not args.mmgs or args.mmgs_metric != 'directional' or args.directional_support_pitch <= 0):
-        parser.error('--directional-support-pitch requires directional MMGS and positive spacing')
 
     from tools.neural.blendednet_io import load_blendednet_cases
 
@@ -227,13 +206,14 @@ def main():
             parser.error(f'no supported BlendedNet train data for {name}')
         chosen.append(min(candidates, key=lambda c: (abs(c.alpha_deg-6.), c.case_name)))
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    if args.inspection_dir is not None:
+        args.inspection_dir.mkdir(parents=True, exist_ok=True)
     ref_faces = {} if not args.face_reference else {
         g['geometry']: g['faces'] for g in json.loads(args.face_reference.read_text(encoding='utf-8'))
     }
     limit = 'surface' if args.surface_only else ('wake' if args.mesh_only else 'fixed')
-    tasks = [(case, args.device, limit, args.mmgs, args.mmgs_metric, args.out.parent.resolve(),
-              ref_faces.get(case.geom_name), args.no_root_bridge, args.track1_features,
-              args.directional_support_pitch) for case in chosen]
+    tasks = [(case, args.device, limit, ref_faces.get(case.geom_name),
+              args.no_root_bridge, args.track1_features, args.inspection_dir) for case in chosen]
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         results = list(pool.map(_run, tasks))
     report = json.dumps(results, indent=2, allow_nan=False)

@@ -40,12 +40,8 @@ python -m tools.calibration --case C05 --refine --out runs/verification/macro_ca
 ```bash
 export CUDA_VISIBLE_DEVICES=1 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
 d=runs/studies/unified_mesh
-mmgs=/home/ps/miniconda3/bin/mmgs
 timeout 120 python -B -m tools.verify_blendednet_meshing --workers 3 --track1-features --out "$d/baseline.json"
-timeout 90 python -B -m tools.verify_blendednet_meshing --workers 3 --track1-features --mmgs "$mmgs" --face-reference "$d/baseline.json" --out "$d/mmgs.json"
-timeout 90 python -B -m tools.verify_blendednet_meshing --workers 3 --track1-features --mmgs "$mmgs" --no-root-bridge --face-reference "$d/baseline.json" --out "$d/mmgs_no_bridge.json"
-timeout 90 python -B -m tools.verify_blendednet_meshing --workers 3 --track1-features --mmgs "$mmgs" --directional-support-pitch .24 --face-reference "$d/baseline.json" --out "$d/mmgs_support.json"
-timeout 100 python -B -m tools.verify_metric_skin_controls --workers 3 --mmgs "$mmgs" --out "$d/metric_controls.json"
+timeout 100 python -B -m tools.verify_metric_skin_controls --workers 3 --out "$d/metric_controls.json"
 timeout 90 python -B -m tools.verify_contour_skin --workers 3 --case geom_000 geom_500 geom_949 swept-thin rounded two-wings --face-reference "$d/baseline.json" --inspection-dir "$d/inspect" --out "$d/contour.json"
 timeout 90 python -B -m tools.verify_contour_skin --workers 3 --target-faces 4000 --case geom_000 geom_500 geom_949 --out "$d/bwb_sagitta4000.json"
 timeout 90 python -B -m tools.verify_contour_skin --workers 3 --target-faces 3500 --stage wake --diagnose-wall --source-sampling 1.4 --case canard_layout:20261223 twin_boom_bridge:20261223 t_tail_layout:20261223 --out "$d/complex_wall_diagnosis.json"

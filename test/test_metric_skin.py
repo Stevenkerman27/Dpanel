@@ -85,7 +85,8 @@ def test_discretization_invariance_on_anisotropic_twisted_swept_wing():
     budgets = []
     for label, xi in (('fullcos_201', xi_dense_te), ('halfcos_81', xi_half_cos)):
         x, f = exposed_skin(_build_wing(xi), sampling=1.0)
-        b_faces, _ = estimate_convergence_face_budget(x, f, base_target=1600, curvature_turn_deg=18.0, span_anisotropy_max=4.0)
+        b_faces, b_comp = estimate_convergence_face_budget(x, f, base_target=1350, curvature_turn_deg=13.0, span_anisotropy_max=1.75)
+        assert 1.02 < b_comp < 1.29, f'{label}: budget complexity unexpectedly clamped at {b_comp}'
         budgets.append(b_faces)
         hinges = _hinges(f)
         a, b = hinges[0].T

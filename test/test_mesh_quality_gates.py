@@ -80,3 +80,59 @@ def test_quality_gates_reject_volume_shrinkage_and_budget_overrun():
     rep_bud = evaluate_surface_mesh_quality(src_x, src_f, out_x, out_f, gates={"max_wall_faces": 100})
     assert not rep_bud["passed"]
     assert any(g.startswith("g5_wall_face_limit") for g in rep_bud["failed_gates"])
+
+
+def test_self_intersection_detector_catches_vertex_fan_foldover():
+    # Two triangles sharing only vertex 0; the opposite edge of triangle 1 strictly pierces triangle 0.
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],   # 0: shared apex
+            [1.0, 0.0, 0.0],   # 1
+            [0.0, 1.0, 0.0],   # 2
+            [0.35, 0.35, -0.5],  # 3: below tri 0
+            [0.35, 0.35, 0.5],   # 4: above tri 0
+        ],
+        dtype=np.float64,
+    )
+    tris = np.array([[0, 1, 2], [0, 3, 4]], dtype=np.int64)
+    si = detect_self_intersecting_faces(pts, tris)
+    assert set(si.tolist()) == {0, 1}
+
+    # Control: clean fan sharing vertex 0 with disjoint opposite edges must not be flagged.
+    pts_clean = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.2, 0.0],
+            [-0.2, -1.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    assert len(detect_self_intersecting_faces(pts_clean, tris)) == 0
+
+
+def test_self_intersection_detector_fan_grazing_t_grazing_and_razor_te():
+    # 1. n_shared == 1: unshared vertex folds onto T0's plane strictly inside T0 while third vertex stays off-plane.
+    pts_fan = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.3, 0.3, 0.0], [0.3, -0.5, 0.4]],
+        dtype=np.float64,
+    )
+    tris_fan = np.array([[0, 1, 2], [0, 3, 4]], dtype=np.int64)
+    assert set(detect_self_intersecting_faces(pts_fan, tris_fan).tolist()) == {0, 1}
+
+    # 2. n_shared == 0: T-grazing edge sits in T0's plane strictly inside T0 with third vertex off-plane.
+    pts_t = np.array(
+        [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.3, 0.3, 0.0], [0.6, 0.3, 0.0], [0.45, 0.3, 0.5]],
+        dtype=np.float64,
+    )
+    tris_t = np.array([[0, 1, 2], [3, 4, 5]], dtype=np.int64)
+    assert set(detect_self_intersecting_faces(pts_t, tris_t).tolist()) == {0, 1}
+
+    # 3. Valid non-intersecting razor-cusped trailing edge (scale = 20, z = +-5e-6 off hinge).
+    pts_te = np.array(
+        [[0.0, 0.0, 0.0], [0.0, 20.0, 0.0], [-0.05, 10.0, 5e-6], [-0.05, 10.0, -5e-6]],
+        dtype=np.float64,
+    )
+    tris_te = np.array([[0, 1, 2], [1, 0, 3]], dtype=np.int64)
+    assert len(detect_self_intersecting_faces(pts_te, tris_te)) == 0

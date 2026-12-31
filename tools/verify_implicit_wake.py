@@ -7,7 +7,6 @@ from dataclasses import replace
 import json
 from pathlib import Path
 from time import perf_counter
-from unittest.mock import patch
 
 import numpy as np
 
@@ -132,7 +131,6 @@ def _run_inspected(task):
 def _run(task):
     import torch
 
-    from panel.contour_skin import remesh_contour_skin
     from panel.neural import build_panel_mesh, panel_state_acceptance, solve_exact_panel_outlet
     from panel.neural.features import build_derived_features, trailing_edge_jump
     from panel.p1_analytic_sheet_velocity import AnalyticSheetField
@@ -146,9 +144,8 @@ def _run(task):
     report = dict(geometry=case.geom_name, case=case.case_name, target_faces=target)
     try:
         src = read_blendednet_vtk(case.vtk_path)
-        with patch('panel.skin_mesh.remesh_skin', remesh_contour_skin):
-            x, f, meta = mesh_exposed_skin(src['points'], src['faces'], half_model=True,
-                                           target_faces=target, return_meta=True)
+        x, f, meta = mesh_exposed_skin(src['points'], src['faces'], half_model=True,
+                                       target_faces=target, return_meta=True)
         mesh = build_panel_mesh(x, f, ref_area=1., ref_chord=1., symmetry=True,
                                 component_id=meta['face_component_id'])
         def solve(model):

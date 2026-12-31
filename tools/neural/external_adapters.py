@@ -341,7 +341,7 @@ def _build_optiwing3d_mesh(
         nc_i = int(eff_c or 18)
         ns_iso = math.ceil(nc_i * (b_half / c_mean) / max(float(sm.span_anisotropy_max), 1.0))
         ns_i = max(int(eff_s or 18), ns_iso)
-        eff_tf = min(4000, max(120, 4 * nc_i * ns_i))
+        eff_tf = min(4000, max(640, 4 * nc_i * ns_i))
     else:
         eff_tf = None
     min_ht = sm.min_half_thickness_ratio if min_half_thickness is None else float(min_half_thickness)
@@ -566,7 +566,7 @@ def _build_delta_wing_mesh(
         nc_i = int(eff_c or 18)
         ns_iso = math.ceil(nc_i * (float(b_half) / c_mean) / max(float(sm.span_anisotropy_max), 1.0))
         ns_i = max(int(eff_s or 18), ns_iso)
-        eff_tf = min(4000, max(120, 4 * nc_i * ns_i))
+        eff_tf = min(4000, max(640, 4 * nc_i * ns_i))
     else:
         eff_tf = None
 
@@ -1080,7 +1080,7 @@ def _build_prowim_wing_mesh(
         nc_i = int(chord_panels or 18)
         ns_iso = math.ceil(nc_i * (float(semi_span) / max(float(chord), 1e-6)) / max(float(sm.span_anisotropy_max), 1.0))
         ns_i = max(int(span_panels or 18), ns_iso)
-        eff_tf = min(4000, max(120, 4 * nc_i * ns_i))
+        eff_tf = min(4000, max(640, 4 * nc_i * ns_i))
     else:
         eff_tf = None
     return mesh_geometry_universal(

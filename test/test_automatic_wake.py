@@ -167,7 +167,7 @@ def test_reference_chord_invariance_on_multibody():
     for name in ("canard_layout", "box_joined_wing"):
         spec = json.loads(Path(f"cases/freeass_showcase/{name}.json").read_text(encoding="utf-8"))
         spec_clean = dict(spec, components=[c for c in spec.get("components", []) if int(c.get("type", 0)) != 2])
-        xh, fh, meta = mesh_freeass_aircraft(spec_clean, target_faces=1400, return_meta=True)
+        xh, fh, meta = mesh_freeass_aircraft(spec_clean, target_faces=2200, return_meta=True)
         m1 = candidate_mesh(
             xh, fh,
             reference_area=10.0,

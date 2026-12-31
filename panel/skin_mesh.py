@@ -3,14 +3,10 @@ from __future__ import annotations
 
 import math
 import os
-import threading
 
 import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
-
-# Both native backends have shared process state. Use processes for parallel jobs.
-_REMESH_LOCK = threading.RLock()
 
 
 def _preferred_mesh_device():
@@ -22,126 +18,11 @@ def _preferred_mesh_device():
     return torch.device("cpu")
 
 
-def _sat_2d_disjoint(poly_a: np.ndarray, poly_b: np.ndarray, margin: float) -> bool:
-    """Return True if two 2D triangles are separated by a line with gap >= ``margin``."""
-    for pa_tri, pb_tri in ((poly_a, poly_b), (poly_b, poly_a)):
-        for k in range(3):
-            edge = pa_tri[(k + 1) % 3] - pa_tri[k]
-            axis_len = math.hypot(float(edge[0]), float(edge[1]))
-            if axis_len <= 1e-30:
-                continue
-            ax = np.array([-edge[1] / axis_len, edge[0] / axis_len], dtype=np.float64)
-            pa = pa_tri @ ax
-            pb = pb_tri @ ax
-            if float(pa.max()) <= float(pb.min()) + margin or float(pb.max()) <= float(pa.min()) + margin:
-                return True
-    return False
-
-
-def _segment_pierces_triangle(p0: np.ndarray, p1: np.ndarray, tri: np.ndarray, *, bary_eps: float = 1e-7) -> bool:
-    """Strict Möller–Trumbore interior segment-triangle piercing test."""
-    v0 = tri[0]
-    e1 = tri[1] - v0
-    e2 = tri[2] - v0
-    d = p1 - p0
-    pvec = np.cross(d, e2)
-    det = float(np.dot(e1, pvec))
-    area2 = float(np.linalg.norm(np.cross(e1, e2)))
-    d_len = float(np.linalg.norm(d))
-    if abs(det) <= 1e-18 * area2 * max(d_len, 1e-30):
-        return False
-    inv_det = 1.0 / det
-    tvec = p0 - v0
-    u = float(np.dot(tvec, pvec)) * inv_det
-    if u < bary_eps or u > 1.0 - bary_eps:
-        return False
-    qvec = np.cross(tvec, e1)
-    v = float(np.dot(d, qvec)) * inv_det
-    if v < bary_eps or u + v > 1.0 - bary_eps:
-        return False
-    t_param = float(np.dot(e2, qvec)) * inv_det
-    return bary_eps <= t_param <= 1.0 - bary_eps
-
-
 def _has_self_intersections(p: np.ndarray, g: np.ndarray) -> bool:
-    """Return True if ``(p, g)`` contains any genuine self-intersecting faces (caller holds ``_REMESH_LOCK``).
-
-    Cross-checks PyMeshLab's VCG selection with exact FP64 Möller–Trumbore and 2D SAT
-    to reject ``1e-17`` near-coplanar floating-point false positives on flat strips.
-    """
+    """Return True if ``(p, g)`` contains any self-intersecting or folded faces."""
     from .mesh_quality import detect_self_intersecting_faces
 
-    try:
-        import pymeshlab as ml
-    except UnicodeDecodeError:
-        # Windows can fail decoding the diagnostic for optional Qt plugins
-        # after the intersection filter itself has been loaded.
-        import sys
-        ml = sys.modules.get("pymeshlab.pmeshlab")
-        if ml is None or "compute_selection_by_self_intersections_per_face" not in ml.filter_list():
-            raise
-
-    ms = ml.MeshSet()
-    ms.add_mesh(ml.Mesh(p, g))
-    ms.apply_filter("compute_selection_by_self_intersections_per_face")
-    if int(ms.current_mesh().selected_face_number()) == 0:
-        return False
-    if len(detect_self_intersecting_faces(p, g)) > 0:
-        return True
-
-    sel = np.flatnonzero(ms.current_mesh().face_selection_array())
-    pts = np.asarray(p, dtype=np.float64)
-    tris = pts[np.asarray(g, dtype=np.int64)]
-    bmin = tris.min(axis=1)
-    bmax = tris.max(axis=1)
-    scale = max(float(np.ptp(pts, axis=0).max()), 1e-12)
-    tol = 1e-9 * scale
-
-    for i in sel.tolist():
-        ov = np.flatnonzero(np.all((bmax[i] >= bmin - tol) & (bmax >= bmin[i] - tol), axis=1))
-        ti = tris[i]
-        ni = np.cross(ti[1] - ti[0], ti[2] - ti[0])
-        ai = float(np.linalg.norm(ni))
-        if ai <= 1e-30:
-            return True
-        ni /= ai
-        ax_drop = int(np.argmax(np.abs(ni)))
-        axes = [k for k in (0, 1, 2) if k != ax_drop]
-        pi2 = ti[:, axes]
-
-        for j in ov.tolist():
-            if j == i:
-                continue
-            tj = tris[j]
-            nj = np.cross(tj[1] - tj[0], tj[2] - tj[0])
-            aj = float(np.linalg.norm(nj))
-            if aj <= 1e-30:
-                return True
-            nj /= aj
-            n_shared = int(np.sum(g[i][:, None] == g[j][None, :]))
-            if n_shared >= 3:
-                return True
-            max_plane_dist = float(np.max(np.abs((tj - ti[0]) @ ni)))
-            if n_shared == 2:
-                if float(np.dot(ni, nj)) < -0.9999 and max_plane_dist <= 1e-6 * scale:
-                    if not _sat_2d_disjoint(pi2, tj[:, axes], margin=1e-7 * scale):
-                        return True
-            elif n_shared == 1:
-                shared_v = np.intersect1d(g[i], g[j])[0]
-                opp_j = tj[g[j] != shared_v]
-                if len(opp_j) == 2 and _segment_pierces_triangle(opp_j[0], opp_j[1], ti):
-                    return True
-                opp_i = ti[g[i] != shared_v]
-                if len(opp_i) == 2 and _segment_pierces_triangle(opp_i[0], opp_i[1], tj):
-                    return True
-                if max_plane_dist <= 1e-5 * scale:
-                    if not _sat_2d_disjoint(pi2, tj[:, axes], margin=1e-7 * scale):
-                        return True
-            else:
-                if max_plane_dist <= 1e-5 * scale:
-                    if not _sat_2d_disjoint(pi2, tj[:, axes], margin=-1e-9 * scale):
-                        return True
-    return False
+    return len(detect_self_intersecting_faces(p, g)) > 0
 
 
 def canonical_skin(points, faces):
@@ -608,6 +489,12 @@ def _gpu_reproject_vertices_guarded(p, g, x0, f0, h, *, mask_v=None, outward_onl
         fans[int(t[1])].append(fi)
         fans[int(t[2])].append(fi)
     n_old_len = np.linalg.norm(ng, axis=1)
+    tri0 = p_out[g]
+    emax0 = np.maximum(
+        np.maximum(((tri0[:, 1] - tri0[:, 0]) ** 2).sum(axis=1), ((tri0[:, 2] - tri0[:, 1]) ** 2).sum(axis=1)),
+        ((tri0[:, 0] - tri0[:, 2]) ** 2).sum(axis=1),
+    )
+    ar_old_f = emax0 / np.maximum(n_old_len, 1e-30)
     max_d2 = (0.28 * h) ** 2
     for qi, vid in enumerate(q_ids):
         bp_i = best_pts[qi]
@@ -615,7 +502,7 @@ def _gpu_reproject_vertices_guarded(p, g, x0, f0, h, *, mask_v=None, outward_onl
         if (
             bp_i[1] <= 1e-6 * h
             or bd2 > max_d2
-            or bd2 < 1e-18
+            or bd2 < 1e-18 * h * h
             or (outward_only and float((bp_i - p_out[vid]) @ vn[vid]) < 0.0)
         ):
             continue
@@ -628,9 +515,19 @@ def _gpu_reproject_vertices_guarded(p, g, x0, f0, h, *, mask_v=None, outward_onl
         avn = np.cross(it[:, 1] - it[:, 0], it[:, 2] - it[:, 0])
         nn = np.linalg.norm(avn, axis=1)
         no = n_old_len[inc]
-        if np.all(nn > 0.18 * no) and np.all((avn * ng[inc]).sum(axis=1) > 0.40 * nn * no):
+        emax_new = np.maximum(
+            np.maximum(((it[:, 1] - it[:, 0]) ** 2).sum(axis=1), ((it[:, 2] - it[:, 1]) ** 2).sum(axis=1)),
+            ((it[:, 0] - it[:, 2]) ** 2).sum(axis=1),
+        )
+        ar_new = emax_new / np.maximum(nn, 1e-30)
+        if (
+            np.all(nn > 0.18 * no)
+            and np.all((avn * ng[inc]).sum(axis=1) > 0.40 * nn * no)
+            and np.all(ar_new <= np.maximum(16.0, 1.15 * ar_old_f[inc]))
+        ):
             ng[inc] = avn
             n_old_len[inc] = nn
+            ar_old_f[inc] = ar_new
         else:
             p_out[vid] = old_pos
     return p_out
@@ -669,29 +566,61 @@ def estimate_convergence_face_budget(
     kappa_f = np.maximum(np.abs(tr_half + disc), np.abs(tr_half - disc))
 
     ctrs = x_arr[f_arr].mean(axis=1)
-    # Cumulative-area stratified quantile sampling eliminates index-order & clustering bias.
-    n_sub = min(4000, len(f_arr))
-    cum_a = np.cumsum(areas)
+    # Canonical centroid ordering + fixed-count low-discrepancy interior sampling
+    # eliminates index-order drift, coarse-centroid staggering, and duplicate-centroid kNN exhaustion.
+    x_min = x_arr.min(axis=0)
+    q_ctrs = np.round(ctrs - x_min, 9)
+    order_f = np.lexsort((q_ctrs[:, 2], q_ctrs[:, 1], q_ctrs[:, 0]))
+    n_sub = 4000
+    cum_a = np.cumsum(areas[order_f])
     q_targets = np.linspace(0.5 / n_sub, 1.0 - 0.5 / n_sub, n_sub) * a_tot
-    rng_idx = np.clip(np.searchsorted(cum_a, q_targets), 0, len(f_arr) - 1)
-    tree_sub = cKDTree(ctrs[rng_idx])
-    k_q = min(20, n_sub)
-    dists, idx_k = tree_sub.query(ctrs[rng_idx], k=k_q)
-    if k_q == 1:
-        dists, idx_k = dists[:, None], idx_k[:, None]
-    opp = np.einsum("ij,ikj->ik", nf[rng_idx], nf[rng_idx][idx_k]) < -0.45
-    disp = ctrs[rng_idx][idx_k] - ctrs[rng_idx][:, None, :]
-    align = np.abs(np.einsum("ikj,ij->ik", disp, nf[rng_idx])) / np.maximum(dists, 1e-12)
+    pos_s = np.clip(np.searchsorted(cum_a, q_targets), 0, len(f_arr) - 1)
+    rng_idx = order_f[pos_s]
+
+    uniq_pos, first_i, counts_u = np.unique(pos_s, return_index=True, return_counts=True)
+    inv_u = np.repeat(np.arange(len(uniq_pos), dtype=np.int64), counts_u)
+    local_r = np.arange(n_sub, dtype=np.float64) - first_i[inv_u]
+    local_cnt = counts_u[inv_u].astype(np.float64)
+
+    tri_s = x_arr[f_arr[rng_idx]]
+    q_tv = np.round(tri_s - x_min, 9)
+    k_ord = np.argsort(
+        q_tv[:, :, 0] * 1e12 + q_tv[:, :, 1] * 1e6 + q_tv[:, :, 2],
+        axis=1,
+        kind="mergesort",
+    )
+    tri_c = np.take_along_axis(tri_s, k_ord[:, :, None], axis=1)
+    u1 = ((local_r + 0.5) / local_cnt) % 1.0
+    u2 = ((local_r + 0.5) * 0.7548776662466927) % 1.0
+    fold = (u1 + u2) > 1.0
+    u1 = np.where(fold, 1.0 - u1, u1)
+    u2 = np.where(fold, 1.0 - u2, u2)
+    u1 = np.where(local_cnt <= 1.0, 1.0 / 3.0, u1)
+    u2 = np.where(local_cnt <= 1.0, 1.0 / 3.0, u2)
+    pts_sub = tri_c[:, 0] + u1[:, None] * (tri_c[:, 1] - tri_c[:, 0]) + u2[:, None] * (tri_c[:, 2] - tri_c[:, 0])
+
+    nf_s = nf[rng_idx]
+    tree_sub = cKDTree(pts_sub)
+    dists, idx_k = tree_sub.query(pts_sub, k=20)
+    opp = np.einsum("ij,ikj->ik", nf_s, nf_s[idx_k]) < -0.45
+    disp = pts_sub[idx_k] - pts_sub[:, None, :]
+    t_perp = 0.5 * (
+        np.abs(np.einsum("ikj,ij->ik", disp, nf_s))
+        + np.abs(np.einsum("ikj,ikj->ik", disp, nf_s[idx_k]))
+    )
+    r_tan = np.sqrt(np.maximum(dists * dists - t_perp * t_perp, 0.0))
+    s_pt = math.sqrt(a_tot / float(n_sub))
     edges, interior, ia, ib = hinges
     h0 = math.sqrt(a_tot / (0.72 * float(base_target) * math.sqrt(3.0) / 4.0))
     sharp_h = np.einsum("ij,ij->i", nf[ia], nf[ib]) < -0.10
     if np.any(sharp_h):
         sp = _sample_sharp_crease_points(x_arr, edges[interior][sharp_h], 0.15 * h0)
-        near_sh = cKDTree(sp).query(ctrs[rng_idx], k=1)[0] <= (0.55 * h0)
+        near_sh = cKDTree(sp).query(pts_sub, k=1)[0] <= (0.55 * h0)
     else:
         near_sh = np.zeros(n_sub, dtype=bool)
     same_w = near_sh[:, None] & near_sh[idx_k] & (dists < 0.85 * h0)
-    d_opp = np.where(opp & (align > 0.55) & (dists > 1e-6) & (~same_w), dists, np.inf).min(axis=1)
+    valid_opp = opp & (r_tan <= np.maximum(1.75 * s_pt, 0.85 * t_perp)) & (t_perp > 1e-6) & (~same_w)
+    d_opp = np.where(valid_opp, t_perp, np.inf).min(axis=1)
 
     theta_rad = math.radians(max(18.0, 2.0 * float(curvature_turn_deg)))
     h_k1 = theta_rad / np.maximum(kappa_f[rng_idx], 1e-6)
@@ -726,9 +655,8 @@ def _validate(p, g, h, signature, area, volume):
     output_signature, labels, _ = topology(p, g)
     if not stats["watertight"] or output_signature != signature:
         raise ValueError(f"Invalid half-wall or topology change: {stats}")
-    with _REMESH_LOCK:
-        if _has_self_intersections(p, g):
-            raise ValueError("Self-intersection in adapted half-wall")
+    if _has_self_intersections(p, g):
+        raise ValueError("Self-intersection in adapted half-wall")
     new_area, new_volume = _measures(p, g)
     if np.any(np.bincount(labels, weights=new_volume) <= 0):
         raise ValueError("Inverted or collapsed shell")

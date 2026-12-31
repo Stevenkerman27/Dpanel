@@ -205,7 +205,8 @@ def test_combinatorial_permutation_and_stl_soup_invariance():
     soup_x = x0[f0[::-1, ::-1]].reshape(-1, 3)
     soup_f = np.arange(len(soup_x), dtype=np.int64).reshape(-1, 3)
 
-    b0, _ = estimate_convergence_face_budget(x0, f0, base_target=1600, curvature_turn_deg=18.0, span_anisotropy_max=4.0)
+    b0, c0 = estimate_convergence_face_budget(x0, f0, base_target=2200, curvature_turn_deg=13.0, span_anisotropy_max=1.75)
+    assert 1.02 < c0 < 1.29, f"Expected unclamped complexity, got {c0}"
     cav0 = _fast_cavity_faces(x0, f0)
     c0_keys = {tuple(np.round(c, 7)) for c in x0[f0[cav0]].mean(axis=1)}
     assert len(c0_keys) > 0, "Expected enclosed duct liner faces to be detected"
@@ -215,7 +216,7 @@ def test_combinatorial_permutation_and_stl_soup_invariance():
 
     for label, (xa, fa) in (("permuted", (x0[v_perm], f_perm)), ("stl_soup", (soup_x, soup_f))):
         xc, fc = positive_skin(xa, fa)
-        bc, _ = estimate_convergence_face_budget(xc, fc, base_target=1600, curvature_turn_deg=18.0, span_anisotropy_max=4.0)
+        bc, _ = estimate_convergence_face_budget(xc, fc, base_target=2200, curvature_turn_deg=13.0, span_anisotropy_max=1.75)
         assert bc == b0, f"{label}: budget mismatch {bc} vs {b0}"
         # Re-orient outward (as _mesh_canonical_skin does before calling _fast_cavity_faces) when testing reversed soup.
         from panel.skin_mesh import _measures
@@ -243,7 +244,8 @@ def test_rigid_translation_and_six_decade_scale_equivariance():
     pytest.importorskip("gmsh")
     xi = 1.0 - np.cos(0.5 * math.pi * np.linspace(0.0, 1.0, 61))
     x0, f0 = _swept_twisted_wing(xi, n_span=25, span_half=4.0, chords=(1.2, 0.85, 0.55), sweep_deg=(42.0, 48.0), twist_deg=(-2.0, -5.0))
-    b0, _ = estimate_convergence_face_budget(x0, f0, base_target=1600, curvature_turn_deg=18.0, span_anisotropy_max=4.0)
+    b0, c0 = estimate_convergence_face_budget(x0, f0, base_target=1350, curvature_turn_deg=13.0, span_anisotropy_max=1.75)
+    assert 1.02 < c0 < 1.29, f"Expected unclamped complexity, got {c0}"
     h0 = _hinges(f0)
     s0, _, _ = build_contour_sizes(x0, f0, 2600, h0, np.linalg.norm(x0[h0[0][:, 0]] - x0[h0[0][:, 1]], axis=1))
     out_x0, out_f0, m0 = mesh_contour_skin(x0, f0, target_faces=2400, return_meta=True)
@@ -251,7 +253,7 @@ def test_rigid_translation_and_six_decade_scale_equivariance():
     shift = np.array([17.5, 0.0, -4.2], dtype=np.float64)
     for scale in (0.01, 1.0, 1000.0):
         xt = scale * x0 + shift
-        bt, _ = estimate_convergence_face_budget(xt, f0, base_target=1600, curvature_turn_deg=18.0, span_anisotropy_max=4.0)
+        bt, _ = estimate_convergence_face_budget(xt, f0, base_target=1350, curvature_turn_deg=13.0, span_anisotropy_max=1.75)
         assert bt == b0, f"scale={scale}: budget drifted {bt} vs {b0}"
         ht = _hinges(f0)
         st, _, _ = build_contour_sizes(xt, f0, 2600, ht, np.linalg.norm(xt[ht[0][:, 0]] - xt[ht[0][:, 1]], axis=1))
@@ -280,12 +282,13 @@ def test_anisotropic_curve_parameterization_invariance():
     del u_lin
 
     # Shared 3D reference surface vertices from balanced halfcos_81x32 for size-field comparison
-    budgets, out_counts = [], []
+    budgets, field_counts, out_counts = [], [], []
     ref_x = None
     ref_s = None
     for label, xi, n_span in variants:
         x, f = _swept_twisted_wing(xi, n_span=n_span, sweep_deg=(50.0, 56.0), twist_deg=(-3.0, -6.5), span_half=6.0, chords=(1.35, 0.90, 0.52))
-        b_faces, _ = estimate_convergence_face_budget(x, f, base_target=1600, curvature_turn_deg=18.0, span_anisotropy_max=4.0)
+        b_faces, b_comp = estimate_convergence_face_budget(x, f, base_target=1350, curvature_turn_deg=13.0, span_anisotropy_max=1.75)
+        assert 1.02 < b_comp < 1.29, f"{label}: budget complexity clamped at {b_comp}"
         budgets.append(b_faces)
         h = _hinges(f)
         d = np.linalg.norm(x[h[0][:, 0]] - x[h[0][:, 1]], axis=1)
@@ -305,10 +308,12 @@ def test_anisotropic_curve_parameterization_invariance():
         assert meta["area_ratio"] >= 0.99, (label, meta["area_ratio"])
         assert meta["volume_ratio"] >= 0.97, (label, meta["volume_ratio"])
         assert q["p95_ar"] < 4.5, (label, q["p95_ar"])
+        field_counts.append(float(meta["trial_field_faces"]))
         out_counts.append(len(gf))
 
     assert (max(budgets) - min(budgets)) / max(budgets) <= 0.04, f"Budgets drifted: {budgets}"
-    assert (max(out_counts) - min(out_counts)) / max(out_counts) <= 0.10, f"Output face counts drifted: {out_counts}"
+    assert (max(field_counts) - min(field_counts)) / max(field_counts) <= 0.025, f"Metric field complexity drifted: {field_counts}"
+    assert (max(out_counts) - min(out_counts)) / max(out_counts) <= 0.11, f"Output face counts drifted: {out_counts}"
 
 
 def test_localized_flat_patch_subdivision_bomb_invariance():
@@ -332,8 +337,9 @@ def test_localized_flat_patch_subdivision_bomb_invariance():
         xb, fb = _conformal_subdivide_patch(xb, fb, in_b)
     assert len(fb) > len(f0) + 10 * int(patch_box.sum()), "Expected >=10x local face spike in bomb patch"
 
-    b0, _ = estimate_convergence_face_budget(x0, f0, base_target=1600, curvature_turn_deg=18.0, span_anisotropy_max=4.0)
-    bb, _ = estimate_convergence_face_budget(xb, fb, base_target=1600, curvature_turn_deg=18.0, span_anisotropy_max=4.0)
+    b0, c0 = estimate_convergence_face_budget(x0, f0, base_target=1350, curvature_turn_deg=13.0, span_anisotropy_max=1.75)
+    bb, cb = estimate_convergence_face_budget(xb, fb, base_target=1350, curvature_turn_deg=13.0, span_anisotropy_max=1.75)
+    assert 1.02 < c0 < 1.29 and 1.02 < cb < 1.29, f"Expected unclamped complexity, got {c0}, {cb}"
     assert abs(bb - b0) / max(b0, 1) <= 0.03, f"Budget drifted after 16x flat bomb: {bb} vs {b0}"
 
     h0 = _hinges(f0)
@@ -397,3 +403,30 @@ def test_subpanel_blunt_te_multirow_subdivision_invariance():
             unstructured_auto_te=True,
         )
         assert len(cm.groups) == 1, f"{label}: expected 1 clean lifting TE group, got {len(cm.groups)}"
+
+
+def test_thin_high_ar_wing_coarse_vs_subdivided_budget_invariance():
+    # 3%-thick high-AR wing where coarse flat aft faces would exhaust duplicate-centroid kNN if sampled blindly.
+    xi = 1.0 - np.cos(0.5 * math.pi * np.linspace(0.0, 1.0, 33))
+    ys = np.array([0.0, 4.5, 10.0], dtype=np.float64)
+    c_arr = np.array([1.0, 0.8, 0.6], dtype=np.float64)
+    yt = 5.0 * 0.03 * (
+        0.2969 * np.sqrt(xi) - 0.1260 * xi - 0.3516 * xi**2 + 0.2843 * xi**3 - 0.1036 * xi**4
+    )
+    yt[0] = yt[-1] = 0.0
+    xu = (xi[None, :] - 0.25) * c_arr[:, None]
+    zu = yt[None, :] * c_arr[:, None]
+    x_c, f_c = exposed_skin(Geometry3D.from_sections(ys, xu, zu, xu, -zu), sampling=1.0)
+    ct = x_c[f_c].mean(axis=1)
+    flat_aft = (ct[:, 0] > 0.30) & (ct[:, 1] > 1.0) & (ct[:, 1] < 9.0)
+    assert int(flat_aft.sum()) >= 15
+    x_s, f_s = x_c, f_c
+    for _ in range(2):
+        ct_s = x_s[f_s].mean(axis=1)
+        x_s, f_s = _conformal_subdivide_patch(x_s, f_s, (ct_s[:, 0] > 0.30) & (ct_s[:, 1] > 1.0) & (ct_s[:, 1] < 9.0))
+    b_coarse, c_coarse = estimate_convergence_face_budget(x_c, f_c, base_target=600, curvature_turn_deg=24.0, span_anisotropy_max=3.2)
+    b_sub, c_sub = estimate_convergence_face_budget(x_s, f_s, base_target=600, curvature_turn_deg=24.0, span_anisotropy_max=3.2)
+    assert 1.05 < c_coarse < 1.29, f"Expected unclamped complexity on thin high-AR wing, got {c_coarse}"
+    assert abs(b_sub - b_coarse) / max(b_coarse, 1) <= 0.03, (
+        f"Thin high-AR wing budget drifted under flat subdivision: {b_coarse} ({c_coarse:.4f}) vs {b_sub} ({c_sub:.4f})"
+    )

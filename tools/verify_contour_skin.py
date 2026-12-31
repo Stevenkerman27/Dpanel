@@ -82,21 +82,9 @@ def _nose_resolution(source, x, f, ys, bounds):
 
 def _intersection_sites(points, faces):
     """Report intersecting faces in fractions of the input bounding box."""
-    from panel.skin_mesh import _REMESH_LOCK
+    from panel.mesh_quality import detect_self_intersecting_faces
 
-    with _REMESH_LOCK:
-        try:
-            import pymeshlab as ml
-        except UnicodeDecodeError:
-            # Match the native validation fallback for localized plugin output.
-            import sys
-            ml = sys.modules.get('pymeshlab.pmeshlab')
-            if ml is None:
-                raise
-        ms = ml.MeshSet()
-        ms.add_mesh(ml.Mesh(points, faces))
-        ms.apply_filter("compute_selection_by_self_intersections_per_face")
-        selected = np.flatnonzero(ms.current_mesh().face_selection_array())
+    selected = detect_self_intersecting_faces(points, faces)
     if not len(selected):
         return dict(count=0)
     lo = points.min(axis=0)

@@ -1179,7 +1179,8 @@ def _eliminate_obtuse_half_slivers(
         cos_a = float(np.dot(va, vb) / max(la * lb, 1e-24))
         return a, b, c, cos_a
 
-    # Pass 1: link-safe diagonal flips + longest-edge conformal splits on obtuse slivers
+    # Pass 1: link-safe diagonal flips + longest-edge conformal splits on obtuse slivers,
+    # collapsing tiny intermediate altitude edges immediately after each round.
     for _round in range(2):
         e2f: dict[tuple[int, int], list[int]] = defaultdict(list)
         for fi, t in enumerate(tris):
@@ -1196,6 +1197,7 @@ def _eliminate_obtuse_half_slivers(
         if not bad_faces:
             break
 
+        any_split_or_flip = False
         for fi, _ in bad_faces:
             if not alive[fi]:
                 continue
@@ -1239,6 +1241,7 @@ def _eliminate_obtuse_half_slivers(
                         ):
                             if ek_mod in e2f:
                                 e2f[ek_mod] = [f_new if x == f_old else x for x in e2f[ek_mod]]
+                        any_split_or_flip = True
                         continue
                 # Split obtuse slivers (> 125 deg) or acute isosceles needle fans (e_mid > 2.5 * e_short)
                 e_lens_t = sorted((
@@ -1267,6 +1270,7 @@ def _eliminate_obtuse_half_slivers(
                         for p0, p1 in ((nt[0], nt[1]), (nt[1], nt[2]), (nt[2], nt[0])):
                             ekk = (p0, p1) if p0 < p1 else (p1, p0)
                             e2f[ekk] = [x for x in e2f.get(ekk, []) if alive[x]] + [nfi]
+                    any_split_or_flip = True
             elif len(fl) == 1 and cos_obt_val < cos_obt:
                 # 1-to-2 split on y=0 symmetry boundary edge
                 mid = 0.5 * (pts[a] + pts[b])
@@ -1284,22 +1288,32 @@ def _eliminate_obtuse_half_slivers(
                     for p0, p1 in ((nt[0], nt[1]), (nt[1], nt[2]), (nt[2], nt[0])):
                         ekk = (p0, p1) if p0 < p1 else (p1, p0)
                         e2f[ekk] = [x for x in e2f.get(ekk, []) if alive[x]] + [nfi]
+                any_split_or_flip = True
 
-    out_f = np.asarray([t for fi, t in enumerate(tris) if alive[fi]], dtype=np.int64)
-    out_x = np.asarray(pts, dtype=np.float64)
-    xh2, fh2 = _compact_mesh(out_x, out_f)
-    out_comp2: np.ndarray | None = None
-    if comp_list is not None:
-        comp_mid = np.asarray([comp_list[fi] for fi, _ in enumerate(tris) if alive[fi]], dtype=np.int64)
-        xh2, fh2, out_comp2 = _collapse_half_slivers_safe(
-            xh2, fh2, h_min_collapse=h_min_collapse * 1.4, y0_tol=y0_tol, h_base=h_base,
-            ar_trigger=ar_thresh, max_passes=3, comp_ids=comp_mid,
-        )
-    else:
-        # Re-collapse tiny edges created by obtuse longest-edge splits under valence-3 guard
-        xh2, fh2 = _collapse_half_slivers_safe(
-            xh2, fh2, h_min_collapse=h_min_collapse * 1.4, y0_tol=y0_tol, h_base=h_base, ar_trigger=ar_thresh, max_passes=3
-        )
+        if not any_split_or_flip:
+            break
+        out_f_r = np.asarray([t for fi, t in enumerate(tris) if alive[fi]], dtype=np.int64)
+        out_x_r = np.asarray(pts, dtype=np.float64)
+        xr_c, fr_c = _compact_mesh(out_x_r, out_f_r)
+        if comp_list is not None:
+            comp_r = np.asarray([comp_list[fi] for fi, _ in enumerate(tris) if alive[fi]], dtype=np.int64)
+            xr_c, fr_c, comp_r_out = _collapse_half_slivers_safe(
+                xr_c, fr_c, h_min_collapse=h_min_collapse * 1.4, y0_tol=y0_tol, h_base=h_base,
+                ar_trigger=ar_thresh, max_passes=3, comp_ids=comp_r,
+            )
+            comp_list = [int(c) for c in comp_r_out]
+        else:
+            xr_c, fr_c = _collapse_half_slivers_safe(
+                xr_c, fr_c, h_min_collapse=h_min_collapse * 1.4, y0_tol=y0_tol, h_base=h_base,
+                ar_trigger=ar_thresh, max_passes=3,
+            )
+        pts = [p_i.copy() for p_i in xr_c]
+        tris = [[int(a), int(b), int(c)] for a, b, c in fr_c]
+        alive = [True] * len(tris)
+
+    xh2 = np.asarray(pts, dtype=np.float64)
+    fh2 = np.asarray(tris, dtype=np.int64)
+    out_comp2: np.ndarray | None = np.asarray(comp_list, dtype=np.int64) if comp_list is not None else None
 
     # Gentle tangential Laplacian smoothing on strictly smooth unlocked interior vertices
     if int(smooth_iters) > 0:
