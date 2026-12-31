@@ -2,11 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
-import shutil
-import subprocess
-import tempfile
-import time
+import math
 
 import numpy as np
 from scipy.sparse import coo_matrix
@@ -46,56 +42,181 @@ def _hinges(f):
     return unique, interior, order[start], order[start+1]
 
 
-def _curvature(x, f, edges, interior, i, j):
+def _sample_sharp_crease_points(x: np.ndarray, sharp_edges: np.ndarray, step: float) -> np.ndarray:
+    """Sample 1D sharp-crease polylines uniformly so Euclidean distance is triangulation-invariant."""
+    if len(sharp_edges) == 0:
+        return np.empty((0, 3), dtype=np.float64)
+    p0 = x[sharp_edges[:, 0]]
+    p1 = x[sharp_edges[:, 1]]
+    lens = np.linalg.norm(p1 - p0, axis=1)
+    chunks = [p0, p1]
+    long_m = lens > step
+    if np.any(long_m) and step > 1e-18:
+        for a_pt, b_pt, l_seg in zip(p0[long_m], p1[long_m], lens[long_m]):
+            n_int = min(64, int(math.ceil(float(l_seg) / step)) - 1)
+            if n_int >= 1:
+                ts = np.linspace(1.0 / (n_int + 1), n_int / (n_int + 1), n_int)[:, None]
+                chunks.append(a_pt[None, :] * (1.0 - ts) + b_pt[None, :] * ts)
+    return np.vstack(chunks)
+
+
+def _triangle_shape_operator(
+    x: np.ndarray,
+    f: np.ndarray,
+    edges: np.ndarray,
+    interior: np.ndarray,
+    fa: np.ndarray,
+    fb: np.ndarray,
+    *,
+    crease_deg: float = 38.0,
+):
+    """Crease-split angle-weighted Rusinkiewicz per-triangle shape operator.
+
+    Dimensionless edge-normalized least-squares Weingarten fit (II * e = dn) avoids the
+    dy/dx divergence of hinge-angle / barycentric-area on highly anisotropic input triangles.
+    """
     tri = x[f]
-    cross = np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])
+    e01 = tri[:, 1] - tri[:, 0]
+    e02 = tri[:, 2] - tri[:, 0]
+    e12 = tri[:, 2] - tri[:, 1]
+    cross = np.cross(e01, e02)
     area2 = np.linalg.norm(cross, axis=1)
-    nf = cross / area2[:, None]
+    nf = cross / np.maximum(area2[:, None], 1e-30)
+
+    dual = np.zeros(len(x), dtype=np.float64)
+    for c in range(3):
+        np.add.at(dual, f[:, c], area2 / 6.0)
+
+    # Interior corner angles for triangulation-invariant vertex normals.
+    l01 = np.maximum(np.linalg.norm(e01, axis=1), 1e-30)
+    l02 = np.maximum(np.linalg.norm(e02, axis=1), 1e-30)
+    l12 = np.maximum(np.linalg.norm(e12, axis=1), 1e-30)
+    ang0 = np.arccos(np.clip(np.einsum('ij,ij->i', e01, e02) / (l01 * l02), -1.0, 1.0))
+    ang1 = np.arccos(np.clip(np.einsum('ij,ij->i', -e01, e12) / (l01 * l12), -1.0, 1.0))
+    ang2 = np.maximum(0.0, math.pi - ang0 - ang1)
+    angs = np.column_stack((ang0, ang1, ang2))
+
     nv = np.zeros_like(x)
-    dual = np.zeros(len(x))
-    for v in f.T:
-        np.add.at(nv, v, cross)
-        np.add.at(dual, v, area2/6)
+    for c in range(3):
+        np.add.at(nv, f[:, c], angs[:, c:c + 1] * nf)
     nv /= np.maximum(np.linalg.norm(nv, axis=1, keepdims=True), 1e-30)
 
-    # The integrated unsigned normal curvature of a hinge is turn times edge
-    # length in the across-edge direction. True creases are native constraints,
-    # so their mesh-dependent infinite curvature must not enter the smooth field.
-    cosine = np.einsum('ij,ij->i', nf[i], nf[j])
-    smooth = cosine > np.cos(np.deg2rad(45.))
-    bank = edges[interior][smooth]
-    d = x[bank[:, 1]] - x[bank[:, 0]]
-    length = np.linalg.norm(d, axis=1)
-    across = np.cross(nf[i[smooth]]+nf[j[smooth]], d)
-    across /= np.linalg.norm(across, axis=1, keepdims=True)
-    sine = np.linalg.norm(np.cross(nf[i[smooth]], nf[j[smooth]]), axis=1)
-    turn = np.arctan2(sine, cosine[smooth])
-    hinge = (.5 * length * turn)[:, None, None] * (
-        across[:, :, None] * across[:, None, :])
-    k = np.zeros((len(x), 3, 3))
-    for v in bank.T:
-        np.add.at(k, v, hinge)
-    k /= dual[:, None, None]
+    # Split corner normals across sharp creases (> crease_deg) and open y=0 boundaries so
+    # trailing edges, flat wingtip caps, and T-junctions never leak fake smooth curvature.
+    cos_crease = math.cos(math.radians(float(crease_deg)))
+    smooth_adj = np.einsum('ij,ij->i', nf[fa], nf[fb]) > cos_crease
+    crease_v = np.zeros(len(x), dtype=bool)
+    if np.any(~smooth_adj):
+        crease_v[edges[interior][~smooth_adj].ravel()] = True
+    if np.any(~interior):
+        crease_v[edges[~interior].ravel()] = True
 
-    # Area-weighted averaging avoids giving a tiny source facet the same vote
-    # as a large one. Transport the smoothed tensor to the local tangent plane.
-    a, b = bank.T
-    for _ in range(2):
-        weight = 2 * dual[a]*dual[b]/(dual[a]+dual[b])
-        acc, den = dual[:, None, None]*k, dual.copy()
-        np.add.at(acc, a, weight[:, None, None]*k[b])
-        np.add.at(acc, b, weight[:, None, None]*k[a])
-        np.add.at(den, a, weight)
-        np.add.at(den, b, weight)
-        k = acc / den[:, None, None]
-    tangent = np.eye(3) - nv[:, :, None]*nv[:, None, :]
+    nc = nv[f].copy()
+    crease_f_ids = np.flatnonzero(np.any(crease_v[f], axis=1))
+    if len(crease_f_ids) > 0:
+        fc_v = f[crease_f_ids].ravel()
+        fc_f = np.repeat(crease_f_ids, 3)
+        fc_c = np.tile(np.arange(3), len(crease_f_ids))
+        keep = crease_v[fc_v]
+        fc_v, fc_f, fc_c = fc_v[keep], fc_f[keep], fc_c[keep]
+        order = np.argsort(fc_v, kind='stable')
+        fc_v, fc_f, fc_c = fc_v[order], fc_f[order], fc_c[order]
+        splits = np.r_[0, np.flatnonzero(np.diff(fc_v)) + 1, len(fc_v)]
+        for s0, s1 in zip(splits[:-1], splits[1:]):
+            f_loc = fc_f[s0:s1]
+            c_loc = fc_c[s0:s1]
+            n_loc = nf[f_loc]
+            w_loc = angs[f_loc, c_loc]
+            compat = (n_loc @ n_loc.T) > cos_crease
+            summed = (compat * w_loc[None, :]) @ n_loc
+            summed /= np.maximum(np.linalg.norm(summed, axis=1, keepdims=True), 1e-30)
+            nc[f_loc, c_loc] = summed
+
+    u_t = e01 / l01[:, None]
+    v_t = np.cross(nf, u_t)
+    v_t /= np.maximum(np.linalg.norm(v_t, axis=1, keepdims=True), 1e-30)
+
+    ata = np.zeros((len(f), 3, 3), dtype=np.float64)
+    atb = np.zeros((len(f), 3), dtype=np.float64)
+    l_max2 = np.maximum(np.maximum(l01, l02), l12) ** 2
+    for p_i, q_i, vec_e in ((0, 1, e01), (0, 2, e02), (1, 2, e12)):
+        du = np.einsum('ij,ij->i', vec_e, u_t)
+        dv = np.einsum('ij,ij->i', vec_e, v_t)
+        dn = nc[:, q_i] - nc[:, p_i]
+        dnu = np.einsum('ij,ij->i', dn, u_t)
+        dnv = np.einsum('ij,ij->i', dn, v_t)
+        inv_l2 = 1.0 / np.maximum(du * du + dv * dv, 1e-6 * l_max2)
+        du2 = du * du * inv_l2
+        dv2 = dv * dv * inv_l2
+        dudv = du * dv * inv_l2
+        ata[:, 0, 0] += du2
+        ata[:, 0, 1] += dudv
+        ata[:, 1, 0] += dudv
+        ata[:, 1, 1] += du2 + dv2
+        ata[:, 1, 2] += dudv
+        ata[:, 2, 1] += dudv
+        ata[:, 2, 2] += dv2
+        atb[:, 0] += (du * dnu) * inv_l2
+        atb[:, 1] += (dv * dnu + du * dnv) * inv_l2
+        atb[:, 2] += (dv * dnv) * inv_l2
+
+    ata[:, 0, 0] += 1e-4
+    ata[:, 1, 1] += 1e-4
+    ata[:, 2, 2] += 1e-4
+    efg = np.linalg.solve(ata, atb[..., None])[..., 0]
+    return area2, dual, nf, nv, u_t, v_t, efg, cos_crease
+
+
+def _curvature(x, f, edges, interior, i, j, *, h_smooth: float | None = None):
+    area2, dual, nf, nv, u_t, v_t, efg, cos_crease = _triangle_shape_operator(
+        x, f, edges, interior, i, j
+    )
+    k_f = (
+        efg[:, 0, None, None] * (u_t[:, :, None] * u_t[:, None, :])
+        + efg[:, 1, None, None] * (u_t[:, :, None] * v_t[:, None, :] + v_t[:, :, None] * u_t[:, None, :])
+        + efg[:, 2, None, None] * (v_t[:, :, None] * v_t[:, None, :])
+    )
+    k = np.zeros((len(x), 3, 3), dtype=np.float64)
+    w_f = (area2 / 6.0)[:, None, None]
+    for c in range(3):
+        np.add.at(k, f[:, c], w_f * k_f)
+    k /= np.maximum(dual[:, None, None], 1e-30)
+
+    # Physical-radius area-weighted ball smoothing across compatible normals (scale- & mesh-invariant).
+    if h_smooth is None:
+        h_ref = float(np.sqrt(max(0.5 * float(area2.sum()), 1e-30) / (2500.0 * math.sqrt(3.0) / 4.0)))
+    else:
+        h_ref = float(h_smooth)
+    r_ball = 0.14 * max(h_ref, 1e-12)
+    if r_ball > 0.0 and len(x) > 0:
+        pairs = cKDTree(x).query_pairs(r=r_ball, output_type='ndarray')
+        if len(pairs) > 0:
+            pa, pb = pairs[:, 0], pairs[:, 1]
+            same_side = np.einsum('ij,ij->i', nv[pa], nv[pb]) > cos_crease
+            pa, pb = pa[same_side], pb[same_side]
+            if len(pa) > 0:
+                dist = np.linalg.norm(x[pa] - x[pb], axis=1)
+                kern = np.maximum(0.0, 1.0 - (dist / r_ball) ** 2)
+                acc = dual[:, None, None] * k
+                den = dual.copy()
+                w_ab = kern * dual[pb]
+                w_ba = kern * dual[pa]
+                np.add.at(acc, pa, w_ab[:, None, None] * k[pb])
+                np.add.at(acc, pb, w_ba[:, None, None] * k[pa])
+                np.add.at(den, pa, w_ab)
+                np.add.at(den, pb, w_ba)
+                k = acc / np.maximum(den[:, None, None], 1e-30)
+
+    tangent = np.eye(3) - nv[:, :, None] * nv[:, None, :]
     eig, vec = np.linalg.eigh(tangent @ k @ tangent)
-    # When both curvatures vanish the eigenvectors are arbitrary. Remove the
-    # normal explicitly when forming the metric, using only the strongest axis.
-    direction = vec[:, :, 2]
+    abs_eig = np.abs(eig)
+    order_e = np.argsort(abs_eig, axis=1)
+    k_max = np.take_along_axis(abs_eig, order_e[:, 2:3], axis=1)[:, 0]
+    k_mid = np.take_along_axis(abs_eig, order_e[:, 1:2], axis=1)[:, 0]
+    direction = vec[np.arange(len(x)), :, order_e[:, 2]]
     direction -= nv * np.einsum('ij,ij->i', direction, nv)[:, None]
     direction /= np.maximum(np.linalg.norm(direction, axis=1, keepdims=True), 1e-30)
-    return area2/2, dual, nf, nv, np.maximum(eig[:, [2, 1]], 0.), direction
+    return area2 / 2.0, dual, nf, nv, np.column_stack((k_max, k_mid)), direction
 
 
 def _opposing_skin(x, f, nf, nv, h, sharp_vertex_mask=None):
@@ -135,14 +256,22 @@ def _opposing_skin(x, f, nf, nv, h, sharp_vertex_mask=None):
 
 
 def _thickness_weight(x, f, nf, nv, h, edges, *, sharp_vertex_mask=None, scale: float = 1.1):
+    del edges
     distance = _opposing_skin(x, f, nf, nv, h, sharp_vertex_mask=sharp_vertex_mask)
     reach = np.clip(.30*h/np.maximum(distance, 1e-30)-1., 0., 1.35)
-    # A closing wedge should not vote for refinement on the basis of one
-    # nearly coincident opposing facet.
-    a, b = edges.T
+    # Pool via physical Euclidean ball (0.08*h) among same-side normals so a single
+    # sharp-wedge vertex never triggers refinement and pooling is triangulation-invariant.
     pooled = reach.copy()
-    np.minimum.at(pooled, a, reach[b])
-    np.minimum.at(pooled, b, reach[a])
+    r_pool = 0.08 * max(float(h), 1e-12)
+    if len(x) > 0 and r_pool > 0.0:
+        pairs = cKDTree(x).query_pairs(r=r_pool, output_type='ndarray')
+        if len(pairs) > 0:
+            pa, pb = pairs[:, 0], pairs[:, 1]
+            same_side = np.einsum('ij,ij->i', nv[pa], nv[pb]) > 0.5
+            pa, pb = pa[same_side], pb[same_side]
+            if len(pa) > 0:
+                np.minimum.at(pooled, pa, reach[pb])
+                np.minimum.at(pooled, pb, reach[pa])
     return 1. + float(scale)*pooled
 
 
@@ -172,28 +301,28 @@ def build_contour_sizes(
         raise ValueError('Expected a positive surface face budget')
     unit_area = np.sqrt(3.)/4.
     edges, interior, i, j = hinges
-    area, dual, nf, nv, curvature, _ = _curvature(x, f, edges, interior, i, j)
-    h = np.sqrt(area.sum()/(unit_area*goal))
+    tri = x[f]
+    a_tot = 0.5 * float(np.linalg.norm(np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0]), axis=1).sum())
+    h = float(np.sqrt(max(a_tot, 1e-30)/(unit_area*goal)))
+    area, dual, nf, nv, curvature, _ = _curvature(x, f, edges, interior, i, j, h_smooth=h)
 
-    # Identify sharp wedge vertices (dihedral turn > 95 deg) and sub-panel blunt TE wedges for Bawin LFS regularization.
+    # Pure-geometry Euclidean tubular neighborhood around 1D sharp-wedge creases (replaces 1-ring dilation).
     sharp_hinge = np.einsum('ij,ij->i', nf[i], nf[j]) < -0.10
-    sharp_v = np.zeros(len(x), dtype=bool)
+    sharp_pts_l = []
     if np.any(sharp_hinge):
-        sharp_v[edges[interior][sharp_hinge].ravel()] = True
+        sharp_pts_l.append(_sample_sharp_crease_points(x, edges[interior][sharp_hinge], 0.15 * h))
     has_thin_aft = (
         thin_aft_vertex_mask is not None
         and len(thin_aft_vertex_mask) == len(x)
         and bool(np.any(thin_aft_vertex_mask))
     )
     if has_thin_aft:
-        sharp_v |= np.asarray(thin_aft_vertex_mask, dtype=bool)
-    if np.any(sharp_v):
-        # Dilate 1 ring so adjacent wedge strips do not trigger d_opp -> 0 singularity.
-        e_a, e_b = edges.T
-        sv1 = sharp_v.copy()
-        sv1[e_a] |= sharp_v[e_b]
-        sv1[e_b] |= sharp_v[e_a]
-        sharp_v = sv1
+        sharp_pts_l.append(x[np.asarray(thin_aft_vertex_mask, dtype=bool)])
+    sharp_v = np.zeros(len(x), dtype=bool)
+    if sharp_pts_l:
+        sp = np.vstack(sharp_pts_l)
+        if len(sp) > 0:
+            sharp_v = cKDTree(sp).query(x, k=1)[0] <= (0.55 * h)
 
     weight = _thickness_weight(x, f, nf, nv, h, edges, sharp_vertex_mask=sharp_v, scale=0.30)
     kh = np.maximum(curvature[:, 0] * h, 0.0)
@@ -273,11 +402,13 @@ def build_metric(x, f, goal, *, growth=1.2, max_direction_ratio=2.35,
     if (goal < 4 or growth <= 1 or max_direction_ratio < 1
             or not 0 < metric_area_fraction <= 1 or hausdorff_fraction <= 0):
         raise ValueError('Invalid directional metric settings')
-    edges, interior, i, j = _hinges(f)
+    edges, interior, i, j = hinges = _hinges(f)
     el = np.linalg.norm(x[edges[:, 0]]-x[edges[:, 1]], axis=1)
-    area, dual, nf, nv, curvature, direction = _curvature(x, f, edges, interior, i, j)
     unit_area = np.sqrt(3.)/4
-    h = float(np.sqrt(area.sum()/(unit_area*goal)))
+    tri = x[f]
+    a_tot = 0.5 * float(np.linalg.norm(np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0]), axis=1).sum())
+    h = float(np.sqrt(max(a_tot, 1e-30)/(unit_area*goal)))
+    area, dual, nf, nv, curvature, direction = _curvature(x, f, edges, interior, i, j, h_smooth=h)
     tolerance = hausdorff_fraction*h
     metric_goal = metric_area_fraction*goal
     # Curvature weights are squared inverse lengths from the circular sagitta.
@@ -316,49 +447,6 @@ def build_metric(x, f, goal, *, growth=1.2, max_direction_ratio=2.35,
     tensor = (inv_major[:, None, None]*np.eye(3)
               + (inv_minor-inv_major)[:, None, None]*direction[:, :, None]*direction[:, None, :])
     return SurfaceMetric(tensor, lengths, h, tolerance, size, edge_gradient)
-
-
-def write_medit(folder, x, f, field, *, support=()):
-    from .skin_mesh import _adjacency
-
-    seam = _adjacency(f)[0]
-    with (folder / 'input.mesh').open('w', encoding='ascii') as mesh:
-        mesh.write(f'MeshVersionFormatted 2\nDimension 3\nVertices\n{len(x)}\n')
-        np.savetxt(mesh, np.column_stack((x, np.zeros(len(x)))), fmt='%.17g %.17g %.17g %d')
-        mesh.write(f'Triangles\n{len(f)}\n')
-        np.savetxt(mesh, np.column_stack((f+1, np.ones(len(f), dtype=int))), fmt='%d')
-        if len(seam):
-            mesh.write(f'Edges\n{len(seam)}\n')
-            np.savetxt(mesh, np.column_stack((seam+1, np.ones(len(seam), dtype=int))), fmt='%d')
-            mesh.write(f'Ridges\n{len(seam)}\n')
-            np.savetxt(mesh, np.arange(1, len(seam)+1), fmt='%d')
-        if len(support):
-            mesh.write(f'RequiredVertices\n{len(support)}\n')
-            np.savetxt(mesh, np.asarray(support)+1, fmt='%d')
-        mesh.write('End\n')
-    if field is not None:
-        with (folder / 'size.sol').open('w', encoding='ascii') as sol:
-            tensor = field.ndim == 3
-            sol.write(f'MeshVersionFormatted 2\nDimension 3\nSolAtVertices\n{len(x)}\n1 {3 if tensor else 1}\n')
-            # Medit stores lower-triangular rows: xx, xy, yy, xz, yz, zz.
-            data = field[:, [0, 1, 1, 2, 2, 2], [0, 0, 1, 0, 1, 2]] if tensor else field
-            np.savetxt(sol, data, fmt='%.17g')
-            sol.write('End\n')
-
-
-def read_medit(path):
-    """Read only the vertex and triangle blocks of the native result."""
-    def block(lines, name, dtype):
-        for i, line in enumerate(lines):
-            fields = line.split()
-            if fields and fields[0] == name:
-                remaining = (s for s in lines[i+1:] if s.strip() and not s.lstrip().startswith('#'))
-                count = int(fields[1] if len(fields) == 2 else next(remaining))
-                return np.loadtxt(remaining, dtype=dtype, usecols=(0, 1, 2), max_rows=count, ndmin=2)
-        raise ValueError(f'MMGS output is missing {name}')
-
-    lines = path.read_text(encoding='ascii').splitlines()
-    return block(lines, 'Vertices', float), block(lines, 'Triangles', np.int64)-1
 
 
 class RemeshRejected(ValueError):

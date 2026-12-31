@@ -59,36 +59,63 @@ def mesh_contour_skin(
 
 
 def _fast_cavity_faces(x: np.ndarray, f: np.ndarray) -> np.ndarray:
-    """O(1)-bounded stratified sky-visibility detector for enclosed internal flow-through ducts.
+    """Area-stratified, permutation- and scale-invariant sky-visibility duct detector.
 
-    Samples up to 7 interior faces per smooth patch (capped at 320 total raycast queries, < 20 ms)
-    and marks a smooth patch as an enclosed internal duct liner only when a clear majority (>= 60%)
-    of its probes are sky-occluded, avoiding 40k-face raycasts on exterior struts or twin fuselages.
+    Partitions the skin into smooth patches, sorts each patch's triangles by canonical
+    dimensionless centroids, and probes cumulative-area mid-quantiles (capped at 320
+    queries). Marks a smooth patch as an enclosed internal flow-through duct liner only
+    when >= 60% of its area-weighted probes are sky-occluded.
     """
     from .skin_mesh import _adjacency, _connected, enclosed_cavity_face_mask
 
     n_f = len(f)
-    if n_f < 32:
+    if n_f < 8:
         return np.zeros(n_f, dtype=bool)
     _, ia, ib, _ = _adjacency(f)
     tri = x[f]
     cr = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-    nf = cr / np.maximum(np.linalg.norm(cr, axis=1, keepdims=True), 1e-30)
+    area2 = np.linalg.norm(cr, axis=1)
+    areas = 0.5 * area2
+    a_tot = float(areas.sum())
+    if a_tot <= 1e-30:
+        return np.zeros(n_f, dtype=bool)
+    h_est = math.sqrt(a_tot / (2500.0 * math.sqrt(3.0) / 4.0))
+    nf = cr / np.maximum(area2[:, None], 1e-30)
+    ctrs = tri.mean(axis=1)
+    s0 = x.min(axis=0)
+    sc = max(float(np.ptp(x, axis=0).max()), 1e-12)
+    q_ctrs = np.round((ctrs - s0) / sc, 9)
+
     smooth = np.einsum('ij,ij->i', nf[ia], nf[ib]) > 0.70
     n_p, patch = _connected(ia[smooth], ib[smooth], n_f)
 
-    probe_ids: list[int] = []
-    patch_probes: list[tuple[int, np.ndarray]] = []
+    min_patch_area = 0.35 * h_est * h_est
+    patch_probes: list[tuple[float, int, np.ndarray]] = []
     for pid in range(n_p):
         mem = np.flatnonzero(patch == pid)
-        if len(mem) >= 12:
-            k_pick = min(7, max(3, len(mem) // 64))
-            picks = mem[np.linspace(0, len(mem) - 1, k_pick, dtype=np.int64)]
-            patch_probes.append((pid, picks))
-            probe_ids.extend(int(v) for v in picks)
-    if not probe_ids:
+        a_patch = float(areas[mem].sum())
+        if a_patch < min_patch_area:
+            continue
+        k_pick = min(9, max(3, int(round(18.0 * a_patch / a_tot))))
+        order_m = np.lexsort((q_ctrs[mem, 2], q_ctrs[mem, 1], q_ctrs[mem, 0]))
+        mem_s = mem[order_m]
+        cum_a = np.cumsum(areas[mem_s])
+        qs = np.linspace(0.5 / k_pick, 1.0 - 0.5 / k_pick, k_pick) * a_patch
+        picks = mem_s[np.clip(np.searchsorted(cum_a, qs), 0, len(mem_s) - 1)]
+        patch_probes.append((a_patch, pid, picks))
+
+    if not patch_probes:
         return np.zeros(n_f, dtype=bool)
-    probe_arr = np.unique(np.asarray(probe_ids, dtype=np.int64))
+    # Deterministic area-descending order ensures identical probe caps under any permutation.
+    patch_probes.sort(key=lambda item: (-item[0], float(q_ctrs[item[2][0], 0]), float(q_ctrs[item[2][0], 1]), float(q_ctrs[item[2][0], 2])))
+    kept_probes: list[tuple[int, np.ndarray]] = []
+    unique_set: set[int] = set()
+    for _, pid, picks in patch_probes:
+        if len(unique_set) >= 320:
+            break
+        kept_probes.append((pid, picks))
+        unique_set.update(int(v) for v in picks)
+    probe_arr = np.asarray(sorted(unique_set), dtype=np.int64)
     if len(probe_arr) > 320:
         probe_arr = probe_arr[np.linspace(0, len(probe_arr) - 1, 320, dtype=np.int64)]
     probe_cav = enclosed_cavity_face_mask(
@@ -97,20 +124,95 @@ def _fast_cavity_faces(x: np.ndarray, f: np.ndarray) -> np.ndarray:
     if not np.any(probe_cav):
         return np.zeros(n_f, dtype=bool)
 
-    tested = np.zeros(n_f, dtype=bool)
-    tested[probe_arr] = True
     cav_patches: list[int] = []
-    for pid, picks in patch_probes:
-        valid_p = picks[tested[picks]]
-        if len(valid_p) >= 2 and float(np.mean(probe_cav[valid_p])) >= 0.60:
+    for pid, picks in kept_probes:
+        pos = np.searchsorted(probe_arr, picks)
+        in_set = (pos < len(probe_arr)) & (probe_arr[np.minimum(pos, len(probe_arr) - 1)] == picks)
+        valid_pos = pos[in_set]
+        if len(valid_pos) >= 2 and float(np.mean(probe_cav[probe_arr[valid_pos]])) >= 0.60:
             cav_patches.append(pid)
     if not cav_patches:
         return np.zeros(n_f, dtype=bool)
     return np.isin(patch, np.asarray(cav_patches, dtype=np.int64))
 
 
+def _relax_minor_self_intersections(
+    p: np.ndarray,
+    g: np.ndarray,
+    h: float,
+    *,
+    step_frac: float = 0.025,
+    max_iters: int = 12,
+    use_tangential_fallback: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Relax localized self-intersections along outward normals then tangential umbrella release."""
+    from .mesh_quality import detect_self_intersecting_faces
+
+    si_init = detect_self_intersecting_faces(p, g)
+    if len(si_init) == 0:
+        return p, si_init
+
+    y0_mask = p[:, 1] <= 1e-8 * h
+
+    def _vertex_normals(px: np.ndarray) -> np.ndarray:
+        fn = np.cross(px[g[:, 1]] - px[g[:, 0]], px[g[:, 2]] - px[g[:, 0]])
+        vn = np.zeros_like(px)
+        np.add.at(vn, g[:, 0], fn)
+        np.add.at(vn, g[:, 1], fn)
+        np.add.at(vn, g[:, 2], fn)
+        vn[y0_mask, 1] = 0.0
+        vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-30)
+        return vn
+
+    p_out = p
+    si_rem = si_init
+    p_u = p.copy()
+    si_cur = si_init
+    for _ in range(max_iters):
+        if len(si_cur) == 0:
+            break
+        vn = _vertex_normals(p_u)
+        v_si = np.unique(g[si_cur].ravel())
+        p_u[v_si] += (step_frac * h) * vn[v_si]
+        p_u[~y0_mask, 1] = np.maximum(p_u[~y0_mask, 1], 1e-7 * h)
+        p_u[y0_mask, 1] = 0.0
+        si_cur = detect_self_intersecting_faces(p_u, g)
+    if len(si_cur) < len(si_init):
+        p_out, si_rem = p_u, si_cur
+
+    if use_tangential_fallback and len(si_rem) > 0:
+        p_t = p_out.copy()
+        e_src = np.concatenate([g[:, 0], g[:, 1], g[:, 1], g[:, 2], g[:, 2], g[:, 0]])
+        e_dst = np.concatenate([g[:, 1], g[:, 0], g[:, 2], g[:, 1], g[:, 0], g[:, 2]])
+        deg_safe = np.maximum(np.bincount(e_src, minlength=len(p_t)).astype(np.float64), 1.0)[:, None]
+        si_t = si_rem
+        best_len = len(si_rem)
+        best_p = None
+        for _ in range(max_iters):
+            if len(si_t) == 0:
+                break
+            vn = _vertex_normals(p_t)
+            p_sum = np.zeros_like(p_t)
+            np.add.at(p_sum, e_src, p_t[e_dst])
+            disp = (p_sum / deg_safe) - p_t
+            disp_tan = disp - np.sum(disp * vn, axis=1, keepdims=True) * vn
+            v_bad = np.unique(g[si_t].ravel())
+            p_t[v_bad] += 0.35 * disp_tan[v_bad] - (0.015 * h) * vn[v_bad]
+            p_t[~y0_mask, 1] = np.maximum(p_t[~y0_mask, 1], 1e-7 * h)
+            p_t[y0_mask, 1] = 0.0
+            si_t = detect_self_intersecting_faces(p_t, g)
+            if len(si_t) < best_len:
+                best_len = len(si_t)
+                best_p = p_t.copy()
+                if best_len == 0:
+                    break
+        if best_p is not None:
+            p_out, si_rem = best_p, detect_self_intersecting_faces(best_p, g)
+    return p_out, si_rem
+
+
 def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signature):
-    """Pre-coarsen ultra-dense STL inputs (>28k faces) and collapse sub-panel thin blunt TE strips."""
+    """Pre-coarsen ultra-dense STL inputs (>45k faces) and collapse sub-panel thin blunt TE strips."""
     from .mesh_quality import detect_self_intersecting_faces
     from .skin_mesh import _finish_half, _measures, _resolve_thin_bases, topology
 
@@ -122,11 +224,11 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
     xw, fw = x_raw, f_raw
     reduction = 'direct'
     ref_target = min(max(7 * goal, 16000), 22000)
-    if len(f_raw) > max(10 * goal, 26000):
+    if len(f_raw) > 45000:
         import fast_simplification as fs
 
-        def _try_accept_coarse(cx_in, cf_in, vol_tol: float, max_faces: int = 45000) -> bool:
-            if len(cf_in) > max_faces:
+        def _try_accept_coarse(cx_in, cf_in, vol_tol: float, max_faces: int) -> bool:
+            if len(cf_in) > max_faces or len(cf_in) > int(0.85 * len(f_raw)):
                 return False
             cx_c = np.asarray(cx_in, dtype=np.float64) * 0.1
             cf_c = np.asarray(cf_in, dtype=np.int64)
@@ -140,51 +242,7 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
                     return False
                 si_c = detect_self_intersecting_faces(cx_c, cf_c)
                 if 0 < len(si_c) <= 24:
-                    y0_m = cx_c[:, 1] <= 1e-8 * h_est
-                    cx_u = cx_c.copy()
-                    for _ in range(6):
-                        fn_c = np.cross(cx_u[cf_c[:, 1]] - cx_u[cf_c[:, 0]], cx_u[cf_c[:, 2]] - cx_u[cf_c[:, 0]])
-                        vn_c = np.zeros_like(cx_u)
-                        np.add.at(vn_c, cf_c[:, 0], fn_c)
-                        np.add.at(vn_c, cf_c[:, 1], fn_c)
-                        np.add.at(vn_c, cf_c[:, 2], fn_c)
-                        vn_c[y0_m, 1] = 0.0
-                        vn_c /= np.maximum(np.linalg.norm(vn_c, axis=1, keepdims=True), 1e-30)
-                        v_si = np.unique(cf_c[si_c].ravel())
-                        cx_u[v_si] += (0.015 * h_est) * vn_c[v_si]
-                        cx_u[~y0_m, 1] = np.maximum(cx_u[~y0_m, 1], 1e-7 * h_est)
-                        cx_u[y0_m, 1] = 0.0
-                        si_c = detect_self_intersecting_faces(cx_u, cf_c)
-                        if len(si_c) == 0:
-                            break
-                    if len(si_c) > 0:
-                        e_src = np.concatenate([cf_c[:, 0], cf_c[:, 1], cf_c[:, 1], cf_c[:, 2], cf_c[:, 2], cf_c[:, 0]])
-                        e_dst = np.concatenate([cf_c[:, 1], cf_c[:, 0], cf_c[:, 2], cf_c[:, 1], cf_c[:, 0], cf_c[:, 2]])
-                        deg_c = np.bincount(e_src, minlength=len(cx_u)).astype(np.float64)
-                        deg_c_safe = np.maximum(deg_c, 1.0)[:, None]
-                        cx_t = cx_u.copy()
-                        si_t = si_c
-                        for _ in range(6):
-                            fn_c = np.cross(cx_t[cf_c[:, 1]] - cx_t[cf_c[:, 0]], cx_t[cf_c[:, 2]] - cx_t[cf_c[:, 0]])
-                            vn_c = np.zeros_like(cx_t)
-                            np.add.at(vn_c, cf_c[:, 0], fn_c)
-                            np.add.at(vn_c, cf_c[:, 1], fn_c)
-                            np.add.at(vn_c, cf_c[:, 2], fn_c)
-                            vn_c[y0_m, 1] = 0.0
-                            vn_c /= np.maximum(np.linalg.norm(vn_c, axis=1, keepdims=True), 1e-30)
-                            p_sum = np.zeros_like(cx_t)
-                            np.add.at(p_sum, e_src, cx_t[e_dst])
-                            disp = (p_sum / deg_c_safe) - cx_t
-                            disp_tan = disp - np.sum(disp * vn_c, axis=1, keepdims=True) * vn_c
-                            v_si = np.unique(cf_c[si_t].ravel())
-                            cx_t[v_si] += 0.35 * disp_tan[v_si] - (0.015 * h_est) * vn_c[v_si]
-                            cx_t[~y0_m, 1] = np.maximum(cx_t[~y0_m, 1], 1e-7 * h_est)
-                            cx_t[y0_m, 1] = 0.0
-                            si_t = detect_self_intersecting_faces(cx_t, cf_c)
-                            if len(si_t) == 0:
-                                cx_u = cx_t
-                                si_c = si_t
-                                break
+                    cx_u, si_c = _relax_minor_self_intersections(cx_c, cf_c, h_est, step_frac=0.015, max_iters=6)
                     if len(si_c) == 0:
                         _, cvol_u = _measures(cx_u, cf_c)
                         csig_u, _, coh_u = topology(cx_u, cf_c)
@@ -200,33 +258,28 @@ def _prepare_work_skin(x_raw: np.ndarray, f_raw: np.ndarray, goal: int, signatur
                 pass
             return False
 
-        # 3-stage deterministic QEM schedule so ultra-dense STLs (300k+ faces) never silently
-        # fall back to raw 'direct' or 98k-face Gmsh meshing. Final mesh reprojects onto exact (x_raw, f_raw).
+        # Single deterministic QEM schedule for ultra-dense raw CAD STLs (>45k faces).
         x10 = x_raw * 10.0
-        cx1, cf1 = fs.simplify(x10, f_raw, target_count=ref_target, agg=3)
-        if _try_accept_coarse(cx1, cf1, 0.006, max_faces=36000):
-            reduction = 'precoarsened'
-        else:
-            cx2, cf2 = x10, f_raw
-            for _ in range(3):
-                if len(cf2) <= 26000:
+        for tag, agg, max_f, v_tol in (
+            ('precoarsened', 3, 36000, 0.006),
+            ('precoarsened_agg2', 2, 45000, 0.008),
+            ('precoarsened_agg1', 1, 55000, 0.010),
+        ):
+            cx, cf = x10, f_raw
+            max_passes = 1 if agg == 3 else (3 if agg == 2 else 10)
+            stop_faces = 0 if agg == 3 else (26000 if agg == 2 else 32000)
+            for _ in range(max_passes):
+                if stop_faces and len(cf) <= stop_faces:
                     break
-                cx2, cf2 = fs.simplify(cx2, cf2, target_count=ref_target, agg=2)
-            if _try_accept_coarse(cx2, cf2, 0.008, max_faces=45000):
-                reduction = 'precoarsened_agg2'
-            elif len(f_raw) > 48000:
-                cx3, cf3 = x10, f_raw
-                for _ in range(10):
-                    if len(cf3) <= 32000:
-                        break
-                    prev_n = len(cf3)
-                    cx3, cf3 = fs.simplify(cx3, cf3, target_count=ref_target, agg=1)
-                    if prev_n - len(cf3) < max(200, int(0.015 * prev_n)):
-                        break
-                if len(cf3) > 55000:
-                    cx3, cf3 = fs.simplify(cx3, cf3, target_count=36000, agg=2)
-                if _try_accept_coarse(cx3, cf3, 0.010, max_faces=55000):
-                    reduction = 'precoarsened_agg1'
+                prev_n = len(cf)
+                cx, cf = fs.simplify(cx, cf, target_count=ref_target, agg=agg)
+                if prev_n - len(cf) < max(200, int(0.015 * prev_n)):
+                    break
+            if agg == 1 and len(cf) > max_f:
+                cx, cf = fs.simplify(cx, cf, target_count=36000, agg=2)
+            if _try_accept_coarse(cx, cf, v_tol, max_f):
+                reduction = tag
+                break
     if reduction == 'direct' and len(f_raw) > 60000:
         raise ValueError(
             f'Pre-coarsening failed on ultra-dense input ({len(f_raw)} faces > 60000 hard limit); '
@@ -655,65 +708,7 @@ def _polish_contour_slivers(
     from .universal_mesher import _collapse_half_slivers_safe, _eliminate_obtuse_half_slivers
 
     # Relax localized thin-sheet self-intersections along outward normals (y=0 vertices stay on y=0).
-    si_init = detect_self_intersecting_faces(p, g)
-    if len(si_init) > 0:
-        p_u = p.copy()
-        y0_mask = p_u[:, 1] <= 1e-8 * h
-        si_cur = si_init
-        for _it in range(16):
-            if len(si_cur) == 0:
-                break
-            fn = np.cross(p_u[g[:, 1]] - p_u[g[:, 0]], p_u[g[:, 2]] - p_u[g[:, 0]])
-            vn = np.zeros_like(p_u)
-            np.add.at(vn, g[:, 0], fn)
-            np.add.at(vn, g[:, 1], fn)
-            np.add.at(vn, g[:, 2], fn)
-            vn[y0_mask, 1] = 0.0
-            vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-30)
-            v_si = np.unique(g[si_cur].ravel())
-            p_u[v_si] += (0.04 * h) * vn[v_si]
-            p_u[~y0_mask, 1] = np.maximum(p_u[~y0_mask, 1], 1e-7 * h)
-            p_u[y0_mask, 1] = 0.0
-            si_cur = detect_self_intersecting_faces(p_u, g)
-        if len(si_cur) < len(si_init):
-            p = p_u
-            si_rem = si_cur
-        else:
-            si_rem = si_init
-        # Concave-junction fallback: tangential umbrella relaxation + slight inward normal release.
-        if len(si_rem) > 0:
-            p_t = p.copy()
-            e_src = np.concatenate([g[:, 0], g[:, 1], g[:, 1], g[:, 2], g[:, 2], g[:, 0]])
-            e_dst = np.concatenate([g[:, 1], g[:, 0], g[:, 2], g[:, 1], g[:, 0], g[:, 2]])
-            deg = np.bincount(e_src, minlength=len(p_t)).astype(np.float64)
-            deg_safe = np.maximum(deg, 1.0)[:, None]
-            si_t = si_rem
-            best_len = len(si_rem)
-            best_p = None
-            for _it in range(16):
-                if len(si_t) == 0:
-                    break
-                fn = np.cross(p_t[g[:, 1]] - p_t[g[:, 0]], p_t[g[:, 2]] - p_t[g[:, 0]])
-                vn = np.zeros_like(p_t)
-                np.add.at(vn, g[:, 0], fn)
-                np.add.at(vn, g[:, 1], fn)
-                np.add.at(vn, g[:, 2], fn)
-                vn[y0_mask, 1] = 0.0
-                vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-30)
-                p_sum = np.zeros_like(p_t)
-                np.add.at(p_sum, e_src, p_t[e_dst])
-                disp = (p_sum / deg_safe) - p_t
-                disp_tan = disp - np.sum(disp * vn, axis=1, keepdims=True) * vn
-                v_bad = np.unique(g[si_t].ravel())
-                p_t[v_bad] += 0.35 * disp_tan[v_bad] - (0.015 * h) * vn[v_bad]
-                p_t[~y0_mask, 1] = np.maximum(p_t[~y0_mask, 1], 1e-7 * h)
-                p_t[y0_mask, 1] = 0.0
-                si_t = detect_self_intersecting_faces(p_t, g)
-                if len(si_t) < best_len:
-                    best_len = len(si_t)
-                    best_p = p_t.copy()
-            if best_p is not None:
-                p = best_p
+    p, _ = _relax_minor_self_intersections(p, g, h, step_frac=0.04, max_iters=16)
 
     def _clean_half(px: np.ndarray, gx: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
         try:

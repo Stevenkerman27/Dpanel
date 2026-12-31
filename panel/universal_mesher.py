@@ -274,31 +274,8 @@ def eval_kulfan_cst(
 
 
 # ---------------------------------------------------------------------------
-# 2. Triangle quality, point-to-triangle projection & manifold diagnostics
+# 2. Point-to-triangle projection & manifold diagnostics
 # ---------------------------------------------------------------------------
-
-def _tri_quality_score(xyz: np.ndarray, a: int, b: int, c: int) -> float:
-    pa, pb, pc = xyz[a], xyz[b], xyz[c]
-    u = pb - pa
-    v = pc - pa
-    w = pc - pb
-    denom = float(np.dot(u, u) + np.dot(v, v) + np.dot(w, w))
-    if denom <= 1e-30:
-        return 0.0
-    area2 = float(np.linalg.norm(np.cross(u, v)))
-    return (2.0 * math.sqrt(3.0) * area2) / denom  # equilateral = 1.0
-
-
-def _tri_ar(xyz: np.ndarray, a: int, b: int, c: int) -> float:
-    pa, pb, pc = xyz[a], xyz[b], xyz[c]
-    e0 = float(np.linalg.norm(pb - pa))
-    e1 = float(np.linalg.norm(pc - pb))
-    e2 = float(np.linalg.norm(pa - pc))
-    emax = max(e0, e1, e2)
-    area2 = float(np.linalg.norm(np.cross(pb - pa, pc - pa)))
-    if area2 <= 1e-24:
-        return 1e9
-    return (emax * emax) / area2
 
 
 def _fast_geom_torch_device():
@@ -2111,12 +2088,20 @@ def _mesh_canonical_skin(
     if not np.isfinite(mesh_scale) or mesh_scale <= 0:
         raise ValueError("mesh_scale must be positive")
 
-    # Normalize to canonical bounding-box extent 1.6 so PyMeshLab planarweight,
-    # curvature integrals, and local thickness tolerances are strictly invariant to physical scale.
+    # Center (x, z) (keeping y=0 symmetry plane fixed) and normalize bounding-box extent to 1.6
+    # so geometry tolerances, curvature integrals, and Gmsh precision are translation- & scale-invariant.
     c_scale = 1.6
     x_raw = np.asarray(x, dtype=np.float64)
+    center_xz = np.array(
+        [
+            0.5 * (float(x_raw[:, 0].min()) + float(x_raw[:, 0].max())),
+            0.0,
+            0.5 * (float(x_raw[:, 2].min()) + float(x_raw[:, 2].max())),
+        ],
+        dtype=np.float64,
+    )
     scale_L = max(float(np.ptp(x_raw, axis=0).max()), 1e-12)
-    x_u = np.round(x_raw * (c_scale / scale_L), decimals=11)
+    x_u = np.round((x_raw - center_xz) * (c_scale / scale_L), decimals=11)
     x_u[x_raw[:, 1] == 0.0, 1] = 0.0
 
     signature, labels, coherent = topology(x_u, f)
@@ -2169,7 +2154,7 @@ def _mesh_canonical_skin(
                     full_stats=_check_manifold_stats(p, g))
 
     inv_scale = scale_L / c_scale
-    p = np.asarray(p, dtype=np.float64) * inv_scale
+    p = np.asarray(p, dtype=np.float64) * inv_scale + center_xz
     p[np.abs(p[:, 1]) <= 1e-12 * scale_L, 1] = 0.0
     if return_meta:
         assert meta is not None
