@@ -37,6 +37,9 @@ def _file_sha256_16(path: Path) -> str:
     return h.hexdigest()[:16]
 
 
+_ADAPTER_RECONSTRUCTED_DATASETS = frozenset({"optiwing3d", "mf_vortexnet", "prowim"})
+
+
 def current_meshing_cache_fingerprint() -> str:
     """Fingerprint combining meshing JSON config and core mesher source code digests."""
     cfg_fp = load_rans_mesh_smoothing_config().meshing_fingerprint()
@@ -47,6 +50,20 @@ def current_meshing_cache_fingerprint() -> str:
         "metric_skin_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "metric_skin.py"),
         "skin_mesh_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "skin_mesh.py"),
         "universal_mesher_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "universal_mesher.py"),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def dataset_effective_meshing_fp(dataset: str, meshing_fp: str | None = None) -> str:
+    """Return effective cache fingerprint, mixing adapter digests for reconstructed datasets."""
+    base_fp = current_meshing_cache_fingerprint() if meshing_fp is None else str(meshing_fp)
+    ds = str(dataset).strip().lower()
+    if ds not in _ADAPTER_RECONSTRUCTED_DATASETS:
+        return base_fp
+    payload = {
+        "base_fp": base_fp,
+        "external_adapters_sha16": _file_sha256_16(_REPO_ROOT / "tools" / "neural" / "external_adapters.py"),
+        "naca6_series_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "naca6_series.py"),
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
@@ -63,6 +80,8 @@ def current_web_sampler_fingerprint() -> str:
         "compact_wake_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "p1_compact_wake.py"),
         "exact_bridge_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "neural" / "exact_bridge.py"),
         "neural_features_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "neural" / "features.py"),
+        "external_adapters_sha16": _file_sha256_16(_REPO_ROOT / "tools" / "neural" / "external_adapters.py"),
+        "naca6_series_sha16": _file_sha256_16(_REPO_ROOT / "panel" / "naca6_series.py"),
         "sample_dataset_case_sha16": _file_sha256_16(_REPO_ROOT / "tools" / "neural" / "sample_dataset_case.py"),
         "raw_dataset_preview_sha16": _file_sha256_16(_REPO_ROOT / "tools" / "neural" / "raw_dataset_preview.py"),
         "live_fixed_preview_sha16": _file_sha256_16(_REPO_ROOT / "tools" / "neural" / "live_fixed_preview.py"),
@@ -145,7 +164,7 @@ def dataset_mesh_cache_dir(
     """Return the sole latest-only mesh cache directory for ``dataset`` and its active fingerprint."""
     dr = Path(data_root)
     ds = str(dataset).strip().lower()
-    fp = current_meshing_cache_fingerprint() if meshing_fp is None else str(meshing_fp)
+    fp = dataset_effective_meshing_fp(ds, meshing_fp)
     siblings: list[Path] = [dr / ds / "precomputed_v3"]
     if ds == "prowim":
         siblings.append(dr / "wind_tunnel" / "tud_prowim_camb" / "precomputed_v2")

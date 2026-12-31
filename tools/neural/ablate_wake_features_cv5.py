@@ -1,9 +1,9 @@
 """5-Fold unseen-geometry wake-feature, regularization, and Fast-mode cascade diagnostic study (Option A).
 
-Reuses the 151 L1-converged 7-dataset precomputed records from ``runs/studies/overfit_optA_v5/precompute``
-(25 distinct ``COCOANet`` multi-component aircraft = 92 cases, plus 32 geometries = 59 cases across
-``blendednet``, ``double_delta``, ``optiwing3d``, ``mf_vortexnet``, ``uav_aid``, and ``prowim``) and
-partitions EVERY dataset strictly by geometry entity into 5 zero-leakage cross-validation folds.
+Reuses the precomputed records from a study directory (historical 7-dataset studies may include
+retired ``uav_aid`` records; active datasets are ``cocoanet``, ``blendednet``, ``double_delta``,
+``optiwing3d``, ``mf_vortexnet``, and ``prowim``) and partitions EVERY dataset strictly by geometry
+entity into 5 zero-leakage cross-validation folds.
 
 All static geometry, v5 derived physics, and Uhlman wake-corridor tensors are precomputed ONCE per fold
 into a compact (<150 MB) GPU-resident tensor pool so all 6 F_a arms + 1 PanelSurrogateNet train without

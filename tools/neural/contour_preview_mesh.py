@@ -24,7 +24,7 @@ _CACHE = _ROOT / "runs" / "web" / "dataset_contour_cache"
 def fingerprint() -> str:
     sources = (
         "panel/contour_skin.py", "panel/metric_skin.py", "panel/half_surface_mesh.py",
-        "panel/loft_mesh.py", "tools/neural/external_adapters.py", "tools/neural/raw_dataset_preview.py",
+        "panel/loft_mesh.py", "panel/naca6_series.py", "tools/neural/external_adapters.py", "tools/neural/raw_dataset_preview.py",
         "tools/neural/audit_cocoanet.py", "tools/neural/sample_dataset_case.py",
         "tools/neural/contour_preview_mesh.py",
     )

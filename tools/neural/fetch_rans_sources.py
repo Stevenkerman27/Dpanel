@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import hashlib
 import json
 import os
@@ -16,7 +15,6 @@ from pathlib import Path
 from urllib.parse import quote
 
 COCOA = "210068b62a4678a3bcfb9a87926bcec44e6416f9"
-UAV = "171ffb6b73b51e9a3654b7870e253bf737b7335c"
 REPO = "ShapeBench/COCOANet"
 GIB = 1 << 30
 
@@ -52,11 +50,6 @@ def download(root: Path, proxy: str | None, workers: int, limit: int, reserve: i
     if len(by_geometry) != 401 or sum(map(len, by_geometry.values())) != 3513:
         raise ValueError("Unexpected geometry or surface count")
     tasks = []
-    for kind in (() if surfaces == "references" else ("polars", "airfoils")):
-        name = f"uav_aid_1000_wing_{kind}.csv"
-        host = "media.githubusercontent.com/media" if kind == "airfoils" else "raw.githubusercontent.com"
-        info = {"size": 57877149, "lfs": {"sha256": "9ddca87453361e02c255e21775d663decaf58d95536b9213aeebfbf61a43b76f"}} if kind == "airfoils" else None
-        tasks.append((root / "uav_aid" / name, f"https://{host}/GiorgosEfrem/uav-aid/{UAV}/data/{name}", info))
     if surfaces == "references":
         selected = selected[1:]
     for name in selected:
@@ -77,15 +70,6 @@ def download(root: Path, proxy: str | None, workers: int, limit: int, reserve: i
         lfs = info.get("lfs") if info else None
 
         def valid(p):
-            if not info:
-                with p.open(encoding="utf8") as f:
-                    rows = csv.reader(f)
-                    header = next(rows, [])
-                    if "Wing_ID" not in header:
-                        return False
-                    k = header.index("Wing_ID")
-                    ids = [r[k] for r in rows]
-                    return len(set(ids)) == 1000 and len(ids) == 10438
             if p.stat().st_size != n:
                 return False
             h = hashlib.sha256() if lfs else hashlib.sha1(f"blob {n}\0".encode())

@@ -47,40 +47,68 @@ from panel.neural import (
     DEFAULT_SHOCK_MACH_THRESHOLD,
     load_rans_mesh_smoothing_config,
 )
-from panel.p1_lifting_g1 import _airfoil, _quad_flip_bd, make_wing
+from panel.naca6_series import naca64a_coordinates
+from panel.p1_lifting_g1 import _quad_flip_bd, make_wing
 from panel.p1_symmetry import mirror_faces
 from tools.neural.precompute_engine import AeroCaseSpec, file_sha256
 
-ADAPTER_VERSION = "external_adapters_v1"
+ADAPTER_VERSION = "external_adapters_v2"
 
 
 def naca4_section(code: str, xi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Closed-TE NACA 4-digit upper and lower z/c evaluated at chord fractions ``xi in [0, 1]``."""
+    """Closed-TE NACA 4-digit upper and lower z/c evaluated at chord fractions ``xi in [0, 1]``.
+
+    Symmetric airfoils use the exact closed-TE polynomial directly. Cambered airfoils apply the
+    exact perpendicular-to-camberline thickness offset ``(x_c ∓ y_t sin θ, y_c ± y_t cos θ)``
+    before interpolating back onto ``xi`` along each strictly monotonic surface branch.
+    """
     s = str(code).strip().zfill(4)
     m = int(s[0]) / 100.0
     p = int(s[1]) / 10.0
     t = int(s[2:4]) / 100.0
     x = np.clip(np.asarray(xi, dtype=np.float64), 0.0, 1.0)
     at_end = (x <= 1e-12) | (x >= 1.0 - 1e-12)
-    yt = 5.0 * t * (
-        0.2969 * np.sqrt(x) - 0.1260 * x - 0.3516 * x**2 + 0.2843 * x**3 - 0.1036 * x**4
-    )
-    yt = np.where(at_end, 0.0, yt)
     if m <= 0.0 or p <= 0.0:
+        yt = 5.0 * t * (
+            0.2969 * np.sqrt(x) - 0.1260 * x - 0.3516 * x**2 + 0.2843 * x**3 - 0.1036 * x**4
+        )
+        yt = np.where(at_end, 0.0, yt)
         return yt.copy(), -yt.copy()
-    yc = np.where(
-        x < p,
-        m / (p * p) * (2.0 * p * x - x * x),
-        m / ((1.0 - p) ** 2) * ((1.0 - 2.0 * p) + 2.0 * p * x - x * x),
+
+    # Exact perpendicular offset on a dense cosine-clustered camberline parameter grid.
+    tau = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, 4097, dtype=np.float64)))
+    yt_p = 5.0 * t * (
+        0.2969 * np.sqrt(tau) - 0.1260 * tau - 0.3516 * tau**2 + 0.2843 * tau**3 - 0.1036 * tau**4
     )
-    dyc = np.where(
-        x < p,
-        2.0 * m / (p * p) * (p - x),
-        2.0 * m / ((1.0 - p) ** 2) * (p - x),
+    yc_p = np.where(
+        tau < p,
+        m / (p * p) * (2.0 * p * tau - tau * tau),
+        m / ((1.0 - p) ** 2) * ((1.0 - 2.0 * p) + 2.0 * p * tau - tau * tau),
     )
-    th = np.arctan(dyc)
-    zu = np.where(at_end, 0.0, yc + yt * np.cos(th))
-    zl = np.where(at_end, 0.0, yc - yt * np.cos(th))
+    dyc_p = np.where(
+        tau < p,
+        2.0 * m / (p * p) * (p - tau),
+        2.0 * m / ((1.0 - p) ** 2) * (p - tau),
+    )
+    th_p = np.arctan(dyc_p)
+    xu_p = tau - yt_p * np.sin(th_p)
+    zu_p = yc_p + yt_p * np.cos(th_p)
+    xl_p = tau + yt_p * np.sin(th_p)
+    zl_p = yc_p - yt_p * np.cos(th_p)
+    xu_p[0] = xl_p[0] = 0.0
+    zu_p[0] = zl_p[0] = 0.0
+    xu_p[-1] = xl_p[-1] = 1.0
+    zu_p[-1] = zl_p[-1] = 0.0
+
+    iu0 = int(np.argmin(xu_p))
+    il0 = int(np.argmin(xl_p))
+    xu_m, zu_m = xu_p[iu0:], zu_p[iu0:]
+    xl_m, zl_m = xl_p[il0:], zl_p[il0:]
+    if not (np.all(np.diff(xu_m) > 0.0) and np.all(np.diff(xl_m) > 0.0)):
+        raise ValueError(f"Non-monotonic NACA {s} surface abscissae after perpendicular offset")
+
+    zu = np.where(at_end, 0.0, np.interp(x, xu_m, zu_m))
+    zl = np.where(at_end, 0.0, np.interp(x, xl_m, zl_m))
     return zu, zl
 
 
@@ -317,9 +345,25 @@ def _stable_bytes_hash16(*chunks: bytes) -> str:
 OPTIWING3D_CAD_HALF_SPAN = 2.5
 
 
+def apply_optiwing3d_te_shifts(coords_9x192x2: np.ndarray, te_shifts_9: np.ndarray) -> np.ndarray:
+    """Restore true 3D ADflow airfoil slice z-coordinates using upstream ``te_shifts``."""
+    co = np.asarray(coords_9x192x2, dtype=np.float64)
+    te = np.asarray(te_shifts_9, dtype=np.float64)
+    if co.ndim != 3 or co.shape[1:] != (192, 2):
+        raise ValueError(f"Expected OptiWing3D coords shape [S, 192, 2], got {co.shape}")
+    if te.shape != (co.shape[0],):
+        raise ValueError(f"Expected OptiWing3D te_shifts shape {(co.shape[0],)}, got {te.shape}")
+    if not (np.all(np.isfinite(co)) and np.all(np.isfinite(te))):
+        raise ValueError("Non-finite OptiWing3D coords or te_shifts")
+    out = co.copy()
+    out[:, :, 1] += te[:, None]
+    return out
+
+
 def _build_optiwing3d_mesh(
     coords_9x192x2: np.ndarray,
     span_stations_9: np.ndarray,
+    te_shifts_9: np.ndarray,
     *,
     half_span: float | None = None,
     target_faces: int | None = None,
@@ -348,51 +392,52 @@ def _build_optiwing3d_mesh(
     min_ht = sm.min_half_thickness_ratio if min_half_thickness is None else float(min_half_thickness)
 
     return mesh_geometry_universal(
-        optiwing3d_geometry(coords_9x192x2, span_stations_9, half_span=half_span),
+        optiwing3d_geometry(coords_9x192x2, span_stations_9, te_shifts_9, half_span=half_span),
         target_faces=eff_tf,
         min_half_thickness_ratio=min_ht,
     )
 
 
-def optiwing3d_geometry(coords_9x192x2: np.ndarray, span_stations_9: np.ndarray, *, half_span: float | None = None) -> Geometry3D:
+def optiwing3d_geometry(
+    coords_9x192x2: np.ndarray,
+    span_stations_9: np.ndarray,
+    te_shifts_9: np.ndarray,
+    *,
+    half_span: float | None = None,
+) -> Geometry3D:
     b_half = OPTIWING3D_CAD_HALF_SPAN if half_span is None else float(half_span)
-    co = np.asarray(coords_9x192x2, dtype=np.float64)
+    co_3d = apply_optiwing3d_te_shifts(coords_9x192x2, te_shifts_9)
     ys = np.asarray(span_stations_9, dtype=np.float64)
-    xi = np.linspace(0.0, 1.0, 161)
+    if ys.shape != (co_3d.shape[0],) or not np.all(np.isfinite(ys)):
+        raise ValueError(f"Invalid OptiWing3D span_stations shape/values: {ys.shape}")
+    if ys[0] <= 0.0 or np.any(np.diff(ys) <= 0.0) or b_half <= ys[-1]:
+        raise ValueError(f"Expected 0 < span_stations strictly increasing < half_span ({b_half}), got {ys}")
+
+    # Preserve exact 96-point ADflow upper (95->0) and lower (96->191) curves without np.interp
+    # so FFD-sheared nose wraparound stations remain geometrically exact.
+    xu_9 = co_3d[:, 95::-1, 0]
+    zu_9 = co_3d[:, 95::-1, 1]
+    xl_9 = co_3d[:, 96:, 0]
+    zl_9 = co_3d[:, 96:, 1]
+
     y_grid = np.concatenate(([0.0], ys, [float(b_half)]))
-
-    zu_9: list[np.ndarray] = []
-    zl_9: list[np.ndarray] = []
-    for s in range(len(ys)):
-        # ADflow OptiWing3D ordering: idx 0..95 TE->LE upper, idx 96..191 LE->TE lower
-        xu_raw = co[s, 95::-1, 0]
-        zu_raw = co[s, 95::-1, 1]
-        xl_raw = co[s, 96:, 0]
-        zl_raw = co[s, 96:, 1]
-        zu_s = np.interp(xi, xu_raw, zu_raw)
-        zl_s = np.interp(xi, xl_raw, zl_raw)
-        z_le = 0.5 * (zu_s[0] + zl_s[0])
-        z_te = 0.5 * (zu_s[-1] + zl_s[-1])
-        zu_s[0] = zl_s[0] = z_le
-        zu_s[-1] = zl_s[-1] = z_te
-        zu_9.append(zu_s)
-        zl_9.append(zl_s)
-
-    zu_all = np.asarray([zu_9[0]] + zu_9 + [zu_9[-1]], dtype=np.float64)
-    zl_all = np.asarray([zl_9[0]] + zl_9 + [zl_9[-1]], dtype=np.float64)
-    x_all = np.broadcast_to(xi[None, :], zu_all.shape).copy()
-    return Geometry3D.from_sections(y_grid, x_all, zu_all, x_all, zl_all)
+    xu_all = np.vstack([xu_9[:1], xu_9, xu_9[-1:]])
+    zu_all = np.vstack([zu_9[:1], zu_9, zu_9[-1:]])
+    xl_all = np.vstack([xl_9[:1], xl_9, xl_9[-1:]])
+    zl_all = np.vstack([zl_9[:1], zl_9, zl_9[-1:]])
+    return Geometry3D.from_sections(y_grid, xu_all, zu_all, xl_all, zl_all)
 
 
 def _optiwing3d_tap_arrays(
     coords_9x192x2: np.ndarray,
     span_stations_9: np.ndarray,
     cp_9x192: np.ndarray,
+    te_shifts_9: np.ndarray,
     *,
     stride: int = 2,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Extract real interior upper/lower ADflow pressure taps (excluding duplicate TE/LE nodes)."""
-    co = np.asarray(coords_9x192x2, dtype=np.float64)
+    """Extract real interior upper/lower ADflow pressure taps on true 3D shifted coordinates."""
+    co = apply_optiwing3d_te_shifts(coords_9x192x2, te_shifts_9)
     ys = np.asarray(span_stations_9, dtype=np.float64)
     cp = np.asarray(cp_9x192, dtype=np.float64)
     u_idx = np.arange(3, 94, max(1, int(stride)), dtype=int)
@@ -499,7 +544,13 @@ def prepare_optiwing3d_ready(data_root: Path) -> dict[str, object]:
             q995 = float(np.quantile(ml, 0.995))
 
             co32 = co.astype(np.float32)
-            state_key = (int(df["case_num"][i]), _stable_bytes_hash16(co32.tobytes()), round(al, 5), round(ma, 6))
+            te32 = te.astype(np.float32)
+            state_key = (
+                int(df["case_num"][i]),
+                _stable_bytes_hash16(co32.tobytes(), te32.tobytes()),
+                round(al, 5),
+                round(ma, 6),
+            )
             if state_key in seen_states:
                 dup_rows += 1
             else:
@@ -508,7 +559,7 @@ def prepare_optiwing3d_ready(data_root: Path) -> dict[str, object]:
             coords_l.append(co32)
             cp_l.append(cp.astype(np.float32))
             span_l.append(tr.astype(np.float32))
-            te_l.append(te.astype(np.float32))
+            te_l.append(te32)
             vel_l.append(vel.astype(np.float32))
             cn_l.append(int(df["case_num"][i]))
             sn_l.append(int(df["slice_num"][i]))
@@ -618,6 +669,7 @@ def build_optiwing3d_specs(
     coords = np.asarray(npz["coords"], dtype=np.float32)
     cp_all = np.asarray(npz["coef_pressure"], dtype=np.float32)
     spans = np.asarray(npz["span_stations"], dtype=np.float32)
+    te_all = np.asarray(npz["te_shifts"], dtype=np.float32)
     case_nums = np.asarray(npz["case_num"], dtype=np.int64)
     slice_nums = np.asarray(npz["slice_num"], dtype=np.int64)
     initials = np.asarray(npz["initial"], dtype=np.int8)
@@ -636,8 +688,9 @@ def build_optiwing3d_specs(
     for i in range(len(case_nums)):
         c_arr = coords[i]
         s_arr = spans[i]
+        t_arr = te_all[i]
         cp_arr = cp_all[i]
-        c_hash = _stable_bytes_hash16(c_arr.tobytes())
+        c_hash = _stable_bytes_hash16(c_arr.tobytes(), t_arr.tobytes())
         state_key = (int(case_nums[i]), c_hash, round(float(alphas[i]), 5), round(float(machs[i]), 6))
         if deduplicate:
             if state_key in seen_states:
@@ -650,16 +703,16 @@ def build_optiwing3d_specs(
         # Unique per distinct lofted airfoil shape; case_num stored in meta["geom_entity"] for trajectory isolation.
         gname = f"ow3d_c{cn_i:04d}_s{sn_i:03d}_{c_hash[:6]}"
         cname = f"ow3d_{split}_c{cn_i:04d}_s{sn_i:03d}_r{i:04d}"
-        tap_hash = _stable_bytes_hash16(c_arr.tobytes(), cp_arr.tobytes())
+        tap_hash = _stable_bytes_hash16(c_arr.tobytes(), t_arr.tobytes(), cp_arr.tobytes())
 
-        def _make_mesh_loader(ca=c_arr, sa=s_arr):
+        def _make_mesh_loader(ca=c_arr, sa=s_arr, ta=t_arr):
             return lambda: _build_optiwing3d_mesh(
-                ca, sa, half_span=half_span, nc=nc, ns_half=ns_half
+                ca, sa, ta, half_span=half_span, nc=nc, ns_half=ns_half
             )
 
-        def _make_tap_loader(ca=c_arr, sa=s_arr, cpa=cp_arr):
+        def _make_tap_loader(ca=c_arr, sa=s_arr, cpa=cp_arr, ta=t_arr):
             def _load(xyz: np.ndarray, faces: np.ndarray) -> dict[str, np.ndarray]:
-                t_pts, t_side, t_cp = _optiwing3d_tap_arrays(ca, sa, cpa, stride=tap_stride)
+                t_pts, t_side, t_cp = _optiwing3d_tap_arrays(ca, sa, cpa, ta, stride=tap_stride)
                 return map_taps_to_faces(t_pts, t_side, t_cp, xyz, faces, k=tap_k, use_xy_only=False)
 
             return _load
@@ -684,7 +737,7 @@ def build_optiwing3d_specs(
                 tap_content_hash=tap_hash,
                 extra_meta={
                     "geom_entity": f"ow3d_case_{cn_i:04d}",
-                    "shape_key": _stable_bytes_hash16(c_arr.tobytes(), s_arr.tobytes()),
+                    "shape_key": _stable_bytes_hash16(ADAPTER_VERSION.encode("utf-8"), c_arr.tobytes(), t_arr.tobytes(), s_arr.tobytes()),
                     "case_num": cn_i,
                     "slice_num": sn_i,
                     "initial": int(initials[i]),
@@ -897,7 +950,7 @@ def build_mf_vortexnet_specs(
                     extra_meta={
                         "geom_entity": gname,
                         "sweep_deg": sw,
-                        "shape_key": f"{sw}:{naca}:{gm['c_root']}:{gm['b_half']}",
+                        "shape_key": f"{ADAPTER_VERSION}:{sw}:{naca}:{gm['c_root']}:{gm['b_half']}",
                         "naca": naca,
                         "xbar": float(gm["xbar"]),
                     },
@@ -1272,17 +1325,15 @@ def _build_prowim_wing_mesh(
 
 
 def prowim_wing_geometry(semi_span: float, chord: float) -> Geometry3D:
+    """Build exact NASA TM X-3069 NACA 64_2-A615 untwisted rectangular PROWIM Model II wing."""
     ch = float(chord)
     y_st = np.array([0.0, float(semi_span)], dtype=np.float64)
-    u = np.linspace(0.0, 1.0, 161)
-    t_u, zcam_u = _airfoil(u, thickness=0.15, camber=0.0332)
-    xj = ch * u
-    zu = ch * (zcam_u + t_u)
-    zl = ch * (zcam_u - t_u)
-    x_all = np.vstack([xj, xj])
-    zu_all = np.vstack([zu, zu])
-    zl_all = np.vstack([zl, zl])
-    return Geometry3D.from_sections(y_st, x_all, zu_all, x_all, zl_all)
+    xu_u, zu_u, xl_u, zl_u = naca64a_coordinates(toc=0.15, cli=0.60, n_chord_pts=161)
+    xu_all = np.vstack([ch * xu_u, ch * xu_u])
+    zu_all = np.vstack([ch * zu_u, ch * zu_u])
+    xl_all = np.vstack([ch * xl_u, ch * xl_u])
+    zl_all = np.vstack([ch * zl_u, ch * zl_u])
+    return Geometry3D.from_sections(y_st, xu_all, zu_all, xl_all, zl_all)
 
 
 def build_prowim_specs(
@@ -1351,6 +1402,7 @@ def build_prowim_specs(
                     mesh_loader=mesh_loader,
                     extra_meta={
                         "geom_entity": gname,
+                        "shape_key": f"{ADAPTER_VERSION}:{semi_span}:{chord}",
                         "config_name": cfg_name,
                         "layout": layout,
                         "re_d": int(cfg["re_d"]),

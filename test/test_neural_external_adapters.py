@@ -72,7 +72,7 @@ def test_loft_symmetric_wing_delta_and_optiwing_build_clean_panel_mesh():
         coords[s, :96, 1] = zu[::-1]
         coords[s, 96:, 0] = x_l
         coords[s, 96:, 1] = zl
-    xyz_o, f_o = _build_optiwing3d_mesh(coords, ys, half_span=2.50, nc=8, ns_half=6)
+    xyz_o, f_o = _build_optiwing3d_mesh(coords, ys, np.zeros(9, dtype=np.float64), half_span=2.50, nc=8, ns_half=6)
     xyz_o, f_o, _ = compact_surface_mesh(xyz_o, f_o)
     pm_o = build_panel_mesh(xyz_o, f_o, ref_area=5.0, ref_chord=1.0, ref_point=(0.25, 0.0, 0.0), symmetry=True)
     assert len(pm_o.groups) == 1
@@ -316,7 +316,7 @@ def test_mesh_quality_conditioning_delta_optiwing_and_bwb_helpers():
         coords[s, :96, 1] = zu[::-1]
         coords[s, 96:, 0] = x_l
         coords[s, 96:, 1] = zl
-    xo, fo = _build_optiwing3d_mesh(coords, ys)
+    xo, fo = _build_optiwing3d_mesh(coords, ys, np.zeros(9, dtype=np.float64))
     xo, fo, _ = compact_surface_mesh(xo, fo)
     qo = compute_mesh_quality_metrics(xo, fo)
     assert qo["p95_ar"] < 6.0, f"optiwing3d p95_ar={qo['p95_ar']}"
@@ -376,11 +376,13 @@ def test_optiwing3d_all_mach_admits_high_freestream_subcritical(tmp_path: Path):
     coords = np.zeros((2, 9, 192, 2), dtype=np.float32)
     cp = np.zeros((2, 9, 192), dtype=np.float32)
     spans = np.tile(np.linspace(0.1, 2.2, 9, dtype=np.float32), (2, 1))
+    te_shifts = np.zeros((2, 9), dtype=np.float32)
     np.savez(
         ready / "train_all_mach.npz",
         coords=coords,
         coef_pressure=cp,
         span_stations=spans,
+        te_shifts=te_shifts,
         case_num=np.array([1, 2], dtype=np.int32),
         slice_num=np.array([0, 0], dtype=np.int32),
         initial=np.array([1, 1], dtype=np.int8),
@@ -399,3 +401,131 @@ def test_optiwing3d_all_mach_admits_high_freestream_subcritical(tmp_path: Path):
     assert specs[0].mach == pytest.approx(0.74, abs=1e-5)
     assert specs[0].extra_meta["shock_free_max098"] is True
     assert specs[1].extra_meta["shock_free_max098"] is False
+
+
+def test_optiwing3d_te_shifts_restores_3d_twist_and_preserves_nose_wraparound():
+    from scipy.spatial import cKDTree
+    from panel.universal_mesher import _closest_points_on_triangles
+    from tools.neural.external_adapters import (
+        _optiwing3d_tap_arrays,
+        apply_optiwing3d_te_shifts,
+        optiwing3d_geometry,
+    )
+
+    ys = np.linspace(0.1, 2.2333333, 9)
+    u_cos = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, 96)))
+    zu, zl = naca4_section("2412", u_cos)
+    # Build TE-centered slices of a wing whose true LE sits at z=0 and TE shifts down to -0.10:
+    # z_true(x) = z_airfoil(x) + te_shifts[s] * x -> TE-centered coords = z_airfoil(x) + te_shifts[s] * (x - 1).
+    te_shifts = np.linspace(0.0, -0.10, 9)
+    coords = np.zeros((9, 192, 2), dtype=np.float64)
+    for s in range(9):
+        coords[s, :96, 0] = u_cos[::-1]
+        coords[s, :96, 1] = zu[::-1] + te_shifts[s] * (u_cos[::-1] - 1.0)
+        coords[s, 96:, 0] = u_cos
+        coords[s, 96:, 1] = zl + te_shifts[s] * (u_cos - 1.0)
+    assert np.allclose(coords[:, 0, 1], 0.0, atol=1e-12)
+    # Force slight nose wraparound at tip station lower surface (idx 97 slightly behind idx 96 in x).
+    coords[8, 96, 0] = 0.0005
+    coords[8, 97, 0] = -0.0002
+    assert int(np.argmin(coords[8, :, 0])) == 97
+
+    shifted = apply_optiwing3d_te_shifts(coords, te_shifts)
+    assert np.allclose(shifted[:, 0, 1], te_shifts, atol=1e-12)
+    assert np.allclose(shifted[:, 95, 1], 0.0, atol=1e-12)
+
+    geom = optiwing3d_geometry(coords, ys, te_shifts, half_span=2.5)
+    # Ring ordering in LoftedSolid3D: TE -> upper -> LE -> lower; station 9 is y = ys[8].
+    tip_ring = geom.bodies[0].sections[9]
+    assert tip_ring[0, 2] == pytest.approx(te_shifts[8], abs=1e-12)
+    assert float(tip_ring[:, 0].min()) == pytest.approx(-0.0002, abs=1e-12)
+
+    # Verify fail-closed validation when te_shifts shape mismatches.
+    with pytest.raises(ValueError, match="te_shifts shape"):
+        apply_optiwing3d_te_shifts(coords, np.zeros(8))
+
+    # Measure exact point-to-triangle surface distance on tip station (y = ys[8]):
+    # shifted taps must lie directly on the shifted 3D surface (< 1e-3), unshifted taps far off (> 0.05).
+    xyz_o, f_o = _build_optiwing3d_mesh(coords, ys, te_shifts, half_span=2.5)
+    tris = xyz_o[f_o]
+    ctrs = tris.mean(axis=1)
+    tree = cKDTree(ctrs)
+    cp_9 = np.zeros((9, 192), dtype=np.float64)
+
+    def _surface_dist(pts: np.ndarray) -> np.ndarray:
+        _, nn = tree.query(pts, k=16)
+        m_pts = len(pts)
+        cand_tris = tris[nn.reshape(-1)]
+        rep_pts = np.repeat(pts, 16, axis=0)
+        closest, _ = _closest_points_on_triangles(rep_pts, cand_tris)
+        d = np.linalg.norm(rep_pts - closest, axis=1).reshape(m_pts, 16)
+        return d.min(axis=1)
+
+    t_pts_sh, _, _ = _optiwing3d_tap_arrays(coords, ys, cp_9, te_shifts, stride=4)
+    tip_mask = np.isclose(t_pts_sh[:, 1], ys[8])
+    d_sh = _surface_dist(t_pts_sh[tip_mask])
+    assert float(np.median(d_sh)) < 1e-3 and float(np.quantile(d_sh, 0.95)) < 2e-3
+
+    t_pts_un, _, _ = _optiwing3d_tap_arrays(coords, ys, cp_9, np.zeros(9), stride=4)
+    d_un = _surface_dist(t_pts_un[tip_mask])
+    assert float(np.median(d_un)) > 0.05
+
+
+def test_naca4_section_cambered_matches_exact_perpendicular_offset():
+    xi = np.linspace(0.02, 0.98, 97)
+    zu, zl = naca4_section("4416", xi)
+    # Independent dense parametric perpendicular curve check.
+    tau = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, 16001)))
+    m, p, t = 0.04, 0.4, 0.16
+    yt = 5.0 * t * (0.2969 * np.sqrt(tau) - 0.1260 * tau - 0.3516 * tau**2 + 0.2843 * tau**3 - 0.1036 * tau**4)
+    yc = np.where(tau < p, m / p**2 * (2 * p * tau - tau**2), m / (1 - p)**2 * ((1 - 2 * p) + 2 * p * tau - tau**2))
+    dyc = np.where(tau < p, 2 * m / p**2 * (p - tau), 2 * m / (1 - p)**2 * (p - tau))
+    th = np.arctan(dyc)
+    xu_ref, zu_ref = tau - yt * np.sin(th), yc + yt * np.cos(th)
+    xl_ref, zl_ref = tau + yt * np.sin(th), yc - yt * np.cos(th)
+    iu, il = int(np.argmin(xu_ref)), int(np.argmin(xl_ref))
+    assert float(np.max(np.abs(zu - np.interp(xi, xu_ref[iu:], zu_ref[iu:])))) < 1.5e-4
+    assert float(np.max(np.abs(zl - np.interp(xi, xl_ref[il:], zl_ref[il:])))) < 1.5e-4
+
+
+def test_naca64a615_matches_nasa_tm_x3069_and_meshes_prowim():
+    from panel.naca6_series import naca64a_coordinates
+    from panel.universal_mesher import mesh_geometry_universal
+    from tools.neural.external_adapters import prowim_wing_geometry
+
+    xu, zu, xl, zl = naca64a_coordinates(toc=0.15, cli=0.60, n_chord_pts=161)
+    assert xu[0] == 0.0 and xl[0] == 0.0 and zu[0] == 0.0 and zl[0] == 0.0
+    assert xu[-1] == 1.0 and xl[-1] == 1.0 and zu[-1] == 0.0 and zl[-1] == 0.0
+
+    # Max thickness ~0.15 near x/c ~ 0.38-0.42 (64A family, NOT NACA 4-digit 0.30).
+    xg = np.linspace(0.0, 1.0, 1001)
+    iu, il = int(np.argmin(xu)), int(np.argmin(xl))
+    th = np.interp(xg, xu[iu:], zu[iu:]) - np.interp(xg, xl[il:], zl[il:])
+    imax = int(np.argmax(th))
+    assert abs(float(th[imax]) - 0.15) < 2e-4
+    assert 0.37 <= float(xg[imax]) <= 0.42
+
+    # Aft wedge fairing for x/c > 0.84 is strictly linear (constant slope).
+    aft_u = xu > 0.84
+    aft_l = xl > 0.84
+    assert float(np.ptp(np.diff(zu[aft_u]) / np.diff(xu[aft_u]))) < 1e-10
+    assert float(np.ptp(np.diff(zl[aft_l]) / np.diff(xl[aft_l]))) < 1e-10
+
+    # Symmetric reflection invariant: negative cli mirrors positive cli across z = 0.
+    xu_n, zu_n, xl_n, zl_n = naca64a_coordinates(toc=0.15, cli=-0.60, n_chord_pts=161)
+    assert np.allclose(xu_n, xl, atol=1e-12)
+    assert np.allclose(zu_n, -zl, atol=1e-12)
+    assert np.allclose(xl_n, xu, atol=1e-12)
+    assert np.allclose(zl_n, -zu, atol=1e-12)
+
+    x_pw, f_pw = mesh_geometry_universal(prowim_wing_geometry(0.748, 0.240))
+    assert x_pw[:, 1].max() == pytest.approx(0.748, abs=1e-4)
+    assert len(f_pw) >= 400
+
+
+def test_uav_aid_removed_from_cv5_and_web_catalog():
+    from tools.neural.build_track1_cv5 import DATASET_RAW_SPLITS
+    from tools.web.dataset_cases import DATASET_CATALOG
+
+    assert "uav_aid" not in DATASET_RAW_SPLITS
+    assert all(d["key"] != "uav_aid" for d in DATASET_CATALOG)

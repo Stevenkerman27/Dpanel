@@ -1307,7 +1307,14 @@ def _preview_optiwing3d(
     include_wake: bool = True,
 ) -> dict:
     from panel.neural.guards import DEFAULT_SHOCK_MACH_THRESHOLD
-    from tools.neural.external_adapters import optiwing3d_geometry, optiwing3d_split_npz_path, _optiwing3d_tap_arrays, _stable_bytes_hash16
+    from tools.neural.external_adapters import (
+        ADAPTER_VERSION,
+        OPTIWING3D_CAD_HALF_SPAN,
+        apply_optiwing3d_te_shifts,
+        optiwing3d_geometry,
+        optiwing3d_split_npz_path,
+        _stable_bytes_hash16,
+    )
 
     st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
@@ -1326,7 +1333,7 @@ def _preview_optiwing3d(
                 continue
             npz = np.load(p, allow_pickle=True)
             d = {k: np.asarray(npz[k]) for k in (
-                "coords", "coef_pressure", "span_stations", "case_num", "slice_num",
+                "coords", "coef_pressure", "span_stations", "te_shifts", "case_num", "slice_num",
                 "mach", "alpha_deg", "reynolds", "cl_val", "cd_val_raw", "max_local_mach",
             )}
             loaded[sp] = d
@@ -1335,7 +1342,7 @@ def _preview_optiwing3d(
                     continue
                 cn_i = int(d["case_num"][i])
                 sn_i = int(d["slice_num"][i])
-                c_hash = _stable_bytes_hash16(d["coords"][i].astype(np.float32).tobytes())
+                c_hash = _stable_bytes_hash16(d["coords"][i].astype(np.float32).tobytes(), d["te_shifts"][i].astype(np.float32).tobytes())
                 gn = f"ow3d_c{cn_i:04d}_s{sn_i:03d}_{c_hash[:6]}"
                 cn = f"ow3d_{sp}_c{cn_i:04d}_s{sn_i:03d}_r{i:04d}"
                 entries.append((sp, i, gn, cn, float(d["alpha_deg"][i]), float(d["mach"][i]), float(d["reynolds"][i])))
@@ -1360,24 +1367,65 @@ def _preview_optiwing3d(
     d = loaded[sp]
     co = d["coords"][idx]
     ys = d["span_stations"][idx]
+    te = d["te_shifts"][idx]
     cp_raw = d["coef_pressure"][idx]
-    ow_src = _stable_bytes_hash16(np.asarray(co, dtype="<f8").tobytes(), np.asarray(ys, dtype="<f8").tobytes())
+    ow_src = _stable_bytes_hash16(
+        ADAPTER_VERSION.encode("utf-8"),
+        np.asarray(co, dtype="<f8").tobytes(),
+        np.asarray(te, dtype="<f8").tobytes(),
+        np.asarray(ys, dtype="<f8").tobytes(),
+    )
     xyz, faces = load_dataset_mesh(
-        "optiwing3d", gn, ow_src, lambda: from_geometry(optiwing3d_geometry(co, ys))
+        "optiwing3d", gn, ow_src, lambda: from_geometry(optiwing3d_geometry(co, ys, te))
     )
-    ns_ow = len(ys)
-    xi_u_ow = [np.asarray(co[s, 95::-1, 0], dtype=np.float64) for s in range(ns_ow)]
-    cp_u_ow = [np.asarray(cp_raw[s, 95::-1], dtype=np.float64) for s in range(ns_ow)]
-    xi_l_ow = [np.asarray(co[s, 96:, 0], dtype=np.float64) for s in range(ns_ow)]
-    cp_l_ow = [np.asarray(cp_raw[s, 96:], dtype=np.float64) for s in range(ns_ow)]
-    cp_proj = _project_structured_taps_planform(
-        np.asarray(ys, dtype=np.float64),
-        xi_u_ow, cp_u_ow, xi_l_ow, cp_l_ow,
-        np.array([0.0, 2.5], dtype=np.float64),
-        np.array([0.0, 0.0], dtype=np.float64),
-        np.array([1.0, 1.0], dtype=np.float64),
-        xyz, faces,
-    )
+    # Project Cp directly from the exact shifted 3D lofted 192-node cross-sections (C0-smooth in y,
+    # zero Voronoi station-striping, exact handling of nose wraparound & vertical LE normals).
+    co_3d = apply_optiwing3d_te_shifts(co, te)
+    ys_f = np.asarray(ys, dtype=np.float64)
+    cp_f = np.asarray(cp_raw, dtype=np.float64)
+    y_grid = np.concatenate(([0.0], ys_f, [float(OPTIWING3D_CAD_HALF_SPAN)]))
+    co_pad = np.concatenate((co_3d[:1], co_3d, co_3d[-1:]), axis=0)
+    cp_pad = np.concatenate((cp_f[:1], cp_f, cp_f[-1:]), axis=0)
+
+    tris = xyz[faces]
+    f_ctrs = tris.mean(axis=1)
+    cross = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    f_nrms = cross / np.maximum(np.linalg.norm(cross, axis=1, keepdims=True), 1e-30)
+
+    # Closed contour segments along the 192-node ADflow loop (CCW: TE->LE upper, LE->TE lower)
+    i0 = np.arange(192)
+    i1 = (i0 + 1) % 192
+    cp_proj = np.zeros(len(faces), dtype=np.float64)
+    for fi in range(len(faces)):
+        px, py, pz = float(f_ctrs[fi, 0]), float(f_ctrs[fi, 1]), float(f_ctrs[fi, 2])
+        fnx, fnz = float(f_nrms[fi, 0]), float(f_nrms[fi, 2])
+        j = int(np.searchsorted(y_grid, py, side="right")) - 1
+        j = max(0, min(j, len(y_grid) - 2))
+        dy = max(float(y_grid[j + 1] - y_grid[j]), 1e-12)
+        ty = float(np.clip((py - y_grid[j]) / dy, 0.0, 1.0))
+        ring = (1.0 - ty) * co_pad[j] + ty * co_pad[j + 1]
+        cpr = (1.0 - ty) * cp_pad[j] + ty * cp_pad[j + 1]
+        a = ring[i0]
+        b = ring[i1]
+        ab = b - a
+        seg_len2 = ab[:, 0] * ab[:, 0] + ab[:, 1] * ab[:, 1]
+        valid = seg_len2 > 1e-18
+        t = np.where(
+            valid,
+            np.clip(((px - a[:, 0]) * ab[:, 0] + (pz - a[:, 1]) * ab[:, 1]) / np.maximum(seg_len2, 1e-18), 0.0, 1.0),
+            0.0,
+        )
+        qx = a[:, 0] + t * ab[:, 0]
+        qz = a[:, 1] + t * ab[:, 1]
+        d2 = (px - qx) ** 2 + (pz - qz) ** 2
+        # Outward 2D normal for CCW contour (dx, dz) is (+dz, -dx)
+        dot_n = ab[:, 1] * fnx - ab[:, 0] * fnz
+        cand = valid & (dot_n > 0.0)
+        if not np.any(cand):
+            cand = valid
+        d2_masked = np.where(cand, d2, np.inf)
+        best = int(np.argmin(d2_masked))
+        cp_proj[fi] = (1.0 - t[best]) * cpr[i0[best]] + t[best] * cpr[i1[best]]
     cl_t = float(d["cl_val"][idx])
     cd_t = float(d["cd_val_raw"][idx]) * 0.01
     same_g = [e for e in entries if e[2] == gn]
@@ -1425,7 +1473,7 @@ def _preview_mf_vortexnet(
     state: _SamplerState | None = None,
     include_wake: bool = True,
 ) -> dict:
-    from tools.neural.external_adapters import delta_wing_geometry, _mf_vortexnet_pkl_meta
+    from tools.neural.external_adapters import ADAPTER_VERSION, delta_wing_geometry, _mf_vortexnet_pkl_meta
 
     st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
@@ -1489,7 +1537,7 @@ def _preview_mf_vortexnet(
     i = max(0, min(int(chosen_idx), len(alphas) - 1))
 
     gname = f"mfv_{gid}"
-    mv_src = f"{sw}:{naca}:{gm['c_root']}:{gm['b_half']}"
+    mv_src = f"{ADAPTER_VERSION}:{sw}:{naca}:{gm['c_root']}:{gm['b_half']}"
     xyz, faces = load_dataset_mesh(
         "mf_vortexnet", gname, mv_src,
         lambda: from_geometry(delta_wing_geometry(sw, naca, gm["c_root"], gm["b_half"])),
@@ -1575,7 +1623,7 @@ def _preview_prowim(
     state: _SamplerState | None = None,
     include_wake: bool = True,
 ) -> dict:
-    from tools.neural.external_adapters import prowim_wing_geometry
+    from tools.neural.external_adapters import ADAPTER_VERSION, prowim_wing_geometry
 
     st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
@@ -1627,7 +1675,7 @@ def _preview_prowim(
     chord = item["chord"]
     semi_span = item["semi_span"]
     xyz, faces = load_dataset_mesh(
-        "prowim", gn, f"{semi_span}:{chord}",
+        "prowim", gn, f"{ADAPTER_VERSION}:{semi_span}:{chord}",
         lambda: from_geometry(prowim_wing_geometry(semi_span, chord)),
     )
     geom_cases = _sort_geom_cases([
@@ -1692,11 +1740,11 @@ def _run_preview_v4(
         elif probe.startswith("cocoa_"):
             ds_low = "cocoanet"
         elif probe.startswith("uav_"):
-            ds_low = "uav_aid"
+            raise ValueError("Dataset 'uav_aid' has been retired.")
         elif probe:
             ds_low = "blendednet"
         else:
-            available = [ds for ds in ("blendednet", "double_delta", "optiwing3d", "mf_vortexnet", "cocoanet", "uav_aid")
+            available = [ds for ds in ("blendednet", "double_delta", "optiwing3d", "mf_vortexnet", "cocoanet")
                          if (data_root / ds).is_dir()]
             if (data_root / "wind_tunnel" / "tud_prowim_camb").is_dir():
                 available.append("prowim")
@@ -1704,7 +1752,7 @@ def _run_preview_v4(
                 raise FileNotFoundError("No dataset directories available")
             ds_low = rng.choice(available)
 
-    if ds_low in ("cocoanet", "uav_aid"):
+    if ds_low == "cocoanet":
         from tools.neural.raw_dataset_preview import sample
         raw = sample(data_root / ds_low, ds_low, rng, gn, cn, (state or _DEFAULT_STATE).preview_cache)
         return _build_preview_payload(**raw, t0=t0, include_wake=include_wake)
@@ -1960,7 +2008,7 @@ def _serve_loop() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sample one dataset case and run latest RANS head on CPU.")
     parser.add_argument("--serve", action="store_true", help="Run as a persistent JSON-lines RPC worker on stdin/stdout")
-    parser.add_argument("--dataset", type=str, default="", help="blendednet|double_delta|optiwing3d|mf_vortexnet|cocoanet|uav_aid|prowim|all")
+    parser.add_argument("--dataset", type=str, default="", help="blendednet|double_delta|optiwing3d|mf_vortexnet|cocoanet|prowim|all")
     parser.add_argument("--mode", choices=("preview_v4", "preview_v5", "live_fixed", "full"), default="preview_v4")
     parser.add_argument("--data-root", type=str, default="data")
     parser.add_argument("--manifest", type=str, default=str(DEFAULT_MANIFEST))

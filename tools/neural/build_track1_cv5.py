@@ -24,9 +24,8 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
-import csv
 import hashlib
 import json
 import os
@@ -49,6 +48,7 @@ from tools.neural.blendednet_io import (
     read_blendednet_vtk,
 )
 from tools.neural.external_adapters import (
+    ADAPTER_VERSION,
     OPTIWING3D_CAD_HALF_SPAN,
     _build_delta_wing_mesh,
     _build_optiwing3d_mesh,
@@ -72,20 +72,18 @@ from tools.neural.precompute_engine import (
     published_worker_summary,
     read_published_worker_split,
 )
-from tools.neural.raw_dataset_preview import _uav_airfoil_map, _uav_geometry, _uav_span_stations
 from tools.neural.unified_db import (
     UNIFIED_SCHEMA,
     _assign_stratified_5folds,
     _verify_cross_fold_isolation,
 )
 
-FOLD_PLAN_SCHEMA = "dpanel_track1_fold_plan_v2"
+FOLD_PLAN_SCHEMA = "dpanel_track1_fold_plan_v3"
 DATASET_RAW_SPLITS: dict[str, tuple[str, ...]] = {
     "blendednet": ("train", "test"),
     "double_delta": ("train", "test"),
     "optiwing3d": ("train", "val", "test"),
     "mf_vortexnet": ("train", "val"),
-    "uav_aid": ("raw",),
 }
 
 
@@ -313,60 +311,6 @@ def _collect_all_catalog_entries(
                     }
                 )
 
-    # 5. UAV-AID (converged subsonic 3-section wings with complete 3x401 airfoil coordinates; CL/CD supervised)
-    uav_root = data_root / "uav_aid"
-    uav_polars = uav_root / "uav_aid_1000_wing_polars.csv"
-    uav_airfoils = uav_root / "uav_aid_1000_wing_airfoils.csv"
-    if uav_polars.is_file() and uav_airfoils.is_file():
-        valid_wids: set[int] = set()
-        counts_wa: dict[tuple[int, int], int] = defaultdict(int)
-        with uav_airfoils.open(newline="", encoding="utf-8") as f:
-            rd = csv.reader(f)
-            next(rd, None)
-            for row in rd:
-                if len(row) >= 4:
-                    counts_wa[(int(row[0]), int(row[1]))] += 1
-        all_wids_a = {w for (w, _) in counts_wa}
-        for w in all_wids_a:
-            if all(counts_wa.get((w, aid), 0) == 401 for aid in (1, 2, 3)):
-                valid_wids.add(w)
-        with uav_polars.open(newline="", encoding="utf-8") as f:
-            for r in csv.DictReader(f):
-                wid = int(r["Wing_ID"])
-                if wid not in valid_wids:
-                    excluded_by_ds["uav_aid"] += 1
-                    continue
-                if str(r.get("ConvergedAoAFlag", "")).strip().lower() != "true":
-                    excluded_by_ds["uav_aid"] += 1
-                    continue
-                try:
-                    _uav_span_stations(r)
-                    ma = float(r["Ma"])
-                    re_v = float(r["Re"])
-                    aoa_v = float(r["AoA"])
-                    cl_v = float(r["CL"])
-                    cd_v = float(r["CD"])
-                except (KeyError, ValueError):
-                    excluded_by_ds["uav_aid"] += 1
-                    continue
-                if not (0.0 <= ma < DEFAULT_SHOCK_MACH_THRESHOLD and re_v > 0.0 and np.isfinite([ma, re_v, aoa_v, cl_v, cd_v]).all()):
-                    excluded_by_ds["uav_aid"] += 1
-                    continue
-                cn = f"uav_{wid}_a{r['AoA']}"
-                gn = f"uav_{wid}"
-                entries.append(
-                    {
-                        "dataset": "uav_aid",
-                        "orig_split": "raw",
-                        "raw_case_name": cn,
-                        "raw_geom_name": gn,
-                        "case_name": cn,
-                        "geom_name": gn,
-                        "geom_entity": gn,
-                        "mesh_sha16": f"uav:{wid}",
-                    }
-                )
-
     return entries, dict(excluded_by_ds)
 
 
@@ -415,6 +359,7 @@ def build_or_load_fold_plan(
         saved = json.loads(plan_path.read_text(encoding="utf-8"))
         if (
             saved.get("schema") != FOLD_PLAN_SCHEMA
+            or saved.get("adapter_version") != ADAPTER_VERSION
             or saved.get("seed") != seed
             or saved.get("n_folds") != n_folds
             or saved.get("sa_sources", []) != sources
@@ -423,8 +368,9 @@ def build_or_load_fold_plan(
             or saved.get("optiwing3d_manifest_sha256") != ow_manifest_sha
             or saved.get("quarantine_sha256") != q_sha
             or saved.get("selection", dict(datasets=[], max_geometries_per_fold=0)) != selection
+            or set(saved.get("case_meta", {}).get(k, {}).get("dataset") for k in saved.get("case_meta", {})) - ({*DATASET_RAW_SPLITS, "cocoanet", "multiwing_sa_rans"})
         ):
-            raise ValueError("Source, OptiWing3D manifest, quarantine manifest, or wake mode changed; use a separate output directory")
+            raise ValueError("Source, adapter version, schema, OptiWing3D manifest, quarantine manifest, or wake mode changed; use a separate output directory")
         return saved
 
     quarantine = _load_quarantine_keys(data_root)
@@ -519,6 +465,7 @@ def build_or_load_fold_plan(
 
     plan = {
         "schema": FOLD_PLAN_SCHEMA,
+        "adapter_version": ADAPTER_VERSION,
         "sa_sources": sources,
         "sa_admission": sa_admission,
         "cocoanet_audit": cocoa,
@@ -562,66 +509,6 @@ def build_or_load_fold_plan(
         fk = f"fold_{k}"
         print(f"[track1_cv5]   {fk}: total={len(plan['folds'][fk])} by_ds={plan['fold_stats'][fk]}", flush=True)
     return plan
-
-
-def _warm_uav_one_subprocess(
-    task: tuple[str, str, int, dict[str, str], str, float],
-) -> tuple[str, str, str | None]:
-    """Warm one UAV-AID wing mesh in an isolated subprocess with hard timeout protection."""
-    cache_p, uav_root_s, wid, row_dict, meshing_fp, timeout_s = task
-    cp = Path(cache_p)
-    geom_name = f"uav_{wid}"
-    if _cache_simple_npz_valid(cp, meshing_fp):
-        return geom_name, "raw", None
-    cmd = [
-        sys.executable, "-B", "-u", "-m", "tools.neural.build_track1_cv5",
-        "--data-root", uav_root_s,
-        "--out", uav_root_s,
-        "--warm-uav-one", cache_p, uav_root_s, str(wid), meshing_fp, json.dumps(row_dict),
-    ]
-    env = dict(os.environ)
-    env["OMP_NUM_THREADS"] = "1"
-    env["OPENBLAS_NUM_THREADS"] = "1"
-    env["MKL_NUM_THREADS"] = "1"
-    try:
-        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=float(timeout_s))
-    except subprocess.TimeoutExpired:
-        return geom_name, "raw", f"TimeoutExpired({timeout_s:.0f}s)"
-    if proc.returncode != 0:
-        err_tail = (proc.stderr or proc.stdout or "").strip().splitlines()
-        msg = err_tail[-1] if err_tail else f"returncode={proc.returncode}"
-        return geom_name, "raw", msg
-    if not _cache_simple_npz_valid(cp, meshing_fp):
-        return geom_name, "raw", "Missing cache output after subprocess exit 0"
-    return geom_name, "raw", None
-
-
-def _run_warm_uav_one(cache_p: str, uav_root_s: str, wid_s: str, meshing_fp: str, row_json: str) -> None:
-    from tools.neural.contour_preview_mesh import from_geometry
-
-    uav_root = Path(uav_root_s)
-    wid = int(wid_s)
-    row_dict = json.loads(row_json)
-    airfoil_path = uav_root / "uav_aid_1000_wing_airfoils.csv"
-    raw: dict[int, list[tuple[float, float]]] = {1: [], 2: [], 3: []}
-    with airfoil_path.open(newline="", encoding="utf-8") as f:
-        rd = csv.reader(f)
-        next(rd, None)
-        for row in rd:
-            if len(row) >= 4 and int(row[0]) == wid:
-                aid = int(row[1])
-                if aid in raw:
-                    raw[aid].append((float(row[2]), float(row[3])))
-    if not all(len(raw[i]) == 401 for i in (1, 2, 3)):
-        raise ValueError(f"Incomplete airfoil stations for Wing_ID={wid}")
-    arr = np.asarray([raw[i] for i in (1, 2, 3)], dtype=np.float64)
-    if not np.isfinite(arr).all():
-        raise ValueError(f"Non-finite airfoil coordinates for Wing_ID={wid}")
-    sig = (airfoil_path, airfoil_path.stat().st_mtime_ns)
-    cache_obj = {"uav_foils_map": (sig, {wid: arr})}
-    geom3d = _uav_geometry(uav_root, row_dict, cache_obj)
-    xyz, faces = from_geometry(geom3d)
-    _save_simple_npz_atomic(Path(cache_p), xyz, faces, meshing_fp)
 
 
 def _seed_fold_from_donor(
@@ -717,14 +604,14 @@ def _dd_warm_worker(task) -> tuple[str, str, str | None]:
 
 
 def _ow_warm_worker(
-    task: tuple[str, np.ndarray, np.ndarray, float, str, str, str],
+    task: tuple[str, np.ndarray, np.ndarray, np.ndarray, float, str, str, str],
 ) -> tuple[str, str, str | None]:
-    cache_p, coords, spans, half_span, meshing_fp, geom_name, orig_split = task
+    cache_p, coords, spans, te_shifts, half_span, meshing_fp, geom_name, orig_split = task
     cp = Path(cache_p)
     if _cache_simple_npz_valid(cp, meshing_fp):
         return geom_name, orig_split, None
     try:
-        xyz, faces = _build_optiwing3d_mesh(coords, spans, half_span=float(half_span))
+        xyz, faces = _build_optiwing3d_mesh(coords, spans, te_shifts, half_span=float(half_span))
         _save_simple_npz_atomic(cp, xyz, faces, meshing_fp)
         return geom_name, orig_split, None
     except Exception as exc:
@@ -914,36 +801,37 @@ def _build_fold_specs(
     # 3. OptiWing3D (pre-warmed to NPZ in isolated processes so prefetch threads never invoke Gmsh concurrently)
     ow_root = data_root / "optiwing3d"
     if "optiwing3d" in wanted_datasets and (ow_root / "dpanel_ready" / "manifest.json").is_file():
-        ow_cache = dataset_mesh_cache_dir(data_root, "optiwing3d", meshing_fp=meshing_fp)[0]
-        ow_warm_tasks: list[tuple[str, np.ndarray, np.ndarray, float, str, str, str]] = []
+        ow_cache, ow_fp = dataset_mesh_cache_dir(data_root, "optiwing3d")
+        ow_warm_tasks: list[tuple[str, np.ndarray, np.ndarray, np.ndarray, float, str, str, str]] = []
         seen_ow: set[str] = set()
         for sp in DATASET_RAW_SPLITS["optiwing3d"]:
             raw_specs, _ = build_optiwing3d_specs(ow_root, sp)
             kept = [s for s in raw_specs if s.case_name in wanted_names]
             if not kept:
                 continue
-            file_sp = "validation" if sp == "val" else sp
             ow_arrays = None
             if prepare_meshes:
                 ow_npz = np.load(optiwing3d_split_npz_path(ow_root, sp), allow_pickle=True)
                 ow_arrays = (
                     np.asarray(ow_npz["coords"], dtype=np.float32),
                     np.asarray(ow_npz["span_stations"], dtype=np.float32),
+                    np.asarray(ow_npz["te_shifts"], dtype=np.float32),
                 )
                 ow_npz.close()
             for s in kept:
                 cp = ow_cache / f"{s.geom_name}.npz"
                 if prepare_meshes and s.geom_name not in seen_ow:
                     seen_ow.add(s.geom_name)
-                    if not _cache_simple_npz_valid(cp, meshing_fp):
+                    if not _cache_simple_npz_valid(cp, ow_fp):
                         row_idx = int(s.case_name.rsplit("_r", 1)[1])
                         assert ow_arrays is not None
                         ow_warm_tasks.append((
                             str(cp),
                             ow_arrays[0][row_idx].copy(),
                             ow_arrays[1][row_idx].copy(),
+                            ow_arrays[2][row_idx].copy(),
                             float(OPTIWING3D_CAD_HALF_SPAN),
-                            str(meshing_fp),
+                            str(ow_fp),
                             s.geom_name,
                             sp,
                         ))
@@ -971,7 +859,7 @@ def _build_fold_specs(
     # 4. MF-VortexNet (pre-warmed to NPZ in isolated processes so prefetch threads never invoke Gmsh concurrently)
     mv_root = data_root / "mf_vortexnet"
     if "mf_vortexnet" in wanted_datasets and (mv_root / "dpanel_ready" / "manifest.json").is_file():
-        mv_cache = dataset_mesh_cache_dir(data_root, "mf_vortexnet", meshing_fp=meshing_fp)[0]
+        mv_cache, mv_fp = dataset_mesh_cache_dir(data_root, "mf_vortexnet")
         mv_warm_tasks: list[tuple[str, float, str, float, float, str, str, str]] = []
         seen_mv: set[str] = set()
         mv_pkl_meta = None
@@ -987,7 +875,7 @@ def _build_fold_specs(
                 em = dict(s.extra_meta or {})
                 if prepare_meshes and s.geom_name not in seen_mv:
                     seen_mv.add(s.geom_name)
-                    if not _cache_simple_npz_valid(cp, meshing_fp):
+                    if not _cache_simple_npz_valid(cp, mv_fp):
                         raw_gid = s.geom_name[4:] if s.geom_name.startswith("mfv_") else s.geom_name
                         assert mv_pkl_meta is not None
                         gm = mv_pkl_meta[(sp, raw_gid)]
@@ -997,7 +885,7 @@ def _build_fold_specs(
                             str(em["naca"]),
                             float(gm["c_root"]),
                             float(gm["b_half"]),
-                            str(meshing_fp),
+                            str(mv_fp),
                             s.geom_name,
                             sp,
                         ))
@@ -1021,73 +909,6 @@ def _build_fold_specs(
                         })
                         print(f"[track1_cv5:{f_key}] WARN mesh failed mf_vortexnet/{o_sp}/{g_name}: {err}", flush=True)
 
-    # 5. UAV-AID (3-section wings, CL/CD supervised, isolated subprocess warming with 90s timeout per wing)
-    uav_root = data_root / "uav_aid"
-    uav_polars = uav_root / "uav_aid_1000_wing_polars.csv"
-    uav_airfoils = uav_root / "uav_aid_1000_wing_airfoils.csv"
-    if "uav_aid" in wanted_datasets and uav_polars.is_file() and uav_airfoils.is_file():
-        uav_cache = dataset_mesh_cache_dir(data_root, "uav_aid", meshing_fp=meshing_fp)[0]
-        uav_rows: list[dict[str, str]] = []
-        with uav_polars.open(newline="", encoding="utf-8") as f:
-            for r in csv.DictReader(f):
-                cn = f"uav_{int(r['Wing_ID'])}_a{r['AoA']}"
-                if cn in wanted_names:
-                    uav_rows.append(r)
-        uav_warm_tasks: list[tuple[str, str, int, dict[str, str], str, float]] = []
-        seen_uav: set[int] = set()
-        for r in uav_rows:
-            wid = int(r["Wing_ID"])
-            gn = f"uav_{wid}"
-            cp = uav_cache / f"{gn}.npz"
-            if prepare_meshes and wid not in seen_uav:
-                seen_uav.add(wid)
-                if not _cache_simple_npz_valid(cp, meshing_fp):
-                    uav_warm_tasks.append((str(cp), str(uav_root), wid, r, str(meshing_fp), 90.0))
-            cm_raw = r.get("Cm_0", "")
-            try:
-                cm_val = float(cm_raw) if cm_raw not in ("", None) else 0.0
-                if not np.isfinite(cm_val):
-                    cm_val = 0.0
-            except ValueError:
-                cm_val = 0.0
-            specs.append(
-                AeroCaseSpec(
-                    dataset="uav_aid",
-                    split=f_key,
-                    case_name=f"uav_{wid}_a{r['AoA']}",
-                    geom_name=gn,
-                    alpha_deg=float(r["AoA"]),
-                    mach=float(r["Ma"]),
-                    reynolds=float(r["Re"]),
-                    ref_area=float(r["FullPlanformSurface"]),
-                    ref_chord=float(r["MAC"]),
-                    ref_point=(0.0, 0.0, 0.0),
-                    symmetry=True,
-                    loads_rans=(float(r["CL"]), float(r["CD"]), cm_val),
-                    integral_mask=(True, True, False),
-                    mesh_loader=simple_loaders.setdefault(cp, lambda p=cp: _load_simple_npz_mesh(p)),
-                    extra_meta={
-                        "geom_entity": gn,
-                        "orig_split": "raw",
-                        "orig_case_name": f"uav_{wid}_a{r['AoA']}",
-                        "scheme": "Fluent_SST",
-                        "uav_class": str(r.get("UAVClass", "")),
-                    },
-                )
-            )
-        if prepare_meshes and uav_warm_tasks:
-            print(f"[track1_cv5:{f_key}] Warming {len(uav_warm_tasks)} UAV-AID half-meshes (workers={mesh_workers}, timeout=90s/wing) ...", flush=True)
-            with ThreadPoolExecutor(max_workers=max(1, int(mesh_workers))) as pool:
-                for g_name, o_sp, err in pool.map(_warm_uav_one_subprocess, uav_warm_tasks):
-                    if err is not None:
-                        fold_failures.append({
-                            "dataset": "uav_aid",
-                            "geom_name": g_name,
-                            "orig_split": o_sp,
-                            "error": err,
-                        })
-                        print(f"[track1_cv5:{f_key}] WARN mesh failed uav_aid/{o_sp}/{g_name}: {err}", flush=True)
-
     # Persist or load per-fold raw-mesh defect exclusions so parent & worker subprocesses match identically.
     if prepare_meshes:
         _save_fold_mesh_failures(out_dir, f_key, fold_failures)
@@ -1103,10 +924,14 @@ def _build_fold_specs(
         specs = [s for s in specs if (s.dataset, s.geom_name) not in failed_geoms]
         print(f"[track1_cv5:{f_key}] Filtered {before_n - len(specs)} cases from {len(failed_geoms)} failed raw meshes.", flush=True)
 
+    from tools.neural.mesh_cache import dataset_effective_meshing_fp
     ds_cfg: dict[str, object] = {
         "builder": "build_track1_cv5_v1",
+        "adapter_version": ADAPTER_VERSION,
         "fold": int(fold_idx),
         "meshing_fp": meshing_fp,
+        "ow_mesh_fp": dataset_effective_meshing_fp("optiwing3d", meshing_fp),
+        "mv_mesh_fp": dataset_effective_meshing_fp("mf_vortexnet", meshing_fp),
         "bn_mesh_fp": mesh_export_fingerprint(bn_ext / "model.vsp3")["fingerprint"] if (bn_ext / "model.vsp3").is_file() else None,
         "dd_mesh_fp": double_delta_mesh_fingerprint()[1],
     }
@@ -1274,12 +1099,7 @@ def main() -> None:
     parser.add_argument("--worker-fold", type=int, default=-1)
     parser.add_argument("--worker-rank", type=int, default=-1)
     parser.add_argument("--num-workers", type=int, default=1)
-    parser.add_argument("--warm-uav-one", nargs=5, default=None, metavar=("CACHE_NPZ", "UAV_ROOT", "WING_ID", "MESH_FP", "ROW_JSON"))
     args = parser.parse_args()
-
-    if args.warm_uav_one is not None:
-        _run_warm_uav_one(*args.warm_uav_one)
-        return
 
     if args.num_threads > 0:
         torch.set_num_threads(int(args.num_threads))

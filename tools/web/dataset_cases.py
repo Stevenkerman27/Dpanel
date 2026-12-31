@@ -30,7 +30,6 @@ DATASET_CATALOG: tuple[dict[str, str], ...] = (
     dict(id="dataset:optiwing3d", key="optiwing3d", label="OptiWing3D · 三维优化翼（804 · 随机）"),
     dict(id="dataset:mf_vortexnet", key="mf_vortexnet", label="MF-VortexNet · 多保真涡流（608 · 随机）"),
     dict(id="dataset:cocoanet", key="cocoanet", label="COCOANet · 整机（压力场与载荷）"),
-    dict(id="dataset:uav_aid", key="uav_aid", label="UAV-AID · 无人机翼（重建外形与载荷）"),
     dict(id="dataset:prowim", key="prowim", label="PROWIM 风洞 · 零样本外推（随机）"),
     dict(id="dataset:all", key="all", label="全部数据集（随机抽样）"),
 )
@@ -97,6 +96,7 @@ _SAMPLER_FP_FILES = (
     "panel/neural/exact_bridge.py",
     "panel/neural/features.py",
     "tools/neural/external_adapters.py",
+    "panel/naca6_series.py",
     "tools/neural/raw_dataset_preview.py",
     "tools/neural/audit_cocoanet.py",
     "tools/neural/sample_dataset_case.py",

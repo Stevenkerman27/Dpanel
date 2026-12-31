@@ -1,12 +1,11 @@
-"""160-case multi-dataset Option A Track 1 overfit cohort, DPanel-vs-RANS bias audit, and dual-model overfit check.
+"""150-case multi-dataset Option A Track 1 overfit cohort, DPanel-vs-RANS bias audit, and dual-model overfit check.
 
-Builds a deterministic, zero-cherry-picking 160-case cohort across all 7 external datasets:
+Builds a deterministic, zero-cherry-picking 150-case cohort across all 6 active external datasets:
   - ``cocoanet``    : 100 cases (25 aircraft x 4 flight conditions spanning AoA & local Mach < 0.98)
   - ``blendednet``  :  10 cases (5 BWB geometries x 2 flight conditions)
   - ``double_delta``:  10 cases (5 cranked double-delta wings x 2 vortex-lift AoAs)
   - ``optiwing3d``  :  10 cases (10 3D wings stratified across Mach, local Mach < 0.98)
   - ``mf_vortexnet``:  10 cases (5 slender delta planforms x 2 AoAs)
-  - ``uav_aid``     :  10 cases (5 3-section UAV wings x 2 converged AoAs)
   - ``prowim``      :  10 cases (5 conventional + 5 tip_mounted wind-tunnel polars)
 
 Stages:
@@ -30,7 +29,6 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
-import csv
 import hashlib
 import json
 import math
@@ -86,6 +84,7 @@ from tools.neural.cocoanet_io import (
 )
 from tools.neural.contour_preview_mesh import from_geometry
 from tools.neural.external_adapters import (
+    ADAPTER_VERSION,
     OPTIWING3D_CAD_HALF_SPAN,
     _build_prowim_wing_mesh,
     _mf_vortexnet_pkl_meta,
@@ -96,7 +95,11 @@ from tools.neural.external_adapters import (
     double_delta_mesh_fingerprint,
     double_delta_unique_rows,
 )
-from tools.neural.mesh_cache import current_meshing_cache_fingerprint, dataset_mesh_cache_dir
+from tools.neural.mesh_cache import (
+    current_meshing_cache_fingerprint,
+    dataset_effective_meshing_fp,
+    dataset_mesh_cache_dir,
+)
 from tools.neural.precompute_engine import (
     TRAINING_WAKE_MODE,
     AeroCaseSpec,
@@ -107,7 +110,6 @@ from tools.neural.precompute_engine import (
     published_worker_summary,
     read_published_worker_split,
 )
-from tools.neural.raw_dataset_preview import _uav_geometry, _uav_span_stations
 from tools.neural.train_surrogate import evaluate_surrogate
 from tools.neural.training_common import (
     PrecomputedAeroDataset,
@@ -119,13 +121,12 @@ from tools.neural.training_common import (
     restore_al_from_ckpt,
 )
 
-ALL_SEVEN_DATASETS = (
+ACTIVE_OVERFIT_DATASETS = (
     "cocoanet",
     "blendednet",
     "double_delta",
     "optiwing3d",
     "mf_vortexnet",
-    "uav_aid",
     "prowim",
 )
 
@@ -154,62 +155,6 @@ def _quantile_indices(n: int, k: int) -> list[int]:
     return sorted(chosen)
 
 
-def _load_uav_subset_airfoils(uav_root: Path, wanted_wids: set[int] | None = None) -> dict[int, np.ndarray]:
-    path = uav_root / "uav_aid_1000_wing_airfoils.csv"
-    raw: dict[int, dict[int, list[tuple[float, float]]]] = {}
-    with path.open(newline="", encoding="utf-8") as f:
-        reader = csv.reader(f)
-        next(reader, None)
-        for row in reader:
-            if len(row) < 4:
-                continue
-            wid = int(row[0])
-            if wanted_wids is not None and wid not in wanted_wids:
-                continue
-            aid = int(row[1])
-            if aid not in (1, 2, 3):
-                continue
-            raw.setdefault(wid, {1: [], 2: [], 3: []})[aid].append((float(row[2]), float(row[3])))
-    foil_map: dict[int, np.ndarray] = {}
-    for wid, parts in raw.items():
-        if all(len(parts[i]) == 401 for i in (1, 2, 3)):
-            arr = np.asarray([parts[i] for i in (1, 2, 3)], dtype=np.float64)
-            if np.isfinite(arr).all():
-                foil_map[wid] = arr
-    return foil_map
-
-
-def _uav_valid_Wing_IDs(uav_root: Path) -> set[int]:
-    path = uav_root / "uav_aid_1000_wing_airfoils.csv"
-    counts: dict[tuple[int, int], int] = defaultdict(int)
-    with path.open(newline="", encoding="utf-8") as f:
-        reader = csv.reader(f)
-        next(reader, None)
-        for row in reader:
-            if len(row) >= 4:
-                counts[(int(row[0]), int(row[1]))] += 1
-    wids = {wid for (wid, _) in counts}
-    return {wid for wid in wids if all(counts.get((wid, i), 0) == 401 for i in (1, 2, 3))}
-
-
-def _uav_warm_worker(task: tuple[str, str, dict, str, str]) -> tuple[str, str, str | None]:
-    cache_p, uav_root_s, row_dict, meshing_fp, geom_name = task
-    cp = Path(cache_p)
-    if _cache_simple_npz_valid(cp, meshing_fp):
-        return geom_name, "raw", None
-    try:
-        uav_root = Path(uav_root_s)
-        wid = int(row_dict["Wing_ID"])
-        foils = _load_uav_subset_airfoils(uav_root, {wid})
-        cache_obj = {"uav_foils_map": ((uav_root / "uav_aid_1000_wing_airfoils.csv", (uav_root / "uav_aid_1000_wing_airfoils.csv").stat().st_mtime_ns), foils)}
-        geom3d = _uav_geometry(uav_root, row_dict, cache_obj)
-        xyz, faces = from_geometry(geom3d)
-        _save_simple_npz_atomic(cp, xyz, faces, meshing_fp)
-        return geom_name, "raw", None
-    except Exception as exc:
-        return geom_name, "raw", repr(exc)
-
-
 def _pw_warm_worker(task: tuple[str, float, float, str, str]) -> tuple[str, str, str | None]:
     cache_p, semi_span, chord, meshing_fp, geom_name = task
     cp = Path(cache_p)
@@ -232,11 +177,22 @@ def plan_overfit_cohort(
     other_cases: int = 10,
     overwrite: bool = False,
 ) -> dict[str, object]:
-    """Deterministically plan the 160-case multi-dataset overfit cohort without solver pre-filtering."""
+    """Deterministically plan the 150-case multi-dataset overfit cohort without solver pre-filtering."""
     plan_path = out_dir / "fold_plan.json"
     cohort_path = out_dir / "cohort_plan.json"
     if plan_path.is_file() and cohort_path.is_file() and not overwrite:
-        return json.loads(plan_path.read_text(encoding="utf-8"))
+        saved = json.loads(plan_path.read_text(encoding="utf-8"))
+        saved_ds = {str(m.get("dataset", "")) for m in (saved.get("case_meta") or {}).values()}
+        if (
+            saved.get("schema") != FOLD_PLAN_SCHEMA
+            or saved.get("adapter_version") != ADAPTER_VERSION
+            or saved.get("seed") != int(seed)
+            or saved_ds - set(ACTIVE_OVERFIT_DATASETS)
+        ):
+            raise ValueError(
+                f"Existing overfit plan in {out_dir} is stale (schema/adapter/datasets mismatch); rerun with --overwrite or use a fresh directory"
+            )
+        return saved
 
     rng = random.Random(int(seed))
     quarantine = _load_quarantine_keys(data_root)
@@ -445,52 +401,7 @@ def plan_overfit_cohort(
             })
     cohort_details["mf_vortexnet"] = {"eligible_geoms": len(elig_mv), "selected_cases": n_mv_g * 2}
 
-    # 6. UAV-AID: 5 3-section UAV wings x 2 converged AoAs = 10 cases
-    uav_root = data_root / "uav_aid"
-    valid_wids = _uav_valid_Wing_IDs(uav_root)
-    uav_by_wid: dict[int, list[dict]] = defaultdict(list)
-    with (uav_root / "uav_aid_1000_wing_polars.csv").open(newline="", encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            if str(r.get("ConvergedAoAFlag", "")).strip().lower() != "true":
-                continue
-            wid = int(r["Wing_ID"])
-            if wid not in valid_wids:
-                continue
-            try:
-                _uav_span_stations(r)
-                ma = float(r["Ma"])
-                re_v = float(r["Re"])
-                cl_v = float(r["CL"])
-                cd_v = float(r["CD"])
-                cm_v = float(r["Cm_0"])
-                aoa_v = float(r["AoA"])
-            except (KeyError, ValueError):
-                continue
-            if not (0.0 <= ma < _SHOCK_M and re_v > 0.0 and np.isfinite([cl_v, cd_v, cm_v, aoa_v]).all()):
-                continue
-            uav_by_wid[wid].append(r)
-    elig_uav = sorted(wid for wid, rows in uav_by_wid.items() if len(rows) >= 2)
-    rng_uav = random.Random(int(seed) + 606)
-    rng_uav.shuffle(elig_uav)
-    n_uav_g = max(1, int(other_cases) // 2)
-    for wid in sorted(elig_uav[:n_uav_g]):
-        rows_s = sorted(uav_by_wid[wid], key=lambda x: float(x["AoA"]))
-        for idx in _quantile_indices(len(rows_s), 2):
-            r = rows_s[idx]
-            gn = f"uav_{wid}"
-            cn = f"uav_{wid}_a{r['AoA']}"
-            selected_entries.append({
-                "dataset": "uav_aid",
-                "orig_split": "raw",
-                "case_name": cn,
-                "geom_name": gn,
-                "geom_entity": gn,
-                "alpha_deg": float(r["AoA"]),
-                "mach": float(r["Ma"]),
-            })
-    cohort_details["uav_aid"] = {"eligible_geoms": len(elig_uav), "selected_cases": n_uav_g * 2}
-
-    # 7. PROWIM: 5 conventional + 5 tip_mounted wind-tunnel polar points = 10 cases
+    # 6. PROWIM: 5 conventional + 5 tip_mounted wind-tunnel polar points = 10 cases
     pw_root = data_root / "wind_tunnel" / "tud_prowim_camb"
     pw_specs_all, _ = build_prowim_specs(pw_root, "all")
     pw_by_layout: dict[str, list[AeroCaseSpec]] = defaultdict(list)
@@ -515,7 +426,7 @@ def plan_overfit_cohort(
             pw_cnt += 1
     cohort_details["prowim"] = {"eligible_cases": len(pw_specs_all), "selected_cases": pw_cnt}
 
-    # Build fold_plan.json placing all 160 selected cases in fold_0 (folds 1..4 empty)
+    # Build fold_plan.json placing all selected cases in fold_0 (folds 1..4 empty)
     fold_stats_0 = Counter(str(e["dataset"]) for e in selected_entries)
     fold_entities_0 = {
         ds: len({str(e["geom_entity"]) for e in selected_entries if e["dataset"] == ds})
@@ -523,6 +434,7 @@ def plan_overfit_cohort(
     }
     plan = {
         "schema": FOLD_PLAN_SCHEMA,
+        "adapter_version": ADAPTER_VERSION,
         "study": f"overfit_optA_{len(selected_entries)}_v5",
         "wake_mode": TRAINING_WAKE_MODE,
         "seed": int(seed),
@@ -554,7 +466,7 @@ def plan_overfit_cohort(
         json.dumps({"seed": int(seed), "counts": dict(fold_stats_0), "details": cohort_details, "entries": selected_entries}, indent=2),
         encoding="utf-8",
     )
-    print(f"[overfit_optA] Planned {len(selected_entries)} cases across 7 datasets: {dict(fold_stats_0)}", flush=True)
+    print(f"[overfit_optA] Planned {len(selected_entries)} cases across 6 datasets: {dict(fold_stats_0)}", flush=True)
     return plan
 
 
@@ -566,7 +478,7 @@ def build_cohort_specs(
     mesh_workers: int = 16,
     prepare_meshes: bool = True,
 ) -> tuple[list[AeroCaseSpec], dict[str, object]]:
-    """Construct AeroCaseSpec descriptors for all 7 datasets in fold_0 and warm meshes in parallel."""
+    """Construct AeroCaseSpec descriptors for all 6 active datasets in fold_0 and warm meshes in parallel."""
     f_key = "fold_0"
     wanted_names = set(plan["folds"][f_key])
     case_meta = plan["case_meta"]
@@ -682,7 +594,7 @@ def build_cohort_specs(
 
     # 4. OptiWing3D
     ow_root = data_root / "optiwing3d"
-    ow_cache = dataset_mesh_cache_dir(data_root, "optiwing3d", meshing_fp=meshing_fp)[0]
+    ow_cache, ow_fp = dataset_mesh_cache_dir(data_root, "optiwing3d")
     ow_warm_tasks = []
     seen_ow: set[str] = set()
     for sp in DATASET_RAW_SPLITS["optiwing3d"]:
@@ -690,20 +602,23 @@ def build_cohort_specs(
         kept = [s for s in raw_specs if s.case_name in wanted_names]
         if not kept:
             continue
-        file_sp = "validation" if sp == "val" else sp
         ow_arrays = None
         if prepare_meshes:
             from tools.neural.external_adapters import optiwing3d_split_npz_path
             with np.load(optiwing3d_split_npz_path(ow_root, sp), allow_pickle=True) as ow_npz:
-                ow_arrays = (np.asarray(ow_npz["coords"], dtype=np.float32), np.asarray(ow_npz["span_stations"], dtype=np.float32))
+                ow_arrays = (
+                    np.asarray(ow_npz["coords"], dtype=np.float32),
+                    np.asarray(ow_npz["span_stations"], dtype=np.float32),
+                    np.asarray(ow_npz["te_shifts"], dtype=np.float32),
+                )
         for s in kept:
             cp = ow_cache / f"{s.geom_name}.npz"
             if prepare_meshes and s.geom_name not in seen_ow:
                 seen_ow.add(s.geom_name)
-                if not _cache_simple_npz_valid(cp, meshing_fp):
+                if not _cache_simple_npz_valid(cp, ow_fp):
                     row_idx = int(s.case_name.rsplit("_r", 1)[1])
                     assert ow_arrays is not None
-                    ow_warm_tasks.append((str(cp), ow_arrays[0][row_idx].copy(), ow_arrays[1][row_idx].copy(), float(OPTIWING3D_CAD_HALF_SPAN), str(meshing_fp), s.geom_name, sp))
+                    ow_warm_tasks.append((str(cp), ow_arrays[0][row_idx].copy(), ow_arrays[1][row_idx].copy(), ow_arrays[2][row_idx].copy(), float(OPTIWING3D_CAD_HALF_SPAN), str(ow_fp), s.geom_name, sp))
             s.mesh_loader = simple_loaders.setdefault(cp, lambda p=cp: _load_simple_npz_mesh(p))
             em = dict(s.extra_meta or {})
             em["orig_split"] = sp
@@ -720,7 +635,7 @@ def build_cohort_specs(
 
     # 5. MF-VortexNet
     mv_root = data_root / "mf_vortexnet"
-    mv_cache = dataset_mesh_cache_dir(data_root, "mf_vortexnet", meshing_fp=meshing_fp)[0]
+    mv_cache, mv_fp = dataset_mesh_cache_dir(data_root, "mf_vortexnet")
     mv_warm_tasks = []
     seen_mv: set[str] = set()
     mv_pkl_meta = _mf_vortexnet_pkl_meta(mv_root) if prepare_meshes else None
@@ -733,11 +648,11 @@ def build_cohort_specs(
             em = dict(s.extra_meta or {})
             if prepare_meshes and s.geom_name not in seen_mv:
                 seen_mv.add(s.geom_name)
-                if not _cache_simple_npz_valid(cp, meshing_fp):
+                if not _cache_simple_npz_valid(cp, mv_fp):
                     raw_gid = s.geom_name[4:] if s.geom_name.startswith("mfv_") else s.geom_name
                     assert mv_pkl_meta is not None
                     gm = mv_pkl_meta[(sp, raw_gid)]
-                    mv_warm_tasks.append((str(cp), float(em["sweep_deg"]), str(em["naca"]), float(gm["c_root"]), float(gm["b_half"]), str(meshing_fp), s.geom_name, sp))
+                    mv_warm_tasks.append((str(cp), float(em["sweep_deg"]), str(em["naca"]), float(gm["c_root"]), float(gm["b_half"]), str(mv_fp), s.geom_name, sp))
             s.mesh_loader = simple_loaders.setdefault(cp, lambda p=cp: _load_simple_npz_mesh(p))
             em["orig_split"] = sp
             em["scheme"] = "CFD_VortexNet"
@@ -751,58 +666,9 @@ def build_cohort_specs(
                 if err is not None:
                     fold_failures.append({"dataset": "mf_vortexnet", "geom_name": g_name, "orig_split": o_sp, "error": err})
 
-    # 6. UAV-AID
-    uav_root = data_root / "uav_aid"
-    uav_cache = dataset_mesh_cache_dir(data_root, "uav_aid", meshing_fp=meshing_fp)[0]
-    uav_warm_tasks = []
-    seen_uav: set[str] = set()
-    with (uav_root / "uav_aid_1000_wing_polars.csv").open(newline="", encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            wid = int(r["Wing_ID"])
-            cn = f"uav_{wid}_a{r['AoA']}"
-            if cn not in wanted_names:
-                continue
-            gn = f"uav_{wid}"
-            cp = uav_cache / f"{gn}.npz"
-            if prepare_meshes and gn not in seen_uav:
-                seen_uav.add(gn)
-                if not _cache_simple_npz_valid(cp, meshing_fp):
-                    uav_warm_tasks.append((str(cp), str(uav_root), dict(r), str(meshing_fp), gn))
-            specs.append(
-                AeroCaseSpec(
-                    dataset="uav_aid",
-                    split=f_key,
-                    case_name=cn,
-                    geom_name=gn,
-                    alpha_deg=float(r["AoA"]),
-                    mach=float(r["Ma"]),
-                    reynolds=float(r["Re"]),
-                    ref_area=float(r["FullPlanformSurface"]),
-                    ref_chord=float(r["MAC"]),
-                    ref_point=(0.0, 0.0, 0.0),
-                    symmetry=True,
-                    loads_rans=(float(r["CL"]), float(r["CD"]), float(r["Cm_0"])),
-                    integral_mask=(True, True, True),
-                    mesh_loader=simple_loaders.setdefault(cp, lambda p=cp: _load_simple_npz_mesh(p)),
-                    extra_meta={
-                        "geom_entity": gn,
-                        "orig_split": "raw",
-                        "cm_c4": float(r["Cm_c4"]),
-                        "uav_class": str(r.get("UAVClass", "")),
-                        "ar": float(r.get("AR", 0.0)),
-                    },
-                )
-            )
-    if prepare_meshes and uav_warm_tasks:
-        print(f"[overfit_optA] Warming {len(uav_warm_tasks)} UAV-AID half-meshes ...", flush=True)
-        with ProcessPoolExecutor(max_workers=min(mesh_workers, len(uav_warm_tasks))) as pool:
-            for g_name, o_sp, err in pool.map(_uav_warm_worker, uav_warm_tasks):
-                if err is not None:
-                    fold_failures.append({"dataset": "uav_aid", "geom_name": g_name, "orig_split": o_sp, "error": err})
-
-    # 7. PROWIM
+    # 6. PROWIM
     pw_root = data_root / "wind_tunnel" / "tud_prowim_camb"
-    pw_cache = dataset_mesh_cache_dir(data_root, "prowim", meshing_fp=meshing_fp)[0]
+    pw_cache, pw_fp = dataset_mesh_cache_dir(data_root, "prowim")
     pw_manifest = json.loads((pw_root / "clean_wing_manifest.json").read_text(encoding="utf-8"))
     pw_dims = {f"prowim_model2_{cfg['layout']}": (float(cfg["semi_span"]), float(cfg["chord"])) for cfg in pw_manifest["configs"].values()}
     pw_warm_tasks = []
@@ -814,9 +680,9 @@ def build_cohort_specs(
         cp = pw_cache / f"{s.geom_name}.npz"
         if prepare_meshes and s.geom_name not in seen_pw:
             seen_pw.add(s.geom_name)
-            if not _cache_simple_npz_valid(cp, meshing_fp):
+            if not _cache_simple_npz_valid(cp, pw_fp):
                 ss, ch = pw_dims[s.geom_name]
-                pw_warm_tasks.append((str(cp), ss, ch, str(meshing_fp), s.geom_name))
+                pw_warm_tasks.append((str(cp), ss, ch, str(pw_fp), s.geom_name))
         s.mesh_loader = simple_loaders.setdefault(cp, lambda p=cp: _load_simple_npz_mesh(p))
         s.split = f_key
         specs.append(s)
@@ -839,8 +705,12 @@ def build_cohort_specs(
 
     ds_cfg: dict[str, object] = {
         "builder": "study_overfit_optA_v1",
+        "adapter_version": ADAPTER_VERSION,
         "fold": 0,
         "meshing_fp": meshing_fp,
+        "ow_mesh_fp": dataset_effective_meshing_fp("optiwing3d", meshing_fp),
+        "mv_mesh_fp": dataset_effective_meshing_fp("mf_vortexnet", meshing_fp),
+        "pw_mesh_fp": dataset_effective_meshing_fp("prowim", meshing_fp),
         "bn_mesh_fp": mesh_export_fingerprint(bn_ext / "model.vsp3")["fingerprint"] if (bn_ext / "model.vsp3").is_file() else None,
         "dd_mesh_fp": double_delta_mesh_fingerprint()[1],
     }
@@ -1054,7 +924,7 @@ def audit_dpanel_vs_rans(precompute_dir: Path, audit_out_path: Path, *, device_s
 
     # Aggregate Gate 1 & Gate 2 per dataset
     by_dataset_summary = {}
-    for ds in ALL_SEVEN_DATASETS:
+    for ds in ACTIVE_OVERFIT_DATASETS:
         rows = [r for r in per_case if r["dataset"] == ds]
         cl_pairs = [(r["CL_panel_m0"], r["CL_panel_pg"], r["CL_rans"]) for r in rows if r["CL_rans"] is not None]
         cd_pairs = [(r["CDi_trefftz"], r["CDp_panel"], r["CDf_base"], r["CD_rans"]) for r in rows if r["CD_rans"] is not None]
@@ -1264,7 +1134,7 @@ def evaluate_overfit_models(
     # 1. Surrogate vs Exact DPanel (overall + per-dataset)
     surr_overall = evaluate_surrogate(surr, loader, dev)
     surr_by_ds = {}
-    for ds in ALL_SEVEN_DATASETS:
+    for ds in ACTIVE_OVERFIT_DATASETS:
         sub_r = [r for r in recs if str(r["dataset"]) == ds]
         if sub_r:
             sub_l = DataLoader(PrecomputedAeroDataset(sub_r, seed=42), batch_size=16, shuffle=False, collate_fn=_collate_cases)
