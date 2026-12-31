@@ -729,30 +729,62 @@ def load_unified_cv_records(
     elif cv_mode == "one_fold_split":
         fold_recs, fold_st = _load_one_fold(f_idx)
         load_stats[f"fold_{f_idx}"] = fold_st
-        by_ds_ent: dict[str, dict[str, list[dict]]] = {}
+        by_ds: dict[str, list[dict]] = {}
         for r in fold_recs:
-            ds_name = str(r.get("dataset", ""))
-            ent_name = str(r.get("geometry_entity") or r.get("geom_name", ""))
-            by_ds_ent.setdefault(ds_name, {}).setdefault(ent_name, []).append(r)
+            by_ds.setdefault(str(r.get("dataset", "")), []).append(r)
         train_recs = []
         val_recs = []
-        for ds_name in sorted(by_ds_ent):
-            ent_map = by_ds_ent[ds_name]
-            ents = sorted(
-                ent_map.keys(),
-                key=lambda e: hashlib.sha256(f"one_fold_split:f{f_idx}:{ds_name}:{e}".encode("utf-8")).hexdigest(),
+        for ds_name in sorted(by_ds):
+            ds_recs = by_ds[ds_name]
+            parent: dict[str, str] = {}
+
+            def _find(x: str) -> str:
+                while parent[x] != x:
+                    parent[x] = parent[parent[x]]
+                    x = parent[x]
+                return x
+
+            rec_ents: list[str] = []
+            seen_ent_hash: dict[str, str] = {}
+            for r in ds_recs:
+                ent = _record_geom_entity(r)
+                rec_ents.append(ent)
+                ek = f"e:{ent}"
+                parent.setdefault(ek, ek)
+                mh = seen_ent_hash.get(ent)
+                if mh is None:
+                    mh = _record_mesh_hash(r)
+                    seen_ent_hash[ent] = mh
+                hk = f"h:{mh}"
+                parent.setdefault(hk, hk)
+                ra, rb = _find(ek), _find(hk)
+                if ra != rb:
+                    if ra < rb:
+                        parent[rb] = ra
+                    else:
+                        parent[ra] = rb
+
+            cluster_min_ent: dict[str, str] = {}
+            for ent in seen_ent_hash:
+                root = _find(f"e:{ent}")
+                if root not in cluster_min_ent or ent < cluster_min_ent[root]:
+                    cluster_min_ent[root] = ent
+            ent_to_cluster = {ent: cluster_min_ent[_find(f"e:{ent}")] for ent in seen_ent_hash}
+            clusters = sorted(
+                set(ent_to_cluster.values()),
+                key=lambda c: hashlib.sha256(f"one_fold_split:f{f_idx}:{ds_name}:{c}".encode("utf-8")).hexdigest(),
             )
-            if len(ents) >= 2:
-                n_val = max(1, int(round(0.20 * len(ents))))
-                n_val = min(n_val, len(ents) - 1)
-                val_ents = set(ents[:n_val])
+            if len(clusters) >= 2:
+                n_val = max(1, int(round(0.20 * len(clusters))))
+                n_val = min(n_val, len(clusters) - 1)
+                val_clusters = set(clusters[:n_val])
             else:
-                val_ents = set()
-            for e in ents:
-                if e in val_ents:
-                    val_recs.extend(ent_map[e])
+                val_clusters = set()
+            for r, ent in zip(ds_recs, rec_ents):
+                if ent_to_cluster[ent] in val_clusters:
+                    val_recs.append(r)
                 else:
-                    train_recs.extend(ent_map[e])
+                    train_recs.append(r)
         _check_geometry_entity_isolation(train_recs, val_recs, [])
     else:
         train_recs = []
