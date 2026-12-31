@@ -100,10 +100,7 @@ def test_thin_tapered_strip_becomes_one_ridge_but_parallel_rim_stays_open():
     np.testing.assert_array_equal(f, g)
 
 
-def test_raw_dataset_preview_rejects_retired_uav_aid_and_preserves_dense_planform(tmp_path):
-    import random
-    from tools.neural import raw_dataset_preview as rdp
-
+def test_geometry3d_from_planform_preserves_dense_sections():
     # Verify Geometry3D.from_planform(..., n_sections=41) keeps exact 41-section triangulation (no subdivision).
     def sym_sec(u):
         z = 0.12 * np.sqrt(u) * (1.0 - u)
@@ -114,11 +111,6 @@ def test_raw_dataset_preview_rejects_retired_uav_aid_and_preserves_dense_planfor
     assert len(f41) == 2 * 40 * 24 + 2 * 12 or x41[:, 1].max() == pytest.approx(2.0)
     ys_unique = np.unique(np.round(x41[:, 1], 9))
     assert len(ys_unique) == 41
-
-    with pytest.raises(ValueError, match="Unsupported raw preview dataset"):
-        rdp._catalog(tmp_path, "uav_aid")
-    with pytest.raises(ValueError, match="Unsupported raw preview dataset"):
-        rdp.sample(tmp_path, "uav_aid", random.Random(0), None, None, {})
 
 
 def test_enclosed_cavity_mask_filters_internal_duct_nozzle_but_keeps_wings():

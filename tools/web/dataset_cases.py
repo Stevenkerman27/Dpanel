@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 
+from tools.neural.dataset_registry import DATASET_REGISTRY
 from tools.web import compute_devices
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,12 +26,11 @@ REMOTE_REPO_DEFAULT = "/mnt/sda/zyx/Dpanel"
 
 DATASET_GROUP = "数据集随机对照（固定尾迹 · 四视图）"
 DATASET_CATALOG: tuple[dict[str, str], ...] = (
-    dict(id="dataset:blendednet", key="blendednet", label="BlendedNet · BWB 翼身融合（8,543 · 随机）"),
-    dict(id="dataset:double_delta", key="double_delta", label="Double-Delta · 双三角翼（2,335 · 随机）"),
-    dict(id="dataset:optiwing3d", key="optiwing3d", label="OptiWing3D · 三维优化翼（804 · 随机）"),
-    dict(id="dataset:mf_vortexnet", key="mf_vortexnet", label="MF-VortexNet · 多保真涡流（608 · 随机）"),
-    dict(id="dataset:cocoanet", key="cocoanet", label="COCOANet · 整机（压力场与载荷）"),
-    dict(id="dataset:prowim", key="prowim", label="PROWIM 风洞 · 零样本外推（随机）"),
+    *(
+        dict(id=f"dataset:{mod.key}", key=mod.key, label=mod.web_label)
+        for mod in DATASET_REGISTRY.values()
+        if mod.in_web_catalog and mod.sample_preview is not None
+    ),
     dict(id="dataset:all", key="all", label="全部数据集（随机抽样）"),
 )
 DATASET_LABELS = {d["key"]: d["label"].split("（", 1)[0] for d in DATASET_CATALOG}
@@ -96,6 +96,7 @@ _SAMPLER_FP_FILES = (
     "panel/neural/exact_bridge.py",
     "panel/neural/features.py",
     "tools/neural/external_adapters.py",
+    "tools/neural/dataset_registry.py",
     "panel/naca6_series.py",
     "tools/neural/raw_dataset_preview.py",
     "tools/neural/audit_cocoanet.py",
@@ -673,10 +674,14 @@ def _invoke_sampler(
 
     local = ROOT / "data"
     if dataset_key == "all":
-        local_data = any((local / d["key"]).is_dir() for d in DATASET_CATALOG) or (
-            local / "wind_tunnel" / "tud_prowim_camb" / "clean_wing_manifest.json").is_file()
+        local_data = any(
+            (local / mod.rel_dir).is_dir()
+            for mod in DATASET_REGISTRY.values()
+            if mod.in_web_catalog
+        )
     else:
-        local_data = (local / ("wind_tunnel" if dataset_key == "prowim" else dataset_key)).is_dir()
+        mod = DATASET_REGISTRY.get(dataset_key)
+        local_data = bool(mod is not None and (local / mod.rel_dir).is_dir())
     if local_data:
         cmd = [sys.executable, "-B", "-u", "-m", "tools.neural.sample_dataset_case", "--serve"]
         worker = _get_sampler_worker(("local", str(ROOT)), cmd, cwd=str(ROOT), label="local")

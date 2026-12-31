@@ -526,11 +526,3 @@ def test_naca64a615_matches_nasa_tm_x3069_and_meshes_prowim():
     x_pw, f_pw = mesh_geometry_universal(prowim_wing_geometry(0.748, 0.240))
     assert x_pw[:, 1].max() == pytest.approx(0.748, abs=1e-4)
     assert len(f_pw) >= 400
-
-
-def test_uav_aid_removed_from_cv5_and_web_catalog():
-    from tools.neural.build_track1_cv5 import DATASET_RAW_SPLITS
-    from tools.web.dataset_cases import DATASET_CATALOG
-
-    assert "uav_aid" not in DATASET_RAW_SPLITS
-    assert all(d["key"] != "uav_aid" for d in DATASET_CATALOG)

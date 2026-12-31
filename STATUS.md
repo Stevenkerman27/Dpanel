@@ -10,6 +10,11 @@
 
 ## 当前能力快照
 
+### 模块化数据集注册表重构与防御性断言清理（2026-12-31，`dpanel_track1_fold_plan_v4`，待用户批准后再开跑）
+- **单一轻量注册表 [dataset_registry.py](tools/neural/dataset_registry.py)**（顶层零 `torch`/`numpy` 导入，子进程已核验）：统一 `DatasetAdapter` 契约（`source_fingerprint`、`collect_catalog`、`build_specs`、`sample_overfit_cohort(n_cases=...)`、`sample_preview`、`extra_mesh_dep_files`、`case_prefixes` 最长前缀匹配与重名拦截），集中管理共享网格预热与 `.npz` 辅助函数（`_warm_meshes_parallel`）。
+- **彻底消除硬编码分支与数据集墓碑**：重构 [build_track1_cv5.py](tools/neural/build_track1_cv5.py)、[study_overfit_optA.py](tools/neural/study_overfit_optA.py)（直接复用 `_build_fold_specs` 并补齐 `quarantine_sha256`/`budget` 校验）、[mesh_cache.py](tools/neural/mesh_cache.py)、[sample_dataset_case.py](tools/neural/sample_dataset_case.py)、[dataset_cases.py](tools/web/dataset_cases.py) 与 [ablate_wake_features_cv5.py](tools/neural/ablate_wake_features_cv5.py)，删除全部退役数据集墓碑分支与硬编码白名单集合；`build_track1_cv5.py` / `study_overfit_optA.py` 各精简 ~470–500 行重复代码。
+- **验证与审查**：删除负向拒绝单测 `test_uav_aid_removed_from_cv5_and_web_catalog` 等，新增正向插件化端到端单测 `test_pluggable_dataset_adapter_end_to_end`（含最长前缀、显式审计缺失报错与 `n_cases` 统一签名校验）；相关非宏观测试 **`44/44`** 通过，`Gemini Carbon (High)` 复审 **`PASS`**。
+
 ### 剔除 `UAV-AID`、重建库几何 1:1 上游对齐与五库计划刷新（2026-12-31，`4565c80` / `e2ff558`，待用户批准后再开跑）
 - **彻底剔除 `UAV-AID`**：从 `build_track1_cv5.py`、`study_overfit_optA.py`、`raw_dataset_preview.py`、`sample_dataset_case.py`、`fetch_rans_sources.py`、`tools/web/dataset_cases.py` 全面移除（无死 fallback），Web UI（`127.0.0.1:8811`）已重启同步。
 - **全部保留库几何核查与三处根因修复**：`BlendedNet` / `COCOANet` / `Double-Delta` 直接使用原生 3D CFD 壁面三角网，无需重建；三套非原生网格库已严格 1:1 对齐上游定义并增设 `dataset_effective_meshing_fp` / `dpanel_track1_fold_plan_v3` / `external_adapters_v2` 失效保护：

@@ -593,10 +593,9 @@ def _pick_case_from_manifest(
     manifest, manifest_sig = st.load_manifest(manifest_key)
     ds_low = str(dataset).strip().lower()
 
-    if ds_low == "prowim":
-        pw_info = manifest.get("external_benchmarks", {}).get("prowim")
-        if not pw_info:
-            raise ValueError("PROWIM external benchmark not registered in manifest")
+    ext_benchmarks = manifest.get("external_benchmarks") or {}
+    if ds_low in ext_benchmarks:
+        pw_info = ext_benchmarks[ds_low]
         pw_root = Path(pw_info["precomputed_dir"]) / "shards"
         splits = list(pw_info.get("splits", ["train", "val"]))
         pw_sig = tuple(
@@ -613,17 +612,17 @@ def _pick_case_from_manifest(
                 recs.extend(_load_shards(pw_root / sp, only_converged=True, require_rans=True))
             st._prowim_full_cache[pw_root.resolve()] = (pw_sig, recs)
         if not recs:
-            raise ValueError("No converged PROWIM records found")
+            raise ValueError(f"No converged {ds_low} records found")
         if case_name:
             matches = [r for r in recs if str(r.get("case_name")) == case_name]
             if not matches:
-                raise ValueError(f"PROWIM case not found: {case_name}")
+                raise ValueError(f"{ds_low} case not found: {case_name}")
             chosen = matches[0]
             target_geom = str(chosen.get("geom_name", ""))
         elif geom_name:
             matches = [r for r in recs if str(r.get("geom_name")) == geom_name]
             if not matches:
-                raise ValueError(f"PROWIM geometry not found: {geom_name}")
+                raise ValueError(f"{ds_low} geometry not found: {geom_name}")
             target_geom = geom_name
             chosen = rng.choice(matches)
         else:
@@ -631,9 +630,9 @@ def _pick_case_from_manifest(
             target_geom = rng.choice(unique_geoms)
             chosen = rng.choice([r for r in recs if str(r.get("geom_name", "")) == target_geom])
         chosen = dict(chosen)
-        chosen["dataset"] = "prowim"
+        chosen["dataset"] = ds_low
         geom_cases = _sort_geom_cases([
-            _case_summary(r, fold_idx=None, split_label="external_zero_shot", default_ds="prowim")
+            _case_summary(r, fold_idx=None, split_label="external_zero_shot", default_ds=ds_low)
             for r in recs
             if str(r.get("geom_name", "")) == target_geom
         ])
@@ -1724,49 +1723,24 @@ def _run_preview_v4(
     data_root = Path(args.data_root)
     if not data_root.is_absolute():
         data_root = repo_root / data_root
-    ds_low = str(args.dataset).strip().lower()
     gn = args.geom_name.strip() or None
     cn = args.case_name.strip() or None
-    if ds_low in ("all", ""):
-        probe = cn or gn or ""
-        if probe.startswith("dd_"):
-            ds_low = "double_delta"
-        elif probe.startswith("ow3d_"):
-            ds_low = "optiwing3d"
-        elif probe.startswith("mfv_"):
-            ds_low = "mf_vortexnet"
-        elif probe.startswith("prowim_"):
-            ds_low = "prowim"
-        elif probe.startswith("cocoa_"):
-            ds_low = "cocoanet"
-        elif probe.startswith("uav_"):
-            raise ValueError("Dataset 'uav_aid' has been retired.")
-        elif probe:
-            ds_low = "blendednet"
-        else:
-            available = [ds for ds in ("blendednet", "double_delta", "optiwing3d", "mf_vortexnet", "cocoanet")
-                         if (data_root / ds).is_dir()]
-            if (data_root / "wind_tunnel" / "tud_prowim_camb").is_dir():
-                available.append("prowim")
-            if not available:
-                raise FileNotFoundError("No dataset directories available")
-            ds_low = rng.choice(available)
+    from tools.neural.dataset_registry import DATASET_REGISTRY, resolve_dataset_key
 
-    if ds_low == "cocoanet":
-        from tools.neural.raw_dataset_preview import sample
-        raw = sample(data_root / ds_low, ds_low, rng, gn, cn, (state or _DEFAULT_STATE).preview_cache)
-        return _build_preview_payload(**raw, t0=t0, include_wake=include_wake)
-    if ds_low == "blendednet":
-        return _preview_blendednet(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state, include_wake=include_wake)
-    if ds_low == "double_delta":
-        return _preview_double_delta(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state, include_wake=include_wake)
-    if ds_low == "optiwing3d":
-        return _preview_optiwing3d(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state, include_wake=include_wake)
-    if ds_low == "mf_vortexnet":
-        return _preview_mf_vortexnet(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state, include_wake=include_wake)
-    if ds_low == "prowim":
-        return _preview_prowim(data_root, rng, geom_name=gn, case_name=cn, t0=t0, state=state, include_wake=include_wake)
-    raise ValueError(f"Unsupported dataset for preview_v4: {args.dataset!r}")
+    ds_low = resolve_dataset_key(
+        args.dataset,
+        geom_name=gn,
+        case_name=cn,
+        data_root=data_root,
+        rng=rng,
+    )
+    mod = DATASET_REGISTRY.get(ds_low)
+    if mod is not None and mod.sample_preview is not None:
+        return mod.sample_preview(
+            data_root, rng, geom_name=gn, case_name=cn,
+            t0=t0, state=state, include_wake=include_wake,
+        )
+    raise ValueError(f"Unsupported dataset for preview_v4: {ds_low!r}")
 
 
 def sample_case_payload(
@@ -2008,7 +1982,10 @@ def _serve_loop() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sample one dataset case and run latest RANS head on CPU.")
     parser.add_argument("--serve", action="store_true", help="Run as a persistent JSON-lines RPC worker on stdin/stdout")
-    parser.add_argument("--dataset", type=str, default="", help="blendednet|double_delta|optiwing3d|mf_vortexnet|cocoanet|prowim|all")
+    from tools.neural.dataset_registry import DATASET_REGISTRY
+
+    ds_help = "|".join((*DATASET_REGISTRY.keys(), "all"))
+    parser.add_argument("--dataset", type=str, default="", help=ds_help)
     parser.add_argument("--mode", choices=("preview_v4", "preview_v5", "live_fixed", "full"), default="preview_v4")
     parser.add_argument("--data-root", type=str, default="data")
     parser.add_argument("--manifest", type=str, default=str(DEFAULT_MANIFEST))

@@ -165,3 +165,123 @@ def test_mesh_failures_persisted_and_filtered(tmp_path: Path):
     manifest_path = _write_unified_manifest(tmp_path, plan, built_folds=[], seed=42)
     doc = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert doc["mesh_failures"]["fold_0"] == fail_rows
+
+
+def test_pluggable_dataset_adapter_end_to_end(tmp_path: Path, monkeypatch):
+    """A newly registered DatasetAdapter plugs into planning, fingerprinting, and spec building without core edits."""
+    import subprocess
+    import sys
+
+    from tools.neural.build_track1_cv5 import _build_fold_specs, build_or_load_fold_plan
+    from tools.neural.dataset_registry import DATASET_REGISTRY, DatasetAdapter, resolve_dataset_key
+    from tools.neural.mesh_cache import dataset_effective_meshing_fp
+
+    xyz, faces = _half_wing_mesh()
+
+    def toy_fp(_data_root: Path, _opts: dict[str, object]) -> str:
+        return "toy_src_sha_v1"
+
+    def toy_catalog(_data_root: Path, _q: set[tuple[str, str]], _opts: dict[str, object]):
+        return (
+            [
+                {
+                    "dataset": "toy_modular_wing",
+                    "orig_split": "raw",
+                    "case_name": f"toy_g{g}_c{c}",
+                    "geom_name": f"toy_g{g}",
+                    "geom_entity": f"toy_ent_{g}",
+                    "mesh_sha16": f"toy_sha_{g}",
+                }
+                for g in range(5)
+                for c in range(2)
+            ],
+            0,
+        )
+
+    def toy_specs(_data_root, _out_dir, f_key, wanted_names, case_meta, meshing_fp, **_kw):
+        out = []
+        for cn in sorted(wanted_names):
+            if case_meta[cn]["dataset"] != "toy_modular_wing":
+                continue
+            out.append(
+                AeroCaseSpec(
+                    dataset="toy_modular_wing",
+                    split=f_key,
+                    case_name=cn,
+                    geom_name=str(case_meta[cn]["geom_name"]),
+                    alpha_deg=4.0,
+                    mach=0.2,
+                    reynolds=1e6,
+                    loads_rans=(0.3, 0.02, -0.04),
+                    mesh_loader=lambda: (xyz, faces),
+                )
+            )
+        return out, [], f"toy_mesh_{meshing_fp}"
+
+    adapter = DatasetAdapter(
+        key="toy_modular_wing",
+        web_label="Toy Wing",
+        rel_dir="toy_modular_wing",
+        case_prefixes=("toy_",),
+        in_cv5_default=True,
+        extra_mesh_dep_files=("tools/neural/dataset_registry.py",),
+        source_fingerprint=toy_fp,
+        collect_catalog=toy_catalog,
+        build_specs=toy_specs,
+    )
+    monkeypatch.setitem(DATASET_REGISTRY, adapter.key, adapter)
+
+    # Longest-prefix matching avoids shadowing when a more specific adapter is registered later.
+    import inspect
+    specific = DatasetAdapter(
+        key="toy_specific_wing",
+        web_label="Toy Specific",
+        rel_dir="toy_specific_wing",
+        case_prefixes=("toy_spec_",),
+        in_cv5_default=False,
+        in_web_catalog=False,
+    )
+    monkeypatch.setitem(DATASET_REGISTRY, specific.key, specific)
+    assert resolve_dataset_key("all", case_name="toy_g0_c0") == "toy_modular_wing"
+    assert resolve_dataset_key("all", case_name="toy_spec_c0") == "toy_specific_wing"
+    for mod in DATASET_REGISTRY.values():
+        if mod.sample_overfit_cohort is not None:
+            sig = inspect.signature(mod.sample_overfit_cohort)
+            assert "n_cases" in sig.parameters, f"{mod.key}.sample_overfit_cohort missing uniform n_cases"
+    with pytest.raises(FileNotFoundError, match="Explicit cocoanet_audit"):
+        build_or_load_fold_plan(
+            tmp_path, tmp_path / "bad_cocoa", cocoanet_audit=tmp_path / "missing.jsonl", datasets=("cocoanet",),
+        )
+    with pytest.raises(ValueError, match="yielded 0 catalog entries"):
+        build_or_load_fold_plan(
+            tmp_path, tmp_path / "missing_ds", datasets=("blendednet",),
+        )
+
+    base_fp = "base_fp_1234"
+    assert dataset_effective_meshing_fp("toy_modular_wing", base_fp) != base_fp
+
+    out_dir = tmp_path / "cv5"
+    plan = build_or_load_fold_plan(
+        tmp_path, out_dir, seed=7, n_folds=5, datasets=("toy_modular_wing",),
+    )
+    assert plan["total_clean_cases"] == 10
+    assert plan["source_fingerprints"]["toy_modular_wing"] == "toy_src_sha_v1"
+
+    # Reloading unchanged plan succeeds without hardcoded dataset whitelists.
+    reloaded = build_or_load_fold_plan(
+        tmp_path, out_dir, seed=7, n_folds=5, datasets=("toy_modular_wing",),
+    )
+    assert reloaded["folds"] == plan["folds"]
+
+    specs, ds_cfg = _build_fold_specs(tmp_path, out_dir, plan, 0, prepare_meshes=False)
+    assert len(specs) == len(plan["folds"]["fold_0"]) > 0
+    assert ds_cfg["dataset_mesh_fps"]["toy_modular_wing"].startswith("toy_mesh_")
+
+    # Lightweight Web catalog import must not pull torch into sys.modules.
+    proc = subprocess.run(
+        [sys.executable, "-c", "import sys, tools.web.dataset_cases as dc; assert 'torch' not in sys.modules; assert len(dc.DATASET_CATALOG) >= 2"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout

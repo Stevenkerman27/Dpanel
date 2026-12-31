@@ -1,9 +1,7 @@
 """5-Fold unseen-geometry wake-feature, regularization, and Fast-mode cascade diagnostic study (Option A).
 
-Reuses the precomputed records from a study directory (historical 7-dataset studies may include
-retired ``uav_aid`` records; active datasets are ``cocoanet``, ``blendednet``, ``double_delta``,
-``optiwing3d``, ``mf_vortexnet``, and ``prowim``) and partitions EVERY dataset strictly by geometry
-entity into 5 zero-leakage cross-validation folds.
+Reuses the precomputed records from a study directory and partitions EVERY dataset
+strictly by geometry entity into 5 zero-leakage cross-validation folds.
 
 All static geometry, v5 derived physics, and Uhlman wake-corridor tensors are precomputed ONCE per fold
 into a compact (<150 MB) GPU-resident tensor pool so all 6 F_a arms + 1 PanelSurrogateNet train without
