@@ -158,7 +158,10 @@ def precompute_k3_edge_geom(
       - ``dcp`` (1): compressed ``asinh(cp_nbr - cp)`` (zero if ``cp_panel is None``);
       - ``cos_n`` (1, optional when ``include_normal_dot=True``): ``n_i · n_nbr`` so the
         edge filter can distinguish smooth wing patches (``~+1``) from sharp TE (``~-1``)
-        and 90° wingtip rim (``~0``) creases.
+        and 90° wingtip rim (``~0``) creases;
+      - ``edge_curv`` (1, optional when ``include_normal_dot=True``): signed
+        ``asinh((dx · (n_nbr - n_i)) / ||dx||)`` separating convex lips/LE (``>0``)
+        from concave junctions/fillets (``<0``).
     """
     is_mir = _mirror_self_edge_mask(geom.neighbors, geom.neighbor_mask)
     c_nbr = _reflect_y_on_mask(_gather_neighbors(geom.centers, geom.neighbors), is_mir)
@@ -172,14 +175,17 @@ def precompute_k3_edge_geom(
     if include_normal_dot:
         n_nbr = _reflect_y_on_mask(_gather_neighbors(geom.normals, geom.neighbors), is_mir)
         cos_n = (geom.normals.unsqueeze(2) * n_nbr).sum(dim=-1, keepdim=True)
-        return torch.cat((dx, dcp, cos_n), dim=-1)
+        dn = n_nbr - geom.normals.unsqueeze(2)
+        dx_norm = torch.sqrt((dx * dx).sum(dim=-1, keepdim=True) + 1e-8)
+        edge_curv = torch.asinh((dx * dn).sum(dim=-1, keepdim=True) / dx_norm)
+        return torch.cat((dx, dcp, cos_n, edge_curv), dim=-1)
     return torch.cat((dx, dcp), dim=-1)
 
 
 class LocalK3EdgeResidual(nn.Module):
-    """Fixed-width K=3 closed-triangle 1-hop anisotropic edge residual (dense gather, zero CSR).
+    """Fixed-width K=3 closed-triangle multi-hop anisotropic edge residual (dense gather, zero CSR).
 
-    Factorizes edge conditioning on ``(dx, [dCp], [n_i·n_j])`` into multiplicative
+    Factorizes edge conditioning on ``(dx, [dCp], [n_i·n_j, edge_curv])`` into multiplicative
     filter weights + bias modulating ``z_nbr - z``, moving nonlinearities to the
     node-level ``[B, N, E]`` tensor (3x fewer rows than edge-level 2-layer MLPs).
     """
@@ -191,17 +197,25 @@ class LocalK3EdgeResidual(nn.Module):
         *,
         include_cp_diff: bool = True,
         include_normal_dot: bool = False,
+        k3_hops: int = 1,
     ) -> None:
         super().__init__()
         self.width = int(width)
         self.edge_width = int(edge_width if edge_width is not None else max(16, width // 3))
         self.include_cp_diff = bool(include_cp_diff)
         self.include_normal_dot = bool(include_normal_dot)
-        geom_in = 3 + (1 if self.include_cp_diff else 0) + (1 if self.include_normal_dot else 0)
+        self.k3_hops = max(1, int(k3_hops))
+        geom_in = 3 + (1 if self.include_cp_diff else 0) + (2 if self.include_normal_dot else 0)
 
         self.proj_in = nn.Linear(self.width, self.edge_width)
         self.geom_filter = nn.Linear(geom_in, 2 * self.edge_width)
         self.node_act = nn.SiLU()
+        if self.k3_hops >= 2:
+            self.geom_filter2 = nn.Linear(geom_in, 2 * self.edge_width)
+            self.hop2_act = nn.SiLU()
+        else:
+            self.geom_filter2 = None
+            self.hop2_act = None
         self.proj_out = nn.Linear(self.edge_width, self.width)
         self.gate = nn.Parameter(torch.full((1, 1, self.width), 0.1))
 
@@ -223,11 +237,11 @@ class LocalK3EdgeResidual(nn.Module):
                 include_normal_dot=self.include_normal_dot,
             )
         if self.include_cp_diff and self.include_normal_dot:
-            eg = edge_geom[..., :5]
+            eg = edge_geom[..., :6]
         elif self.include_cp_diff:
             eg = edge_geom[..., :4]
         elif self.include_normal_dot:
-            eg = torch.cat((edge_geom[..., :3], edge_geom[..., 4:5]), dim=-1)
+            eg = torch.cat((edge_geom[..., :3], edge_geom[..., 4:6]), dim=-1)
         else:
             eg = edge_geom[..., :3]
         filt = self.geom_filter(eg)
@@ -237,6 +251,13 @@ class LocalK3EdgeResidual(nn.Module):
         mask_f = geom.neighbor_mask.to(dtype=hidden.dtype).unsqueeze(-1)
         count = mask_f.sum(dim=2).clamp_min(1.0)
         agg = self.node_act((msg * mask_f).sum(dim=2) / count)
+        if self.k3_hops >= 2 and self.geom_filter2 is not None and self.hop2_act is not None:
+            s2, b2 = self.geom_filter2(eg).chunk(2, dim=-1)
+            for _ in range(self.k3_hops - 1):
+                h_nbr = _gather_neighbors(agg, geom.neighbors)
+                dh = h_nbr - agg.unsqueeze(2)
+                m2 = dh * (1.0 + s2) + b2
+                agg = agg + 0.5 * self.hop2_act((m2 * mask_f).sum(dim=2) / count)
         valid_f = geom.valid.to(dtype=hidden.dtype).unsqueeze(-1)
         return (self.gate * self.proj_out(agg)) * valid_f
 
@@ -255,6 +276,7 @@ class SurfaceOperatorBlock(nn.Module):
         use_local_k3: bool = False,
         edge_width: int | None = None,
         include_normal_dot: bool = False,
+        k3_hops: int = 1,
         phys_skip_dim: int = 0,
         cond_dim: int = 0,
     ) -> None:
@@ -268,6 +290,7 @@ class SurfaceOperatorBlock(nn.Module):
                 edge_width=edge_width,
                 include_cp_diff=(phys_skip_dim > 0),
                 include_normal_dot=include_normal_dot,
+                k3_hops=k3_hops,
             )
             if use_local_k3
             else None
@@ -358,6 +381,7 @@ class SurfaceOperatorTrunk(nn.Module):
         use_local_k3: bool = False,
         edge_width: int | None = None,
         include_normal_dot: bool = False,
+        k3_hops: int = 1,
         phys_skip_dim: int = 0,
         cond_dim: int = 0,
     ) -> None:
@@ -379,6 +403,7 @@ class SurfaceOperatorTrunk(nn.Module):
                     use_local_k3=use_local_k3,
                     edge_width=edge_width,
                     include_normal_dot=include_normal_dot,
+                    k3_hops=k3_hops,
                     phys_skip_dim=phys_skip_dim,
                     cond_dim=cond_dim,
                 )
@@ -451,9 +476,10 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
         slices: tuple[int, ...] | int = (16, 8),
         ffn_ratio: int = 2,
         dropout: float = 0.0,
-        use_local_k3: bool = False,
+        use_local_k3: bool = True,
         edge_width: int | None = None,
-        include_normal_dot: bool = False,
+        include_normal_dot: bool = True,
+        k3_hops: int = 2,
         feature_version: str = "v5",
         gothert_wrapper: bool = False,
         incompressible_prior: bool = False,
@@ -479,11 +505,13 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
             use_local_k3=bool(use_local_k3),
             edge_width=edge_width,
             include_normal_dot=bool(include_normal_dot),
+            k3_hops=int(k3_hops),
             phys_skip_dim=0,
             cond_dim=inviscid_cond_dim,
         )
         self.use_local_k3 = bool(use_local_k3)
         self.include_normal_dot = bool(include_normal_dot)
+        self.k3_hops = max(1, int(k3_hops))
         self.feature_version = fv
         self.gothert_wrapper = gw
         self.incompressible_prior = ip
@@ -495,6 +523,7 @@ class PanelSurrogateNet(SurfaceOperatorTrunk):
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), dropout=float(dropout),
             use_local_k3=self.use_local_k3, edge_width=edge_width,
             include_normal_dot=self.include_normal_dot,
+            k3_hops=self.k3_hops,
             feature_version=self.feature_version,
         )
         if self.gothert_wrapper:

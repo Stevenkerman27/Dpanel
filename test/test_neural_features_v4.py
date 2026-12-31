@@ -59,7 +59,7 @@ def _tandem_mesh(dx: float = 2.0, dz: float = 0.08):
 
 
 def test_feature_dims_v5_only():
-    assert feature_dims("v5") == (16, 15, 3)
+    assert feature_dims("v5") == (20, 15, 3)
     for bad in ("v2", "v3", "v4"):
         with pytest.raises(ValueError, match="only 'v5'"):
             feature_dims(bad)
@@ -232,7 +232,7 @@ def test_single_wing_cross_wake_identically_zero_and_multiwing_active():
     s_single = solve_multi(m_single, 8.0, kutta="pressure")
     g_s, o_s = extract_panel_outlet_from_state(m_single, s_single, alpha_deg=8.0, dtype=torch.float32)
     d_s = build_derived_features(g_s, o_s, 8.0, 0.0, 3e6, feature_version="v5")
-    assert d_s.geom_features.shape[-1] == 16
+    assert d_s.geom_features.shape[-1] == 20
     assert d_s.phys_features.shape[-1] == 15
     assert torch.isfinite(d_s.geom_features).all()
     assert torch.isfinite(d_s.phys_features).all()
@@ -376,14 +376,14 @@ def test_panel_surrogate_gothert_wrapper_scheme_a():
     torch.testing.assert_close(o_phys.cp, cp_g / (beta * beta), atol=1e-12, rtol=1e-12)
     assert float(((o_phys.phi * g_phys.areas).sum() / g_phys.areas.sum()).abs()) < 1e-12
 
-    # Surrogate with gothert_wrapper=True has zero Mach input channel (17 = 16 geom + 1 sin_alpha_g)
+    # Surrogate with gothert_wrapper=True has zero Mach input channel (21 = 20 geom + 1 sin_alpha_g)
     surr = PanelSurrogateNet(
         width=24, heads=4, layers=2, slices=(6, 4),
         use_local_k3=True, edge_width=8, feature_version="v5", gothert_wrapper=True,
     ).double()
     assert surr.gothert_wrapper is True
     assert surr.inviscid_cond_dim == 1
-    assert tuple(surr.in_mean.shape) == (17,)
+    assert tuple(surr.in_mean.shape) == (21,)
 
     # At M=0, wrapper forward is identical to raw incompressible trunk forward
     out_m0 = surr(g_phys, alpha_deg, 0.0)
@@ -391,7 +391,7 @@ def test_panel_surrogate_gothert_wrapper_scheme_a():
     assert tuple(ic0.shape) == (1, 1)
     h0, _ = surr.encode_trunk(
         torch.cat((gf0, ic0[:, None, :].expand(-1, gf0.shape[1], -1)), dim=-1),
-        g_phys, global_cond=ic0, use_k3=True, include_normal_dot=False,
+        g_phys, global_cond=ic0, use_k3=True, include_normal_dot=surr.include_normal_dot,
     )
     r0 = surr.head(h0) * surr.out_std + surr.out_mean
     torch.testing.assert_close(out_m0.cp, r0[..., 0], atol=1e-12, rtol=1e-12)

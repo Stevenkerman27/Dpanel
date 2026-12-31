@@ -583,7 +583,7 @@ def test_features_v3_invariance_crease_stability_stagnation_and_double_backward(
     """Stage B verification for features_v3: zero sideslip, invariances, O(1) crease, stagnation, Sobolev VJP."""
     from panel.neural import AphynityCorrectionNet, HybridAeroModel, PanelSurrogateNet, feature_dims
 
-    assert feature_dims("v5") == (16, 15, 3)
+    assert feature_dims("v5") == (20, 15, 3)
 
     # 1. Translation & scale invariance + zero sideslip slot
     wing = _small_wing()
@@ -596,7 +596,7 @@ def test_features_v3_invariance_crease_stability_stagnation_and_double_backward(
     outlet = PanelOutlet(cp=cp, u_e=u_e)
 
     d0 = build_derived_features(g0, outlet, alpha_deg=6.0, mach=0.45, reynolds=3e6, feature_version="v5")
-    assert d0.geom_features.shape[-1] == 16
+    assert d0.geom_features.shape[-1] == 20
     assert d0.phys_features.shape[-1] == 15
     assert d0.global_cond.shape[-1] == 3
     assert d0.s1_hat is not None and d0.t2_hat is not None
@@ -718,5 +718,44 @@ def test_saturate_panel_cp_identity_vacuum_and_vjp():
         with torch.no_grad():
             fd = float((((saturate_panel_cp(cp_r + dp, m_t) - saturate_panel_cp(cp_r - dp, m_t)) * w).sum()) / (2.0 * eps))
         assert abs(float(g_ad[0, j]) - fd) < 1e-5
+
+
+def test_v5_full_3d_coordinates_separate_stacked_multilayer_surfaces():
+    """Universal 3D coordinates (xi_glob, eta_glob, zeta_glob, zeta_rel_layer) preserve full XYZ rank and separate stacked shells."""
+    from panel.neural import build_geometry_features
+    w_lo = make_wing(chord_panels=4, span_panels=4, span=2.0, chord=1.0, thickness=0.06, camber=0.0, wake_panels=1)
+    w_hi = make_wing(chord_panels=4, span_panels=4, span=2.0, chord=1.0, thickness=0.06, camber=0.0, wake_panels=1)
+    xyz_lo = np.asarray(w_lo.xyz, dtype=np.float64)
+    f_lo = np.asarray(w_lo.faces, dtype=np.int64)
+    xyz_hi = np.asarray(w_hi.xyz, dtype=np.float64) + np.array([0.0, 0.0, 0.35])
+    f_hi = np.asarray(w_hi.faces, dtype=np.int64) + len(xyz_lo)
+
+    xyz_all = torch.tensor(np.vstack([xyz_lo, xyz_hi]), dtype=torch.float64)
+    faces_all = torch.tensor(np.vstack([f_lo, f_hi]), dtype=torch.long)
+    # Deliberately collapse component_id to 0 (single fused manifold, worst-case for z_mid aliasing)
+    comp_zero = torch.zeros((len(faces_all),), dtype=torch.long)
+    geom = surface_geometry_from_xyz(
+        xyz_all, faces_all, ref_area=4.0, ref_chord=1.0, ref_point=(0.25, 0.0, 0.0), component_id=comp_zero
+    )
+    gf, _, _, _ = build_geometry_features(geom, alpha_deg=5.0, mach=0.0, reynolds=2e6, feature_version="v5")
+    assert gf.shape[-1] == 20
+
+    # Exact linear reconstructibility of all 3 physical coordinates (x, y, z) from geom_features
+    X = torch.cat((gf[0], torch.ones((gf.shape[1], 1), dtype=torch.float64)), dim=1)
+    for axis in range(3):
+        y = geom.centers[0, :, axis]
+        beta = torch.linalg.lstsq(X, y.unsqueeze(1), driver="gelsd").solution
+        r2 = 1.0 - float((y.unsqueeze(1) - X @ beta).square().sum() / (y - y.mean()).square().sum())
+        assert r2 > 0.999999, f"Expected R^2 > 0.999999 on axis {axis}, got {r2:.6f}"
+
+    # Upper-facing (n_z > 0.5) faces on lower vs upper stacked shells MUST be clearly separated
+    n_lo = len(f_lo)
+    up_lo = (geom.normals[0, :n_lo, 2] > 0.5)
+    up_hi = (geom.normals[0, n_lo:, 2] > 0.5)
+    assert bool(up_lo.any()) and bool(up_hi.any())
+    z_sep = float(gf[0, n_lo:, 18][up_hi].mean() - gf[0, :n_lo, 18][up_lo].mean())
+    layer_sep = float(gf[0, n_lo:, 19][up_hi].mean() - gf[0, :n_lo, 19][up_lo].mean())
+    assert z_sep > 0.30, f"Expected zeta_glob separation > 0.30, got {z_sep:.4f}"
+    assert layer_sep > 0.50, f"Expected zeta_rel_layer separation > 0.50, got {layer_sep:.4f}"
 
 

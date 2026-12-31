@@ -76,23 +76,23 @@ def test_surrogate_coalition_efficiency_and_null_player():
 
     gf, gc, _, _ = build_geometry_features(geom, alpha, mach, reynolds=1e6, feature_version="v5")
     x_full = torch.cat((gf, gc[:, None, :2].expand(-1, gf.shape[1], -1)), dim=-1)
-    bg = torch.randn((18,)) * 0.2
+    bg = torch.randn((22,)) * 0.2
 
     ref = model(geom, alpha, mach)
-    chk = eval_surrogate_coalition(model, geom, x_full, bg, torch.ones((18,), dtype=torch.bool), alpha)
+    chk = eval_surrogate_coalition(model, geom, x_full, bg, torch.ones((22,), dtype=torch.bool), alpha)
     assert float((ref.cp - chk["cp"]).abs().max()) < 1e-5
     assert float((ref.u_e - chk["u_e"]).abs().max()) < 1e-5
     assert float((ref.phi - chk["phi"]).abs().max()) < 1e-5
 
     grp_res, grp_eff = compute_exact_grouped_shapley(
         lambda m: {"CL": eval_surrogate_coalition(model, geom, x_full, bg, m, alpha)["CL"]},
-        SURROGATE_V4_GROUPS, 18, ("CL",), (), torch.device("cpu"),
+        SURROGATE_V4_GROUPS, 22, ("CL",), (), torch.device("cpu"),
     )
     assert float(grp_eff["CL"]) < 1e-5
 
     ch_res, ch_eff = compute_antithetic_channel_shapley(
         lambda m, b: {"CL": eval_surrogate_coalition(model, geom, x_full, b, m, alpha)["CL"]},
-        [bg, bg * -0.5], 18, ("CL",), (), seed=7, device=torch.device("cpu"),
+        [bg, bg * -0.5], 22, ("CL",), (), seed=7, device=torch.device("cpu"),
     )
     assert float(ch_eff["CL"]) < 1e-5
     # Null-player channel 11 must have exact zero attribution
@@ -106,18 +106,18 @@ def test_correction_coalition_efficiency_and_null_player():
         backbone="hybrid_k3", width=16, heads=2, layers=2, slices=(4, 4),
         edge_width=8, feature_version="v5", suction_saturation=True,
     ).eval()
-    # Enable non-zero residual head weights and zero out channel 26 (p_w_wake_cross_n) across all input paths
+    # Enable non-zero residual head weights and zero out channel 30 (p_w_wake_cross_n) across all input paths
     with torch.no_grad():
         corr.out_head.weight.normal_(0.0, 0.2)
-        corr.preprocess[0].weight[:, 26].zero_()
+        corr.preprocess[0].weight[:, 30].zero_()
         for blk in corr.blocks:
             if hasattr(blk, "phys_skip") and blk.phys_skip is not None:
-                blk.phys_skip.weight[:, 26 - 16].zero_()
+                blk.phys_skip.weight[:, 30 - 20].zero_()
 
     der = build_derived_features(geom, outlet, alpha, mach, reynolds, feature_version="v5")
     x_full = torch.cat((der.geom_features, der.phys_features, der.global_cond[:, None, :].expand(-1, der.geom_features.shape[1], -1)), dim=-1)
     n_ch = int(x_full.shape[-1])
-    assert n_ch == 34
+    assert n_ch == 38
     bg = torch.randn((n_ch,)) * 0.2
 
     dcp_ref, dcf_ref = corr(geom, der)
@@ -136,5 +136,5 @@ def test_correction_coalition_efficiency_and_null_player():
         [bg, -bg * 0.3], n_ch, ("CD",), (), seed=3, device=torch.device("cpu"),
     )
     assert float(ch_eff["CD"]) < 1e-4
-    # Null-player channel 26 (p_w_wake_cross_n) must have exact zero attribution
-    assert float(ch_res["CD"]["abs"][:, 26].max()) < 1e-6
+    # Null-player channel 30 (p_w_wake_cross_n) must have exact zero attribution
+    assert float(ch_res["CD"]["abs"][:, 30].max()) < 1e-6

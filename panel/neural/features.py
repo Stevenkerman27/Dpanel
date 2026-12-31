@@ -17,7 +17,7 @@ from torch.nn import functional as F
 from ..compressibility import GAMMA_AIR, static_pressure_ratio
 
 FEATURE_SCHEMA_V5 = "dpanel_p3_features_v5"
-GEOM_FEATURE_DIM_V5 = 16
+GEOM_FEATURE_DIM_V5 = 20
 PHYS_FEATURE_DIM_V5 = 15
 GLOBAL_COND_DIM_V5 = 3
 
@@ -953,6 +953,7 @@ def _spanwise_section_stats_v3(
         tau_f = F.softplus((z_up_f - z_lo_f) / 0.01) * 0.01
         tc_loc_f = (tau_f / c_loc_f).clamp(max=1.5)
         z_mid_f = 0.5 * (z_up_f + z_lo_f) - zeta_mean
+        zeta_rel_layer_f = torch.tanh((s_thick - 0.5 * (z_up_f + z_lo_f)) / (0.5 * tau_f + 1e-3))
         if normals is not None:
             is_vert_f = is_vert.expand(batch, n_faces)
             skin_n_f = torch.where(is_vert_f, normals[..., 1], normals[..., 2])
@@ -963,7 +964,7 @@ def _spanwise_section_stats_v3(
             crosses_f = crosses_y0.expand(batch, n_faces).to(dtype=dtype)
         return (
             xi_le_f, xi_te_f, dx_le_f, y_rel, z_mid_f, xi_hat_f, c_loc_f, tc_loc_f, cos_lam_f, eta, xi,
-            is_vert_f.to(dtype=dtype), skin_n_f, crosses_f,
+            is_vert_f.to(dtype=dtype), skin_n_f, crosses_f, zeta_rel_layer_f,
         )
 
     if component_id is None:
@@ -973,26 +974,44 @@ def _spanwise_section_stats_v3(
         if len(uniq_cids) <= 1:
             out_t = _run_subset(valid)
         else:
-            acc = [torch.zeros((batch, n_faces), dtype=dtype, device=device) for _ in range(14)]
+            acc = [torch.zeros((batch, n_faces), dtype=dtype, device=device) for _ in range(15)]
             for cid in uniq_cids:
                 cmask = valid & (component_id == int(cid))
                 sub_t = _run_subset(cmask)
-                for k_i in range(14):
+                for k_i in range(15):
                     acc[k_i] = torch.where(cmask, sub_t[k_i], acc[k_i])
             out_t = tuple(acc)
 
     names = (
         "xi_le", "xi_te", "dx_le", "y_rel", "z_mid", "xi_hat", "c_loc", "tc_loc", "cos_lam_le", "eta", "xi",
-        "is_vert", "skin_normal", "crosses_y0",
+        "is_vert", "skin_normal", "crosses_y0", "zeta_rel_layer",
     )
     res = {k: v for k, v in zip(names, out_t)}
     # Padding belongs to no component. Give log(chord) and x/chord a neutral
     # denominator before arithmetic: multiplying a later NaN by a mask is too late.
     res["c_loc"] = res["c_loc"].masked_fill(~valid, 1.0)
-    # Whole-configuration mid-chord longitudinal offset (preserves wing/tail stagger & avoids sweep-chord collinearity).
+    # Whole-configuration dimensionless wind-axis coordinates (translation/scale invariant,
+    # y=0 mirror-symmetric, preserving full 3D manifold separability across stacked shells/parts).
     w_glob = areas * valid.to(dtype=dtype)
-    xi_glob_mean = (w_glob * res["xi"]).sum(dim=1, keepdim=True) / w_glob.sum(dim=1, keepdim=True).clamp_min(1e-12)
+    w_glob_sum = w_glob.sum(dim=1, keepdim=True).clamp_min(1e-12)
+    xi_glob_mean = (w_glob * res["xi"]).sum(dim=1, keepdim=True) / w_glob_sum
+    zeta_glob_mean = (w_glob * zeta).sum(dim=1, keepdim=True) / w_glob_sum
+    if symmetry_factor is not None:
+        if neighbors is not None and neighbor_mask is not None:
+            mir_g = _mirror_self_edge_mask(neighbors, neighbor_mask).any(dim=-1)
+            touches_y0_g = (mir_g & valid).any(dim=1, keepdim=True)
+        else:
+            y_min_g = y.masked_fill(~valid, 1e9).min(dim=1, keepdim=True).values
+            touches_y0_g = y_min_g <= 0.12 * ref_length[:, None]
+        half_y0_g = ((symmetry_factor > 1.5)[:, None]) & valid.any(dim=1, keepdim=True) & touches_y0_g
+    else:
+        half_y0_g = torch.zeros((batch, 1), dtype=torch.bool, device=device)
+    y_glob_mean_raw = (w_glob * y).sum(dim=1, keepdim=True) / w_glob_sum
+    y_glob_mean = torch.where(half_y0_g, torch.zeros_like(y_glob_mean_raw), y_glob_mean_raw)
     res["dx_mid"] = 0.5 * (res["xi_le"] + res["xi_te"]) - xi_glob_mean
+    res["xi_glob"] = res["xi"] - xi_glob_mean
+    res["eta_glob"] = (y - y_glob_mean) * inv_l[:, None]
+    res["zeta_glob"] = zeta - zeta_glob_mean
     res["u_inf"] = u_inf
     res["w_inf"] = w_inf
     return res
@@ -1257,7 +1276,11 @@ def build_geometry_features(
         st["cos_lam_le"].unsqueeze(-1),     # 1
         kappa_h.unsqueeze(-1),              # 1 (crease-decoupled mean curvature)
         psi_crease.unsqueeze(-1),           # 1 (mesh-size-invariant dihedral indicator)
-        _derive_conway_disk_features_v5(geom, st, valid_f),  # +4 Conway disk channels
+        _derive_conway_disk_features_v5(geom, st, valid_f),  # +4 Conway disk channels (12..15)
+        st["xi_glob"].unsqueeze(-1),        # 16: whole-config streamwise wind-axis position
+        st["eta_glob"].unsqueeze(-1),       # 17: whole-config spanwise position
+        st["zeta_glob"].unsqueeze(-1),      # 18: whole-config vertical wind-axis position
+        st["zeta_rel_layer"].unsqueeze(-1), # 19: signed relative layer offset within local thickness envelope
     ]
     geom_feat = torch.cat(feat_parts, dim=-1) * valid_f.unsqueeze(-1)
     # Zero sideslip slot: strictly (sin alpha, Mach, log10(Re) - 6.5).

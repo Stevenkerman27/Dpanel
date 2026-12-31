@@ -41,7 +41,7 @@ def _make_half_wing_tensors():
 
 def test_v5_dims_and_zero_disk_channels():
     assert FEATURE_SCHEMA_V5 == "dpanel_p3_features_v5"
-    assert feature_dims("v5") == (16, 15, 3)
+    assert feature_dims("v5") == (20, 15, 3)
     assert feature_mach_index("v5") == 1
     assert risk_feature_dim("v5") == 2 * 15 + 3 + 13
     for legacy_fv in ("v2", "v3", "v4"):
@@ -61,7 +61,7 @@ def test_v5_dims_and_zero_disk_channels():
     )
 
     g5, c5, _, _ = build_geometry_features(geom, 4.0, 0.30, 3e6, feature_version="v5")
-    assert g5.shape == (1, nf, 16)
+    assert g5.shape == (1, nf, 20)
     assert c5.shape == (1, 3)
     assert torch.allclose(g5[..., 12:16], torch.zeros_like(g5[..., 12:16]), atol=0.0)
 

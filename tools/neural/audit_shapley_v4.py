@@ -46,6 +46,7 @@ from panel.neural import (
     build_derived_features,
     build_geometry_features,
     build_panel_mesh,
+    feature_dims,
     integrate_surface_loads,
     solve_exact_panel_outlet,
 )
@@ -67,16 +68,17 @@ SURROGATE_V4_CHANNELS: tuple[str, ...] = (
     "xi_hat", "log_c_loc", "tc_loc", "cos_lam_le",
     "kappa_h", "psi_crease",
     "disk_vx", "disk_vy", "disk_vz", "disk_dcp0",
+    "xi_glob", "eta_glob", "zeta_glob", "zeta_rel_layer",
     "sin_alpha", "Mach",
 )
 
 SURROGATE_V4_GROUPS: dict[str, tuple[int, ...]] = {
-    "planform_pos": (0, 1, 2),
+    "planform_pos": (0, 1, 2, 16, 17, 18, 19),
     "surface_normals": (3, 4, 5),
     "section_shape": (6, 7, 8, 9),
     "curvature_crease": (10, 11),
     "actuator_disk": (12, 13, 14, 15),
-    "inviscid_flow_cond": (16, 17),
+    "inviscid_flow_cond": (20, 21),
 }
 
 CORRECTION_V4_CHANNELS: tuple[str, ...] = (
@@ -85,6 +87,7 @@ CORRECTION_V4_CHANNELS: tuple[str, ...] = (
     "g_xi_hat", "g_log_c_loc", "g_tc_loc", "g_cos_lam_le",
     "g_kappa_h", "g_psi_crease",
     "g_disk_vx", "g_disk_vy", "g_disk_vz", "g_disk_dcp0",
+    "g_xi_glob", "g_eta_glob", "g_zeta_glob", "g_zeta_rel_layer",
     "p_asinh_cp", "p_ue_out",
     "p_dcp_s1", "p_dcp_t2",
     "p_psi_sonic", "p_xi_stag", "p_cp_rec", "p_stratford", "p_kappa_aniso",
@@ -94,15 +97,15 @@ CORRECTION_V4_CHANNELS: tuple[str, ...] = (
 )
 
 CORRECTION_V4_GROUPS: dict[str, tuple[int, ...]] = {
-    "geom_position_normals": (0, 1, 2, 3, 4, 5),
+    "geom_position_normals": (0, 1, 2, 3, 4, 5, 16, 17, 18, 19),
     "geom_section_curvature": (6, 7, 8, 9, 10, 11),
     "actuator_disk": (12, 13, 14, 15),
-    "panel_cp_crossflow": (16, 17),
-    "pressure_gradients": (18, 19),
-    "bl_recovery_separation": (21, 22, 23, 24),
-    "v4_wake_causal": (25, 26, 27, 28, 29, 30),
-    "compressibility_mach": (20, 32),
-    "incidence_reynolds": (31, 33),
+    "panel_cp_crossflow": (20, 21),
+    "pressure_gradients": (22, 23),
+    "bl_recovery_separation": (25, 26, 27, 28),
+    "v4_wake_causal": (29, 30, 31, 32, 33, 34),
+    "compressibility_mach": (24, 36),
+    "incidence_reynolds": (35, 37),
 }
 
 
@@ -180,7 +183,8 @@ def eval_surrogate_coalition(
     m_b = mask_1d.to(dtype=torch.bool, device=x_full.device).view(1, 1, -1)
     x_coal = torch.where(m_b, x_full, bg.expand_as(x_full)) * valid_f
     cond_dim = int(getattr(model, "inviscid_cond_dim", 2))
-    inviscid_cond = x_coal[:, 0, 16 : 16 + cond_dim]
+    geom_dim = feature_dims(str(getattr(model, "feature_version", "v5")))[0]
+    inviscid_cond = x_coal[:, 0, geom_dim : geom_dim + cond_dim]
 
     hidden, _ = model.encode_trunk(
         x_coal,
@@ -241,17 +245,18 @@ def eval_correction_coalition(
         bg = bg.unsqueeze(1)
     m_b = mask_1d.to(dtype=torch.bool, device=x_full.device).view(1, 1, -1)
     x_coal = torch.where(m_b, x_full, bg.expand_as(x_full)) * valid_f
+    geom_dim = feature_dims(str(getattr(corr, "feature_version", "v5")))[0]
     n_phys_c = int(corr.phys_mean.numel())
-    phys_coal = x_coal[..., 16 : 16 + n_phys_c]
+    phys_coal = x_coal[..., geom_dim : geom_dim + n_phys_c]
     phys_norm = (
         (phys_coal - corr.phys_mean.to(phys_coal))
         / corr.phys_std.to(phys_coal).clamp_min(1e-6)
     )
-    cond_coal = x_coal[:, 0, 16 + n_phys_c : 19 + n_phys_c]
-    if bool(mask_1d[16].item()):
+    cond_coal = x_coal[:, 0, geom_dim + n_phys_c : geom_dim + n_phys_c + 3]
+    if bool(mask_1d[geom_dim].item()):
         cp_edge_coal = derived.cp_panel
     else:
-        cp_edge_coal = torch.sinh(x_coal[..., 16].clamp(-10.0, 10.0)) * valid_2d
+        cp_edge_coal = torch.sinh(x_coal[..., geom_dim].clamp(-10.0, 10.0)) * valid_2d
 
     hidden, _ = corr.encode_trunk(
         x_coal,

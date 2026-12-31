@@ -154,11 +154,14 @@ def _surrogate_loss(
     pred, bal = model(g, batch["alpha_deg"], batch.get("panel_mach", batch["mach"]), return_balance=True)
     tgt = batch["outlet"]
 
-    w = g.areas * g.valid.float()
+    vf = g.valid.float()
+    w = g.areas * vf
     wn = w / w.sum(dim=1, keepdim=True).clamp_min(1e-12)
+    w_uni = vf / vf.sum(dim=1, keepdim=True).clamp_min(1.0)
+    w_mix = 0.5 * wn + 0.5 * w_uni
 
-    cp_loss = (_asinh_mse(pred.cp, tgt.cp, scale=1.0) * wn).sum(dim=1).mean()
-    u_loss = ((pred.u_e - tgt.u_e).square().mean(dim=-1) * wn).sum(dim=1).mean()
+    cp_loss = (_asinh_mse(pred.cp, tgt.cp, scale=1.0) * w_mix).sum(dim=1).mean()
+    u_loss = ((pred.u_e - tgt.u_e).square().mean(dim=-1) * w_mix).sum(dim=1).mean()
     phi_loss = cp_loss.new_zeros(())
     gamma_loss = cp_loss.new_zeros(())
     if pred.phi is not None and tgt.phi is not None:
@@ -177,7 +180,7 @@ def _surrogate_loss(
 
     grad_pred = surface_gradient_k3(pred.cp, g.centers, g.normals, g.neighbors, g.neighbor_mask, g.ref_length)
     grad_tgt = surface_gradient_k3(tgt.cp, g.centers, g.normals, g.neighbors, g.neighbor_mask, g.ref_length)
-    grad_loss = ((torch.asinh(grad_pred) - torch.asinh(grad_tgt)).square().mean(dim=-1) * wn).sum(dim=1).mean()
+    grad_loss = ((torch.asinh(grad_pred) - torch.asinh(grad_tgt)).square().mean(dim=-1) * w_mix).sum(dim=1).mean()
 
     zero_cf = torch.zeros_like(pred.u_e)
     pred_loads = integrate_surface_loads(pred.cp, zero_cf, g, batch["alpha_deg"])["loads"]
@@ -207,7 +210,7 @@ def _surrogate_loss(
         out_fa = frozen_hybrid(
             g, batch["alpha_deg"], batch["mach"], batch["reynolds"], panel_outlet=pred
         )
-        sw_cp = (_asinh_mse(out_fa["cp"], out_ex["cp"], scale=1.0) * wn).sum(dim=1).mean()
+        sw_cp = (_asinh_mse(out_fa["cp"], out_ex["cp"], scale=1.0) * w_mix).sum(dim=1).mean()
         sw_cf = (((out_fa["cf"] - out_ex["cf"]) / 0.005).square().mean(dim=-1) * wn).sum(dim=1).mean()
         sw_loads = ((out_fa["loads"] - out_ex["loads"]) / out_ex["loads"].abs().clamp_min(floors)).square().mean()
         swap_loss = sw_cp + 0.25 * sw_cf + 2.0 * sw_loads
@@ -466,15 +469,20 @@ def main() -> None:
     parser.add_argument("--out", type=str, default="", help="Experiment directory under models/panel_surrogate/")
     parser.add_argument("--width", type=int, default=92)
     parser.add_argument("--heads", type=int, default=4)
-    parser.add_argument("--layers", type=int, default=2)
-    parser.add_argument("--use-k3", action="store_true", help="Enable K=3 local geometric edge residual")
+    parser.add_argument("--layers", type=int, default=4)
+    k3_grp = parser.add_mutually_exclusive_group()
+    k3_grp.add_argument("--use-k3", dest="use_k3", action="store_true", default=True,
+                        help="Enable K=3 local geometric edge residual (default ON)")
+    k3_grp.add_argument("--no-k3", dest="use_k3", action="store_false",
+                        help="Disable K=3 local geometric edge residual")
+    parser.add_argument("--k3-hops", type=int, default=2, help="Message-passing hops per LocalK3EdgeResidual block")
     parser.add_argument("--feature-version", choices=("v5",), default="v5")
     gw_grp = parser.add_mutually_exclusive_group()
     gw_grp.add_argument("--gothert-wrapper", dest="gothert_wrapper", action="store_true", default=None,
                         help="Wrap pure M=0 Laplace trunk with exact 3D Göthert transform (default ON for v4/v5)")
     gw_grp.add_argument("--no-gothert-wrapper", dest="gothert_wrapper", action="store_false",
                         help="Disable Göthert wrapper and pass Mach directly to trunk")
-    parser.add_argument("--edge-width", type=int, default=24)
+    parser.add_argument("--edge-width", type=int, default=32)
     parser.add_argument("--no-normal-dot", action="store_true", help="Disable n_i·n_j crease feature on K=3 edges")
     parser.add_argument("--epochs", type=int, default=80)
     parser.add_argument("--batch", type=int, default=32)
@@ -576,7 +584,11 @@ def main() -> None:
         else None
     )
 
-    slices = (16, 8) if args.layers == 2 else tuple([16] * args.layers)
+    slices = (
+        (16, 8)
+        if args.layers == 2
+        else ((32, 16, 16) if args.layers == 3 else tuple([32, 32] + [16] * (args.layers - 2)))
+    )
     all_incomp_panel = bool(train_recs) and all(
         abs(float(r.get("panel_mach", r["mach"]))) <= 1e-8 for r in train_recs
     )
@@ -594,6 +606,7 @@ def main() -> None:
         use_local_k3=args.use_k3,
         edge_width=args.edge_width if args.use_k3 else None,
         include_normal_dot=(not args.no_normal_dot) if args.use_k3 else False,
+        k3_hops=args.k3_hops if args.use_k3 else 1,
         feature_version=args.feature_version,
         gothert_wrapper=use_gw,
         incompressible_prior=use_incomp_prior,

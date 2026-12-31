@@ -24,14 +24,18 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import contextmanager
+import csv
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
+from uuid import uuid4
 
 import numpy as np
 import torch
@@ -58,6 +62,7 @@ from tools.neural.precompute_engine import (
     PRECOMPUTE_SCHEMA,
     TRAINING_WAKE_MODE,
     AeroCaseSpec,
+    _verify_existing_shards,
     file_sha256,
     merge_worker_splits,
     _case_status,
@@ -66,6 +71,7 @@ from tools.neural.precompute_engine import (
     published_worker_summary,
     read_published_worker_split,
 )
+from tools.neural.raw_dataset_preview import _uav_airfoil_map, _uav_geometry, _uav_span_stations
 from tools.neural.unified_db import (
     UNIFIED_SCHEMA,
     _assign_stratified_5folds,
@@ -78,7 +84,29 @@ DATASET_RAW_SPLITS: dict[str, tuple[str, ...]] = {
     "double_delta": ("train", "test"),
     "optiwing3d": ("train", "val", "test"),
     "mf_vortexnet": ("train", "val"),
+    "uav_aid": ("raw",),
 }
+
+
+@contextmanager
+def _metadata_file_lock(out_dir: Path, name: str):
+    """Cross-process advisory lock protecting shared JSON writes under dual-GPU parallel builds."""
+    lock_path = Path(out_dir) / f".{name}.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as fh:
+        try:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        except ImportError:
+            pass
+        try:
+            yield
+        finally:
+            try:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except ImportError:
+                pass
 
 
 def _params_sha16(params: dict[str, object]) -> str:
@@ -135,13 +163,14 @@ def _read_mesh_failures(out_dir: Path) -> dict[str, list[dict[str, str]]]:
 
 def _save_fold_mesh_failures(out_dir: Path, fold_key: str, rows: list[dict[str, str]]) -> Path:
     path = Path(out_dir) / "mesh_failures.json"
-    folds = _read_mesh_failures(out_dir)
-    folds[str(fold_key)] = list(rows)
-    payload = {"schema": "dpanel_track1_mesh_failures_v1", "folds": folds}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    with _metadata_file_lock(out_dir, "mesh_failures"):
+        folds = _read_mesh_failures(out_dir)
+        folds[str(fold_key)] = list(rows)
+        payload = {"schema": "dpanel_track1_mesh_failures_v1", "folds": folds}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid4().hex[:8]}.tmp")
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
     return path
 
 
@@ -277,6 +306,60 @@ def _collect_all_catalog_entries(
                         "geom_name": s.geom_name,
                         "geom_entity": g_ent,
                         "mesh_sha16": f"mf:{s.extra_meta['shape_key']}",
+                    }
+                )
+
+    # 5. UAV-AID (converged subsonic 3-section wings with complete 3x401 airfoil coordinates; CL/CD supervised)
+    uav_root = data_root / "uav_aid"
+    uav_polars = uav_root / "uav_aid_1000_wing_polars.csv"
+    uav_airfoils = uav_root / "uav_aid_1000_wing_airfoils.csv"
+    if uav_polars.is_file() and uav_airfoils.is_file():
+        valid_wids: set[int] = set()
+        counts_wa: dict[tuple[int, int], int] = defaultdict(int)
+        with uav_airfoils.open(newline="", encoding="utf-8") as f:
+            rd = csv.reader(f)
+            next(rd, None)
+            for row in rd:
+                if len(row) >= 4:
+                    counts_wa[(int(row[0]), int(row[1]))] += 1
+        all_wids_a = {w for (w, _) in counts_wa}
+        for w in all_wids_a:
+            if all(counts_wa.get((w, aid), 0) == 401 for aid in (1, 2, 3)):
+                valid_wids.add(w)
+        with uav_polars.open(newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                wid = int(r["Wing_ID"])
+                if wid not in valid_wids:
+                    excluded_by_ds["uav_aid"] += 1
+                    continue
+                if str(r.get("ConvergedAoAFlag", "")).strip().lower() != "true":
+                    excluded_by_ds["uav_aid"] += 1
+                    continue
+                try:
+                    _uav_span_stations(r)
+                    ma = float(r["Ma"])
+                    re_v = float(r["Re"])
+                    aoa_v = float(r["AoA"])
+                    cl_v = float(r["CL"])
+                    cd_v = float(r["CD"])
+                except (KeyError, ValueError):
+                    excluded_by_ds["uav_aid"] += 1
+                    continue
+                if not (0.0 <= ma <= 0.70 and re_v > 0.0 and np.isfinite([ma, re_v, aoa_v, cl_v, cd_v]).all()):
+                    excluded_by_ds["uav_aid"] += 1
+                    continue
+                cn = f"uav_{wid}_a{r['AoA']}"
+                gn = f"uav_{wid}"
+                entries.append(
+                    {
+                        "dataset": "uav_aid",
+                        "orig_split": "raw",
+                        "raw_case_name": cn,
+                        "raw_geom_name": gn,
+                        "case_name": cn,
+                        "geom_name": gn,
+                        "geom_entity": gn,
+                        "mesh_sha16": f"uav:{wid}",
                     }
                 )
 
@@ -459,6 +542,135 @@ def build_or_load_fold_plan(
         fk = f"fold_{k}"
         print(f"[track1_cv5]   {fk}: total={len(plan['folds'][fk])} by_ds={plan['fold_stats'][fk]}", flush=True)
     return plan
+
+
+def _warm_uav_one_subprocess(
+    task: tuple[str, str, int, dict[str, str], str, float],
+) -> tuple[str, str, str | None]:
+    """Warm one UAV-AID wing mesh in an isolated subprocess with hard timeout protection."""
+    cache_p, uav_root_s, wid, row_dict, meshing_fp, timeout_s = task
+    cp = Path(cache_p)
+    geom_name = f"uav_{wid}"
+    if _cache_simple_npz_valid(cp, meshing_fp):
+        return geom_name, "raw", None
+    cmd = [
+        sys.executable, "-B", "-u", "-m", "tools.neural.build_track1_cv5",
+        "--warm-uav-one", cache_p, uav_root_s, str(wid), meshing_fp, json.dumps(row_dict),
+    ]
+    env = dict(os.environ)
+    env["OMP_NUM_THREADS"] = "1"
+    env["OPENBLAS_NUM_THREADS"] = "1"
+    env["MKL_NUM_THREADS"] = "1"
+    try:
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=float(timeout_s))
+    except subprocess.TimeoutExpired:
+        return geom_name, "raw", f"TimeoutExpired({timeout_s:.0f}s)"
+    if proc.returncode != 0:
+        err_tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        msg = err_tail[-1] if err_tail else f"returncode={proc.returncode}"
+        return geom_name, "raw", msg
+    if not _cache_simple_npz_valid(cp, meshing_fp):
+        return geom_name, "raw", "Missing cache output after subprocess exit 0"
+    return geom_name, "raw", None
+
+
+def _run_warm_uav_one(cache_p: str, uav_root_s: str, wid_s: str, meshing_fp: str, row_json: str) -> None:
+    from tools.neural.contour_preview_mesh import from_geometry
+
+    uav_root = Path(uav_root_s)
+    wid = int(wid_s)
+    row_dict = json.loads(row_json)
+    airfoil_path = uav_root / "uav_aid_1000_wing_airfoils.csv"
+    raw: dict[int, list[tuple[float, float]]] = {1: [], 2: [], 3: []}
+    with airfoil_path.open(newline="", encoding="utf-8") as f:
+        rd = csv.reader(f)
+        next(rd, None)
+        for row in rd:
+            if len(row) >= 4 and int(row[0]) == wid:
+                aid = int(row[1])
+                if aid in raw:
+                    raw[aid].append((float(row[2]), float(row[3])))
+    if not all(len(raw[i]) == 401 for i in (1, 2, 3)):
+        raise ValueError(f"Incomplete airfoil stations for Wing_ID={wid}")
+    arr = np.asarray([raw[i] for i in (1, 2, 3)], dtype=np.float64)
+    if not np.isfinite(arr).all():
+        raise ValueError(f"Non-finite airfoil coordinates for Wing_ID={wid}")
+    sig = (airfoil_path, airfoil_path.stat().st_mtime_ns)
+    cache_obj = {"uav_foils_map": (sig, {wid: arr})}
+    geom3d = _uav_geometry(uav_root, row_dict, cache_obj)
+    xyz, faces = from_geometry(geom3d)
+    _save_simple_npz_atomic(Path(cache_p), xyz, faces, meshing_fp)
+
+
+def _seed_fold_from_donor(
+    donor_dir: Path,
+    out_dir: Path,
+    f_key: str,
+    *,
+    expected_fp: dict[str, object],
+    compute_vjp: bool,
+    wanted_names: set[str],
+    num_workers: int,
+) -> set[str]:
+    """Hard-link verified donor fold_k shards into shards/fold_k_w0/ for zero-recompute expansion."""
+    donor_dir = Path(donor_dir)
+    target_dir = Path(out_dir) / "shards" / f_key
+    w0_dir = Path(out_dir) / "shards" / f"{f_key}_w0"
+    if target_dir.is_dir() and (target_dir / "completed_cases.json").is_file():
+        return set()
+    if w0_dir.is_dir() and (w0_dir / "completed_cases.json").is_file():
+        saved_w0 = json.loads((w0_dir / "completed_cases.json").read_text(encoding="utf-8"))
+        return set(str(k) for k in saved_w0.get("completed", []))
+    donor_fold = donor_dir / "shards" / f_key
+    donor_idx_path = donor_fold / "completed_cases.json"
+    if not donor_idx_path.is_file():
+        return set()
+    if int(num_workers) < 2:
+        raise RuntimeError("--seed-from incremental expansion requires --workers >= 2")
+
+    saved = json.loads(donor_idx_path.read_text(encoding="utf-8"))
+    if saved.get("fingerprint") != expected_fp["fingerprint"]:
+        raise RuntimeError(
+            f"Donor fingerprint mismatch for {donor_fold}: donor={saved.get('fingerprint')!r} "
+            f"vs expected={expected_fp['fingerprint']!r}"
+        )
+    if bool(compute_vjp) and not bool(saved.get("compute_vjp", False)):
+        raise RuntimeError(f"Donor {donor_fold} lacks compute_vjp=True required by this run")
+    donor_shards = _verify_existing_shards(donor_fold, saved)
+    donor_done = set(str(k) for k in saved.get("completed", []))
+    extra = donor_done - wanted_names
+    if extra:
+        raise RuntimeError(
+            f"Donor {donor_fold} has {len(extra)} cases not in new fold plan (e.g. {sorted(extra)[:5]})"
+        )
+
+    w0_dir.mkdir(parents=True, exist_ok=True)
+    for sh in donor_shards:
+        src = donor_fold / str(sh["file"])
+        dst = w0_dir / str(sh["file"])
+        if not dst.exists():
+            try:
+                os.link(src, dst)
+            except OSError:
+                shutil.copy2(src, dst)
+    idx_out = {
+        "schema": saved.get("schema", PRECOMPUTE_SCHEMA),
+        "fingerprint": saved["fingerprint"],
+        "config": saved["config"],
+        "compute_vjp": bool(saved.get("compute_vjp", False)),
+        "completed": sorted(donor_done),
+        "case_signatures": {str(k): str(v) for k, v in (saved.get("case_signatures") or {}).items()},
+        "shards": donor_shards,
+    }
+    tmp_idx = w0_dir / "completed_cases.json.tmp"
+    tmp_idx.write_text(json.dumps(idx_out, indent=2), encoding="utf-8")
+    os.replace(tmp_idx, w0_dir / "completed_cases.json")
+    print(
+        f"[track1_cv5:{f_key}] Seeded {len(donor_done)} verified cases ({len(donor_shards)} shards) "
+        f"from {donor_fold} -> {w0_dir}",
+        flush=True,
+    )
+    return donor_done
 
 
 def _dd_warm_worker(task) -> tuple[str, str, str | None]:
@@ -775,6 +987,73 @@ def _build_fold_specs(
                         })
                         print(f"[track1_cv5:{f_key}] WARN mesh failed mf_vortexnet/{o_sp}/{g_name}: {err}", flush=True)
 
+    # 5. UAV-AID (3-section wings, CL/CD supervised, isolated subprocess warming with 90s timeout per wing)
+    uav_root = data_root / "uav_aid"
+    uav_polars = uav_root / "uav_aid_1000_wing_polars.csv"
+    uav_airfoils = uav_root / "uav_aid_1000_wing_airfoils.csv"
+    if "uav_aid" in wanted_datasets and uav_polars.is_file() and uav_airfoils.is_file():
+        uav_cache = dataset_mesh_cache_dir(data_root, "uav_aid", meshing_fp=meshing_fp)[0]
+        uav_rows: list[dict[str, str]] = []
+        with uav_polars.open(newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                cn = f"uav_{int(r['Wing_ID'])}_a{r['AoA']}"
+                if cn in wanted_names:
+                    uav_rows.append(r)
+        uav_warm_tasks: list[tuple[str, str, int, dict[str, str], str, float]] = []
+        seen_uav: set[int] = set()
+        for r in uav_rows:
+            wid = int(r["Wing_ID"])
+            gn = f"uav_{wid}"
+            cp = uav_cache / f"{gn}.npz"
+            if prepare_meshes and wid not in seen_uav:
+                seen_uav.add(wid)
+                if not _cache_simple_npz_valid(cp, meshing_fp):
+                    uav_warm_tasks.append((str(cp), str(uav_root), wid, r, str(meshing_fp), 90.0))
+            cm_raw = r.get("Cm_0", "")
+            try:
+                cm_val = float(cm_raw) if cm_raw not in ("", None) else 0.0
+                if not np.isfinite(cm_val):
+                    cm_val = 0.0
+            except ValueError:
+                cm_val = 0.0
+            specs.append(
+                AeroCaseSpec(
+                    dataset="uav_aid",
+                    split=f_key,
+                    case_name=f"uav_{wid}_a{r['AoA']}",
+                    geom_name=gn,
+                    alpha_deg=float(r["AoA"]),
+                    mach=float(r["Ma"]),
+                    reynolds=float(r["Re"]),
+                    ref_area=float(r["FullPlanformSurface"]),
+                    ref_chord=float(r["MAC"]),
+                    ref_point=(0.0, 0.0, 0.0),
+                    symmetry=True,
+                    loads_rans=(float(r["CL"]), float(r["CD"]), cm_val),
+                    integral_mask=(True, True, False),
+                    mesh_loader=simple_loaders.setdefault(cp, lambda p=cp: _load_simple_npz_mesh(p)),
+                    extra_meta={
+                        "geom_entity": gn,
+                        "orig_split": "raw",
+                        "orig_case_name": f"uav_{wid}_a{r['AoA']}",
+                        "scheme": "Fluent_SST",
+                        "uav_class": str(r.get("UAVClass", "")),
+                    },
+                )
+            )
+        if prepare_meshes and uav_warm_tasks:
+            print(f"[track1_cv5:{f_key}] Warming {len(uav_warm_tasks)} UAV-AID half-meshes (workers={mesh_workers}, timeout=90s/wing) ...", flush=True)
+            with ThreadPoolExecutor(max_workers=max(1, int(mesh_workers))) as pool:
+                for g_name, o_sp, err in pool.map(_warm_uav_one_subprocess, uav_warm_tasks):
+                    if err is not None:
+                        fold_failures.append({
+                            "dataset": "uav_aid",
+                            "geom_name": g_name,
+                            "orig_split": o_sp,
+                            "error": err,
+                        })
+                        print(f"[track1_cv5:{f_key}] WARN mesh failed uav_aid/{o_sp}/{g_name}: {err}", flush=True)
+
     # Persist or load per-fold raw-mesh defect exclusions so parent & worker subprocesses match identically.
     if prepare_meshes:
         _save_fold_mesh_failures(out_dir, f_key, fold_failures)
@@ -929,9 +1208,10 @@ def _write_unified_manifest(
         "fold_plan_path": str(out_dir / "fold_plan.json"),
     }
     m_path = out_dir / "unified_cv5_manifest.json"
-    tmp = m_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    os.replace(tmp, m_path)
+    with _metadata_file_lock(out_dir, "unified_manifest"):
+        tmp = m_path.with_name(f"{m_path.name}.{os.getpid()}.{uuid4().hex[:8]}.tmp")
+        tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        os.replace(tmp, m_path)
     print(f"[track1_cv5] Wrote manifest -> {m_path} (populated_folds={manifest['populated_folds']}, total_cases={total_clean})", flush=True)
     return m_path
 
@@ -954,12 +1234,18 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--overwrite-plan", action="store_true")
     parser.add_argument("--plan-only", action="store_true", help="Freeze all source folds without launching DPanel")
+    parser.add_argument("--seed-from", type=Path, default=None, help="Optional donor precompute dir to hard-link verified fold_k shards from")
     parser.add_argument("--num-threads", type=int, default=2)
     # Internal subprocess worker flags
     parser.add_argument("--worker-fold", type=int, default=-1)
     parser.add_argument("--worker-rank", type=int, default=-1)
     parser.add_argument("--num-workers", type=int, default=1)
+    parser.add_argument("--warm-uav-one", nargs=5, default=None, metavar=("CACHE_NPZ", "UAV_ROOT", "WING_ID", "MESH_FP", "ROW_JSON"))
     args = parser.parse_args()
+
+    if args.warm_uav_one is not None:
+        _run_warm_uav_one(*args.warm_uav_one)
+        return
 
     if args.num_threads > 0:
         torch.set_num_threads(int(args.num_threads))
@@ -972,11 +1258,26 @@ def main() -> None:
             args.data_root, args.out, plan, int(args.worker_fold),
             mesh_workers=args.mesh_workers, prepare_meshes=False,
         )
+        # If fold_k_w0 was seeded from a donor directory, pin all already-seeded geometries to rank 0
+        # (which skips them in <1s) and balance only unseeded geometries across all workers.
+        w0_idx_path = args.out / "shards" / f"fold_{args.worker_fold}_w0" / "completed_cases.json"
+        seeded_geoms: set[tuple[str, str]] = set()
+        if w0_idx_path.is_file():
+            w0_saved = json.loads(w0_idx_path.read_text(encoding="utf-8"))
+            w0_done = set(str(k) for k in w0_saved.get("completed", []))
+            seeded_geoms = {(s.dataset, s.geom_name) for s in specs if s.case_name in w0_done}
         uniq_g = sorted({(s.dataset, s.geom_name) for s in specs})
-        my_g = {g for i, g in enumerate(uniq_g) if i % int(args.num_workers) == int(args.worker_rank)}
+        unseeded_g = [g for g in uniq_g if g not in seeded_geoms]
+        my_g = {g for i, g in enumerate(unseeded_g) if i % int(args.num_workers) == int(args.worker_rank)}
+        if int(args.worker_rank) == 0 and seeded_geoms:
+            my_g |= seeded_geoms
         my_specs = [s for s in specs if (s.dataset, s.geom_name) in my_g]
         split_name = f"fold_{args.worker_fold}_w{args.worker_rank}"
-        print(f"[track1_cv5:{split_name}] Starting {len(my_specs)} cases across {len(my_g)} geoms on device={args.device}", flush=True)
+        print(
+            f"[track1_cv5:{split_name}] Starting {len(my_specs)} cases across {len(my_g)} geoms "
+            f"(seeded_pinned={len(seeded_geoms) if int(args.worker_rank) == 0 else 0}, unseeded_total={len(unseeded_g)}) on device={args.device}",
+            flush=True,
+        )
         precompute_cases(
             my_specs,
             args.out,
@@ -1012,10 +1313,35 @@ def main() -> None:
         f_key = f"fold_{f_idx}"
         print(f"\n[track1_cv5] === Building {f_key} (wake_mode={args.wake_mode}, compute_vjp={args.compute_vjp}, workers={args.workers}) ===", flush=True)
         published = published_worker_summary(args.out, f_key) is not None
+        # Carry forward donor mesh_failures for f_key before warming meshes so known unmeshable STLs are skipped.
+        donor_mf_rows: list[dict[str, str]] = []
+        if args.seed_from is not None and not published:
+            donor_mf_rows = _read_mesh_failures(args.seed_from).get(f_key, [])
+            if donor_mf_rows:
+                cur_mf = _read_mesh_failures(args.out).get(f_key, [])
+                seen_mf = {(str(r.get("dataset")), str(r.get("geom_name"))) for r in cur_mf}
+                merged_mf = list(cur_mf)
+                for r in donor_mf_rows:
+                    if (str(r.get("dataset")), str(r.get("geom_name"))) not in seen_mf:
+                        merged_mf.append(r)
+                        seen_mf.add((str(r.get("dataset")), str(r.get("geom_name"))))
+                _save_fold_mesh_failures(args.out, f_key, merged_mf)
         specs, ds_cfg = _build_fold_specs(
             args.data_root, args.out, plan, int(f_idx),
             mesh_workers=args.mesh_workers, prepare_meshes=not published,
         )
+        # Preserve donor mesh_failures merged with any newly discovered failures in f_key.
+        if donor_mf_rows and not published:
+            cur_mf = _read_mesh_failures(args.out).get(f_key, [])
+            seen_mf = {(str(r.get("dataset")), str(r.get("geom_name"))) for r in cur_mf}
+            merged_mf = list(cur_mf)
+            for r in donor_mf_rows:
+                if (str(r.get("dataset")), str(r.get("geom_name"))) not in seen_mf:
+                    merged_mf.append(r)
+                    seen_mf.add((str(r.get("dataset")), str(r.get("geom_name"))))
+            _save_fold_mesh_failures(args.out, f_key, merged_mf)
+            bad_donor = {(str(r["dataset"]), str(r["geom_name"])) for r in donor_mf_rows}
+            specs = [s for s in specs if (s.dataset, s.geom_name) not in bad_donor]
 
         # A previously published parallel fold is a completed attempt, even
         # when some cases failed. Preserve its denominator and never re-solve it silently.
@@ -1030,6 +1356,16 @@ def main() -> None:
             continue
 
         workers = min(max(1, int(args.workers)), len({(s.dataset, s.geom_name) for s in specs}))
+        if args.seed_from is not None and not published:
+            _seed_fold_from_donor(
+                args.seed_from,
+                args.out,
+                f_key,
+                expected_fp=precompute_config_fingerprint(ds_cfg, wake_mode=args.wake_mode),
+                compute_vjp=bool(args.compute_vjp),
+                wanted_names={s.case_name for s in specs},
+                num_workers=workers,
+            )
         shards = args.out / "shards"
         # An interrupted serial split remains serial. Parallel shards are already
         # partitioned by worker count, so changing that count mid-run is unsafe.
