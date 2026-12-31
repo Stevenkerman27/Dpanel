@@ -28,7 +28,7 @@ from .features import (
     local_isentropic_mach,
     saturate_panel_cp,
 )
-from .guards import MahalanobisTrustMonitor, shock_onset_guard
+from .guards import DEFAULT_SHOCK_MACH_THRESHOLD, MahalanobisTrustMonitor, shock_onset_guard
 from .sensors import integrate_surface_loads, project_tangential
 
 
@@ -806,7 +806,7 @@ class DirectAeroNet(SurfaceOperatorTrunk):
         use_local_k3: bool = True,
         edge_width: int | None = 24,
         include_normal_dot: bool = True,
-        shock_threshold: float = 0.95,
+        shock_threshold: float = DEFAULT_SHOCK_MACH_THRESHOLD,
         feature_version: str = "v5",
     ) -> None:
         slice_list = [slices] * layers if isinstance(slices, int) else list(slices)

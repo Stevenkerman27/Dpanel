@@ -1095,7 +1095,7 @@ def _preview_blendednet(
         for sp, clist in cases_by_split.items():
             for c in clist:
                 by_case[c.case_name] = (sp, c)
-                if c.mach < 0.78 and c.cd > 0.0:
+                if c.cd > 0.0:
                     by_geom.setdefault((sp, c.geom_name), []).append(c)
         st.preview_cache[ck] = (dat_sig, (by_geom, by_case))
 
@@ -1306,22 +1306,22 @@ def _preview_optiwing3d(
     state: _SamplerState | None = None,
     include_wake: bool = True,
 ) -> dict:
-    from tools.neural.external_adapters import optiwing3d_geometry, _optiwing3d_tap_arrays, _stable_bytes_hash16
+    from panel.neural.guards import DEFAULT_SHOCK_MACH_THRESHOLD
+    from tools.neural.external_adapters import optiwing3d_geometry, optiwing3d_split_npz_path, _optiwing3d_tap_arrays, _stable_bytes_hash16
 
     st = state if state is not None else _DEFAULT_STATE
     rcfg = load_rans_mesh_smoothing_config()
-    ow_dir = data_root / "optiwing3d" / "dpanel_ready"
-    split_files = (("train", "train_subsonic_m070.npz"), ("val", "validation_subsonic_m070.npz"), ("test", "test_subsonic_m070.npz"))
-    ow_sig = tuple((sp, _file_sig(ow_dir / fn)) for sp, fn in split_files if (ow_dir / fn).is_file())
-    ck = f"ow3d:{ow_dir.resolve()}"
+    ow_root = data_root / "optiwing3d"
+    split_files = tuple((sp, optiwing3d_split_npz_path(ow_root, sp)) for sp in ("train", "val", "test"))
+    ow_sig = tuple((sp, _file_sig(p)) for sp, p in split_files if p.is_file())
+    ck = f"ow3d:{(ow_root / 'dpanel_ready').resolve()}"
     hit = st.preview_cache.get(ck)
     if hit is not None and hit[0] == ow_sig:
         loaded, entries = hit[1]
     else:
         loaded = {}
         entries = []
-        for sp, fn in split_files:
-            p = ow_dir / fn
+        for sp, p in split_files:
             if not p.is_file():
                 continue
             npz = np.load(p, allow_pickle=True)
@@ -1331,7 +1331,7 @@ def _preview_optiwing3d(
             )}
             loaded[sp] = d
             for i in range(len(d["case_num"])):
-                if float(d["max_local_mach"][i]) >= 0.95:
+                if float(d["max_local_mach"][i]) >= DEFAULT_SHOCK_MACH_THRESHOLD:
                     continue
                 cn_i = int(d["case_num"][i])
                 sn_i = int(d["slice_num"][i])

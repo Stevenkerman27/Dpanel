@@ -7,7 +7,7 @@ pipeline hard-depends on unfinished CFD runs.
 Applies 6 physical sanity gates per completed snapshot:
   1. Cauchy convergence (asymptotic CL & CD stopping criteria satisfied)
   2. Wall y+ resolution (mean(y+) <= 3.0)
-  3. Subsonic flow validity (q0.995(M_loc) < 0.95)
+  3. Subsonic flow validity (q0.995(M_loc) < 0.98)
   4. Wet-wall force re-integration vs reported CL/CD/CM_y within 2%
   5. Skin-friction tangency (Cf . n ~ 0)
   6. Dual-P1 / quadrature load-preserving projection onto <geom_id>_dpanel_half.npz
@@ -34,6 +34,7 @@ REPO_ROOT = SA_DIR.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from panel.neural.guards import DEFAULT_SHOCK_MACH_THRESHOLD  # noqa: E402
 from panel.neural.sensors import (  # noqa: E402
     compute_surface_loads_np,
     project_surface_rans_to_panel,
@@ -48,7 +49,7 @@ MIN_MEAN_YPLUS = 0.0
 MAX_MEAN_YPLUS = 2.0
 MAX_BUFFER_YPLUS_AREA_FRAC = 0.05
 MAX_VOLUME_CELLS = 3_000_000
-MAX_Q995_MACH = 0.95
+MAX_Q995_MACH = DEFAULT_SHOCK_MACH_THRESHOLD
 MAX_LOAD_REL_ERR = 0.02
 MAX_CF_NORMAL_RMS = 5.0e-4
 MAX_CF_NORMAL_REL_RMS = 0.05

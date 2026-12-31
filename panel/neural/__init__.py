@@ -67,6 +67,7 @@ from .features import (
     surface_gradient_k3,
 )
 from .guards import (
+    DEFAULT_SHOCK_MACH_THRESHOLD,
     CalibratedRiskMonitor,
     MahalanobisTrustMonitor,
     build_risk_summary,
@@ -96,6 +97,7 @@ from .sensors import (
 )
 
 __all__ = [
+    "DEFAULT_SHOCK_MACH_THRESHOLD",
     "AdjointSolverConfig",
     "AphynityAugmentedLagrangian",
     "AphynityCorrectionNet",

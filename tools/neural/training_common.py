@@ -428,7 +428,7 @@ def _check_geometry_entity_isolation(
 def filter_records_by_domain(
     records: list[dict],
     *,
-    require_shock_free_max095: bool = False,
+    require_shock_free_max098: bool = False,
     max_mach: float | None = None,
     alpha_range: tuple[float, float] | None = None,
 ) -> tuple[list[dict], dict[str, int]]:
@@ -438,12 +438,21 @@ def filter_records_by_domain(
     dropped_mach = 0
     dropped_alpha = 0
     for r in records:
-        if require_shock_free_max095:
+        if require_shock_free_max098:
+            from panel.neural.guards import DEFAULT_SHOCK_MACH_THRESHOLD
+
             meta = r.get("meta") if isinstance(r.get("meta"), dict) else {}
-            sf = meta.get("shock_free_max095")
+            sf = meta.get("shock_free_max098")
             if sf is False:
                 dropped_shock += 1
                 continue
+            if sf is None:
+                m_loc_val = meta.get("max_local_mach")
+                if m_loc_val is None:
+                    m_loc_val = meta.get("rans_q99_mach")
+                if m_loc_val is not None and float(m_loc_val) >= DEFAULT_SHOCK_MACH_THRESHOLD:
+                    dropped_shock += 1
+                    continue
         if max_mach is not None and float(r["mach"]) > float(max_mach) + 1e-9:
             dropped_mach += 1
             continue
@@ -456,7 +465,7 @@ def filter_records_by_domain(
     return kept, {
         "input": len(records),
         "kept": len(kept),
-        "dropped_shock_max095": dropped_shock,
+        "dropped_shock_max098": dropped_shock,
         "dropped_mach": dropped_mach,
         "dropped_alpha": dropped_alpha,
     }
@@ -509,7 +518,7 @@ def load_multi_dataset_records(
 
     Manifest JSON format:
     ``{"datasets": [{"name": "blendednet", "precomputed_dir": "...", "split_file": "...",
-                     "val_split": "val", "val_fraction": 0.12, "require_shock_free_max095": false}, ...]}``
+                     "val_split": "val", "val_fraction": 0.12, "require_shock_free_max098": false}, ...]}``
     """
     spec = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
     entries = list(spec.get("datasets", []))
@@ -527,7 +536,7 @@ def load_multi_dataset_records(
         pre_dir = Path(entry["precomputed_dir"])
         pre_root = pre_dir / "shards"
         ds_req_rans = bool(entry.get("require_rans", require_rans))
-        ds_sf = bool(entry.get("require_shock_free_max095", False))
+        ds_sf = bool(entry.get("require_shock_free_max098", False))
         ds_max_m = entry.get("max_mach")
         ds_ar = tuple(entry["alpha_range"]) if entry.get("alpha_range") else None
         ds_max = int(entry.get("max_cases", max_cases_per_dataset))
@@ -540,7 +549,7 @@ def load_multi_dataset_records(
             require_manifest=require_manifest,
         )
         tr_raw, tr_flt = filter_records_by_domain(
-            tr_raw, require_shock_free_max095=ds_sf, max_mach=ds_max_m, alpha_range=ds_ar
+            tr_raw, require_shock_free_max098=ds_sf, max_mach=ds_max_m, alpha_range=ds_ar
         )
         if ds_max > 0:
             tr_raw = tr_raw[:ds_max]
@@ -564,7 +573,7 @@ def load_multi_dataset_records(
                 require_manifest=require_manifest,
             )
             va_raw, va_flt = filter_records_by_domain(
-                va_raw, require_shock_free_max095=ds_sf, max_mach=ds_max_m, alpha_range=ds_ar
+                va_raw, require_shock_free_max098=ds_sf, max_mach=ds_max_m, alpha_range=ds_ar
             )
             if ds_max > 0:
                 va_raw = va_raw[:ds_max]
@@ -591,7 +600,7 @@ def load_multi_dataset_records(
                 require_manifest=require_manifest,
             )
             ds_te, te_flt = filter_records_by_domain(
-                te_raw, require_shock_free_max095=ds_sf, max_mach=ds_max_m, alpha_range=ds_ar
+                te_raw, require_shock_free_max098=ds_sf, max_mach=ds_max_m, alpha_range=ds_ar
             )
 
         train_recs.extend(ds_tr)
@@ -609,7 +618,7 @@ def load_multi_dataset_records(
         fp_payload[name] = {
             "train_fp": tr_st.get("dataset_fingerprint"),
             "val_fp": va_st.get("dataset_fingerprint"),
-            "require_shock_free_max095": ds_sf,
+            "require_shock_free_max098": ds_sf,
             "max_mach": ds_max_m,
             "alpha_range": ds_ar,
         }

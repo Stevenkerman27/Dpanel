@@ -225,7 +225,7 @@ def _pick_candidates(data_root: Path, seed: int, counts: dict[str, int]) -> list
                 continue
             mac = float((folder / "mac.txt").read_text())
             mach, _ = cocoa._flow(float(r["velocity_magnitude_ms"]), float(r["altitude_m"]), mac)
-            if abs(alpha) <= 8.0 and mach <= 0.75:
+            if abs(alpha) <= 8.0:
                 by_g[gid].append(dict(r, _mach=mach, _alpha=alpha))
         named = [g for g in NAMED_COCOA if g in by_g]
         rem = sorted(g for g in by_g if g not in named)
@@ -245,7 +245,7 @@ def _pick_candidates(data_root: Path, seed: int, counts: dict[str, int]) -> list
             if not (bn_ext / sp / "case_data.dat").is_file():
                 continue
             for c in load_blendednet_cases(bn_ext, sp, only_existing_vtk=True):
-                if abs(c.alpha_deg) <= 8.0 and c.mach <= 0.75 and c.cd > 0.0:
+                if abs(c.alpha_deg) <= 8.0 and c.cd > 0.0:
                     by_g_bn[c.geom_name].append(c)
         g_list = sorted(by_g_bn)
         rng.shuffle(g_list)
@@ -255,21 +255,21 @@ def _pick_candidates(data_root: Path, seed: int, counts: dict[str, int]) -> list
             picks.append(("blendednet", gn, str(c_pick.case_name)))
 
     # 3. OptiWing3D
-    ow_dir = data_root / "optiwing3d" / "dpanel_ready"
-    if counts.get("optiwing3d", 0) > 0 and ow_dir.is_dir():
-        from tools.neural.external_adapters import _stable_bytes_hash16
+    ow_root = data_root / "optiwing3d"
+    if counts.get("optiwing3d", 0) > 0 and (ow_root / "dpanel_ready").is_dir():
+        from panel.neural.guards import DEFAULT_SHOCK_MACH_THRESHOLD
+        from tools.neural.external_adapters import optiwing3d_split_npz_path, _stable_bytes_hash16
         by_g_ow: dict[str, list[tuple[float, str]]] = defaultdict(list)
-        for sp, fn in (("train", "train_subsonic_m070.npz"), ("val", "validation_subsonic_m070.npz"), ("test", "test_subsonic_m070.npz")):
-            p = ow_dir / fn
+        for sp in ("train", "val", "test"):
+            p = optiwing3d_split_npz_path(ow_root, sp)
             if not p.is_file():
                 continue
             npz = np.load(p, allow_pickle=True)
             for i in range(len(npz["case_num"])):
-                if float(npz["max_local_mach"][i]) >= 0.95:
+                if float(npz["max_local_mach"][i]) >= DEFAULT_SHOCK_MACH_THRESHOLD:
                     continue
                 alpha = float(npz["alpha_deg"][i])
-                mach = float(npz["mach"][i])
-                if abs(alpha) > 8.0 or mach > 0.75:
+                if abs(alpha) > 8.0:
                     continue
                 cn_i = int(npz["case_num"][i])
                 sn_i = int(npz["slice_num"][i])
@@ -296,7 +296,7 @@ def _pick_candidates(data_root: Path, seed: int, counts: dict[str, int]) -> list
                     continue
                 alpha = float(r["alpha_deg"])
                 mach = float(r["mach"])
-                if abs(alpha) <= 15.0 and mach <= 0.75:
+                if abs(alpha) <= 15.0:
                     gn = f"dd_{r['geom_name']}"
                     cn = f"dd_{canon_sp}_{r['case_name']}"
                     by_g_dd[gn].append((alpha, cn))
@@ -320,7 +320,7 @@ def _pick_candidates(data_root: Path, seed: int, counts: dict[str, int]) -> list
                 alphas = np.asarray(d["alpha_deg"], dtype=np.float64)
                 machs = np.asarray(d["mach"], dtype=np.float64)
                 for i in range(len(alphas)):
-                    if abs(float(alphas[i])) <= 10.0 and float(machs[i]) <= 0.75:
+                    if abs(float(alphas[i])) <= 10.0:
                         by_g_m[f"mfv_{gid}"].append((float(alphas[i]), f"mfv_{sp}_{gid}_c{i}"))
         g_list = sorted(by_g_m)
         rng.shuffle(g_list)

@@ -40,7 +40,7 @@ from uuid import uuid4
 import numpy as np
 import torch
 
-from panel.neural import load_dpanel_solver_config, load_rans_mesh_smoothing_config
+from panel.neural import DEFAULT_SHOCK_MACH_THRESHOLD, load_dpanel_solver_config, load_rans_mesh_smoothing_config
 from tools.neural.blendednet_io import (
     export_blendednet_loft_meshes,
     load_blendednet_cases,
@@ -57,6 +57,7 @@ from tools.neural.external_adapters import (
     build_optiwing3d_specs,
     double_delta_mesh_fingerprint,
     double_delta_unique_rows,
+    optiwing3d_split_npz_path,
 )
 from tools.neural.precompute_engine import (
     PRECOMPUTE_SCHEMA,
@@ -269,7 +270,10 @@ def _collect_all_catalog_entries(
         for sp in DATASET_RAW_SPLITS["optiwing3d"]:
             specs, _ = build_optiwing3d_specs(ow_root, sp)
             for s in specs:
-                if ("optiwing3d", f"{sp}:{s.case_name}") in quarantine:
+                if (
+                    ("optiwing3d", f"{sp}:{s.case_name}") in quarantine
+                    or float((s.extra_meta or {}).get("max_local_mach", 0.0)) >= DEFAULT_SHOCK_MACH_THRESHOLD
+                ):
                     excluded_by_ds["optiwing3d"] += 1
                     continue
                 g_ent = str((s.extra_meta or {}).get("geom_entity", s.geom_name))
@@ -345,7 +349,7 @@ def _collect_all_catalog_entries(
                 except (KeyError, ValueError):
                     excluded_by_ds["uav_aid"] += 1
                     continue
-                if not (0.0 <= ma <= 0.70 and re_v > 0.0 and np.isfinite([ma, re_v, aoa_v, cl_v, cd_v]).all()):
+                if not (0.0 <= ma < DEFAULT_SHOCK_MACH_THRESHOLD and re_v > 0.0 and np.isfinite([ma, re_v, aoa_v, cl_v, cd_v]).all()):
                     excluded_by_ds["uav_aid"] += 1
                     continue
                 cn = f"uav_{wid}_a{r['AoA']}"
@@ -403,13 +407,24 @@ def build_or_load_fold_plan(
         "path": str(cocoanet_audit.resolve()), "sha256": file_sha256(cocoanet_audit),
         "catalog_sha256": file_sha256(data_root / "cocoanet" / "dataset_samples.csv"),
     }
+    ow_manifest_path = data_root / "optiwing3d" / "dpanel_ready" / "manifest.json"
+    ow_manifest_sha = file_sha256(ow_manifest_path) if ow_manifest_path.is_file() else None
+    q_path = data_root / "unified_rans_v1" / "quarantine_manifest.json"
+    q_sha = file_sha256(q_path) if q_path.is_file() else None
     if plan_path.is_file() and not overwrite:
         saved = json.loads(plan_path.read_text(encoding="utf-8"))
-        if (saved.get("schema") != FOLD_PLAN_SCHEMA or saved.get("seed") != seed or saved.get("n_folds") != n_folds
-                or saved.get("sa_sources", []) != sources or saved.get("wake_mode", "fixed") != wake_mode
-                or saved.get("cocoanet_audit") != cocoa
-                or saved.get("selection", dict(datasets=[], max_geometries_per_fold=0)) != selection):
-            raise ValueError("Source or wake mode changed; use a separate output directory")
+        if (
+            saved.get("schema") != FOLD_PLAN_SCHEMA
+            or saved.get("seed") != seed
+            or saved.get("n_folds") != n_folds
+            or saved.get("sa_sources", []) != sources
+            or saved.get("wake_mode", "fixed") != wake_mode
+            or saved.get("cocoanet_audit") != cocoa
+            or saved.get("optiwing3d_manifest_sha256") != ow_manifest_sha
+            or saved.get("quarantine_sha256") != q_sha
+            or saved.get("selection", dict(datasets=[], max_geometries_per_fold=0)) != selection
+        ):
+            raise ValueError("Source, OptiWing3D manifest, quarantine manifest, or wake mode changed; use a separate output directory")
         return saved
 
     quarantine = _load_quarantine_keys(data_root)
@@ -421,6 +436,9 @@ def build_or_load_fold_plan(
         hashes = {}
         for row in read_cocoanet_catalog(root):
             name, geom = case_name(row), f"cocoa_{row['case_id']}"
+            if ("cocoanet", name) in quarantine or ("cocoanet", f"raw:{name}") in quarantine:
+                excluded_by_ds["cocoanet"] = excluded_by_ds.get("cocoanet", 0) + 1
+                continue
             if geom not in hashes:
                 stl = root / f"case_{row['case_id']}" / f"design_{row['case_id']}.stl"
                 hashes[geom] = file_sha256(stl) if stl.is_file() else f"missing:{geom}"
@@ -504,6 +522,8 @@ def build_or_load_fold_plan(
         "sa_sources": sources,
         "sa_admission": sa_admission,
         "cocoanet_audit": cocoa,
+        "optiwing3d_manifest_sha256": ow_manifest_sha,
+        "quarantine_sha256": q_sha,
         "selection": selection,
         "wake_mode": wake_mode,
         "seed": int(seed),
@@ -905,7 +925,7 @@ def _build_fold_specs(
             file_sp = "validation" if sp == "val" else sp
             ow_arrays = None
             if prepare_meshes:
-                ow_npz = np.load(ow_root / "dpanel_ready" / f"{file_sp}_subsonic_m070.npz", allow_pickle=True)
+                ow_npz = np.load(optiwing3d_split_npz_path(ow_root, sp), allow_pickle=True)
                 ow_arrays = (
                     np.asarray(ow_npz["coords"], dtype=np.float32),
                     np.asarray(ow_npz["span_stations"], dtype=np.float32),

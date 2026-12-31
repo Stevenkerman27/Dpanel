@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 import csv
 from functools import partial
 import json
@@ -10,6 +11,8 @@ from pathlib import Path
 
 import numpy as np
 
+from panel.compressibility import GAMMA_AIR, static_pressure_ratio
+from panel.neural import DEFAULT_SHOCK_MACH_THRESHOLD
 from panel.universal_mesher import mesh_exposed_skin
 from tools.neural.audit_cocoanet import _half_stl, _read_vtp, _stl_vertices, stl_meta_cached
 from tools.neural.mesh_cache import (
@@ -43,7 +46,31 @@ def _flow(speed, altitude, chord):
     return speed / np.sqrt(1.4 * 287.05287 * t), rho * speed * chord / mu
 
 
-def _load_wall(path, lower, upper):
+def _wall_local_mach_stats(cp: np.ndarray, areas: np.ndarray, mach: float) -> dict[str, float]:
+    """Area-weighted local isentropic Mach summary on a surface wall."""
+    m = float(mach)
+    if m <= 1e-4 or len(cp) == 0:
+        return {"rans_supersonic_area_frac": 0.0, "rans_q99_mach": 0.0, "rans_q995_mach": 0.0, "rans_max_mach": 0.0}
+    m2 = m * m
+    gm1 = GAMMA_AIR - 1.0
+    p_ratio = np.maximum(static_pressure_ratio(cp, m), 1e-6)
+    m_loc = np.sqrt(np.maximum((2.0 / gm1) * ((1.0 + 0.5 * gm1 * m2) * (p_ratio ** (-gm1 / GAMMA_AIR)) - 1.0), 0.0))
+    w = np.asarray(areas, dtype=np.float64)
+    w_sum = max(float(w.sum()), 1e-30)
+    sup_frac = float(w[m_loc >= 1.0].sum() / w_sum)
+    order = np.argsort(m_loc)
+    cdf = np.cumsum(w[order]) / w_sum
+    q99 = float(m_loc[order[min(int(np.searchsorted(cdf, 0.99)), len(m_loc) - 1)]])
+    q995 = float(m_loc[order[min(int(np.searchsorted(cdf, 0.995)), len(m_loc) - 1)]])
+    return {
+        "rans_supersonic_area_frac": sup_frac,
+        "rans_q99_mach": q99,
+        "rans_q995_mach": q995,
+        "rans_max_mach": float(m_loc.max()),
+    }
+
+
+def _load_wall(path, lower, upper, *, mach: float | None = None):
     xyz, faces, cp, cf = _read_vtp(path)
     if (faces.min() < 0 or faces.max() >= len(xyz) or len(cp) != len(xyz)
             or len(cf) != len(xyz) or not np.isfinite(xyz).all()
@@ -63,9 +90,77 @@ def _load_wall(path, lower, upper):
     length = np.linalg.norm(cross, axis=1)
     if not (length > 0).all():
         raise ValueError("Degenerate COCOANet wall triangle")
+    face_areas = 0.5 * length
+    face_cp = cp[faces].mean(1)
+    if mach is not None:
+        ms = _wall_local_mach_stats(face_cp, face_areas, float(mach))
+        if ms["rans_supersonic_area_frac"] >= 0.01 or ms["rans_q99_mach"] >= DEFAULT_SHOCK_MACH_THRESHOLD:
+            raise ValueError(
+                f"COCOANet transonic shock detected: q99={ms['rans_q99_mach']:.4f}, "
+                f"sup_area={ms['rans_supersonic_area_frac']:.4f}"
+            )
     return dict(points=xyz, faces=faces, cp=cp, cf=cf, face_centers=tri.mean(1),
-                face_normals=cross / length[:, None], face_areas=0.5*length,
-                face_cp=cp[faces].mean(1), face_cf=cf[faces].mean(1))
+                face_normals=cross / length[:, None], face_areas=face_areas,
+                face_cp=face_cp, face_cf=cf[faces].mean(1))
+
+
+def _scan_one_cocoa_wall(job: tuple[str, str, str, float, float, float]) -> dict | None:
+    vtp_path_s, cn, gn, mach, re_val, alpha = job
+    try:
+        xyz, faces, cp, _ = _read_vtp(Path(vtp_path_s))
+        if faces.min() < 0 or faces.max() >= len(xyz) or len(cp) != len(xyz) or not np.isfinite(cp).all():
+            return {"dataset": "cocoanet", "case_name": f"raw:{cn}", "geom_name": gn, "orig_split": "raw",
+                    "alpha_deg": alpha, "mach": mach, "reynolds": re_val, "scheme": "SU2",
+                    "reasons": ["thermodynamic_violation"], "panel_L1_valid": False, "audit": {"finite_ok": False}}
+        tri = xyz[faces]
+        areas = 0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+        fcp = cp[faces].mean(1)
+        ms = _wall_local_mach_stats(fcp, areas, mach)
+        if ms["rans_supersonic_area_frac"] >= 0.01 or ms["rans_q99_mach"] >= DEFAULT_SHOCK_MACH_THRESHOLD:
+            return {"dataset": "cocoanet", "case_name": f"raw:{cn}", "geom_name": gn, "orig_split": "raw",
+                    "alpha_deg": alpha, "mach": mach, "reynolds": re_val, "scheme": "SU2",
+                    "reasons": ["transonic_shock_out_of_domain"], "panel_L1_valid": False, "audit": ms}
+        return None
+    except Exception as exc:
+        return {"dataset": "cocoanet", "case_name": f"raw:{cn}", "geom_name": gn, "orig_split": "raw",
+                "alpha_deg": alpha, "mach": mach, "reynolds": re_val, "scheme": "SU2",
+                "reasons": ["thermodynamic_violation"], "panel_L1_valid": False, "audit": {"error": repr(exc)}}
+
+
+def scan_cocoanet_transonic(data_root: Path, audit_path: Path | None = None, *, workers: int = 16) -> tuple[list[dict], int]:
+    """Scan all COCOANet native .vtp walls for local Mach >= DEFAULT_SHOCK_MACH_THRESHOLD shocks."""
+    cocoa_root = Path(data_root) / "cocoanet"
+    if audit_path is None:
+        audit_path = cocoa_root / "cocoanet_full.jsonl"
+    if not (cocoa_root / "dataset_samples.csv").is_file() or not audit_path.is_file():
+        return [], 0
+    audits: dict[tuple[str, str], dict] = {}
+    with audit_path.open(encoding="utf-8") as f:
+        for line in f:
+            r = json.loads(line)
+            if "error" not in r:
+                audits[(str(r["case_id"]), str(r["run_id"]))] = r
+    jobs: list[tuple[str, str, str, float, float, float]] = []
+    for row in read_cocoanet_catalog(cocoa_root):
+        if float(row["beta_deg"]) != 0.0:
+            continue
+        cid, rid = str(row["case_id"]), str(row["run_id"])
+        aud = audits.get((cid, rid))
+        if aud is None:
+            continue
+        mac = float(aud["raw_mac"])
+        mach, re_val = _flow(float(row["velocity_magnitude_ms"]), float(row["altitude_m"]), mac)
+        rel = Path(aud["path"])
+        vtp = cocoa_root / rel.parents[3].name / rel.parents[2].name / rel.parents[1].name / "surfaces" / "surface_farfield_body.vtp"
+        jobs.append((str(vtp), case_name(row), f"cocoa_{cid}", float(mach), float(re_val), float(row["alpha_deg"])))
+    if not jobs:
+        return [], 0
+    if workers <= 1:
+        hits = [r for r in (_scan_one_cocoa_wall(j) for j in jobs) if r is not None]
+    else:
+        with ProcessPoolExecutor(max_workers=int(workers)) as pool:
+            hits = [r for r in pool.map(_scan_one_cocoa_wall, jobs, chunksize=16) if r is not None]
+    return hits, len(jobs)
 
 
 def _mesh_job(job):
@@ -135,7 +230,7 @@ def build_cocoanet_specs(root, audit_path, names, fold, meshing_fp, *, pool=None
                 alpha = float(row["alpha_deg"])
                 altitude = float(row["altitude_m"])
                 mach, re = _flow(float(row["velocity_magnitude_ms"]), altitude, mac)
-                if float(row["beta_deg"]) != 0 or not (0 <= mach <= 0.7):
+                if float(row["beta_deg"]) != 0 or not (0.0 <= mach < DEFAULT_SHOCK_MACH_THRESHOLD):
                     raise ValueError("Not a symmetric subsonic training case")
                 rel = Path(audit["path"])
                 if (rel.parents[3].name != folder.name or
@@ -154,7 +249,7 @@ def build_cocoanet_specs(root, audit_path, names, fold, meshing_fp, *, pool=None
                     dataset="cocoanet", split=fold, case_name=name, geom_name=geom_name,
                     alpha_deg=alpha, mach=float(mach), reynolds=float(re), alt_kft=altitude / 304.8,
                     ref_area=s_ref, ref_chord=mac, ref_point=(0.0, 0.0, 0.0), loads_rans=labels,
-                    mesh_loader=mesh_loader, surface_loader=partial(_load_wall, wall, lower, upper),
+                    mesh_loader=mesh_loader, surface_loader=partial(_load_wall, wall, lower, upper, mach=float(mach)),
                     surface_content_hash=f"{stat.st_size}:{stat.st_mtime_ns}",
                     extra_meta=dict(geom_entity=geom_name, raw_run=run, moment_origin="stl_origin_m",
                                     rans_load_source="native_positive_wall_integrated", flow_source="catalog_speed_altitude_isa",

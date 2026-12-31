@@ -37,7 +37,7 @@ v5 的五个出口通道是 1+3+1。原生环量、远场诱导阻力和三载�
 
 | 维度 | v1 边界 | 预留扩展 |
 |---|---|---|
-| **流动状态** | 亚声速无激波可压缩（$M_\infty \in [0, 0.7]$，在线监控局部 $\max M_{\text{loc}} < 0.95$）、全 $Re$ 范围黏性摩阻、失速前至失速后（$\alpha \in [-10^\circ, 20^\circ]$） | 跨声速弱激波与激波-边界层干扰不在本阶段范围 |
+| **流动状态** | 无激波亚声速可压缩（不设来流 $M_\infty$ 硬上限，统一以局部 $M_{\text{loc}} < 0.98$ 判据筛选与护栏）、全 $Re$ 范围黏性摩阻、失速前至失速后（$\alpha \in [-10^\circ, 20^\circ]$） | 跨声速弱激波与激波-边界层干扰不在本阶段范围 |
 | **几何输入** | 统一正 y 外皮半模，切面开放，整机参考量和显式双侧换算 | 作动盘是流动条件，v5 与求解场同源；公开五库不含本机多翼 |
 | **物理介入层级** | **阶段 1 优先**：DPanel 固定尾迹（内置 3D Göthert）+ 解析平板 $\mathbf{C}_f^{\text{base}}$ + 外挂 APHYNITY 残差头 | 保留洁净面板出口契约，若多翼深失速外推不足再开启阶段 2 内嵌 Kirchhoff/蒸腾耦合 |
 | **速度参考指标** | 生成器高速模式批量前向 + 全几何反传吞吐参考 `GRASS-plane` `B-no-token` Transolver（仅作参考，不设硬性门禁） | 精确模式走真 DPanel + $F_a$，面向单机伴随优化、外环审计与论文验证 |
@@ -68,7 +68,7 @@ flowchart LR
     FA --> SUM
 
     SUM --> VS["虚拟传感器观测层 H_k\nH_surf / H_tap / H_int"]
-    DER --> GUARD["在线护栏\nmax(M_loc)<0.95 + 马氏距离置信度"]
+    DER --> GUARD["在线护栏\nM_loc<0.98 + 马氏距离置信度"]
 ```
 
 ### 双模式的用途与待验证假设
@@ -116,7 +116,7 @@ $$
      $$
      M_{\text{loc},i} = \sqrt{\frac{2}{\gamma - 1}\left[\left(1 + \frac{\gamma}{2} M_\infty^2 C_{p,i}^{\text{panel}}\right)^{-\frac{\gamma-1}{\gamma}}\left(1 + \frac{\gamma-1}{2}M_\infty^2\right) - 1\right]_+}
      $$
-   - 既作为高亚声速非线性压缩强度的局部特征输入 $F_a$，也在推理端实时监测 $\max_i M_{\text{loc},i}$：一旦 $\ge 0.95$ 立即触发无激波域越界标记 `shock_onset_warning=True`。
+   - 既作为高亚声速非线性压缩强度的局部特征输入 $F_a$，也在推理端实时监测 $M_{\text{loc}}$：一旦 $\ge 0.98$ 立即触发无激波域越界标记 `shock_onset_warning=True`。
 4. **局部近似雷诺数 $Re_{x,i}$ 与零成本解析平板摩阻基线 $\mathbf{C}_{f,i}^{\text{base}}$**：
    - 沿来流方向 $\hat{\mathbf{u}}_\infty$ 计算每个面元距局部前缘驻点（或同展向区段最上游前缘）的光滑近似流向弧长 $s_i = \mathrm{softplus}((\mathbf{x}_i - \mathbf{x}_{\text{le},i})\cdot\hat{\mathbf{u}}_\infty) + s_{\min}$，得 $Re_{x,i} = Re_\infty (s_i / L_{\text{ref}})$（对数编码 $\log_{10} Re_{x,i}$ 入网）；
    - 构造物理无偏的平板湍流摩阻基线（Prandtl–Schlichting 近似，方向与无黏表面切向速度对齐）：
@@ -225,7 +225,7 @@ $$
 | 数据源 | 角色 | 过滤与预处理规则 | 激活传感器 | 预计规模 |
 |---|---|---|---|---|
 | **BlendedNet**（Harvard Dataverse `10.7910/DVN/VJT9EP`） | **主力训练集 + 验证/测试集**（BWB 亚声速 $M\in[0.05,0.5]$、含失速 $\alpha\in[-10^\circ, 20^\circ]$、宽 $Re$） | 按 **几何 ID 严格划分** train/val/test（80/10/10，同构型不同迎角绝不跨 split）；从 OpenVSP/STEP 生成 DPanel `screen`/`design` 闭表面网格，面积守恒投影 RANS $(C_p, \mathbf{C}_f)$ | `surface` ($C_p + \mathbf{C}_f$) + `integral` ($C_L, C_D, C_{M,y}$) | 999 构型 / ~8,830 例（~55 GB） |
-| **SHIFT-Wing 亚声速切片**（Hugging Face `luminary-shift/WING`） | **高亚声速常规翼身补充**（补齐 $M\in[0.5, 0.65]$ 与常规机翼-机身拓扑） | 仅保留 $M_\infty \le 0.68$ 且 RANS 表面 $\max M_{\text{loc}} < 0.95$ 的**严格无激波**样本；按构型家族划分 split | `surface` ($C_p$) + `integral` ($C_L, C_D$) | 视切片筛出 ~1,000–3,000 例 |
+| **SHIFT-Wing 亚声速切片**（Hugging Face `luminary-shift/WING`） | **高亚声速常规翼身补充**（补齐 $M\in[0.5, 0.65]$ 与常规机翼-机身拓扑） | 仅保留 RANS 表面局部 $M_{\text{loc}} < 0.98$ 的**无激波**样本；按构型家族划分 split | `surface` ($C_p$) + `integral` ($C_L, C_D$) | 视切片筛出 ~1,000–3,000 例 |
 | **经典风洞极曲线与稀疏测压点**（TU Delft PROWIM 洁净翼、NASA 3D 翼风洞） | **虚拟传感器异构融合验证 + 外部零样本基准** | 统一换算至标准风轴与无量纲系数；独立留出一部分作纯测试，另一部分用于验证混合少样本微调 | `taps` + `integral`（仅 $C_L, C_D[, C_M]$） | 数十至数百工况点 |
 | **DPanel 免费合成库**（仅训练 $\hat{F}_p$，零 RANS） | **面板快代理 $\hat{F}_p$ 预训练与跨构型覆盖** | BlendedNet + SHIFT-Wing 几何 + DPanel 6 设计构型 + `GRASS-plane` 1–3 翼 CST 放样闭表面，扫 $M\in[0, 0.7], \alpha\in[-10^\circ, 20^\circ]$，并采样成对微小几何微扰用于梯度/VJP 监督 | 4 通道面板出口 $(C_p^{\text{panel}}, \mathbf{u}_e)$ + 几何方向导数 | 20,000–50,000 例（.58 双 PRO 6000 可离线批算） |
 
@@ -253,7 +253,7 @@ $$
    - **高速模式**：$\mathbf{X} \to \hat{F}_p \to \text{派生层} \to F_a \to \text{积分}$ 全程光滑可微 PyTorch 图，单次 `autograd` 完成全部面元与 CST 参数梯度反传；
    - **$\hat{F}_p$ 梯度保真监督**：在 $\hat{F}_p$ 训练损失中加入**成对几何微扰差分损失**（类似 `GRASS-plane` 的 `L_pair`）与随机方向 VJP 匹配，直接约束 $\partial \hat{F}_p/\partial \mathbf{X} \approx \partial F_p^{\text{exact}}/\partial \mathbf{X}$。
 2. **生成器防“代理投机”三道护栏**：
-   - **激波越界拦截**：实时输出 `max_local_mach`，若 $\ge 0.95$ 标记不可信（生成器可将其接入软惩罚约束，阻止优化器逃逸到无激波模型失效的跨声速区）；
+   - **激波越界拦截**：实时输出 `max_local_mach` / `q_local_mach`，若 $\ge 0.98$ 标记不可信（生成器可将其接入软惩罚约束，阻止优化器逃逸到无激波模型失效的跨声速区）；
    - **马氏距离置信度（OOD 监控）**：在 $F_a$ 标准化无量纲物理特征空间（及潜空间）拟合训练集均值与正则化协方差逆 $\Sigma^{-1}$，推理零额外反向成本地输出逐样本马氏距离置信分数 $d_M(\mathbf{x})$；
    - **交替外环真物理审计**：借鉴 `GRASS-plane` 交替训练闭环，每轮从生成器高风险/Pareto 候选抽样，切回**精确模式（$F_p^{\text{exact}} + F_a$）**核验载荷与梯度偏差，并仅微调 $\hat{F}_p$ 消除几何分布偏移（不破坏 $F_a$ 的 APHYNITY 标定）。
 
@@ -329,7 +329,7 @@ test/
 |---|---|---|---|---|
 | **Module 1：DPanel 固定尾迹 + 3D Göthert（$F_p^{\text{exact}}$）** | 求解未变形固定尾迹上的三维线性亚声速势流偏微分方程 $(1-M_\infty^2)\phi_{xx}+\phi_{yy}+\phi_{zz}=0$（`Re` 无关，$M_\infty\in[0,0.7]$） | 正 `y` 半模网格 $\mathbf{X}$ + $(\alpha, M_\infty)$ → 5 通道 `PanelOutlet(cp, u_e_tan, phi)` （`gamma_te` 由面心势差估计） + 3-RHS 冻结尾迹精确 VJP | 全局 3D 椭圆厚度/弯度/迎角耦合、有限展弦比 Helmbold 线性可压缩放大（`M=0.50–0.70` 上较 `M=0` 降误差 `16.7%`）、固定尾迹几何梯度 | 非线性可压缩效应（Kármán–Tsien、驻点 $C_{p,0}(M)\neq 1/\beta^2$、真空极限、激波）、自由尾迹卷起/偏折、边界层黏性/摩阻/分离失速 |
 | **Module 2：`PanelSurrogateNet`（$\hat{F}_p$）** | 纯 `Re` 无关的 Module 1 高速可微替代器（`SurfaceOperatorTrunk` + `K=3`） | **方案 A（`gothert_wrapper=True`）**：`12` 几何特征 + `sin(alpha_g)`（共 13 维，无 `Mach` 主干特征）→ 纯 $M=0$ 不可压缩 Laplace 核 + 精确可微 3D Göthert 仿射拉伸 $(x, \beta y, \beta z)$ 与 $1/\beta^2$ 回拉 → 5 通道 `(cp, u_e_tan, phi)` + 派生后缘势差 + Sobolev VJP | 无黏势流场与冻结尾迹导数高速拟合（严禁读取 RANS 标签或 $Re$），零 `fold_0` 分片重算，彻底消除 `Mach` 与几何数据集的混淆 | 不替代 RANS、不接触 $Re$；不加经验正驻点钳位 `cp_stag_cap` 补丁 |
-| **Module 3：解析派生与物理基线层** | 零参数 $C^\infty$ 可微物理算子（Exact/Fast 100% 共用） | `SurfaceGeometry` + `PanelOutlet` + $(\alpha, M_\infty, Re_\infty)$ → `cp_base`、`cf_base(Re_s)`、`M_loc`、`phys[0..12]` | 负压真空饱和（`M=0.20–0.35` 单靠饱和降误差 `38.0%`）、Prandtl–Schlichting 平板湍流摩阻基线、局部等熵马赫数与 `q0.995 < 0.95` 激波护栏、上游尾迹因果量（`phi`、`w_wake_cross_n`、`du_wake_deflect_n`、`div_s1`） | **已发现边界**：当前 `cp_stag_cap=2.5` 未将线性 Göthert 正驻点过冲（`1/β²=1.41`）钳回精确等熵驻点 $C_{p,0}(M_\infty)$（`1.07`），待用户拍板是否收紧为物理 $C_{p,0}(M_\infty)$ |
+| **Module 3：解析派生与物理基线层** | 零参数 $C^\infty$ 可微物理算子（Exact/Fast 100% 共用） | `SurfaceGeometry` + `PanelOutlet` + $(\alpha, M_\infty, Re_\infty)$ → `cp_base`、`cf_base(Re_s)`、`M_loc`、`phys[0..12]` | 负压真空饱和（`M=0.20–0.35` 单靠饱和降误差 `38.0%`）、Prandtl–Schlichting 平板湍流摩阻基线、局部等熵马赫数与 `q0.995 < 0.98` 激波护栏、上游尾迹因果量（`phi`、`w_wake_cross_n`、`du_wake_deflect_n`、`div_s1`） | **已发现边界**：当前 `cp_stag_cap=2.5` 未将线性 Göthert 正驻点过冲（`1/β²=1.41`）钳回精确等熵驻点 $C_{p,0}(M_\infty)$（`1.07`），待用户拍板是否收紧为物理 $C_{p,0}(M_\infty)$ |
 | **Module 4：`AphynityCorrectionNet`（$F_a$）** | 最小分片光滑 $H^1$ 范数的残差修正头 | `(12 geom, 13 phys, 3 cond)` → 仅预测 $(\Delta C_p, \Delta\mathbf{C}_f) = \text{RANS} - \text{Module 1/3 基线}$ | **局部非线性可压缩**（修正 Göthert $1/\beta^2$ 驻点过冲、超临界吸力 Kármán–Tsien 放大 `psi_sonic`、Van Driest 可压缩摩阻与 $M$ 相关分离）、黏性边界层与失速分离、固定→自由尾迹效应差 | 不重复学习 3D 势流线性主解（仅在 `M_∞` 双入口中负责非线性残差，与 Module 1/2 职责正交） |
 
 **为什么 $M_\infty$ 同时出现在 Module 1/2 与 Module 4？**

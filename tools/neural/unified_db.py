@@ -36,6 +36,7 @@ import torch
 
 from panel.compressibility import GAMMA_AIR, static_pressure_ratio
 from panel.neural import (
+    DEFAULT_SHOCK_MACH_THRESHOLD,
     compute_surface_loads_np,
     face_neighbors_k3,
     load_dpanel_solver_config,
@@ -396,9 +397,12 @@ def classify_rans_defects(
     # Unified subsonic shock-free filter evaluated strictly on RANS pressure labels.
     is_transonic = False
     if dataset == "optiwing3d" and meta is not None:
-        if float(meta.get("max_local_mach", 0.0)) >= 0.95 or float(meta.get("q995_local_mach", 0.0)) >= 0.95:
+        if float(meta.get("max_local_mach", 0.0)) >= DEFAULT_SHOCK_MACH_THRESHOLD:
             is_transonic = True
-    if float(audit.get("rans_supersonic_area_frac", 0.0)) >= 0.01 or float(audit.get("rans_q99_mach", 0.0)) >= 0.98:
+    if (
+        float(audit.get("rans_supersonic_area_frac", 0.0)) >= 0.01
+        or float(audit.get("rans_q99_mach", 0.0)) >= DEFAULT_SHOCK_MACH_THRESHOLD
+    ):
         is_transonic = True
     if is_transonic:
         reasons.append("transonic_shock_out_of_domain")
@@ -983,7 +987,7 @@ def build_unified_rans_db(
         _, _, areas = mesh_face_geometry_np(rec["xyz"].numpy(), rec["faces"].numpy())
         m_panel = local_mach_np(rec["cp_panel"].numpy(), float(rec["mach"]))
         panel_q995_m = weighted_quantile_np(m_panel, areas, 0.995)
-        panel_spike = bool(panel_q995_m >= 0.95)
+        panel_spike = bool(panel_q995_m >= DEFAULT_SHOCK_MACH_THRESHOLD)
         if panel_spike:
             stats_by_ds[ds]["panel_inviscid_spike_count"] = int(stats_by_ds[ds]["panel_inviscid_spike_count"]) + 1
         if is_transonic:
@@ -1239,6 +1243,92 @@ def build_unified_rans_db(
     return sanity_report
 
 
+def refresh_quarantine_manifest(
+    data_root: Path,
+    out_dir: Path,
+    *,
+    workers: int = 16,
+) -> dict[str, object]:
+    """Reproducibly refresh OptiWing3D & COCOANet quarantine rows against DEFAULT_SHOCK_MACH_THRESHOLD."""
+    from tools.neural.cocoanet_io import scan_cocoanet_transonic
+    from tools.neural.external_adapters import build_optiwing3d_specs
+
+    root = Path(data_root)
+    q_path = Path(out_dir) / "quarantine_manifest.json"
+    prev_records: list[dict] = []
+    if q_path.is_file():
+        prev_doc = json.loads(q_path.read_text(encoding="utf-8"))
+        prev_records = [
+            r for r in prev_doc.get("records", ())
+            if str(r.get("dataset", "")) not in ("optiwing3d", "cocoanet")
+        ]
+
+    # Rebuild OptiWing3D quarantine rows strictly from *_all_mach.npz via classify_rans_defects.
+    ow_root = root / "optiwing3d"
+    ow_q: list[dict] = []
+    if (ow_root / "dpanel_ready" / "manifest.json").is_file():
+        for sp in ("train", "val", "test"):
+            specs, _ = build_optiwing3d_specs(ow_root, sp)
+            for s in specs:
+                meta = dict(s.extra_meta or {})
+                loads = tuple(float(v) for v in (s.loads_rans or (0.0, 0.0, 0.0)))
+                reasons, _ = classify_rans_defects(
+                    dataset="optiwing3d",
+                    loads_rans=loads,
+                    audit={"finite_ok": bool(np.isfinite(loads).all())},
+                    scheme="ADflow",
+                    meta=meta,
+                )
+                if reasons:
+                    ow_q.append({
+                        "dataset": "optiwing3d",
+                        "case_name": f"{sp}:{s.case_name}",
+                        "geom_name": s.geom_name,
+                        "orig_split": sp,
+                        "alpha_deg": float(s.alpha_deg),
+                        "mach": float(s.mach),
+                        "reynolds": float(s.reynolds),
+                        "scheme": "ADflow",
+                        "reasons": reasons,
+                        "panel_L1_valid": False,
+                        "loads_rans": list(loads),
+                        "audit": {
+                            "max_local_mach": float(meta.get("max_local_mach", 0.0)),
+                            "q995_local_mach": float(meta.get("q995_local_mach", 0.0)),
+                        },
+                    })
+
+    # Scan all COCOANet native .vtp walls for local Mach >= DEFAULT_SHOCK_MACH_THRESHOLD shocks.
+    cocoa_q, cocoa_scanned = scan_cocoanet_transonic(root, workers=workers)
+
+    merged = prev_records + ow_q + cocoa_q
+    doc = {
+        "schema": UNIFIED_SCHEMA,
+        "local_mach_threshold": float(DEFAULT_SHOCK_MACH_THRESHOLD),
+        "count": len(merged),
+        "records": merged,
+    }
+    q_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = q_path.with_name(f"{q_path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    os.replace(tmp, q_path)
+
+    from collections import Counter
+    by_ds = dict(sorted(Counter(str(r.get("dataset", "?")) for r in merged).items()))
+    summary = {
+        "quarantine_path": str(q_path),
+        "local_mach_threshold": float(DEFAULT_SHOCK_MACH_THRESHOLD),
+        "preserved_records": len(prev_records),
+        "optiwing3d_quarantined": len(ow_q),
+        "cocoanet_scanned": cocoa_scanned,
+        "cocoanet_quarantined": len(cocoa_q),
+        "total_quarantined": len(merged),
+        "by_dataset": by_ds,
+    }
+    print(json.dumps(summary, indent=2), flush=True)
+    return summary
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build raw-verified unified 5-fold RANS database.")
     parser.add_argument("--data-root", type=str, default="/mnt/sda/zyx/Dpanel/data")
@@ -1253,7 +1343,11 @@ def main() -> None:
     parser.add_argument("--precomputed-subdir", type=str, default="precomputed_v3", help="Dataset precomputed subdir (default precomputed_v3; no fallback)")
     parser.add_argument("--strict-abort-pct", type=float, default=3.0)
     parser.add_argument("--force-exclude-high-defect", action="store_true")
+    parser.add_argument("--refresh-quarantine", action="store_true", help="Refresh OptiWing3D & COCOANet entries in quarantine_manifest.json only")
     args = parser.parse_args()
+    if args.refresh_quarantine:
+        refresh_quarantine_manifest(Path(args.data_root), Path(args.out), workers=args.workers)
+        return
     build_unified_rans_db(
         Path(args.data_root),
         Path(args.out),

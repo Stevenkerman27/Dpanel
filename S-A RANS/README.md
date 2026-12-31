@@ -25,7 +25,7 @@ Historical plan: two-stage Conditional MaxPro conditioned on **synthetic margina
 
 - **10 multi-component families**: `canard_layout` (3), `three_surface_layout` (3), `conventional_wing_prop` (2), `conventional_center_prop` (2), `t_tail_layout` (2), `v_tail_layout` (2), `strut_braced_multi_prop` (3), `box_joined_wing` (3), `twin_boom_bridge` (3), `twin_fuselage` (2).
 - **Void coverage**: `25/25` multi-component (`I_wake > 0.09`), `25/25` `AR > 5` (`5.19..14.23`, median `8.52`), `48` cases at $M \ge 0.50$ (`24` at $\alpha < 2^\circ$), `52` cases at $\log_{10} Re \le 6.25$.
-- **Honest limit**: `B03` (`M=0.502, α=4.5°`) has predicted `q0.98(M_loc) = 0.912` (still below the `0.95` shock gate); sharp-LE nose triangles (`<0.5%` area) can spike inviscid `q0.995` (e.g. `D01` `1.539`), re-checked by actual RANS `q0.995(M_loc) < 0.95` at ingestion.
+- **Honest limit**: `B03` (`M=0.502, α=4.5°`) has predicted `q0.98(M_loc) = 0.912` (still below the `0.98` shock gate); sharp-LE nose triangles (`<0.5%` area) can spike inviscid `q0.995` (e.g. `D01` `1.539`), re-checked by actual RANS `q0.995(M_loc) < 0.98` at ingestion.
 
 ## Legacy `D01` Wall-Resolved `y+ = 1.0` exports (`979,458` Cells, `17` Layers, `10°` Wake Spread)
 
@@ -49,7 +49,7 @@ Final-window recheck rejects 0° and 5.5° despite the old pre-averaging flags. 
 - `plot_fold0_rans_audit.py` — renders S-A RANS vs DPanel Fixed-Wake polar & surface field comparisons.
 - `macros/RunSaRansCase.java` — STAR-CCM+ `2602` macro supporting `--mesh-only` (audit JSON + `_meshed.sim` + 4× 1600×1000 PNG views) and `--use-meshed-sim` multi-AoA warm-start solving with per-face `WallYplus` export.
 - `run_starccm_batch.py` — resumable batch launcher (`--mesh-only`, `--use-meshed-sim`, `--mode by-geometry|per-case`, `--geoms`, `--fold`, `--shard i/N`, `--np 14`).
-- `ingest_to_dpanel.py` — 6 physical sanity gates (`converged_l1`, `mean(y+) <= 2.0` & `area_frac(3 <= y+ <= 30) <= 5%`, `volume_cell_count <= 3,000,000`, `q0.995(M_loc) < 0.95`, 2% wet-wall force re-integration, `Cf · n ~ 0`, load-preserving projection).
+- `ingest_to_dpanel.py` — 6 physical sanity gates (`converged_l1`, `mean(y+) <= 2.0` & `area_frac(3 <= y+ <= 30) <= 5%`, `volume_cell_count <= 3,000,000`, `q0.995(M_loc) < 0.98`, 2% wet-wall force re-integration, `Cf · n ~ 0`, load-preserving projection).
 
 ## 新批次入口
 

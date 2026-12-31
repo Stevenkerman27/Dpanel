@@ -124,9 +124,13 @@ def test_defect_classifier_flags_all_five_categories():
         audit={"finite_ok": True, "cf_blow_area_frac": 0.02},
     )
     assert "thermodynamic_violation" in r
-    # Transonic OOD (OptiWing3D metadata)
+    # Transonic OOD (OptiWing3D metadata): local Mach >= 0.98 fails; < 0.98 passes even at high freestream Mach
+    r_ok, trans_ok = classify_rans_defects(
+        dataset="optiwing3d", loads_rans=(0.5, 0.03, 0.0), audit={}, meta={"max_local_mach": 0.97, "q995_local_mach": 0.96},
+    )
+    assert "transonic_shock_out_of_domain" not in r_ok and not trans_ok
     r, trans = classify_rans_defects(
-        dataset="optiwing3d", loads_rans=(0.5, 0.03, 0.0), audit={}, meta={"max_local_mach": 1.05, "q995_local_mach": 0.91},
+        dataset="optiwing3d", loads_rans=(0.5, 0.03, 0.0), audit={}, meta={"max_local_mach": 0.985, "q995_local_mach": 0.91},
     )
     assert "transonic_shock_out_of_domain" in r and trans
 

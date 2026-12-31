@@ -308,8 +308,8 @@ def test_virtual_sensor_suite_heterogeneous_batch_and_guards():
     assert torch.isfinite(cf_hat.grad).all() and float(cf_hat.grad.abs().sum()) > 0.0
 
     # Shock-onset guard & Mahalanobis monitor checks.
-    m_loc = torch.tensor([[0.65, 0.72, 0.80], [0.50, 0.97, 0.60]], dtype=torch.float64)
-    g = shock_onset_guard(m_loc, threshold=0.95)
+    m_loc = torch.tensor([[0.65, 0.72, 0.97], [0.50, 0.985, 0.60]], dtype=torch.float64)
+    g = shock_onset_guard(m_loc)
     assert not bool(g["shock_onset_warning"][0]) and bool(g["shock_onset_warning"][1])
     assert float(g["shock_penalty"][1]) > float(g["shock_penalty"][0])
 

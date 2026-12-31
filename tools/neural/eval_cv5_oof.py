@@ -14,6 +14,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from panel.neural import (
+    DEFAULT_SHOCK_MACH_THRESHOLD,
     AphynityCorrectionNet,
     DirectAeroNet,
     HybridAeroModel,
@@ -192,7 +193,7 @@ def _eval_shock_guard_on_records(
             oo = g["ood_warning"].to(torch.bool).cpu() if bool(g.get("trust_monitor_calibrated", False)) else torch.zeros_like(sh)
             rk = g["risk_warning"].to(torch.bool).cpu() if bool(g.get("risk_monitor_calibrated", False)) else torch.zeros_like(sh)
             cb = g["combined_guard_warning"].to(torch.bool).cpu() if "combined_guard_warning" in g else (sh | oo | rk)
-            sh_leg = shock_onset_guard(out["derived"].m_loc, b["geom"].valid, threshold=0.95)["shock_onset_warning"].to(torch.bool).cpu()
+            sh_leg = shock_onset_guard(out["derived"].m_loc, b["geom"].valid, threshold=DEFAULT_SHOCK_MACH_THRESHOLD)["shock_onset_warning"].to(torch.bool).cpu()
         else:
             out = mod(b["geom"], b["alpha_deg"], b["mach"], b["reynolds"])
             g = out["guards"]
@@ -202,7 +203,7 @@ def _eval_shock_guard_on_records(
             cb = g["combined_guard_warning"].to(torch.bool).cpu() if "combined_guard_warning" in g else (sh | oo)
             sh_leg = shock_onset_guard(
                 build_derived_features(b["geom"], b["outlet"], b["alpha_deg"], b["mach"], b["reynolds"], feature_version=str(getattr(mod, "feature_version", "v5"))).m_loc,
-                b["geom"].valid, threshold=0.95,
+                b["geom"].valid, threshold=DEFAULT_SHOCK_MACH_THRESHOLD,
             )["shock_onset_warning"].to(torch.bool).cpu()
         n_tot += int(sh.numel())
         n_shock += int(sh.sum().item())

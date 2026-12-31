@@ -20,6 +20,7 @@ from .features import (
     local_isentropic_mach,
 )
 from .guards import (
+    DEFAULT_SHOCK_MACH_THRESHOLD,
     CalibratedRiskMonitor,
     MahalanobisTrustMonitor,
     build_risk_summary,
@@ -219,7 +220,7 @@ class HybridAeroModel(nn.Module):
         fast_trust_monitor: MahalanobisTrustMonitor | None = None,
         risk_monitor: CalibratedRiskMonitor | None = None,
         fast_risk_monitor: CalibratedRiskMonitor | None = None,
-        shock_threshold: float = 0.95,
+        shock_threshold: float = DEFAULT_SHOCK_MACH_THRESHOLD,
     ) -> None:
         super().__init__()
         self.correction_head = correction_head

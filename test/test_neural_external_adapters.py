@@ -126,7 +126,7 @@ def test_case_content_signature_backward_compat_and_meta_sensitivity():
         reynolds=1e6,
         mesh_loader=base.mesh_loader,
         loads_rans=(0.4, 0.02, -0.05),
-        extra_meta={"max_local_mach": 0.88, "shock_free_max095": True},
+        extra_meta={"max_local_mach": 0.88, "shock_free_max098": True},
     )
     sig_meta = case_content_signature(with_meta, "abc123")
     assert sig_meta != sig_plain
@@ -179,14 +179,14 @@ def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path:
                 alpha_deg=4.0, mach=0.4, reynolds=2e6, ref_area=0.70, ref_chord=0.67,
                 loads_rans=(0.20, 0.025, 0.0), integral_mask=(True, True, False),
                 mesh_loader=lambda: (xyz1, f1), tap_loader=_tap_fn(0.6), tap_content_hash="h1",
-                extra_meta={"geom_entity": "ent_tr1", "max_local_mach": 0.72, "shock_free_max095": True},
+                extra_meta={"geom_entity": "ent_tr1", "max_local_mach": 0.72, "shock_free_max098": True},
             ),
             AeroCaseSpec(
                 dataset="ds_taps", split="train", case_name="t_tr_shock", geom_name="g_tr1",
                 alpha_deg=8.0, mach=0.68, reynolds=2e6, ref_area=0.70, ref_chord=0.67,
                 loads_rans=(0.45, 0.060, 0.0), integral_mask=(True, True, False),
                 mesh_loader=lambda: (xyz1, f1), tap_loader=_tap_fn(1.1), tap_content_hash="h2",
-                extra_meta={"geom_entity": "ent_tr1", "max_local_mach": 1.12, "shock_free_max095": False},
+                extra_meta={"geom_entity": "ent_tr1", "max_local_mach": 1.12, "shock_free_max098": False},
             ),
         ],
         ds1_dir, "train", dataset_config={"ds": "ds_taps"}, device="cpu", wake_mode="fixed",
@@ -198,7 +198,7 @@ def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path:
                 alpha_deg=4.0, mach=0.4, reynolds=2e6, ref_area=0.466, ref_chord=0.67,
                 loads_rans=(0.15, 0.022, 0.0), integral_mask=(True, True, False),
                 mesh_loader=lambda: (xyz2, f2), tap_loader=_tap_fn(0.5), tap_content_hash="h3",
-                extra_meta={"geom_entity": "ent_va1", "max_local_mach": 0.70, "shock_free_max095": True},
+                extra_meta={"geom_entity": "ent_va1", "max_local_mach": 0.70, "shock_free_max098": True},
             ),
         ],
         ds1_dir, "val", dataset_config={"ds": "ds_taps"}, device="cpu", wake_mode="fixed",
@@ -235,7 +235,7 @@ def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path:
         json.dumps(
             {
                 "datasets": [
-                    {"name": "ds_taps", "precomputed_dir": str(ds1_dir), "require_shock_free_max095": True},
+                    {"name": "ds_taps", "precomputed_dir": str(ds1_dir), "require_shock_free_max098": True},
                     {"name": "ds_int", "precomputed_dir": str(ds2_dir)},
                 ]
             }
@@ -246,7 +246,7 @@ def test_multi_dataset_precompute_filter_isolation_and_by_dataset_eval(tmp_path:
     loaded = load_multi_dataset_records(manifest_p, load_test=False)
     assert len(loaded["train_recs"]) == 2  # shock case filtered out!
     assert len(loaded["val_recs"]) == 2
-    assert loaded["load_stats"]["ds_taps"]["train_filter"]["dropped_shock_max095"] == 1
+    assert loaded["load_stats"]["ds_taps"]["train_filter"]["dropped_shock_max098"] == 1
     assert loaded["test_recs"] == []
 
     sampler = build_balanced_sampler(loaded["train_recs"], temperature=0.5, seed=0)
@@ -361,3 +361,41 @@ def test_mesh_quality_conditioning_delta_optiwing_and_bwb_helpers():
     assert q_dr["pct_ar_gt_15"] == 0.0, f"drooped tip pct_ar_gt_15={q_dr['pct_ar_gt_15']}"
     pm_dr = build_panel_mesh(x_dr, f_dr, ref_area=0.9, ref_chord=0.72, ref_point=(0.5, 0.0, 0.0), symmetry=True)
     assert len(pm_dr.groups) == 1
+
+
+def test_optiwing3d_all_mach_admits_high_freestream_subcritical(tmp_path: Path):
+    """Freestream M > 0.70 with local Mach < 0.98 is admitted; local Mach >= 0.98 is flagged."""
+    from tools.neural.external_adapters import build_optiwing3d_specs, optiwing3d_split_npz_path
+
+    ow_root = tmp_path / "optiwing3d"
+    ready = ow_root / "dpanel_ready"
+    ready.mkdir(parents=True)
+    (ready / "manifest.json").write_text(json.dumps({"schema": "dpanel_optiwing3d_ready_v2"}), encoding="utf-8")
+
+    # 2 synthetic rows: M_inf=0.74 with max_loc=0.96 (OK) and M_inf=0.68 with max_loc=0.985 (flagged)
+    coords = np.zeros((2, 9, 192, 2), dtype=np.float32)
+    cp = np.zeros((2, 9, 192), dtype=np.float32)
+    spans = np.tile(np.linspace(0.1, 2.2, 9, dtype=np.float32), (2, 1))
+    np.savez(
+        ready / "train_all_mach.npz",
+        coords=coords,
+        coef_pressure=cp,
+        span_stations=spans,
+        case_num=np.array([1, 2], dtype=np.int32),
+        slice_num=np.array([0, 0], dtype=np.int32),
+        initial=np.array([1, 1], dtype=np.int8),
+        final=np.array([0, 0], dtype=np.int8),
+        mach=np.array([0.74, 0.68], dtype=np.float32),
+        alpha_deg=np.array([2.0, 2.0], dtype=np.float32),
+        reynolds=np.array([3e6, 3e6], dtype=np.float32),
+        cl_val=np.array([0.4, 0.5], dtype=np.float32),
+        cd_val_raw=np.array([2.0, 2.5], dtype=np.float32),
+        max_local_mach=np.array([0.96, 0.985], dtype=np.float32),
+        q995_local_mach=np.array([0.94, 0.95], dtype=np.float32),
+    )
+    assert optiwing3d_split_npz_path(ow_root, "train").name == "train_all_mach.npz"
+    specs, _ = build_optiwing3d_specs(ow_root, "train")
+    assert len(specs) == 2
+    assert specs[0].mach == pytest.approx(0.74, abs=1e-5)
+    assert specs[0].extra_meta["shock_free_max098"] is True
+    assert specs[1].extra_meta["shock_free_max098"] is False

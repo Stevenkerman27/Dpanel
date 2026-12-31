@@ -1,7 +1,7 @@
 """Online trust-region and physics-domain guards for generator deployment.
 
 Implements:
-  1. ``shock_onset_guard``: monitors local isentropic ``max(M_loc) < 0.95`` so the
+  1. ``shock_onset_guard``: monitors local isentropic ``max(M_loc) < 0.98`` so the
      shock-free subsonic model flags/penalizes transonic excursions.
   2. ``MahalanobisTrustMonitor``: regularized Mahalanobis distance in dimensionless
      pooled physical feature space with zero-leakage group-OOB threshold calibration.
@@ -18,6 +18,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from .features import DerivedPanelFeatures, SurfaceGeometry, feature_dims
+
+DEFAULT_SHOCK_MACH_THRESHOLD = 0.98
 
 
 def _deterministic_group_buckets(
@@ -56,7 +58,7 @@ def shock_onset_guard(
     *,
     areas: torch.Tensor | None = None,
     area_quantile: float = 0.995,
-    threshold: float = 0.95,
+    threshold: float = DEFAULT_SHOCK_MACH_THRESHOLD,
     soft_margin: float = 0.02,
 ) -> dict[str, torch.Tensor]:
     """Check whether a surface flow approaches transonic shock onset.

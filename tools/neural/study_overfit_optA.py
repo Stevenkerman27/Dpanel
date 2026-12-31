@@ -1,10 +1,10 @@
 """160-case multi-dataset Option A Track 1 overfit cohort, DPanel-vs-RANS bias audit, and dual-model overfit check.
 
 Builds a deterministic, zero-cherry-picking 160-case cohort across all 7 external datasets:
-  - ``cocoanet``    : 100 cases (25 aircraft x 4 flight conditions spanning AoA & subsonic Mach <= 0.70)
+  - ``cocoanet``    : 100 cases (25 aircraft x 4 flight conditions spanning AoA & local Mach < 0.98)
   - ``blendednet``  :  10 cases (5 BWB geometries x 2 flight conditions)
   - ``double_delta``:  10 cases (5 cranked double-delta wings x 2 vortex-lift AoAs)
-  - ``optiwing3d``  :  10 cases (10 3D wings stratified across Mach [0.40, 0.70])
+  - ``optiwing3d``  :  10 cases (10 3D wings stratified across Mach, local Mach < 0.98)
   - ``mf_vortexnet``:  10 cases (5 slender delta planforms x 2 AoAs)
   - ``uav_aid``     :  10 cases (5 3-section UAV wings x 2 converged AoAs)
   - ``prowim``      :  10 cases (5 conventional + 5 tip_mounted wind-tunnel polars)
@@ -268,7 +268,11 @@ def plan_overfit_cohort(
             )
         except ValueError:
             continue
-        if not (0.0 <= mach <= 0.70 and re_val > 0.0):
+        from panel.neural import DEFAULT_SHOCK_MACH_THRESHOLD
+        cn_cand = _cocoa_case_name(row)
+        if ("cocoanet", cn_cand) in quarantine or ("cocoanet", f"raw:{cn_cand}") in quarantine:
+            continue
+        if not (0.0 <= mach < DEFAULT_SHOCK_MACH_THRESHOLD and re_val > 0.0):
             continue
         cocoa_by_geom[cid].append((float(row["alpha_deg"]), float(mach), row))
 
@@ -310,7 +314,7 @@ def plan_overfit_cohort(
         for c in load_blendednet_cases(bn_ext, sp, only_existing_vtk=True):
             if ("blendednet", f"{sp}:{c.case_name}") in quarantine:
                 continue
-            if not (0.0 <= float(c.mach) <= 0.70):
+            if not (float(c.mach) >= 0.0):
                 continue
             g_ent = f"bn_gp_{_params_sha16(gp_map[c.geom_name])}"
             bn_by_ent[g_ent].append((sp, c, g_ent))
@@ -343,7 +347,7 @@ def plan_overfit_cohort(
             spec_cn = f"dd_{sp}_{r['case_name']}"
             if ("double_delta", f"{sp}:{spec_cn}") in quarantine:
                 continue
-            if not (0.0 <= float(r["mach"]) <= 0.70):
+            if not (float(r["mach"]) >= 0.0):
                 continue
             dv = {str(k): float(v) for k, v in (r.get("design_vars") or {}).items()}
             ge = f"dd_dv_{_params_sha16(dv)}" if dv else f"dd_{r['geom_name']}"
@@ -367,7 +371,9 @@ def plan_overfit_cohort(
             })
     cohort_details["double_delta"] = {"eligible_geoms": len(elig_dd), "selected_cases": n_dd_g * 2}
 
-    # 4. OptiWing3D: 10 distinct wings stratified across Mach [0.40, 0.70]
+    # 4. OptiWing3D: 10 distinct wings stratified across Mach (local Mach < 0.98)
+    from panel.neural import DEFAULT_SHOCK_MACH_THRESHOLD as _SHOCK_M
+
     ow_root = data_root / "optiwing3d"
     ow_all: list[tuple[str, AeroCaseSpec, str]] = []
     for sp in DATASET_RAW_SPLITS["optiwing3d"]:
@@ -375,7 +381,7 @@ def plan_overfit_cohort(
         for s in specs_sp:
             if ("optiwing3d", f"{sp}:{s.case_name}") in quarantine:
                 continue
-            if 0.0 <= float(s.mach) <= 0.70:
+            if float((s.extra_meta or {}).get("max_local_mach", 0.0)) < _SHOCK_M:
                 ge = str((s.extra_meta or {}).get("geom_entity", s.geom_name))
                 ow_all.append((sp, s, ge))
     ow_all.sort(key=lambda x: (float(x[1].mach), float(x[1].alpha_deg), x[1].case_name))
@@ -413,7 +419,7 @@ def plan_overfit_cohort(
         for s in specs_sp:
             if ("mf_vortexnet", f"{sp}:{s.case_name}") in quarantine:
                 continue
-            if 0.0 <= float(s.mach) <= 0.70:
+            if float(s.mach) >= 0.0:
                 ge = str((s.extra_meta or {}).get("geom_entity", s.geom_name))
                 mv_by_ent[ge].append((sp, s))
     elig_mv = sorted(ge for ge, rows in mv_by_ent.items() if len(rows) >= 2)
@@ -460,7 +466,7 @@ def plan_overfit_cohort(
                 aoa_v = float(r["AoA"])
             except (KeyError, ValueError):
                 continue
-            if not (0.0 <= ma <= 0.70 and re_v > 0.0 and np.isfinite([cl_v, cd_v, cm_v, aoa_v]).all()):
+            if not (0.0 <= ma < _SHOCK_M and re_v > 0.0 and np.isfinite([cl_v, cd_v, cm_v, aoa_v]).all()):
                 continue
             uav_by_wid[wid].append(r)
     elig_uav = sorted(wid for wid, rows in uav_by_wid.items() if len(rows) >= 2)
@@ -687,7 +693,8 @@ def build_cohort_specs(
         file_sp = "validation" if sp == "val" else sp
         ow_arrays = None
         if prepare_meshes:
-            with np.load(ow_root / "dpanel_ready" / f"{file_sp}_subsonic_m070.npz", allow_pickle=True) as ow_npz:
+            from tools.neural.external_adapters import optiwing3d_split_npz_path
+            with np.load(optiwing3d_split_npz_path(ow_root, sp), allow_pickle=True) as ow_npz:
                 ow_arrays = (np.asarray(ow_npz["coords"], dtype=np.float32), np.asarray(ow_npz["span_stations"], dtype=np.float32))
         for s in kept:
             cp = ow_cache / f"{s.geom_name}.npz"

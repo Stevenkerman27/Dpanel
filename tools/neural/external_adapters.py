@@ -44,6 +44,7 @@ from panel.universal_mesher import (
     mesh_geometry_universal, surface_geometry_key,
 )
 from panel.neural import (
+    DEFAULT_SHOCK_MACH_THRESHOLD,
     load_rans_mesh_smoothing_config,
 )
 from panel.p1_lifting_g1 import _airfoil, _quad_flip_bd, make_wing
@@ -407,6 +408,187 @@ def _optiwing3d_tap_arrays(
     return np.vstack(pts_list), np.concatenate(side_list), np.concatenate(cp_list)
 
 
+def optiwing3d_split_npz_path(data_root: Path, split: str) -> Path:
+    """Resolve the all-Mach OptiWing3D NPZ for ``split`` (fail fast if not prepared)."""
+    file_split = "validation" if split == "val" else split
+    ready_dir = Path(data_root) / "dpanel_ready"
+    all_mach = ready_dir / f"{file_split}_all_mach.npz"
+    if all_mach.is_file():
+        return all_mach
+    raise FileNotFoundError(
+        f"Missing all-Mach OptiWing3D NPZ: {all_mach}. "
+        f"Run: python -m tools.neural.external_adapters --prepare-optiwing3d {data_root}"
+    )
+
+
+def _local_isentropic_mach_np(cp: np.ndarray, mach: float) -> np.ndarray:
+    from panel.compressibility import GAMMA_AIR, static_pressure_ratio
+
+    m = float(mach)
+    if m <= 1e-4:
+        return np.zeros_like(cp, dtype=np.float64)
+    m2 = m * m
+    gm1 = GAMMA_AIR - 1.0
+    pr = np.maximum(static_pressure_ratio(cp, m), 1e-6)
+    ml2 = (2.0 / gm1) * ((1.0 + 0.5 * gm1 * m2) * (pr ** (-gm1 / GAMMA_AIR)) - 1.0)
+    return np.sqrt(np.maximum(ml2, 0.0))
+
+
+def prepare_optiwing3d_ready(data_root: Path) -> dict[str, object]:
+    """Convert raw OptiWing3D Parquet splits into all-Mach NPZ files (no freestream M<=0.70 cutoff)."""
+    import pyarrow.parquet as pq
+
+    root = Path(data_root)
+    raw_dir = root / "data"
+    ready_dir = root / "dpanel_ready"
+    ready_dir.mkdir(parents=True, exist_ok=True)
+    splits_meta: dict[str, object] = {}
+
+    for sp in ("train", "validation", "test"):
+        tbl = pq.read_table(raw_dir / f"{sp}.parquet")
+        df = tbl.to_pydict()
+        n = tbl.num_rows
+        bad_sentinel = 0
+        nonfinite = 0
+        bad_shape = 0
+        bad_thermo = 0
+
+        coords_l, cp_l, span_l, te_l, vel_l = [], [], [], [], []
+        cn_l, sn_l, ini_l, fin_l = [], [], [], []
+        m_l, a_l, re_l, cl_l, cd_l, mx_l, q995_l = [], [], [], [], [], [], []
+        seen_states: set[tuple[int, str, float, float]] = set()
+        dup_rows = 0
+
+        for i in range(n):
+            cl = float(df["cl_val"][i])
+            cd = float(df["cd_val"][i])
+            ma = float(df["mach"][i])
+            re_v = float(df["reynolds"][i])
+            al = float(df["alpha"][i])
+            if cl <= -9000.0 or cd <= -9000.0:
+                bad_sentinel += 1
+                continue
+            co = np.asarray(df["coords"][i], dtype=np.float64)
+            cp = np.asarray(df["coef_pressure"][i], dtype=np.float64)
+            tr = np.asarray(df["transforms"][i], dtype=np.float64)
+            te = np.asarray(df["te_shifts"][i], dtype=np.float64)
+            vx = np.asarray(df["velocity_x"][i], dtype=np.float64)
+            vy = np.asarray(df["velocity_y"][i], dtype=np.float64)
+            vz = np.asarray(df["velocity_z"][i], dtype=np.float64)
+            if co.shape != (9, 192, 2) or cp.shape != (9, 192) or tr.shape != (9,) or te.shape != (9,):
+                bad_shape += 1
+                continue
+            vel = np.stack((vx, vy, vz), axis=-1)
+            if not (
+                np.isfinite([cl, cd, ma, re_v, al]).all()
+                and np.isfinite(co).all()
+                and np.isfinite(cp).all()
+                and np.isfinite(tr).all()
+                and np.isfinite(te).all()
+                and np.isfinite(vel).all()
+            ):
+                nonfinite += 1
+                continue
+            from panel.compressibility import static_pressure_ratio
+
+            if cd <= 0.0 or (ma > 0.05 and float(np.min(static_pressure_ratio(cp, ma))) <= 0.0):
+                bad_thermo += 1
+                continue
+            ml = _local_isentropic_mach_np(cp, ma)
+            mx = float(ml.max())
+            q995 = float(np.quantile(ml, 0.995))
+
+            co32 = co.astype(np.float32)
+            state_key = (int(df["case_num"][i]), _stable_bytes_hash16(co32.tobytes()), round(al, 5), round(ma, 6))
+            if state_key in seen_states:
+                dup_rows += 1
+            else:
+                seen_states.add(state_key)
+
+            coords_l.append(co32)
+            cp_l.append(cp.astype(np.float32))
+            span_l.append(tr.astype(np.float32))
+            te_l.append(te.astype(np.float32))
+            vel_l.append(vel.astype(np.float32))
+            cn_l.append(int(df["case_num"][i]))
+            sn_l.append(int(df["slice_num"][i]))
+            ini_l.append(int(df["initial"][i]))
+            fin_l.append(int(df["final"][i]))
+            m_l.append(ma)
+            a_l.append(al)
+            re_l.append(re_v)
+            cl_l.append(cl)
+            cd_l.append(cd)
+            mx_l.append(mx)
+            q995_l.append(q995)
+
+        out_path = ready_dir / f"{sp}_all_mach.npz"
+        tmp_path = ready_dir / f"{sp}_all_mach.{os.getpid()}.tmp.npz"
+        m_arr = np.asarray(m_l, dtype=np.float32)
+        mx_arr = np.asarray(mx_l, dtype=np.float32)
+        q_arr = np.asarray(q995_l, dtype=np.float32)
+        np.savez(
+            tmp_path,
+            coords=np.asarray(coords_l, dtype=np.float32),
+            coef_pressure=np.asarray(cp_l, dtype=np.float32),
+            span_stations=np.asarray(span_l, dtype=np.float32),
+            te_shifts=np.asarray(te_l, dtype=np.float32),
+            vel_xyz=np.asarray(vel_l, dtype=np.float32),
+            case_num=np.asarray(cn_l, dtype=np.int32),
+            slice_num=np.asarray(sn_l, dtype=np.int32),
+            initial=np.asarray(ini_l, dtype=np.int8),
+            final=np.asarray(fin_l, dtype=np.int8),
+            mach=m_arr,
+            alpha_deg=np.asarray(a_l, dtype=np.float32),
+            reynolds=np.asarray(re_l, dtype=np.float32),
+            cl_val=np.asarray(cl_l, dtype=np.float32),
+            cd_val_raw=np.asarray(cd_l, dtype=np.float32),
+            max_local_mach=mx_arr,
+            q995_local_mach=q_arr,
+        )
+        os.replace(tmp_path, out_path)
+        splits_meta[sp] = {
+            "file": out_path.name,
+            "size_mb": round(out_path.stat().st_size / 1e6, 2),
+            "raw_rows": int(n),
+            "bad_sentinel": int(bad_sentinel),
+            "nonfinite": int(nonfinite),
+            "bad_shape": int(bad_shape),
+            "bad_thermo": int(bad_thermo),
+            "kept_all_mach": int(len(m_arr)),
+            "unique_cases": int(len(set(cn_l))),
+            "rows_mach_gt_070": int((m_arr > 0.70).sum()),
+            "shock_free_max_lt_098": int((mx_arr < DEFAULT_SHOCK_MACH_THRESHOLD).sum()),
+            "shock_free_q995_lt_098": int((q_arr < DEFAULT_SHOCK_MACH_THRESHOLD).sum()),
+            "shock_free_max_lt_098_mach_gt_070": int(((m_arr > 0.70) & (mx_arr < DEFAULT_SHOCK_MACH_THRESHOLD)).sum()),
+            "shock_free_max_lt_095": int((mx_arr < 0.95).sum()),
+            "mach_range": [float(m_arr.min()), float(m_arr.max())] if len(m_arr) else [0.0, 0.0],
+            "alpha_range": [float(np.min(a_l)), float(np.max(a_l))] if a_l else [0.0, 0.0],
+            "re_range": [float(np.min(re_l)), float(np.max(re_l))] if re_l else [0.0, 0.0],
+            "cl_range": [float(np.min(cl_l)), float(np.max(cl_l))] if cl_l else [0.0, 0.0],
+            "cd_raw_range": [float(np.min(cd_l)), float(np.max(cd_l))] if cd_l else [0.0, 0.0],
+            "dedup_unique_states": int(len(seen_states)),
+            "duplicate_rows": int(dup_rows),
+            "cd_dimless_range": [float(np.min(cd_l) * 0.01), float(np.max(cd_l) * 0.01)] if cd_l else [0.0, 0.0],
+        }
+
+    manifest_path = ready_dir / "manifest.json"
+    prev = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    manifest = {
+        "schema": "dpanel_optiwing3d_ready_v2",
+        "source": "Cashen/optiwing3d_engibench",
+        "split_key": "case_num",
+        "mach_filter": None,
+        "local_mach_threshold": float(DEFAULT_SHOCK_MACH_THRESHOLD),
+        "splits": splits_meta,
+        "verified_units": prev.get("verified_units", {}),
+    }
+    tmp_m = ready_dir / f"manifest.{os.getpid()}.tmp.json"
+    tmp_m.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    os.replace(tmp_m, manifest_path)
+    return manifest
+
+
 def build_optiwing3d_specs(
     data_root: Path,
     split: str,
@@ -420,7 +602,7 @@ def build_optiwing3d_specs(
     deduplicate: bool = True,
     max_cases: int = 0,
 ) -> tuple[list[AeroCaseSpec], dict[str, object]]:
-    """Build ``AeroCaseSpec`` items for OptiWing3D subsonic (M <= 0.70) split."""
+    """Build ``AeroCaseSpec`` items for OptiWing3D (all freestream Mach; shock gate applied via local Mach)."""
     rcfg = load_rans_mesh_smoothing_config()
     sm = rcfg.surface_meshing
     tcfg = rcfg.taps
@@ -428,8 +610,7 @@ def build_optiwing3d_specs(
     del cap_panels
     tap_stride = tcfg.section_tap_stride if tap_stride is None else int(tap_stride)
     tap_k = tcfg.k_nearest if tap_k is None else int(tap_k)
-    file_split = "validation" if split == "val" else split
-    npz_path = Path(data_root) / "dpanel_ready" / f"{file_split}_subsonic_m070.npz"
+    npz_path = optiwing3d_split_npz_path(data_root, split)
     if not npz_path.exists():
         raise FileNotFoundError(f"OptiWing3D NPZ not found: {npz_path}")
 
@@ -510,8 +691,8 @@ def build_optiwing3d_specs(
                     "final": int(finals[i]),
                     "max_local_mach": float(max_loc_m[i]),
                     "q995_local_mach": float(q995_loc_m[i]),
-                    "shock_free_max095": bool(max_loc_m[i] < 0.95),
-                    "shock_free_q995": bool(q995_loc_m[i] < 0.95),
+                    "shock_free_max098": bool(max_loc_m[i] < DEFAULT_SHOCK_MACH_THRESHOLD),
+                    "shock_free_q995": bool(q995_loc_m[i] < DEFAULT_SHOCK_MACH_THRESHOLD),
                 },
             )
         )
@@ -531,7 +712,7 @@ def build_optiwing3d_specs(
     }
     print(
         f"[adapter:optiwing3d:{split}] specs={len(specs)} (dropped_dups={n_dups}, "
-        f"shock_free_max095={sum(1 for s in specs if s.extra_meta['shock_free_max095'])})",
+        f"shock_free_max098={sum(1 for s in specs if s.extra_meta['shock_free_max098'])})",
         flush=True,
     )
     return specs, dataset_config
@@ -1191,3 +1372,14 @@ def build_prowim_specs(
     }
     print(f"[adapter:prowim:{split}] specs={len(specs)}", flush=True)
     return specs, dataset_config
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="External dataset adapter utilities.")
+    parser.add_argument("--prepare-optiwing3d", type=str, default="", help="Path to data/optiwing3d directory")
+    args = parser.parse_args()
+    if args.prepare_optiwing3d:
+        res = prepare_optiwing3d_ready(Path(args.prepare_optiwing3d))
+        print(json.dumps(res, indent=2))
