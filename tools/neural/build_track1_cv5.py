@@ -555,6 +555,8 @@ def _warm_uav_one_subprocess(
         return geom_name, "raw", None
     cmd = [
         sys.executable, "-B", "-u", "-m", "tools.neural.build_track1_cv5",
+        "--data-root", uav_root_s,
+        "--out", uav_root_s,
         "--warm-uav-one", cache_p, uav_root_s, str(wid), meshing_fp, json.dumps(row_dict),
     ]
     env = dict(os.environ)
@@ -619,6 +621,10 @@ def _seed_fold_from_donor(
     if target_dir.is_dir() and (target_dir / "completed_cases.json").is_file():
         return set()
     if w0_dir.is_dir() and (w0_dir / "completed_cases.json").is_file():
+        seeded_path = w0_dir / "seeded_cases.json"
+        if seeded_path.is_file():
+            saved_seeded = json.loads(seeded_path.read_text(encoding="utf-8"))
+            return set(str(k) for k in saved_seeded.get("seeded_completed", []))
         saved_w0 = json.loads((w0_dir / "completed_cases.json").read_text(encoding="utf-8"))
         return set(str(k) for k in saved_w0.get("completed", []))
     donor_fold = donor_dir / "shards" / f_key
@@ -665,6 +671,14 @@ def _seed_fold_from_donor(
     tmp_idx = w0_dir / "completed_cases.json.tmp"
     tmp_idx.write_text(json.dumps(idx_out, indent=2), encoding="utf-8")
     os.replace(tmp_idx, w0_dir / "completed_cases.json")
+    seeded_path = w0_dir / "seeded_cases.json"
+    if not seeded_path.is_file():
+        tmp_seeded = w0_dir / "seeded_cases.json.tmp"
+        tmp_seeded.write_text(
+            json.dumps({"seeded_completed": sorted(donor_done)}, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(tmp_seeded, seeded_path)
     print(
         f"[track1_cv5:{f_key}] Seeded {len(donor_done)} verified cases ({len(donor_shards)} shards) "
         f"from {donor_fold} -> {w0_dir}",
@@ -1260,12 +1274,12 @@ def main() -> None:
         )
         # If fold_k_w0 was seeded from a donor directory, pin all already-seeded geometries to rank 0
         # (which skips them in <1s) and balance only unseeded geometries across all workers.
-        w0_idx_path = args.out / "shards" / f"fold_{args.worker_fold}_w0" / "completed_cases.json"
+        seeded_idx_path = args.out / "shards" / f"fold_{args.worker_fold}_w0" / "seeded_cases.json"
         seeded_geoms: set[tuple[str, str]] = set()
-        if w0_idx_path.is_file():
-            w0_saved = json.loads(w0_idx_path.read_text(encoding="utf-8"))
-            w0_done = set(str(k) for k in w0_saved.get("completed", []))
-            seeded_geoms = {(s.dataset, s.geom_name) for s in specs if s.case_name in w0_done}
+        if seeded_idx_path.is_file():
+            seeded_saved = json.loads(seeded_idx_path.read_text(encoding="utf-8"))
+            seeded_done = set(str(k) for k in seeded_saved.get("seeded_completed", []))
+            seeded_geoms = {(s.dataset, s.geom_name) for s in specs if s.case_name in seeded_done}
         uniq_g = sorted({(s.dataset, s.geom_name) for s in specs})
         unseeded_g = [g for g in uniq_g if g not in seeded_geoms]
         my_g = {g for i, g in enumerate(unseeded_g) if i % int(args.num_workers) == int(args.worker_rank)}
