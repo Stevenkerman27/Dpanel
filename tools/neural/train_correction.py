@@ -31,6 +31,7 @@ from panel.neural import (
     fit_masked_zscore,
     pool_trust_summary,
     surface_h1_norm,
+    transfer_surrogate_trunk_to_correction,
 )
 from tools.neural.precompute_engine import TRAINING_WAKE_MODE
 from tools.neural.training_common import (  # noqa: F401 - re-exported for backward compatibility
@@ -42,6 +43,7 @@ from tools.neural.training_common import (  # noqa: F401 - re-exported for backw
     _load_shards,
     _split_by_geometry,
     _to_device,
+    assert_cv_ckpt_compatible,
     build_balanced_sampler,
     composite_aero_score,
     evaluate_model,
@@ -164,6 +166,11 @@ def main() -> None:
     parser.add_argument("--width", type=int, default=64)
     parser.add_argument("--edge-width", type=int, default=24)
     parser.add_argument("--no-suction-saturation", action="store_true", help="Disable smooth physical vacuum/suction saturation on Kirchhoff Cp base")
+    parser.add_argument("--karman-tsien-base", action="store_true", help="Apply pole-free Karman-Tsien subsonic compressibility scaling to M=0 Cp base (M1)")
+    parser.add_argument("--intrinsic-edge-frame", action="store_true", help="Project K=3 edge displacements into Drela streamline frame (M2)")
+    parser.add_argument("--k3-hops", type=int, default=1, help="Number of K=3 local edge message-passing hops (M2)")
+    parser.add_argument("--init-from-surrogate", type=str, default="", help="Optional PanelSurrogateNet best.pt to transfer geometry trunk from (M3)")
+    parser.add_argument("--trunk-lr-scale", type=float, default=1.0, help="Learning-rate multiplier for transferred trunk params when --init-from-surrogate is set")
     parser.add_argument("--risk-threshold-counts", type=float, default=25.0, help="Target CD error threshold (counts) for CalibratedRiskMonitor")
     parser.add_argument("--no-normal-dot", action="store_true", help="Disable n_i·n_j crease feature on K=3 edges")
     parser.add_argument("--heads", type=int, default=4)
@@ -285,7 +292,27 @@ def main() -> None:
         else None
     )
 
-    slices = (16, 8) if args.layers == 2 else tuple([16] * args.layers)
+    surr_ckpt = None
+    if args.init_from_surrogate.strip():
+        surr_ckpt = torch.load(Path(args.init_from_surrogate), map_location=dev, weights_only=False)
+        assert_cv_ckpt_compatible(
+            surr_ckpt,
+            expected_cv_mode=cv_mode_rec,
+            expected_fold=cv_fold_rec,
+            expected_split_hash=split_hash,
+            label="panel_surrogate",
+        )
+        s_cfg = surr_ckpt["model_config"]
+        slices = tuple(int(v) for v in s_cfg["slices"])
+        args.layers = int(s_cfg["layers"])
+        args.width = int(s_cfg["width"])
+        args.heads = int(s_cfg["heads"])
+    else:
+        slices = (
+            (16, 8)
+            if args.layers == 2
+            else ((32, 16, 16) if args.layers == 3 else tuple([32, 32] + [16] * (args.layers - 2)))
+        )
     corr = AphynityCorrectionNet(
         backbone=args.backbone,
         width=args.width,
@@ -294,13 +321,30 @@ def main() -> None:
         slices=slices,
         edge_width=args.edge_width,
         include_normal_dot=(not args.no_normal_dot),
+        k3_hops=args.k3_hops,
+        intrinsic_edge_frame=args.intrinsic_edge_frame,
         head_mode=args.head_mode,
         correct_mode=args.correct_mode,
         feature_version=args.feature_version,
         suction_saturation=(not args.no_suction_saturation),
+        karman_tsien_base=args.karman_tsien_base,
     ).to(dev)
     model = HybridAeroModel(corr).to(dev)
     _fit_normalizers_and_trust(model, fit_loader, dev)
+
+    transfer_summary = None
+    transferred_names: set[str] = set()
+    if surr_ckpt is not None:
+        transfer_summary = transfer_surrogate_trunk_to_correction(
+            corr, surr_ckpt["panel_surrogate"], surr_ckpt["model_config"]
+        )
+        transferred_names = set(transfer_summary.pop("transferred_param_names"))
+        print(
+            f"[train_correction] M3 trunk transfer from {args.init_from_surrogate}: "
+            f"{transfer_summary['transferred_params']:,}/{transfer_summary['total_corr_params']:,} params "
+            f"(k3_blocks={transfer_summary['k3_copied_blocks']}, trunk_lr_scale={args.trunk_lr_scale})",
+            flush=True,
+        )
 
     sensors = VirtualSensorSuite()
     al = AphynityAugmentedLagrangian(
@@ -308,7 +352,18 @@ def main() -> None:
         init_lambda=20.0,
         rho=25.0,
     )
-    opt = torch.optim.AdamW(corr.parameters(), lr=args.lr, weight_decay=1e-4)
+    if transferred_names and float(args.trunk_lr_scale) != 1.0:
+        trunk_params = [p for n, p in corr.named_parameters() if n in transferred_names]
+        new_params = [p for n, p in corr.named_parameters() if n not in transferred_names]
+        opt = torch.optim.AdamW(
+            [
+                {"params": trunk_params, "lr": args.lr * float(args.trunk_lr_scale)},
+                {"params": new_params, "lr": args.lr},
+            ],
+            weight_decay=1e-4,
+        )
+    else:
+        opt = torch.optim.AdamW(corr.parameters(), lr=args.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs, eta_min=args.lr * 0.03)
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -423,6 +478,7 @@ def main() -> None:
                     "val_geoms": val_geoms,
                     "best_epoch": epoch,
                     "val_metrics": val_m,
+                    "transfer_init_summary": transfer_summary,
                 },
                 out_dir / "best.pt",
             )
@@ -482,6 +538,7 @@ def main() -> None:
             "test_geoms": test_geoms,
         },
         "best_score": best_score,
+        "transfer_init_summary": transfer_summary,
         "history": history,
     }
     if test_loader is not None:

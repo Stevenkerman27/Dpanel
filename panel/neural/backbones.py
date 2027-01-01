@@ -25,6 +25,7 @@ from .features import (
     gothert_pullback_outlet,
     gothert_transform_surface_geometry,
     feature_mach_index,
+    karman_tsien_cp,
     local_isentropic_mach,
     saturate_panel_cp,
 )
@@ -150,11 +151,16 @@ def precompute_k3_edge_geom(
     cp_panel: torch.Tensor | None = None,
     *,
     include_normal_dot: bool = False,
+    s1_hat: torch.Tensor | None = None,
+    t2_hat: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Precompute layer-invariant K=3 relative geometry & Cp-jump tensor ``[B, N, 3, D_e]``.
 
     Channel layout:
-      - ``dx`` (3): dimensionless neighbor displacement ``(c_nbr - c) / L_ref``;
+      - ``dx`` (3): dimensionless neighbor displacement ``(c_nbr - c) / L_ref``, or when
+        ``(s1_hat, t2_hat)`` are supplied, Drela intrinsic projections
+        ``(ds1, dt2 * outboard, dn)`` separating upstream (``<0``) vs downstream (``>0``)
+        boundary-layer neighbors with mirror and dihedral invariance;
       - ``dcp`` (1): compressed ``asinh(cp_nbr - cp)`` (zero if ``cp_panel is None``);
       - ``cos_n`` (1, optional when ``include_normal_dot=True``): ``n_i · n_nbr`` so the
         edge filter can distinguish smooth wing patches (``~+1``) from sharp TE (``~-1``)
@@ -167,6 +173,19 @@ def precompute_k3_edge_geom(
     c_nbr = _reflect_y_on_mask(_gather_neighbors(geom.centers, geom.neighbors), is_mir)
     inv_l = (1.0 / geom.ref_length.clamp_min(1e-12))[:, None, None, None]
     dx = (c_nbr - geom.centers.unsqueeze(2)) * inv_l  # [B, N, 3, 3]
+    if s1_hat is not None and t2_hat is not None:
+        valid_f = geom.valid.to(dtype=dx.dtype)
+        w_area = geom.areas * valid_f
+        area_sum = w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)
+        y_rel = geom.centers[..., 1]
+        y_half = torch.sqrt(((w_area * y_rel.square()).sum(dim=1, keepdim=True) / area_sum) + 1e-6) * 2.0
+        outboard = torch.tanh(y_rel / (0.05 * y_half).clamp_min(1e-4))
+        ds1 = (dx * s1_hat.unsqueeze(2)).sum(dim=-1, keepdim=True)
+        dt2 = (dx * t2_hat.unsqueeze(2)).sum(dim=-1, keepdim=True) * outboard[:, :, None, None]
+        dn_proj = (dx * geom.normals.unsqueeze(2)).sum(dim=-1, keepdim=True)
+        rel_disp = torch.cat((ds1, dt2, dn_proj), dim=-1)
+    else:
+        rel_disp = dx
     if cp_panel is None:
         dcp = dx.new_zeros(dx.shape[:-1] + (1,))
     else:
@@ -178,8 +197,8 @@ def precompute_k3_edge_geom(
         dn = n_nbr - geom.normals.unsqueeze(2)
         dx_norm = torch.sqrt((dx * dx).sum(dim=-1, keepdim=True) + 1e-8)
         edge_curv = torch.asinh((dx * dn).sum(dim=-1, keepdim=True) / dx_norm)
-        return torch.cat((dx, dcp, cos_n, edge_curv), dim=-1)
-    return torch.cat((dx, dcp), dim=-1)
+        return torch.cat((rel_disp, dcp, cos_n, edge_curv), dim=-1)
+    return torch.cat((rel_disp, dcp), dim=-1)
 
 
 class LocalK3EdgeResidual(nn.Module):
@@ -423,13 +442,21 @@ class SurfaceOperatorTrunk(nn.Module):
         cp_panel: torch.Tensor | None = None,
         use_k3: bool = False,
         include_normal_dot: bool = False,
+        s1_hat: torch.Tensor | None = None,
+        t2_hat: torch.Tensor | None = None,
         return_balance: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         x = (x_raw - self.in_mean.to(x_raw)) / self.in_std.to(x_raw).clamp_min(1e-6)
         valid_f = geom.valid.to(dtype=x.dtype).unsqueeze(-1)
         hidden = (self.preprocess(x) + self.placeholder.to(x)) * valid_f
         edge_geom = (
-            precompute_k3_edge_geom(geom, cp_panel, include_normal_dot=include_normal_dot)
+            precompute_k3_edge_geom(
+                geom,
+                cp_panel,
+                include_normal_dot=include_normal_dot,
+                s1_hat=s1_hat,
+                t2_hat=t2_hat,
+            )
             if use_k3
             else None
         )
@@ -635,12 +662,15 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
         ffn_ratio: int = 2,
         edge_width: int | None = None,
         include_normal_dot: bool = False,
+        k3_hops: int = 1,
+        intrinsic_edge_frame: bool = False,
         dropout: float = 0.0,
         cf_output_scale: float = 0.01,
         head_mode: str = "kirchhoff",
         correct_mode: str = "both",
         feature_version: str = "v5",
         suction_saturation: bool = False,
+        karman_tsien_base: bool = False,
     ) -> None:
         if backbone not in ("no_token", "hybrid_k3"):
             raise ValueError(f"Unsupported backbone {backbone!r}; expected 'no_token' or 'hybrid_k3'")
@@ -664,18 +694,22 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
             use_local_k3=(backbone == "hybrid_k3"),
             edge_width=edge_width,
             include_normal_dot=bool(include_normal_dot),
+            k3_hops=int(k3_hops),
             phys_skip_dim=phys_dim,
             cond_dim=cond_dim,
         )
         self.backbone = backbone
         self.include_normal_dot = bool(include_normal_dot)
+        self.k3_hops = max(1, int(k3_hops))
+        self.intrinsic_edge_frame = bool(intrinsic_edge_frame)
         self.cf_output_scale = float(cf_output_scale)
         self.head_mode = str(head_mode)
         self.correct_mode = str(correct_mode)
         self.feature_version = fv
         self.suction_saturation = bool(suction_saturation)
+        self.karman_tsien_base = bool(karman_tsien_base)
         self.intrinsic_cf = True
-        self.config = dict(
+        cfg: dict[str, object] = dict(
             backbone=backbone, width=int(width), heads=int(heads), layers=int(layers),
             slices=list(slice_list), ffn_ratio=int(ffn_ratio), edge_width=edge_width,
             include_normal_dot=self.include_normal_dot,
@@ -684,6 +718,13 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
             feature_version=self.feature_version,
             suction_saturation=self.suction_saturation,
         )
+        if self.k3_hops != 1:
+            cfg["k3_hops"] = self.k3_hops
+        if self.intrinsic_edge_frame:
+            cfg["intrinsic_edge_frame"] = True
+        if self.karman_tsien_base:
+            cfg["karman_tsien_base"] = True
+        self.config = cfg
 
         self.out_norm = nn.LayerNorm(width)
         # v2: 5 ch (alpha_cp, beta_cp, dcf_x, dcf_y, dcf_z)
@@ -704,13 +745,12 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
         derived: DerivedPanelFeatures,
         valid: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Return effective panel Cp baseline (smoothly suction-saturated when enabled)."""
-        if not self.suction_saturation:
-            base = derived.cp_panel
-        else:
-            m_idx = feature_mach_index(self.feature_version)
-            mach_b = derived.global_cond[:, m_idx]
-            base = saturate_panel_cp(derived.cp_panel, mach_b)
+        """Return effective panel Cp baseline (optional Karman-Tsien scaling & suction saturation)."""
+        m_idx = feature_mach_index(self.feature_version)
+        mach_b = derived.global_cond[:, m_idx]
+        base = karman_tsien_cp(derived.cp_panel, mach_b) if self.karman_tsien_base else derived.cp_panel
+        if self.suction_saturation:
+            base = saturate_panel_cp(base, mach_b)
         if valid is not None:
             base = base * valid.to(dtype=base.dtype)
         return base
@@ -728,6 +768,8 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
             (derived.phys_features - self.phys_mean.to(derived.phys_features))
             / self.phys_std.to(derived.phys_features).clamp_min(1e-6)
         )
+        if self.intrinsic_edge_frame and (derived.s1_hat is None or derived.t2_hat is None):
+            raise ValueError("intrinsic_edge_frame=True requires Drela tangent frame (s1_hat, t2_hat)")
         hidden, bal_mean = self.encode_trunk(
             x_raw,
             geom,
@@ -736,6 +778,8 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
             cp_panel=derived.cp_panel,
             use_k3=(self.backbone == "hybrid_k3"),
             include_normal_dot=self.include_normal_dot,
+            s1_hat=derived.s1_hat if self.intrinsic_edge_frame else None,
+            t2_hat=derived.t2_hat if self.intrinsic_edge_frame else None,
             return_balance=return_balance,
         )
 
@@ -915,6 +959,127 @@ class DirectAeroNet(SurfaceOperatorTrunk):
         if return_balance:
             out["slice_balance"] = bal_mean
         return out
+
+
+def transfer_surrogate_trunk_to_correction(
+    corr: AphynityCorrectionNet,
+    surr_state: dict[str, torch.Tensor],
+    surr_config: dict[str, object],
+) -> dict[str, object]:
+    """Surgically initialize ``AphynityCorrectionNet``'s geometry trunk from ``PanelSurrogateNet``.
+
+    Copies only shape-matched pretrained geometry weights and their exact input z-score stats
+    (``in_mean[:geom_dim], in_std[:geom_dim]``), zeroing physics/condition input columns and
+    keeping ``out_head == 0`` so epoch 0 remains identically equal to pure physics (``F_a == 0``).
+    Call AFTER ``_fit_normalizers_and_trust`` so transferred ``preprocess.0.weight[:, :geom_dim]``
+    sees its matching pretrained normalization distribution.
+    """
+    for field in ("width", "heads", "layers", "slices", "feature_version"):
+        if corr.config.get(field) != surr_config.get(field):
+            raise ValueError(
+                f"Surrogate->correction trunk mismatch on {field}: "
+                f"corr={corr.config.get(field)!r} vs surr={surr_config.get(field)!r}"
+            )
+    geom_dim, _, _ = feature_dims(str(corr.feature_version))
+    corr_params = dict(corr.named_parameters())
+    transferred_param_names: list[str] = []
+    transferred_params = 0
+
+    def _copy_tensor(name: str, dst: torch.Tensor, src: torch.Tensor) -> None:
+        nonlocal transferred_params
+        if dst.shape != src.shape:
+            raise ValueError(f"Shape mismatch transferring {name}: dst={tuple(dst.shape)} vs src={tuple(src.shape)}")
+        dst.copy_(src.to(dtype=dst.dtype, device=dst.device))
+        if name in corr_params:
+            transferred_param_names.append(name)
+            transferred_params += int(dst.numel())
+
+    def _copy_k3_filter(name: str, dst_w: torch.Tensor, src_w: torch.Tensor, copy_ndot: bool) -> None:
+        nonlocal transferred_params
+        dst_w.zero_()
+        dst_w[:, :3].copy_(src_w[:, :3].to(dtype=dst_w.dtype, device=dst_w.device))
+        n_copied = int(dst_w[:, :3].numel())
+        if copy_ndot:
+            dst_w[:, 4:6].copy_(src_w[:, 3:5].to(dtype=dst_w.dtype, device=dst_w.device))
+            n_copied += int(dst_w[:, 4:6].numel())
+        transferred_param_names.append(name)
+        transferred_params += n_copied
+
+    with torch.no_grad():
+        _copy_tensor("placeholder", corr.placeholder, surr_state["placeholder"])
+        p0_w = corr.preprocess[0].weight
+        p0_w.zero_()
+        p0_w[:, :geom_dim].copy_(
+            surr_state["preprocess.0.weight"][:, :geom_dim].to(dtype=p0_w.dtype, device=p0_w.device)
+        )
+        transferred_param_names.append("preprocess.0.weight")
+        transferred_params += int(p0_w[:, :geom_dim].numel())
+        _copy_tensor("preprocess.0.bias", corr.preprocess[0].bias, surr_state["preprocess.0.bias"])
+        _copy_tensor("preprocess.2.weight", corr.preprocess[2].weight, surr_state["preprocess.2.weight"])
+        _copy_tensor("preprocess.2.bias", corr.preprocess[2].bias, surr_state["preprocess.2.bias"])
+
+        corr.in_mean[:geom_dim].copy_(surr_state["in_mean"][:geom_dim].to(corr.in_mean))
+        corr.in_std[:geom_dim].copy_(surr_state["in_std"][:geom_dim].to(corr.in_std))
+
+        k3_copied_blocks = 0
+        copy_k3 = (
+            corr.backbone == "hybrid_k3"
+            and bool(surr_config.get("use_local_k3", False))
+            and not corr.intrinsic_edge_frame
+            and corr.config.get("edge_width") == surr_config.get("edge_width")
+        )
+        copy_ndot = bool(corr.include_normal_dot and surr_config.get("include_normal_dot", False))
+
+        corr_state_map = dict(corr.named_parameters())
+        for b_idx, block in enumerate(corr.blocks):
+            pfx = f"blocks.{b_idx}."
+            for sub in (
+                "norm1.weight", "norm1.bias",
+                "slice_op.log_temperature",
+                "slice_op.in_project.weight", "slice_op.in_project.bias",
+                "slice_op.assignment.weight", "slice_op.assignment.bias",
+                "slice_op.token_map.weight", "slice_op.token_map.bias",
+                "slice_op.output.weight", "slice_op.output.bias",
+                "norm2.weight", "norm2.bias",
+                "ffn.0.weight", "ffn.0.bias",
+                "ffn.2.weight", "ffn.2.bias",
+            ):
+                k = pfx + sub
+                if k in surr_state and k in corr_state_map:
+                    _copy_tensor(k, corr_state_map[k], surr_state[k])
+
+            if copy_k3 and block.local_k3 is not None:
+                k3_copied_blocks += 1
+                for sub in (
+                    "local_k3.proj_in.weight", "local_k3.proj_in.bias",
+                    "local_k3.proj_out.weight", "local_k3.proj_out.bias",
+                    "local_k3.gate",
+                    "local_k3.geom_filter.bias",
+                ):
+                    k = pfx + sub
+                    if k in surr_state and k in corr_state_map:
+                        _copy_tensor(k, corr_state_map[k], surr_state[k])
+                gf1_k = pfx + "local_k3.geom_filter.weight"
+                if gf1_k in surr_state and gf1_k in corr_state_map:
+                    _copy_k3_filter(gf1_k, corr_state_map[gf1_k], surr_state[gf1_k], copy_ndot)
+                gf2_k = pfx + "local_k3.geom_filter2.weight"
+                if gf2_k in surr_state and gf2_k in corr_state_map:
+                    _copy_k3_filter(gf2_k, corr_state_map[gf2_k], surr_state[gf2_k], copy_ndot)
+                    b2_k = pfx + "local_k3.geom_filter2.bias"
+                    if b2_k in surr_state and b2_k in corr_state_map:
+                        _copy_tensor(b2_k, corr_state_map[b2_k], surr_state[b2_k])
+
+        nn.init.zeros_(corr.out_head.weight)
+        nn.init.zeros_(corr.out_head.bias)
+
+    return {
+        "transferred_param_names": transferred_param_names,
+        "transferred_tensors": len(transferred_param_names),
+        "transferred_params": int(transferred_params),
+        "total_corr_params": count_parameters(corr),
+        "k3_copied_blocks": int(k3_copied_blocks),
+        "k3_copied_normal_dot": bool(copy_k3 and copy_ndot),
+    }
 
 
 def count_parameters(module: nn.Module) -> int:

@@ -31,6 +31,7 @@ from .backbones import (
     count_parameters,
     fit_masked_zscore,
     pool_direct_trust_summary,
+    transfer_surrogate_trunk_to_correction,
 )
 from .exact_bridge import (
     build_panel_mesh,
@@ -59,6 +60,7 @@ from .features import (
     flat_plate_cf_base,
     gothert_pullback_outlet,
     gothert_transform_surface_geometry,
+    karman_tsien_cp,
     local_isentropic_mach,
     resolve_symmetry_factor,
     sanitize_aero_component_id,
@@ -153,6 +155,7 @@ __all__ = [
     "gothert_pullback_outlet",
     "gothert_transform_surface_geometry",
     "integrate_surface_loads",
+    "karman_tsien_cp",
     "load_dpanel_solver_config",
     "load_rans_mesh_smoothing_config",
     "local_isentropic_mach",
@@ -171,5 +174,6 @@ __all__ = [
     "surface_geometry_from_xyz",
     "surface_gradient_k3",
     "surface_h1_norm",
+    "transfer_surrogate_trunk_to_correction",
     "validate_rans_mesh_smoothing_dict",
 ]

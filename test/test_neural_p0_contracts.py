@@ -892,3 +892,114 @@ def test_multicomponent_features_v3_isolation_vertical_fin_and_section_stats_reu
     dv = build_derived_features(gv, bv["outlet"], 5.0, 0.25, 2e6, feature_version="v5", section_stats=st_v)
     assert bool(st_v["is_vert"].all())
     assert torch.isfinite(gf_v).all() and torch.isfinite(dv.phys_features).all()
+
+
+def test_karman_tsien_cp_exact_zero_mach_textbook_and_monotonic():
+    import math
+    from panel.neural import karman_tsien_cp
+
+    cp_grid = torch.linspace(-0.6, 0.8, 15, dtype=torch.float64).unsqueeze(0)
+    # Exact identity at M = 0
+    kt_m0 = karman_tsien_cp(cp_grid, torch.tensor([0.0], dtype=torch.float64))
+    assert torch.allclose(kt_m0, cp_grid, atol=1e-15)
+
+    # Matches textbook formula on attached subsonic range at M = 0.70
+    m = 0.70
+    beta = math.sqrt(1.0 - m * m)
+    ref = cp_grid / (beta + (m * m / (1.0 + beta)) * 0.5 * cp_grid)
+    kt_m70 = karman_tsien_cp(cp_grid, torch.tensor([m], dtype=torch.float64))
+    assert float((kt_m70 - ref).abs().max().item()) < 1e-3
+
+    # Strictly monotonic and pole-free even at extreme inviscid suction spike Cp0 = -500, M = 0.85
+    cp_ext = torch.tensor([[-500.0, -50.0, -5.0, -1.0, 0.0, 0.5, 1.0]], dtype=torch.float64, requires_grad=True)
+    kt_ext = karman_tsien_cp(cp_ext, torch.tensor([0.85], dtype=torch.float64))
+    assert torch.isfinite(kt_ext).all()
+    assert float(kt_ext[0, 0].item()) < -100.0
+    (grad,) = torch.autograd.grad(kt_ext.sum(), cp_ext)
+    assert bool((grad > 0.0).all().item())
+
+
+def test_intrinsic_k3_edge_frame_roll_invariance():
+    import math
+    from panel.neural.backbones import precompute_k3_edge_geom
+    from panel.neural.features import SurfaceGeometry
+
+    # Construct a small 3-face patch strictly in y > 0 with known orthonormal tangent frame
+    centers = torch.tensor([[[0.0, 2.0, 0.0], [0.1, 2.0, 0.0], [0.0, 2.1, 0.0]]], dtype=torch.float64)
+    normals = torch.tensor([[[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]], dtype=torch.float64)
+    s1 = torch.tensor([[[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]], dtype=torch.float64)
+    t2 = torch.tensor([[[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]]], dtype=torch.float64)
+    areas = torch.ones((1, 3), dtype=torch.float64)
+    nbr = torch.tensor([[[1, 2, 0], [0, 2, 1], [0, 1, 2]]], dtype=torch.long)
+    nmask = torch.tensor([[[True, True, False], [True, True, False], [True, True, False]]])
+    valid = torch.ones((1, 3), dtype=torch.bool)
+    cp = torch.tensor([[-0.2, -0.1, -0.3]], dtype=torch.float64)
+
+    g0 = SurfaceGeometry(
+        centers=centers, normals=normals, areas=areas, neighbors=nbr, neighbor_mask=nmask,
+        valid=valid, ref_area=torch.ones(1, dtype=torch.float64),
+        ref_chord=torch.ones(1, dtype=torch.float64), ref_length=torch.ones(1, dtype=torch.float64),
+        ref_point=torch.zeros((1, 3), dtype=torch.float64),
+    )
+    e0 = precompute_k3_edge_geom(g0, cp, include_normal_dot=True, s1_hat=s1, t2_hat=t2)
+
+    # Rotate 35 deg around x-axis (dihedral/roll) keeping strictly y > 0
+    th = math.radians(35.0)
+    c, s = math.cos(th), math.sin(th)
+    rot = torch.tensor([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], dtype=torch.float64)
+    g1 = SurfaceGeometry(
+        centers=centers @ rot.T, normals=normals @ rot.T, areas=areas, neighbors=nbr, neighbor_mask=nmask,
+        valid=valid, ref_area=torch.ones(1, dtype=torch.float64),
+        ref_chord=torch.ones(1, dtype=torch.float64), ref_length=torch.ones(1, dtype=torch.float64),
+        ref_point=torch.zeros((1, 3), dtype=torch.float64),
+    )
+    e1 = precompute_k3_edge_geom(g1, cp, include_normal_dot=True, s1_hat=s1 @ rot.T, t2_hat=t2 @ rot.T)
+    torch.testing.assert_close(e0, e1, atol=1e-12, rtol=1e-12)
+
+
+def test_transfer_surrogate_trunk_preserves_zero_epoch0_and_blocks_cross_fold():
+    from panel.neural import (
+        AphynityCorrectionNet,
+        PanelOutlet,
+        PanelSurrogateNet,
+        build_derived_features,
+        transfer_surrogate_trunk_to_correction,
+    )
+    from panel.neural.features import SurfaceGeometry, feature_dims
+    from tools.neural.training_common import assert_cv_ckpt_compatible
+
+    geom_dim, _, _ = feature_dims("v5")
+    surr = PanelSurrogateNet(width=32, heads=4, layers=2, slices=(8, 4), edge_width=16, use_local_k3=True, include_normal_dot=True, k3_hops=2)
+    with torch.no_grad():
+        surr.in_mean.fill_(0.25)
+        surr.in_std.fill_(1.5)
+    corr = AphynityCorrectionNet(backbone="hybrid_k3", width=32, heads=4, layers=2, slices=(8, 4), edge_width=16, include_normal_dot=True, k3_hops=2)
+    summary = transfer_surrogate_trunk_to_correction(corr, surr.state_dict(), surr.config)
+    assert summary["transferred_params"] > 0 and summary["k3_copied_blocks"] == 2
+    assert summary["k3_copied_normal_dot"] is True
+    torch.testing.assert_close(corr.in_mean[:geom_dim], surr.in_mean[:geom_dim])
+    torch.testing.assert_close(corr.in_std[:geom_dim], surr.in_std[:geom_dim])
+
+    centers = torch.tensor([[[0.0, 0.2, 0.0], [0.5, 0.2, 0.0], [0.25, 0.6, 0.0]]])
+    normals = torch.tensor([[[0.0, 0.0, 1.0]]]).expand(1, 3, 3).clone()
+    g = SurfaceGeometry(
+        centers=centers, normals=normals, areas=torch.ones((1, 3)),
+        neighbors=torch.tensor([[[1, 2, 0], [0, 2, 1], [0, 1, 2]]], dtype=torch.long),
+        neighbor_mask=torch.ones((1, 3, 3), dtype=torch.bool),
+        valid=torch.ones((1, 3), dtype=torch.bool),
+        ref_area=torch.ones(1), ref_chord=torch.ones(1), ref_length=torch.ones(1),
+        ref_point=torch.zeros((1, 3)),
+    )
+    out_p = PanelOutlet(cp=torch.tensor([[-0.3, -0.1, -0.2]]), u_e=torch.tensor([[[1.1, 0.0, 0.0], [1.0, 0.0, 0.0], [1.05, 0.0, 0.0]]]))
+    derived = build_derived_features(g, out_p, 4.0, 0.3, 2e6, feature_version="v5")
+    dcp, dcf = corr(g, derived)
+    assert torch.all(dcp == 0.0) and torch.all(dcf == 0.0)
+
+    with pytest.raises(ValueError, match="Cross-fold leakage"):
+        assert_cv_ckpt_compatible(
+            {"wake_mode": "fixed", "cv_mode": "one_fold_split", "cv_fold": 1, "split_hash": "aaa"},
+            expected_cv_mode="one_fold_split",
+            expected_fold=0,
+            expected_split_hash="bbb",
+        )
+
