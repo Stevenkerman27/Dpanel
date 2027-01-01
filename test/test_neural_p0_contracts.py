@@ -894,69 +894,6 @@ def test_multicomponent_features_v3_isolation_vertical_fin_and_section_stats_reu
     assert torch.isfinite(gf_v).all() and torch.isfinite(dv.phys_features).all()
 
 
-def test_karman_tsien_cp_exact_zero_mach_textbook_and_monotonic():
-    import math
-    from panel.neural import karman_tsien_cp
-
-    cp_grid = torch.linspace(-0.6, 0.8, 15, dtype=torch.float64).unsqueeze(0)
-    # Exact identity at M = 0
-    kt_m0 = karman_tsien_cp(cp_grid, torch.tensor([0.0], dtype=torch.float64))
-    assert torch.allclose(kt_m0, cp_grid, atol=1e-15)
-
-    # Matches textbook formula on attached subsonic range at M = 0.70
-    m = 0.70
-    beta = math.sqrt(1.0 - m * m)
-    ref = cp_grid / (beta + (m * m / (1.0 + beta)) * 0.5 * cp_grid)
-    kt_m70 = karman_tsien_cp(cp_grid, torch.tensor([m], dtype=torch.float64))
-    assert float((kt_m70 - ref).abs().max().item()) < 1e-3
-
-    # Strictly monotonic and pole-free even at extreme inviscid suction spike Cp0 = -500, M = 0.85
-    cp_ext = torch.tensor([[-500.0, -50.0, -5.0, -1.0, 0.0, 0.5, 1.0]], dtype=torch.float64, requires_grad=True)
-    kt_ext = karman_tsien_cp(cp_ext, torch.tensor([0.85], dtype=torch.float64))
-    assert torch.isfinite(kt_ext).all()
-    assert float(kt_ext[0, 0].item()) < -100.0
-    (grad,) = torch.autograd.grad(kt_ext.sum(), cp_ext)
-    assert bool((grad > 0.0).all().item())
-
-
-def test_intrinsic_k3_edge_frame_roll_invariance():
-    import math
-    from panel.neural.backbones import precompute_k3_edge_geom
-    from panel.neural.features import SurfaceGeometry
-
-    # Construct a small 3-face patch strictly in y > 0 with known orthonormal tangent frame
-    centers = torch.tensor([[[0.0, 2.0, 0.0], [0.1, 2.0, 0.0], [0.0, 2.1, 0.0]]], dtype=torch.float64)
-    normals = torch.tensor([[[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]], dtype=torch.float64)
-    s1 = torch.tensor([[[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]], dtype=torch.float64)
-    t2 = torch.tensor([[[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]]], dtype=torch.float64)
-    areas = torch.ones((1, 3), dtype=torch.float64)
-    nbr = torch.tensor([[[1, 2, 0], [0, 2, 1], [0, 1, 2]]], dtype=torch.long)
-    nmask = torch.tensor([[[True, True, False], [True, True, False], [True, True, False]]])
-    valid = torch.ones((1, 3), dtype=torch.bool)
-    cp = torch.tensor([[-0.2, -0.1, -0.3]], dtype=torch.float64)
-
-    g0 = SurfaceGeometry(
-        centers=centers, normals=normals, areas=areas, neighbors=nbr, neighbor_mask=nmask,
-        valid=valid, ref_area=torch.ones(1, dtype=torch.float64),
-        ref_chord=torch.ones(1, dtype=torch.float64), ref_length=torch.ones(1, dtype=torch.float64),
-        ref_point=torch.zeros((1, 3), dtype=torch.float64),
-    )
-    e0 = precompute_k3_edge_geom(g0, cp, include_normal_dot=True, s1_hat=s1, t2_hat=t2)
-
-    # Rotate 35 deg around x-axis (dihedral/roll) keeping strictly y > 0
-    th = math.radians(35.0)
-    c, s = math.cos(th), math.sin(th)
-    rot = torch.tensor([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], dtype=torch.float64)
-    g1 = SurfaceGeometry(
-        centers=centers @ rot.T, normals=normals @ rot.T, areas=areas, neighbors=nbr, neighbor_mask=nmask,
-        valid=valid, ref_area=torch.ones(1, dtype=torch.float64),
-        ref_chord=torch.ones(1, dtype=torch.float64), ref_length=torch.ones(1, dtype=torch.float64),
-        ref_point=torch.zeros((1, 3), dtype=torch.float64),
-    )
-    e1 = precompute_k3_edge_geom(g1, cp, include_normal_dot=True, s1_hat=s1 @ rot.T, t2_hat=t2 @ rot.T)
-    torch.testing.assert_close(e0, e1, atol=1e-12, rtol=1e-12)
-
-
 def test_transfer_surrogate_trunk_preserves_zero_epoch0_and_blocks_cross_fold():
     from panel.neural import (
         AphynityCorrectionNet,
@@ -979,6 +916,17 @@ def test_transfer_surrogate_trunk_preserves_zero_epoch0_and_blocks_cross_fold():
     assert summary["k3_copied_normal_dot"] is True
     torch.testing.assert_close(corr.in_mean[:geom_dim], surr.in_mean[:geom_dim])
     torch.testing.assert_close(corr.in_std[:geom_dim], surr.in_std[:geom_dim])
+
+    # k3_hops mismatch must skip local_k3 entirely rather than half-copying 2-hop weights into 1-hop.
+    corr_h1 = AphynityCorrectionNet(backbone="hybrid_k3", width=32, heads=4, layers=2, slices=(8, 4), edge_width=16, include_normal_dot=True, k3_hops=1)
+    s_h1 = transfer_surrogate_trunk_to_correction(corr_h1, surr.state_dict(), surr.config)
+    assert s_h1["k3_copied_blocks"] == 0 and s_h1["transferred_params"] > 0
+
+    # Resolved edge_width=None (max(16, 48 // 3) == 16) matches explicit edge_width=16.
+    surr_none = PanelSurrogateNet(width=48, heads=4, layers=2, slices=(8, 4), edge_width=None, use_local_k3=True, include_normal_dot=True, k3_hops=2)
+    corr_exp = AphynityCorrectionNet(backbone="hybrid_k3", width=48, heads=4, layers=2, slices=(8, 4), edge_width=16, include_normal_dot=True, k3_hops=2)
+    s_ew = transfer_surrogate_trunk_to_correction(corr_exp, surr_none.state_dict(), surr_none.config)
+    assert s_ew["k3_copied_blocks"] == 2
 
     centers = torch.tensor([[[0.0, 0.2, 0.0], [0.5, 0.2, 0.0], [0.25, 0.6, 0.0]]])
     normals = torch.tensor([[[0.0, 0.0, 1.0]]]).expand(1, 3, 3).clone()

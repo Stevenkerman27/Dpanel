@@ -1,6 +1,6 @@
 # 项目状态
 
-更新：2026-12-31（分支：`master`，唯一状态入口；历史演变见 `git log`）。
+更新：2027-01-01（分支：`master`，唯一状态入口；历史演变见 `git log`）。
 
 **主线与基线口径（唯一定义表见 [docs/README.md](docs/README.md)）**：
 - **Track 1（白盒固定尾迹）**：默认主线，也是**唯一锁定的 P3 训练与制标物理基线**（拒收自由尾迹分片、旧贴盘分片与来源不明权重）。
@@ -10,7 +10,19 @@
 
 ## 当前能力快照
 
-### 模块化数据集注册表重构与防御性断言清理（2026-12-31，`dpanel_track1_fold_plan_v4`，待用户批准后再开跑）
+### Fold 0 五库新基线制标、11 组 `F_a` 消融（保留 `M3` / 清理 `M1`·`M2`）与 Fast Mode Swap 闭环（2027-01-01，`GPU 1`）
+- **Fold 0 五库制标（单一提交 `002f804`，`fp=46a283434470e5bb`，`runs/cv5_prod_5ds_v5/precompute/unified_cv5_manifest.json`）**：规划 **`3,337`** → 建网成功 **`3,300`**（4 例建网失败：`bn_train_geom_065/949`、`cocoa_760/2274`）→ **严格 L1 收敛 `3,212/3,300`（`97.33%`；占规划 `96.25%`）** → **有效 3-RHS VJP `3,037` 例（`94.55%`）**，`0` NaN/Inf、`0` 崩溃；划分 `train=2,534 (vjp=2,393)` / `val=678` 工况（**`109` 个未见几何**，`blendednet=44, optiwing3d=36, cocoanet=15, double_delta=13, mf_vortexnet=1`；`full_split_hash=046ab80232f5c6ee`）。分库 L1/VJP：`blendednet 1,846/1,868 (1,721)`、`cocoanet 605/668 (567)`、`double_delta 469/472 (457)`、`mf_vortexnet 114/114 (114)`、`optiwing3d 178/178 (178)`。
+- **Stage A 纯无粘代理 $\hat{F}_p$（`--vjp-weight 0.25 --vjp-every 2 --vjp-eval-every 5 --epochs 150`，`swap_weight=0.0`，零 RANS 标签）**：
+  - `cv5_f0_w96_l2`（`171,317` 参数，`best_ep=142`）：`cp=0.0957 (main=0.0797), u_e=0.0313, CL=0.0120, CDp=26.1 cts, CMy=0.0182, vjp_cos=0.8924/0.8843/0.8895 (relL2=0.4096)`（供 `M3` 干路迁移）。
+  - `cv5_f0_w128_l3`（`422,033` 参数，`best_ep=121`）：`cp=0.0824 (main=0.0674), u_e=0.0282, CL=0.0109, CDp=19.2 cts, CMy=0.0172, vjp_cos=0.8948/0.8897/0.8918 (relL2=0.3902)`。
+- **Stage B 11 组受控单因素 `F_a` 消融（`W=96 L=2, 120 ep, seed=42, --balance-geometry --balance-temp 0.5`，汇总见 `models/rans_head/cv5_f0_ablation_summary.json`；裸 DPanel 基线 `CL=0.0568, CD=200.0 cts`）**：
+  - **冠军与保留：`M3_xfer_full`**（`score=0.1964, CL=0.0115, CD=21.4 cts (P95 75.5), CMy=0.0138, Cp=0.0768, Cf=0.00050, H1=0.646 | bn=11.4, cocoa=31.7, dd=33.7, mfv=53.0, ow3d=16.9`）vs 基线 `B0_h1_02`（`0.2033, CL=0.0108, CD=23.9 (82.6), CMy=0.0125, Cp=0.0794, Cf=0.00051, H1=0.658 | 12.4, 34.1, 48.6, 36.3, 17.9`）；**少样本 25%（`105` 几何）`M3_scarce25`**（`ep=34, score=0.3359, CD=40.6 (148.0)`）显著优于 `B0_scarce25`（`ep=61, 0.3754, 47.9 (181.5)`，`~8σ`）。零额外推理层/参数，保留 `transfer_surrogate_trunk_to_correction`、`--init-from-surrogate`、`--trunk-lr-scale`、`--train-geom-frac`。
+  - **已证伪并彻底清理死分支**：`M1`（Kármán–Tsien，高马赫 `ow3d` `17.9→25.9 cts` 且 `H1` 膨胀，`0.2047/0.2715` vs `0.2033/0.2552`）与 `M2`（`intrinsic_edge_frame`，`hop=1/2` 均逊于实验室系对照且存在量纲不一致 `outboard` 实现）已从代码与测试中移除（`features.py` 相对 `002f804` 零净改动）；`h1=1.0` 显著劣于 `h1=0.2`（`0.2552` vs `0.2033`）。
+  - **四项诚实统计/实现保留项（`Gemini Carbon (High)` 复审 `PASS`）**：① `val=678` 为工况数（`109` 未见几何，`mf_vortexnet` 仅 `1` 个未见几何）；② 本轮 3 个 `M3` 运行因默认 `edge_width 32 vs 24` 均 `k3_copied_blocks=0`（只迁移了全局切片干路，`M_best_h2_m3` `0.2121` 不能推断 2-hop 迁入有冲突），现已补齐解析后 `edge_width`+`k3_hops` 校验、显式 `[WARN]` 与禁止 swap 蒸馏代理迁入的 `parent_ckpt_sha256` 防泄露守卫；③ `trunk_lr_scale=0.3` 同时压低了新零初始化物理列 `preprocess.0.weight[:, 20:38]` 学习率，且全量 `M3` 伴随 `CL/CMy` 略高（`+6–10%`）与 `mf_vortexnet` 单几何波动（`53.0 vs 36.3`）；④ 单种子 `seed=42` 后期 `ep90..120` 波动 `std≈0.85 cts / 0.0049`，全量 `M3` 提升属温和稳健的 `~1–1.4σ`，少样本 25% 下 `cocoa` 略退（`50.8 vs 38.9`）。
+- **Stage C Fast Mode Swap Polish（`cv5_f0_w128_l3_polish`, `40 ep, swap_w=0.50, lr=5e-4`, `best_ep=27`）**：未见几何 `val=678` **Exact (`DPanel+M3`)** vs **Fast (`F̂_p_polish+M3`)**：`CL=0.0115 vs 0.0114`、`CD=21.42 (P95 75.54) vs 21.04 (P95 68.39) cts`、`CMy=0.0138 vs 0.0142`、`Cp=0.0768 vs 0.0809`、`Cf=0.00050 vs 0.00051`；分库 Fast `CD (Exact)`：`bn 13.1 (11.4)`、`cocoa 28.8 (31.7), Cp 0.1038 (0.0875)`、`dd 33.9 (33.7)`、`mfv 41.1 (53.0)`、`ow3d 14.6 (16.9)`；**Fast-vs-Exact Swap 偏差：`CL=0.0074 | CD=12.96 cts (P95 53.37) | CMy=0.0108 | Cp=0.0406 | Cf=9.47e-5`**；`vjp_cos=0.895/0.890/0.892 (relL2=0.390)`。
+- **另记独立待修项**：在 `002f804` 下扫描 `224` 个 `BlendedNet` 缓存网格发现 `59/224` 含长度不均/拆分后缘组（如 `geom_201` `0.111→0.063`、`geom_53/020/111` `0.047→0.010–0.011`），根因是 `prepare_w1_fixed_wake` 的侧向圆柱管 `d_perp < r_tube` 误碰机翼自身相邻后掠后缘面，留待下轮独立修复（不与本次 Fold 0 混改）。
+
+### 模块化数据集注册表重构与防御性断言清理（2026-12-31，`dpanel_track1_fold_plan_v4`）
 - **单一轻量注册表 [dataset_registry.py](tools/neural/dataset_registry.py)**（顶层零 `torch`/`numpy` 导入，子进程已核验）：统一 `DatasetAdapter` 契约（`source_fingerprint`、`collect_catalog`、`build_specs`、`sample_overfit_cohort(n_cases=...)`、`sample_preview`、`extra_mesh_dep_files`、`case_prefixes` 最长前缀匹配与重名拦截），集中管理共享网格预热与 `.npz` 辅助函数（`_warm_meshes_parallel`）。
 - **彻底消除硬编码分支与数据集墓碑**：重构 [build_track1_cv5.py](tools/neural/build_track1_cv5.py)、[study_overfit_optA.py](tools/neural/study_overfit_optA.py)（直接复用 `_build_fold_specs` 并补齐 `quarantine_sha256`/`budget` 校验）、[mesh_cache.py](tools/neural/mesh_cache.py)、[sample_dataset_case.py](tools/neural/sample_dataset_case.py)、[dataset_cases.py](tools/web/dataset_cases.py) 与 [ablate_wake_features_cv5.py](tools/neural/ablate_wake_features_cv5.py)，删除全部退役数据集墓碑分支与硬编码白名单集合；`build_track1_cv5.py` / `study_overfit_optA.py` 各精简 ~470–500 行重复代码。
 - **验证与审查**：删除负向拒绝单测 `test_uav_aid_removed_from_cv5_and_web_catalog` 等，新增正向插件化端到端单测 `test_pluggable_dataset_adapter_end_to_end`（含最长前缀、显式审计缺失报错与 `n_cases` 统一签名校验）；相关非宏观测试 **`44/44`** 通过，`Gemini Carbon (High)` 复审 **`PASS`**。

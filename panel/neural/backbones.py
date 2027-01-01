@@ -25,7 +25,6 @@ from .features import (
     gothert_pullback_outlet,
     gothert_transform_surface_geometry,
     feature_mach_index,
-    karman_tsien_cp,
     local_isentropic_mach,
     saturate_panel_cp,
 )
@@ -151,16 +150,11 @@ def precompute_k3_edge_geom(
     cp_panel: torch.Tensor | None = None,
     *,
     include_normal_dot: bool = False,
-    s1_hat: torch.Tensor | None = None,
-    t2_hat: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Precompute layer-invariant K=3 relative geometry & Cp-jump tensor ``[B, N, 3, D_e]``.
 
     Channel layout:
-      - ``dx`` (3): dimensionless neighbor displacement ``(c_nbr - c) / L_ref``, or when
-        ``(s1_hat, t2_hat)`` are supplied, Drela intrinsic projections
-        ``(ds1, dt2 * outboard, dn)`` separating upstream (``<0``) vs downstream (``>0``)
-        boundary-layer neighbors with mirror and dihedral invariance;
+      - ``dx`` (3): dimensionless neighbor displacement ``(c_nbr - c) / L_ref``;
       - ``dcp`` (1): compressed ``asinh(cp_nbr - cp)`` (zero if ``cp_panel is None``);
       - ``cos_n`` (1, optional when ``include_normal_dot=True``): ``n_i · n_nbr`` so the
         edge filter can distinguish smooth wing patches (``~+1``) from sharp TE (``~-1``)
@@ -173,19 +167,6 @@ def precompute_k3_edge_geom(
     c_nbr = _reflect_y_on_mask(_gather_neighbors(geom.centers, geom.neighbors), is_mir)
     inv_l = (1.0 / geom.ref_length.clamp_min(1e-12))[:, None, None, None]
     dx = (c_nbr - geom.centers.unsqueeze(2)) * inv_l  # [B, N, 3, 3]
-    if s1_hat is not None and t2_hat is not None:
-        valid_f = geom.valid.to(dtype=dx.dtype)
-        w_area = geom.areas * valid_f
-        area_sum = w_area.sum(dim=1, keepdim=True).clamp_min(1e-12)
-        y_rel = geom.centers[..., 1]
-        y_half = torch.sqrt(((w_area * y_rel.square()).sum(dim=1, keepdim=True) / area_sum) + 1e-6) * 2.0
-        outboard = torch.tanh(y_rel / (0.05 * y_half).clamp_min(1e-4))
-        ds1 = (dx * s1_hat.unsqueeze(2)).sum(dim=-1, keepdim=True)
-        dt2 = (dx * t2_hat.unsqueeze(2)).sum(dim=-1, keepdim=True) * outboard[:, :, None, None]
-        dn_proj = (dx * geom.normals.unsqueeze(2)).sum(dim=-1, keepdim=True)
-        rel_disp = torch.cat((ds1, dt2, dn_proj), dim=-1)
-    else:
-        rel_disp = dx
     if cp_panel is None:
         dcp = dx.new_zeros(dx.shape[:-1] + (1,))
     else:
@@ -197,8 +178,8 @@ def precompute_k3_edge_geom(
         dn = n_nbr - geom.normals.unsqueeze(2)
         dx_norm = torch.sqrt((dx * dx).sum(dim=-1, keepdim=True) + 1e-8)
         edge_curv = torch.asinh((dx * dn).sum(dim=-1, keepdim=True) / dx_norm)
-        return torch.cat((rel_disp, dcp, cos_n, edge_curv), dim=-1)
-    return torch.cat((rel_disp, dcp), dim=-1)
+        return torch.cat((dx, dcp, cos_n, edge_curv), dim=-1)
+    return torch.cat((dx, dcp), dim=-1)
 
 
 class LocalK3EdgeResidual(nn.Module):
@@ -442,8 +423,6 @@ class SurfaceOperatorTrunk(nn.Module):
         cp_panel: torch.Tensor | None = None,
         use_k3: bool = False,
         include_normal_dot: bool = False,
-        s1_hat: torch.Tensor | None = None,
-        t2_hat: torch.Tensor | None = None,
         return_balance: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         x = (x_raw - self.in_mean.to(x_raw)) / self.in_std.to(x_raw).clamp_min(1e-6)
@@ -454,8 +433,6 @@ class SurfaceOperatorTrunk(nn.Module):
                 geom,
                 cp_panel,
                 include_normal_dot=include_normal_dot,
-                s1_hat=s1_hat,
-                t2_hat=t2_hat,
             )
             if use_k3
             else None
@@ -663,14 +640,12 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
         edge_width: int | None = None,
         include_normal_dot: bool = False,
         k3_hops: int = 1,
-        intrinsic_edge_frame: bool = False,
         dropout: float = 0.0,
         cf_output_scale: float = 0.01,
         head_mode: str = "kirchhoff",
         correct_mode: str = "both",
         feature_version: str = "v5",
         suction_saturation: bool = False,
-        karman_tsien_base: bool = False,
     ) -> None:
         if backbone not in ("no_token", "hybrid_k3"):
             raise ValueError(f"Unsupported backbone {backbone!r}; expected 'no_token' or 'hybrid_k3'")
@@ -701,13 +676,11 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
         self.backbone = backbone
         self.include_normal_dot = bool(include_normal_dot)
         self.k3_hops = max(1, int(k3_hops))
-        self.intrinsic_edge_frame = bool(intrinsic_edge_frame)
         self.cf_output_scale = float(cf_output_scale)
         self.head_mode = str(head_mode)
         self.correct_mode = str(correct_mode)
         self.feature_version = fv
         self.suction_saturation = bool(suction_saturation)
-        self.karman_tsien_base = bool(karman_tsien_base)
         self.intrinsic_cf = True
         cfg: dict[str, object] = dict(
             backbone=backbone, width=int(width), heads=int(heads), layers=int(layers),
@@ -720,10 +693,6 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
         )
         if self.k3_hops != 1:
             cfg["k3_hops"] = self.k3_hops
-        if self.intrinsic_edge_frame:
-            cfg["intrinsic_edge_frame"] = True
-        if self.karman_tsien_base:
-            cfg["karman_tsien_base"] = True
         self.config = cfg
 
         self.out_norm = nn.LayerNorm(width)
@@ -745,10 +714,10 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
         derived: DerivedPanelFeatures,
         valid: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Return effective panel Cp baseline (optional Karman-Tsien scaling & suction saturation)."""
+        """Return effective panel Cp baseline (with optional smooth suction saturation)."""
         m_idx = feature_mach_index(self.feature_version)
         mach_b = derived.global_cond[:, m_idx]
-        base = karman_tsien_cp(derived.cp_panel, mach_b) if self.karman_tsien_base else derived.cp_panel
+        base = derived.cp_panel
         if self.suction_saturation:
             base = saturate_panel_cp(base, mach_b)
         if valid is not None:
@@ -768,8 +737,6 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
             (derived.phys_features - self.phys_mean.to(derived.phys_features))
             / self.phys_std.to(derived.phys_features).clamp_min(1e-6)
         )
-        if self.intrinsic_edge_frame and (derived.s1_hat is None or derived.t2_hat is None):
-            raise ValueError("intrinsic_edge_frame=True requires Drela tangent frame (s1_hat, t2_hat)")
         hidden, bal_mean = self.encode_trunk(
             x_raw,
             geom,
@@ -778,8 +745,6 @@ class AphynityCorrectionNet(SurfaceOperatorTrunk):
             cp_panel=derived.cp_panel,
             use_k3=(self.backbone == "hybrid_k3"),
             include_normal_dot=self.include_normal_dot,
-            s1_hat=derived.s1_hat if self.intrinsic_edge_frame else None,
-            t2_hat=derived.t2_hat if self.intrinsic_edge_frame else None,
             return_balance=return_balance,
         )
 
@@ -1022,11 +987,24 @@ def transfer_surrogate_trunk_to_correction(
         corr.in_std[:geom_dim].copy_(surr_state["in_std"][:geom_dim].to(corr.in_std))
 
         k3_copied_blocks = 0
+        surr_ew_raw = surr_config.get("edge_width")
+        surr_ew = (
+            max(16, int(surr_config["width"]) // 3)
+            if surr_ew_raw is None
+            else int(surr_ew_raw)
+        )
+        corr_ew_raw = corr.config.get("edge_width")
+        corr_ew = (
+            max(16, int(corr.config["width"]) // 3)
+            if corr_ew_raw is None
+            else int(corr_ew_raw)
+        )
+        surr_hops = int(surr_config.get("k3_hops", 1))
         copy_k3 = (
             corr.backbone == "hybrid_k3"
             and bool(surr_config.get("use_local_k3", False))
-            and not corr.intrinsic_edge_frame
-            and corr.config.get("edge_width") == surr_config.get("edge_width")
+            and corr_ew == surr_ew
+            and int(corr.k3_hops) == surr_hops
         )
         copy_ndot = bool(corr.include_normal_dot and surr_config.get("include_normal_dot", False))
 

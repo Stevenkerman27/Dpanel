@@ -674,33 +674,6 @@ def local_isentropic_mach(
     return torch.where(active, m_loc.clamp_min(0.0), torch.zeros_like(m_loc))
 
 
-def karman_tsien_cp(
-    cp_incomp: torch.Tensor,
-    mach: float | torch.Tensor,
-    *,
-    beta_min: float = 0.20,
-) -> torch.Tensor:
-    """Pole-free C^inf monotonic Karman-Tsien subsonic compressibility scaling from M=0 Cp.
-
-    Exact identity at M=0; matches textbook Cp0 / (beta + 0.5 * M^2 / (1 + beta) * Cp0)
-    throughout attached subsonic flow (M_loc < 1) while smoothly bounding the denominator
-    above 0.5 * beta on sharp-LE inviscid suction singularities so sign flips cannot occur.
-    """
-    m_b = _as_batch_1d(mach, cp_incomp.shape[0], dtype=cp_incomp.dtype, device=cp_incomp.device)
-    m = m_b[:, None]
-    m2 = m * m
-    beta = torch.sqrt((1.0 - m2).clamp_min(float(beta_min) * float(beta_min)))
-    lam = 0.5 * m2 / (1.0 + beta)
-    t = lam * cp_incomp
-    floor = 0.5 * beta
-    tau = 0.08 * beta
-    t_safe = -floor + tau * (
-        F.softplus((t + floor) / tau) - F.softplus(floor / tau) + floor / tau
-    )
-    denom = beta + t_safe
-    return cp_incomp / denom
-
-
 def saturate_panel_cp(
     cp_panel: torch.Tensor,
     mach: float | torch.Tensor,

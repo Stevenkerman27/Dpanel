@@ -167,11 +167,9 @@ def main() -> None:
     parser.add_argument("--width", type=int, default=64)
     parser.add_argument("--edge-width", type=int, default=24)
     parser.add_argument("--no-suction-saturation", action="store_true", help="Disable smooth physical vacuum/suction saturation on Kirchhoff Cp base")
-    parser.add_argument("--karman-tsien-base", action="store_true", help="Apply pole-free Karman-Tsien subsonic compressibility scaling to M=0 Cp base (M1)")
-    parser.add_argument("--intrinsic-edge-frame", action="store_true", help="Project K=3 edge displacements into Drela streamline frame (M2)")
-    parser.add_argument("--k3-hops", type=int, default=1, help="Number of K=3 local edge message-passing hops (M2)")
-    parser.add_argument("--init-from-surrogate", type=str, default="", help="Optional PanelSurrogateNet best.pt to transfer geometry trunk from (M3)")
-    parser.add_argument("--trunk-lr-scale", type=float, default=1.0, help="Learning-rate multiplier for transferred trunk params when --init-from-surrogate is set")
+    parser.add_argument("--k3-hops", type=int, default=1, help="Number of K=3 local edge message-passing hops")
+    parser.add_argument("--init-from-surrogate", type=str, default="", help="Optional pure-inviscid PanelSurrogateNet best.pt to transfer geometry trunk from (M3)")
+    parser.add_argument("--trunk-lr-scale", type=float, default=1.0, help="Learning-rate multiplier for transferred trunk params (incl. preprocess.0.weight) when --init-from-surrogate is set")
     parser.add_argument("--train-geom-frac", type=float, default=1.0, help="Optional stratified fraction (0, 1] of train geometry entities for scarce-RANS transfer ablation; keeps val_recs unchanged")
     parser.add_argument("--risk-threshold-counts", type=float, default=25.0, help="Target CD error threshold (counts) for CalibratedRiskMonitor")
     parser.add_argument("--no-normal-dot", action="store_true", help="Disable n_i·n_j crease feature on K=3 edges")
@@ -326,6 +324,12 @@ def main() -> None:
     surr_ckpt = None
     if args.init_from_surrogate.strip():
         surr_ckpt = torch.load(Path(args.init_from_surrogate), map_location=dev, weights_only=False)
+        if surr_ckpt.get("parent_ckpt_sha256"):
+            raise ValueError(
+                "Refusing --init-from-surrogate from a swap-finetuned PanelSurrogateNet "
+                f"(parent_ckpt_sha256={surr_ckpt.get('parent_ckpt_sha256')!r}): "
+                "swap distillation embeds full-fold RANS supervision and would leak labels."
+            )
         assert_cv_ckpt_compatible(
             surr_ckpt,
             expected_cv_mode=cv_mode_rec,
@@ -353,12 +357,10 @@ def main() -> None:
         edge_width=args.edge_width,
         include_normal_dot=(not args.no_normal_dot),
         k3_hops=args.k3_hops,
-        intrinsic_edge_frame=args.intrinsic_edge_frame,
         head_mode=args.head_mode,
         correct_mode=args.correct_mode,
         feature_version=args.feature_version,
         suction_saturation=(not args.no_suction_saturation),
-        karman_tsien_base=args.karman_tsien_base,
     ).to(dev)
     model = HybridAeroModel(corr).to(dev)
     _fit_normalizers_and_trust(model, fit_loader, dev)
@@ -376,6 +378,15 @@ def main() -> None:
             f"(k3_blocks={transfer_summary['k3_copied_blocks']}, trunk_lr_scale={args.trunk_lr_scale})",
             flush=True,
         )
+        if corr.backbone == "hybrid_k3" and transfer_summary["k3_copied_blocks"] == 0:
+            s_cfg = surr_ckpt["model_config"]
+            print(
+                "[train_correction] WARN M3 skipped K=3 local-edge transfer "
+                f"(surr edge_width={s_cfg.get('edge_width')}, k3_hops={s_cfg.get('k3_hops', 1)} vs "
+                f"corr edge_width={corr.config.get('edge_width')}, k3_hops={corr.k3_hops}). "
+                "Pass matching --edge-width and --k3-hops to transfer K=3 blocks.",
+                flush=True,
+            )
 
     sensors = VirtualSensorSuite()
     al = AphynityAugmentedLagrangian(
