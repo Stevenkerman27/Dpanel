@@ -41,6 +41,7 @@ from tools.neural.training_common import (  # noqa: F401 - re-exported for backw
     _collate_cases,
     _geometry_split_hash,
     _load_shards,
+    _record_geom_entity,
     _split_by_geometry,
     _to_device,
     assert_cv_ckpt_compatible,
@@ -171,6 +172,7 @@ def main() -> None:
     parser.add_argument("--k3-hops", type=int, default=1, help="Number of K=3 local edge message-passing hops (M2)")
     parser.add_argument("--init-from-surrogate", type=str, default="", help="Optional PanelSurrogateNet best.pt to transfer geometry trunk from (M3)")
     parser.add_argument("--trunk-lr-scale", type=float, default=1.0, help="Learning-rate multiplier for transferred trunk params when --init-from-surrogate is set")
+    parser.add_argument("--train-geom-frac", type=float, default=1.0, help="Optional stratified fraction (0, 1] of train geometry entities for scarce-RANS transfer ablation; keeps val_recs unchanged")
     parser.add_argument("--risk-threshold-counts", type=float, default=25.0, help="Target CD error threshold (counts) for CalibratedRiskMonitor")
     parser.add_argument("--no-normal-dot", action="store_true", help="Disable n_i·n_j crease feature on K=3 edges")
     parser.add_argument("--heads", type=int, default=4)
@@ -253,8 +255,37 @@ def main() -> None:
     train_geoms = list(loaded["train_geoms"])
     val_geoms = list(loaded["val_geoms"])
     test_geoms = list(loaded["test_geoms"])
-    split_hash = str(loaded["split_hash"])
+    full_split_hash = str(loaded["split_hash"])
+    split_hash = full_split_hash
     dataset_fp = loaded.get("dataset_fingerprint")
+
+    train_geom_frac = float(args.train_geom_frac)
+    if not (0.0 < train_geom_frac <= 1.0):
+        raise ValueError(f"--train-geom-frac must be in (0, 1], got {train_geom_frac}")
+    if train_geom_frac < 1.0:
+        by_ds_ents: dict[str, set[str]] = {}
+        for r in train_recs:
+            ds_k = str(r.get("dataset", ""))
+            by_ds_ents.setdefault(ds_k, set()).add(_record_geom_entity(r))
+        rng_sub = random.Random(args.seed + 777)
+        keep_keys: set[tuple[str, str]] = set()
+        for ds_k in sorted(by_ds_ents):
+            ents = sorted(by_ds_ents[ds_k])
+            rng_sub.shuffle(ents)
+            n_keep = max(1, int(round(train_geom_frac * len(ents))))
+            for ent in ents[:n_keep]:
+                keep_keys.add((ds_k, ent))
+        train_recs = [r for r in train_recs if (str(r.get("dataset", "")), _record_geom_entity(r)) in keep_keys]
+        train_geoms = sorted({f"{r.get('dataset', '')}:{r['geom_name']}" for r in train_recs})
+        if not train_recs or not set(train_geoms).isdisjoint(set(val_geoms)):
+            raise RuntimeError("Scarce-RANS sub-sampling produced empty train set or overlapped val_geoms")
+        split_hash = _geometry_split_hash(train_geoms, val_geoms, test_geoms)
+        print(
+            f"[train_correction] Scarce-RANS sub-sample: frac={train_geom_frac:.3f} -> "
+            f"train={len(train_recs)} cases ({len(train_geoms)} geoms), val={len(val_recs)} unchanged "
+            f"(full_split={full_split_hash}, sub_split={split_hash})",
+            flush=True,
+        )
 
     rng = random.Random(args.seed + 1)
     rng.shuffle(train_geoms)
@@ -299,7 +330,7 @@ def main() -> None:
             surr_ckpt,
             expected_cv_mode=cv_mode_rec,
             expected_fold=cv_fold_rec,
-            expected_split_hash=split_hash,
+            expected_split_hash=full_split_hash,
             label="panel_surrogate",
         )
         s_cfg = surr_ckpt["model_config"]
@@ -474,6 +505,8 @@ def main() -> None:
                     "cv_mode": cv_mode_rec,
                     "cv_fold": cv_fold_rec,
                     "split_hash": split_hash,
+                    "full_split_hash": full_split_hash,
+                    "train_geom_frac": train_geom_frac,
                     "train_geoms": sorted(set(train_geoms)),
                     "val_geoms": val_geoms,
                     "best_epoch": epoch,
@@ -533,6 +566,8 @@ def main() -> None:
         "load_stats": loaded["load_stats"],
         "split": {
             "hash": split_hash,
+            "full_split_hash": full_split_hash,
+            "train_geom_frac": train_geom_frac,
             "train_geoms": sorted(set(train_geoms)),
             "val_geoms": val_geoms,
             "test_geoms": test_geoms,
